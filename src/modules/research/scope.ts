@@ -17,7 +17,7 @@ import {
   loadAuthorizedBatches,
 } from "../collection/index";
 import { compileContentFilter, contentSourceTables, contentTables } from "../content/index";
-import { projectSources, type Project } from "./sql";
+import { loadProjectAccess, type Project } from "../projects/index";
 
 export interface AuthorizedTargetMember {
   targetKey: string;
@@ -231,13 +231,48 @@ function computeDataVersion(
   return createHash("sha256").update(JSON.stringify(sig)).digest("hex").slice(0, 16);
 }
 
+export async function loadResearchDataVersion(
+  db: Pool | PoolClient,
+  actor: Actor,
+  projectId: string,
+): Promise<{ project: Project; dataVersion: string }> {
+  const project = await loadProjectAccess(db, actor, projectId);
+  const batches = await loadAuthorizedProjectBatches(db, actor, project);
+  const authorizedSourceIds = actor.allowedSourceIds === null
+    ? [...new Set([...project.source_ids, ...batches.map((batch) => batch.sourceId)])]
+    : [...new Set([...project.source_ids, ...batches.map((batch) => batch.sourceId)])]
+        .filter((id) => actor.allowedSourceIds!.includes(id));
+  let latestDiscoveryIso: string | null = null;
+  if (authorizedSourceIds.length > 0) {
+    const { rows } = await db.query<{ latest: Date | null }>(
+      `SELECT MAX(last_fetched_at) AS latest
+       FROM content_discovery
+       WHERE collection_source_id = ANY($1::uuid[])`,
+      [authorizedSourceIds],
+    );
+    latestDiscoveryIso = rows[0]?.latest ? rows[0].latest.toISOString() : null;
+  }
+  const batchSig = batches
+    .map((batch) => `${batch.batchId}:${batch.itemCount}:${batch.status}`)
+    .sort();
+  const dataVersion = createHash("sha256").update(JSON.stringify({
+    id: project.id,
+    rev: project.revision,
+    mode: project.dataset_mode,
+    sources: [...project.source_ids].sort(),
+    batches: batchSig,
+    latestDiscoveryIso,
+  })).digest("hex").slice(0, 16);
+  return { project, dataVersion };
+}
+
 export async function resolveResearchContext(
   db: Pool | PoolClient,
   actor: Actor,
   projectId: string,
   input: AnalysisScopeRequest = {},
 ): Promise<ResolvedResearchContext> {
-  const project = await projectSources(db, actor, projectId);
+  const project = await loadProjectAccess(db, actor, projectId);
   if (input.from && input.to && Date.parse(input.from) >= Date.parse(input.to)) {
     fail(422, "from must precede to");
   }

@@ -3,20 +3,23 @@ import test from "node:test";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../packages/contracts/src/access";
 import { buildApp } from "../../apps/api/src/app";
+import { createCpuExecutor } from "../../src/platform/cpu-executor";
 import {
   cleanTextForAnalysis,
-  clearL2ResearchCacheForTests,
   computeDistinctiveTermsForGroups,
   computeTermCooccurrence,
   detectBucketAnomalies,
   extractNgrams,
   extractTfIdfKeywords,
-  runL2ResearchComparison,
-  runSentimentAnalysisTask,
-  runTopicDiscoveryTask,
   tokenizeClauses,
   tokenizeText,
 } from "../../src/modules/intelligence/index";
+import {
+  clearL2ResearchCacheForTests,
+  runL2ResearchComparison,
+  runSentimentAnalysisTask,
+  runTopicDiscoveryTask,
+} from "../../src/modules/research/index";
 
 const adminActor: Actor = {
   sessionId: "00000000-0000-0000-0000-000000000001",
@@ -130,7 +133,16 @@ test("deterministic NMF topic discovery clusters separable themes reproducibly",
 
   const run1 = await runTopicDiscoveryTask(docs, { numTopics: 2, lang: "en" });
   const run2 = await runTopicDiscoveryTask(docs, { numTopics: 2, lang: "en" });
+  const cpuExecutor = createCpuExecutor();
+  const workerRun = await cpuExecutor.run<typeof run1>({
+    sourceEntry: "src/modules/research/worker.ts",
+    compiledEntry: "dist/src/modules/research/worker.js",
+    workerData: { taskType: "topic_modeling", docs, lang: "en", numTopics: 2, maxVocab: 400 },
+    timeoutMs: 10_000,
+  });
+  await cpuExecutor.stop();
   assert.equal(run1.summary.topics.length, 2);
+  assert.deepEqual(workerRun.summary.topics.map((topic) => topic.label), run1.summary.topics.map((topic) => topic.label));
   assert.deepEqual(run1.summary.topics.map((t) => t.label), run2.summary.topics.map((t) => t.label), "NMF must be deterministic");
 
   const map1 = new Map(run1.items.map((it) => [it.contentId, it.topicIndex]));
@@ -254,10 +266,12 @@ test("research comparison shares cold work, bounds overload and invalidates resu
   const client = { query: handleQuery, release: () => undefined } as unknown as PoolClient;
   const pool = { query: handleQuery, connect: async () => client } as unknown as Pool;
 
+  const cpuExecutor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
+  t.after(() => cpuExecutor.stop());
   const run = () => runL2ResearchComparison(pool, adminActor, projectId, {
     batchIds: [batchA1, batchA2, batchB1],
     lang: "zh",
-  });
+  }, cpuExecutor);
   failNextComparison = true;
   await assert.rejects(run(), { code: "57014" });
   const [first, shared] = await Promise.all([run(), run()]);
@@ -277,7 +291,7 @@ test("research comparison shares cold work, bounds overload and invalidates resu
   const second = await runL2ResearchComparison(pool, adminActor, projectId, {
     batchIds: [batchA1, batchA2, batchB1],
     lang: "zh",
-  });
+  }, cpuExecutor);
   assert.equal(second.cacheStatus, "hit");
 
   // Version change invalidates cache
@@ -285,7 +299,7 @@ test("research comparison shares cold work, bounds overload and invalidates resu
   const third = await runL2ResearchComparison(pool, adminActor, projectId, {
     batchIds: [batchA1, batchA2, batchB1],
     lang: "zh",
-  });
+  }, cpuExecutor);
   assert.equal(third.cacheStatus, "miss");
 
   // Distinct cold comparisons queue cleanly up to the bounded limit instead of failing immediately with 503
@@ -304,15 +318,15 @@ test("research comparison shares cold work, bounds overload and invalidates resu
     }
     return baseQuery(text, params);
   }) as unknown as PoolClient["query"];
-  const q1 = runL2ResearchComparison(pool, adminActor, projectId, { batchIds: [batchA1, batchA2, batchB1], lang: "zh", compareMode: "target" });
+  const q1 = runL2ResearchComparison(pool, adminActor, projectId, { batchIds: [batchA1, batchA2, batchB1], lang: "zh", compareMode: "target" }, cpuExecutor);
   await firstEntered;
-  const q2 = runL2ResearchComparison(pool, adminActor, projectId, { batchIds: [batchA1, batchA2, batchB1], lang: "zh", compareMode: "batch" });
-  const q3 = runL2ResearchComparison(pool, adminActor, projectId, { batchIds: [batchA1, batchA2, batchB1], lang: "en", compareMode: "target" });
+  const q2 = runL2ResearchComparison(pool, adminActor, projectId, { batchIds: [batchA1, batchA2, batchB1], lang: "zh", compareMode: "batch" }, cpuExecutor);
+  const q3 = runL2ResearchComparison(pool, adminActor, projectId, { batchIds: [batchA1, batchA2, batchB1], lang: "en", compareMode: "target" }, cpuExecutor);
   // Mocked database calls settle as microtasks; drain them before testing overflow.
   await new Promise<void>(resolve => setImmediate(resolve));
   try {
     await assert.rejects(
-      runL2ResearchComparison(pool, adminActor, projectId, { batchIds: [batchA1, batchA2, batchB1], lang: "en", compareMode: "batch" }),
+      runL2ResearchComparison(pool, adminActor, projectId, { batchIds: [batchA1, batchA2, batchB1], lang: "en", compareMode: "batch" }, cpuExecutor),
       (err: unknown) => (err as { statusCode?: number }).statusCode === 503,
     );
   } finally {

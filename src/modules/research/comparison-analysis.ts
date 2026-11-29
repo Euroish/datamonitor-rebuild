@@ -14,8 +14,8 @@ import type {
   L2WindowCompareRow,
   L2WindowTermShift,
 } from "../../../packages/contracts/src/research";
-import type { ResolvedResearchContext } from "../projects/index";
-import { computePeriodDelta } from "./metrics";
+import type { ResolvedResearchContext } from "./scope";
+import { computePeriodDelta } from "../intelligence/index";
 import {
   computeDistinctiveTermsForGroups,
   computeTermCooccurrence,
@@ -23,7 +23,7 @@ import {
   extractNgrams,
   extractTfIdfKeywords,
   tokenizeClauses,
-} from "./text-analysis";
+} from "../intelligence/index";
 
 const METHOD_VERSION = "1.0.0";
 

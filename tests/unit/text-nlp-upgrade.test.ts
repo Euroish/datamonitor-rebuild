@@ -21,7 +21,7 @@ import {
   tokenizeClauses,
   tokenizeText,
 } from "../../src/modules/intelligence/text-analysis";
-import { runSentimentAnalysisTask as runL3SentimentTask } from "../../src/modules/intelligence/research-l3-algorithms";
+import { runSentimentAnalysisTask as runL3SentimentTask } from "../../src/modules/research/algorithms";
 import { detectLanguage } from "../../src/shared/text/language";
 
 type StoryWindow = Awaited<ReturnType<typeof readStoryWindow>>;

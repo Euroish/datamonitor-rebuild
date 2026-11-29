@@ -133,6 +133,39 @@ export async function listProjects(pool: Pool | PoolClient, actor: Actor, id?: s
   });
 }
 
+export async function loadProjectAccess(pool: Pool | PoolClient, actor: Actor, id: string): Promise<Project> {
+  const isViewer = actor.role === "viewer";
+  const { rows: [project] } = await pool.query<Project>(
+    `SELECT p.id, p.name, p.description, p.dataset_mode, p.visibility, p.owner_user_id,
+       p.forked_from_project_id, p.linked_monitor_id, p.filter,
+       p.revision, p.thread_aware, p.include_push_in_trends,
+       s.source_ids,
+       (NOT $3::boolean OR p.owner_user_id = $4::uuid) AS can_edit,
+       (p.visibility = 'shared') AS is_shared,
+       COALESCE(b.enabled_batch_count, 0)::int AS enabled_batch_count,
+       COALESCE(b.total_batch_count, 0)::int AS total_batch_count
+     FROM monitor_project p
+     CROSS JOIN LATERAL (
+       SELECT ARRAY(
+         SELECT collection_source_id FROM monitor_project_source
+         WHERE project_id = p.id ORDER BY collection_source_id
+       ) AS source_ids
+     ) s
+     LEFT JOIN LATERAL (
+       SELECT COUNT(*) FILTER (WHERE status = 'enabled') AS enabled_batch_count,
+              COUNT(*) FILTER (WHERE status <> 'removed') AS total_batch_count
+       FROM monitor_project_batch WHERE project_id = p.id
+     ) b ON true
+     WHERE p.id = $2
+       AND ($1::uuid[] IS NULL OR s.source_ids <@ $1)
+       AND ($5::boolean OR p.dataset_mode <> 'batch')
+       AND (NOT $3::boolean OR p.owner_user_id = $4::uuid OR p.visibility = 'shared')`,
+    [actor.allowedSourceIds, id, isViewer, actor.userId ?? null, actor.clientKind === "browser"],
+  );
+  if (!project) fail(404, "Project not found");
+  return project;
+}
+
 export async function projectSources(pool: Pool | PoolClient, actor: Actor, id: string) {
   const [project] = await listProjects(pool, actor, id);
   if (!project) fail(404, "Project not found");

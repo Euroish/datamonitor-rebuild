@@ -3,7 +3,8 @@ import type { Pool } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type {
   CreateResearchTaskRequest,
-  L3ResearchTaskRecord,
+  ResearchTaskResultRecord,
+  ResearchTaskStatusRecord,
   L3SentimentSummary,
   L3TopicSummary,
   NormalizedAnalysisScope,
@@ -11,26 +12,84 @@ import type {
   ResearchTaskTypeValue,
 } from "../../../packages/contracts/src/research";
 import { fail } from "../../shared/errors";
+import type { CpuExecutor } from "../../platform/cpu-executor";
 import { transaction } from "../../storage/db";
 import { contentVisibility } from "../collection/index";
-import { buildScopedSql, resolveResearchContext } from "../projects/index";
+import { loadProjectAccess } from "../projects/index";
+import { buildScopedSql, loadResearchDataVersion, resolveResearchContext } from "./scope";
 import {
-  runSentimentAnalysisTask,
-  runTopicDiscoveryTask,
   SENTIMENT_ALGO_VERSION,
   TOPIC_ALGO_VERSION,
+  type L3ItemAssignment,
   type L3SourceDocument,
-} from "./research-l3-algorithms";
+} from "./algorithms";
 
-const maxConcurrent = Math.max(1, Number(process.env.RESEARCH_MAX_CONCURRENT_TASKS ?? "2") || 2);
-const activeControllers = new Map<string, AbortController>();
-const pendingQueue: Array<{
+interface QueuedResearchTask {
   taskId: string;
   pool: Pool;
   actor: Actor;
   projectId: string;
-}> = [];
-let runningCount = 0;
+  cpuExecutor: CpuExecutor;
+}
+
+export interface ResearchTaskRuntime {
+  enqueue(entry: QueuedResearchTask): void;
+  cancel(taskId: string): void;
+  removeQueued(taskId: string): void;
+  stop(): Promise<void>;
+}
+
+export function createResearchTaskRuntime(): ResearchTaskRuntime {
+  const maxConcurrent = Math.max(1, Number(process.env.RESEARCH_MAX_CONCURRENT_TASKS ?? "2") || 2);
+  const activeControllers = new Map<string, AbortController>();
+  const pendingQueue: QueuedResearchTask[] = [];
+  const activeRuns = new Set<Promise<void>>();
+  let runningCount = 0;
+  let stopping = false;
+
+  const pump = () => {
+    while (!stopping && runningCount < maxConcurrent && pendingQueue.length > 0) {
+      const next = pendingQueue.shift()!;
+      runningCount++;
+      const run = executeQueuedTask(next, activeControllers).finally(() => {
+        activeRuns.delete(run);
+        runningCount = Math.max(0, runningCount - 1);
+        setImmediate(pump);
+      });
+      activeRuns.add(run);
+    }
+  };
+
+  return {
+    enqueue(entry) {
+      if (stopping) fail(503, "Research task runtime is stopping");
+      pendingQueue.push(entry);
+      setImmediate(pump);
+    },
+    cancel(taskId) {
+      activeControllers.get(taskId)?.abort();
+      const index = pendingQueue.findIndex((entry) => entry.taskId === taskId);
+      if (index >= 0) pendingQueue.splice(index, 1);
+    },
+    removeQueued(taskId) {
+      const index = pendingQueue.findIndex((entry) => entry.taskId === taskId);
+      if (index >= 0) pendingQueue.splice(index, 1);
+    },
+    async stop() {
+      if (stopping) return;
+      stopping = true;
+      const queued = pendingQueue.splice(0);
+      for (const controller of activeControllers.values()) controller.abort();
+      await Promise.all(queued.map(({ pool, taskId }) => pool.query(
+        `UPDATE intel_research_task
+         SET status = 'cancelled', progress_stage = 'cancelled', finished_at = NOW(), updated_at = NOW()
+         WHERE id = $1 AND status = 'queued'`,
+        [taskId],
+      ).catch(() => undefined)));
+      await Promise.all([...activeRuns]);
+    },
+  };
+}
 
 interface TaskRow {
   id: string;
@@ -55,7 +114,17 @@ interface TaskRow {
   created_at: Date;
 }
 
-function rowToTaskRecord(row: TaskRow, currentDataVersion: string): L3ResearchTaskRecord {
+type TaskStatusRow = Pick<TaskRow,
+  "id" | "project_id" | "task_type" | "status" | "data_version" | "algorithm_version" |
+  "sample_limit" | "sample_count" | "progress_pct" | "progress_stage" | "error_message" |
+  "retry_count" | "started_at" | "finished_at" | "created_at"
+>;
+
+const TASK_STATUS_COLUMNS = `id, project_id, task_type, status, data_version, algorithm_version,
+  sample_limit, sample_count, progress_pct, progress_stage, error_message, retry_count,
+  started_at, finished_at, created_at`;
+
+function rowToTaskStatus(row: TaskStatusRow, currentDataVersion: string): ResearchTaskStatusRecord {
   return {
     id: row.id,
     projectId: row.project_id,
@@ -68,9 +137,7 @@ function rowToTaskRecord(row: TaskRow, currentDataVersion: string): L3ResearchTa
     sampleCount: row.sample_count,
     progressPct: row.progress_pct,
     progressStage: row.progress_stage,
-    scope: row.scope_json,
-    config: row.config_json ?? {},
-    summary: row.summary_json ?? null,
+    resultAvailable: row.status === "succeeded",
     errorMessage: row.error_message,
     retryCount: row.retry_count,
     createdAt: row.created_at.toISOString(),
@@ -79,24 +146,11 @@ function rowToTaskRecord(row: TaskRow, currentDataVersion: string): L3ResearchTa
   };
 }
 
-function pumpQueue() {
-  while (runningCount < maxConcurrent && pendingQueue.length > 0) {
-    const next = pendingQueue.shift()!;
-    runningCount++;
-    void executeQueuedTask(next).finally(() => {
-      runningCount = Math.max(0, runningCount - 1);
-      setImmediate(pumpQueue);
-    });
-  }
-}
-
-async function executeQueuedTask(entry: {
-  taskId: string;
-  pool: Pool;
-  actor: Actor;
-  projectId: string;
-}) {
-  const { taskId, pool, actor, projectId } = entry;
+async function executeQueuedTask(
+  entry: QueuedResearchTask,
+  activeControllers: Map<string, AbortController>,
+) {
+  const { taskId, pool, actor, projectId, cpuExecutor } = entry;
   const controller = new AbortController();
   activeControllers.set(taskId, controller);
 
@@ -194,30 +248,29 @@ async function executeQueuedTask(entry: {
     }));
 
     const lang = (claimed.config_json?.lang as "zh" | "en") ?? "zh";
-    let lastReportedPct = 10;
-    const onProgress = async (pct: number, stage: string) => {
-      if (controller.signal.aborted) return;
-      if (pct - lastReportedPct >= 15 || pct >= 90) {
-        lastReportedPct = pct;
-        await pool.query(
-          `UPDATE intel_research_task
-           SET progress_pct = $2, progress_stage = $3, updated_at = NOW()
-           WHERE id = $1 AND status = 'running'`,
-          [taskId, pct, stage],
-        );
-      }
-    };
-
-    const result =
-      claimed.task_type === "sentiment"
-        ? await runSentimentAnalysisTask(docs, { lang, signal: controller.signal, onProgress })
-        : await runTopicDiscoveryTask(docs, {
-            lang,
-            numTopics: Number(claimed.config_json?.numTopics ?? 5) || 5,
-            maxVocab: Number(claimed.config_json?.maxVocab ?? 400) || 400,
-            signal: controller.signal,
-            onProgress,
-          });
+    await pool.query(
+      `UPDATE intel_research_task
+       SET progress_pct = 20, progress_stage = 'analyzing', updated_at = NOW()
+       WHERE id = $1 AND status = 'running'`,
+      [taskId],
+    );
+    const result = await cpuExecutor.run<{
+      summary: L3SentimentSummary | L3TopicSummary;
+      items: L3ItemAssignment[];
+    }>({
+      sourceEntry: "src/modules/research/worker.ts",
+      compiledEntry: "dist/src/modules/research/worker.js",
+      workerData: {
+        taskType: claimed.task_type,
+        docs,
+        lang,
+        numTopics: Number(claimed.config_json?.numTopics ?? 5) || 5,
+        maxVocab: Number(claimed.config_json?.maxVocab ?? 400) || 400,
+      },
+      timeoutMs: 120_000,
+      memoryMb: 384,
+      signal: controller.signal,
+    });
 
     if (controller.signal.aborted) {
       throw new Error("Task cancelled");
@@ -297,18 +350,18 @@ export async function listResearchTasks(
   pool: Pool,
   actor: Actor,
   projectId: string,
-): Promise<{ dataVersion: string; tasks: L3ResearchTaskRecord[] }> {
-  const ctx = await resolveResearchContext(pool, actor, projectId, {});
-  const { rows } = await pool.query<TaskRow>(
-    `SELECT * FROM intel_research_task
+): Promise<{ dataVersion: string; tasks: ResearchTaskStatusRecord[] }> {
+  const { dataVersion } = await loadResearchDataVersion(pool, actor, projectId);
+  const { rows } = await pool.query<TaskStatusRow>(
+    `SELECT ${TASK_STATUS_COLUMNS} FROM intel_research_task
      WHERE project_id = $1
      ORDER BY created_at DESC
      LIMIT 30`,
     [projectId],
   );
   return {
-    dataVersion: ctx.dataVersion,
-    tasks: rows.map((r) => rowToTaskRecord(r, ctx.dataVersion)),
+    dataVersion,
+    tasks: rows.map((r) => rowToTaskStatus(r, dataVersion)),
   };
 }
 
@@ -317,14 +370,36 @@ export async function getResearchTask(
   actor: Actor,
   projectId: string,
   taskId: string,
-): Promise<L3ResearchTaskRecord> {
-  const ctx = await resolveResearchContext(pool, actor, projectId, {});
-  const { rows: [row] } = await pool.query<TaskRow>(
-    `SELECT * FROM intel_research_task WHERE id = $1 AND project_id = $2`,
+): Promise<ResearchTaskStatusRecord> {
+  const { dataVersion } = await loadResearchDataVersion(pool, actor, projectId);
+  const { rows: [row] } = await pool.query<TaskStatusRow>(
+    `SELECT ${TASK_STATUS_COLUMNS} FROM intel_research_task WHERE id = $1 AND project_id = $2`,
     [taskId, projectId],
   );
   if (!row) fail(404, "Research task not found");
-  return rowToTaskRecord(row, ctx.dataVersion);
+  return rowToTaskStatus(row, dataVersion);
+}
+
+export async function getResearchTaskResult(
+  pool: Pool,
+  actor: Actor,
+  projectId: string,
+  taskId: string,
+): Promise<ResearchTaskResultRecord> {
+  const { dataVersion } = await loadResearchDataVersion(pool, actor, projectId);
+  const { rows: [row] } = await pool.query<TaskRow>(
+    `SELECT ${TASK_STATUS_COLUMNS}, scope_json, config_json, summary_json
+     FROM intel_research_task WHERE id = $1 AND project_id = $2`,
+    [taskId, projectId],
+  );
+  if (!row) fail(404, "Research task not found");
+  if (row.status !== "succeeded" || !row.summary_json) fail(409, "Research task result is not available");
+  return {
+    task: rowToTaskStatus(row, dataVersion),
+    scope: row.scope_json,
+    config: row.config_json ?? {},
+    summary: row.summary_json,
+  };
 }
 
 export async function createResearchTask(
@@ -332,7 +407,9 @@ export async function createResearchTask(
   actor: Actor,
   projectId: string,
   input: CreateResearchTaskRequest,
-): Promise<L3ResearchTaskRecord> {
+  cpuExecutor: CpuExecutor,
+  runtime: ResearchTaskRuntime,
+): Promise<ResearchTaskStatusRecord> {
   const ctx = await resolveResearchContext(pool, actor, projectId, input.scope);
   if (ctx.scope.emptySelection) {
     fail(422, "请至少选择一个关键词或数据批次后再启动深入分析任务。");
@@ -360,12 +437,12 @@ export async function createResearchTask(
     .digest("hex")
     .slice(0, 32);
 
-  const { rows: [inserted] } = await pool.query<TaskRow>(
+  const { rows: [inserted] } = await pool.query<TaskStatusRow>(
     `INSERT INTO intel_research_task(
        id, project_id, created_by_user_id, task_type, status, scope_hash, scope_json,
        config_json, data_version, algorithm_version, sample_limit, progress_pct, progress_stage
      ) VALUES ($1, $2, $3, $4, 'queued', $5, $6::jsonb, $7::jsonb, $8, $9, $10, 0, 'queued')
-     RETURNING *`,
+     RETURNING ${TASK_STATUS_COLUMNS}`,
     [
       taskId,
       projectId,
@@ -380,10 +457,9 @@ export async function createResearchTask(
     ],
   );
 
-  pendingQueue.push({ taskId, pool, actor, projectId });
-  setImmediate(pumpQueue);
+  runtime.enqueue({ taskId, pool, actor, projectId, cpuExecutor });
 
-  return rowToTaskRecord(inserted, ctx.dataVersion);
+  return rowToTaskStatus(inserted, ctx.dataVersion);
 }
 
 export async function cancelResearchTask(
@@ -391,25 +467,23 @@ export async function cancelResearchTask(
   actor: Actor,
   projectId: string,
   taskId: string,
-): Promise<L3ResearchTaskRecord> {
-  const ctx = await resolveResearchContext(pool, actor, projectId, {});
-  const ctrl = activeControllers.get(taskId);
-  if (ctrl) ctrl.abort();
-  const qIdx = pendingQueue.findIndex((q) => q.taskId === taskId);
-  if (qIdx >= 0) pendingQueue.splice(qIdx, 1);
+  runtime: ResearchTaskRuntime,
+): Promise<ResearchTaskStatusRecord> {
+  const { dataVersion } = await loadResearchDataVersion(pool, actor, projectId);
+  runtime.cancel(taskId);
 
-  const { rows: [updated] } = await pool.query<TaskRow>(
+  const { rows: [updated] } = await pool.query<TaskStatusRow>(
     `UPDATE intel_research_task
      SET status = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE status END,
          progress_stage = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE progress_stage END,
          finished_at = CASE WHEN status IN ('queued', 'running') THEN NOW() ELSE finished_at END,
          updated_at = NOW()
      WHERE id = $1 AND project_id = $2
-     RETURNING *`,
+     RETURNING ${TASK_STATUS_COLUMNS}`,
     [taskId, projectId],
   );
   if (!updated) fail(404, "Research task not found");
-  return rowToTaskRecord(updated, ctx.dataVersion);
+  return rowToTaskStatus(updated, dataVersion);
 }
 
 export async function retryResearchTask(
@@ -417,18 +491,20 @@ export async function retryResearchTask(
   actor: Actor,
   projectId: string,
   taskId: string,
-): Promise<L3ResearchTaskRecord> {
-  const ctx = await resolveResearchContext(pool, actor, projectId, {});
-  const { rows: [existing] } = await pool.query<TaskRow>(
-    `SELECT * FROM intel_research_task WHERE id = $1 AND project_id = $2`,
+  cpuExecutor: CpuExecutor,
+  runtime: ResearchTaskRuntime,
+): Promise<ResearchTaskStatusRecord> {
+  const { dataVersion } = await loadResearchDataVersion(pool, actor, projectId);
+  const { rows: [existing] } = await pool.query<TaskStatusRow>(
+    `SELECT ${TASK_STATUS_COLUMNS} FROM intel_research_task WHERE id = $1 AND project_id = $2`,
     [taskId, projectId],
   );
   if (!existing) fail(404, "Research task not found");
   if (existing.status === "queued" || existing.status === "running") {
-    return rowToTaskRecord(existing, ctx.dataVersion);
+    return rowToTaskStatus(existing, dataVersion);
   }
 
-  const { rows: [updated] } = await pool.query<TaskRow>(
+  const { rows: [updated] } = await pool.query<TaskStatusRow>(
     `UPDATE intel_research_task
      SET status = 'queued',
          progress_pct = 0,
@@ -441,13 +517,12 @@ export async function retryResearchTask(
          finished_at = NULL,
          updated_at = NOW()
      WHERE id = $1 AND project_id = $2
-     RETURNING *`,
-    [taskId, projectId, ctx.dataVersion],
+     RETURNING ${TASK_STATUS_COLUMNS}`,
+    [taskId, projectId, dataVersion],
   );
 
-  pendingQueue.push({ taskId, pool, actor, projectId });
-  setImmediate(pumpQueue);
-  return rowToTaskRecord(updated, ctx.dataVersion);
+  runtime.enqueue({ taskId, pool, actor, projectId, cpuExecutor });
+  return rowToTaskStatus(updated, dataVersion);
 }
 
 export async function deleteResearchTask(
@@ -455,12 +530,10 @@ export async function deleteResearchTask(
   actor: Actor,
   projectId: string,
   taskId: string,
+  runtime: ResearchTaskRuntime,
 ): Promise<{ deleted: true; taskId: string }> {
-  await resolveResearchContext(pool, actor, projectId, {});
-  const ctrl = activeControllers.get(taskId);
-  if (ctrl) ctrl.abort();
-  const qIdx = pendingQueue.findIndex((q) => q.taskId === taskId);
-  if (qIdx >= 0) pendingQueue.splice(qIdx, 1);
+  await loadProjectAccess(pool, actor, projectId);
+  runtime.cancel(taskId);
 
   const { rowCount } = await pool.query(
     `DELETE FROM intel_research_task WHERE id = $1 AND project_id = $2`,

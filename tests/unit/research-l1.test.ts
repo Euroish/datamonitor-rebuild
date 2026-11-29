@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compileContentFilter } from "../../src/modules/content/search";
-import { deriveTargetIdentity } from "../../src/modules/projects/index";
+import { deriveTargetIdentity } from "../../src/modules/research/index";
 import {
   interpretEngagement,
   interpretKeywords,
@@ -10,7 +10,7 @@ import {
   interpretScale,
   interpretSources,
   interpretTrend,
-} from "../../src/modules/projects/research-interpret";
+} from "../../src/modules/research/interpret";
 
 test("research filters bind normalized communities and use the selected time basis", () => {
   const collected = compileContentFilter({ allowedSourceIds: null }, {

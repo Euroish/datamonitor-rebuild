@@ -83,8 +83,6 @@ async function main(): Promise<void> {
 
         const policy = resolveRoutePolicy(method, fastifyRoute, {
           publicRead: true,
-          accountEmailEnabled: true,
-          mfaEnabled: true,
           declarative,
         });
         summaryCounts.set(policy.summaryClass, (summaryCounts.get(policy.summaryClass) ?? 0) + 1);

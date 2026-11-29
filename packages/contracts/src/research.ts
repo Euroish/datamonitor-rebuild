@@ -560,7 +560,7 @@ export interface L3TopicSummary {
   summaryBullets: string[];
 }
 
-export interface L3ResearchTaskRecord {
+export interface ResearchTaskStatusRecord {
   id: string;
   projectId: string;
   taskType: ResearchTaskTypeValue;
@@ -572,14 +572,19 @@ export interface L3ResearchTaskRecord {
   sampleCount: number;
   progressPct: number;
   progressStage: string;
-  scope: NormalizedAnalysisScope;
-  config: Record<string, unknown>;
-  summary: L3SentimentSummary | L3TopicSummary | null;
+  resultAvailable: boolean;
   errorMessage: string | null;
   retryCount: number;
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
+}
+
+export interface ResearchTaskResultRecord {
+  task: ResearchTaskStatusRecord;
+  scope: NormalizedAnalysisScope;
+  config: Record<string, unknown>;
+  summary: L3SentimentSummary | L3TopicSummary;
 }
 
 export const ResearchTaskParams = Type.Object(

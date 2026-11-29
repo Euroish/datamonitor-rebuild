@@ -8,7 +8,7 @@ import {
   scoreBilingualSentiment,
   SENTIMENT_ALGO_VERSION,
   tokenizeClauses,
-} from "./text-analysis";
+} from "../intelligence/index";
 
 export interface L3SourceDocument {
   id: string;

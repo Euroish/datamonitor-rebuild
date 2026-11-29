@@ -37,10 +37,10 @@ AI 发布情报保留官方来源、候选、审核与发布语义，是独立�
 
 | 具体证据 | 结构问题 | 决定 |
 |---|---|---|
-| [`projects/research-scope.ts`](../../src/modules/projects/research-scope.ts)同时构建筛选树、加载批次、来源、发现版本；L1 在 `projects/research.ts`，L2/L3/任务在 `intelligence` | 同一研究能力横跨项目管理与监测两个域；任务状态读也走完整研究上下文 | **新增有明确职责的 `research` 域，并迁走原实现**；`projects` 只管项目及成员关系，`intelligence` 聚焦持续监测 |
-| [`research-tasks.ts`](../../src/modules/intelligence/research-tasks.ts)的 `pendingQueue`、`activeControllers`、`runningCount` 是模块全局；任务保存 Pool 和提交时 Actor；算法直接调用 | 持久记录不等于持久执行；HTTP 路径与执行器生命周期混在一起 | **替换内存业务队列**为现有表的持久认领；提交只记录意图，执行时重建当前授权主体 |
-| [`research-l2.ts`](../../src/modules/intelligence/research-l2.ts)自建等待队列、Worker、计时和内存/PG 两级缓存；L3 另限并发；Stories 冷洞察在请求内计算 | 每个功能自管算力，无法给整机一个真实上界 | **抽一个小型 CPU 执行器，删除各功能的独立 CPU 准入与 Worker 创建代码**；业务状态机仍分开 |
-| [`projects/research.ts`](../../src/modules/projects/research.ts)和 L2 同键合并均在完整 scope 解析后；[`research-scope.ts`](../../src/modules/projects/research-scope.ts)源模式批次列表有 `LIMIT 200` | 页面筛选展示、访问检查和执行范围没有分清；不能把展示截断当成全量授权范围 | 分出轻访问检查、范围解析与筛选树投影；展示分页，执行范围不受展示上限影响 |
+| [`research/scope.ts`](../../src/modules/research/scope.ts)仍同时构建筛选树、加载批次、来源、发现版本 | 研究代码已迁入独立域，但任务状态读仍会走完整研究上下文 | 继续分出轻访问检查、执行范围与筛选树投影；`projects` 只管项目及成员关系，`intelligence` 聚焦持续监测 |
+| [`research/tasks.ts`](../../src/modules/research/tasks.ts)的 `pendingQueue`、`activeControllers`、`runningCount` 仍是模块全局；任务保存 Pool 和提交时 Actor | 持久记录不等于持久执行；CPU 已隔离，但业务认领仍依赖内存队列 | **替换内存业务队列**为现有表的持久认领；提交只记录意图，执行时重建当前授权主体 |
+| [`research/comparison.ts`](../../src/modules/research/comparison.ts)已改用应用级 CPU executor，L3 同样进入 Worker；Stories 冷洞察仍在请求内计算 | 研究算力准入已收敛，其他 CPU 生产者尚未全部接入 | 继续让 Feed 重洞察复用同一执行器；业务状态机保持分开 |
+| [`research/overview.ts`](../../src/modules/research/overview.ts)和 comparison 同键合并均在完整 scope 解析后；[`scope.ts`](../../src/modules/research/scope.ts)源模式批次列表有 `LIMIT 200` | 页面筛选展示、访问检查和执行范围没有分清；不能把展示截断当成全量授权范围 | 分出轻访问检查、范围解析与筛选树投影；展示分页，执行范围不受展示上限影响 |
 | `deriveTargetIdentity` 对 community 只看板块名，不包含已有 `query` | 直接增加板块关键词，会把同一板块不同查询在研究比较中折叠 | 新计划同时修正研究目标身份；分开“来源身份、板块维度、查询维度”，不是只改 provision |
 | [`server.ts`](../../apps/api/src/server.ts)内容提交后 `await Promise.all` 回算和自动水合；[`worker.ts`](../../src/modules/collection/worker.ts)等待该钩子 | 已付费成功的采集仍占协程等待派生工作；新增功能继续加钩子会扩大耦合 | **提交后钩子只标记/唤醒**；监测刷新与自动选帖由独立有界循环消费 |
 | [`provisioning.ts`](../../src/modules/intelligence/provisioning.ts)按关键词/社区分别建源，估算函数按 sourceCount 粗估；[`plans.ts`](../../src/modules/collection/plans.ts)另有手动采集计划 | 用户意图、执行目标与成本计算散落；加功能容易造成预估与实际不一致 | 监测有一个纯计划编译器；手动/监测共享底层目标验证、供给能力和预算计算，不强合为一个业务 DSL |

@@ -26,8 +26,8 @@ import {
   interpretSources,
   interpretTrend,
   type InterpretLang,
-} from "./research-interpret";
-import { loadResearchAggregationScope, resolveResearchContext, type ResolvedResearchContext } from "./research-scope";
+} from "./interpret";
+import { loadResearchAggregationScope, resolveResearchContext, type ResolvedResearchContext } from "./scope";
 
 const METHOD_VERSION = "1.0.0";
 const L1_CACHE_MAX = 64;

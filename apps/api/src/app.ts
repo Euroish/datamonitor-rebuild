@@ -40,6 +40,7 @@ import { registerContentModule } from "../../../src/modules/content/index";
 import { registerDocsModule } from "../../../src/modules/docs/index";
 import { registerFeedModule } from "../../../src/modules/feed/index";
 import { registerIntelligenceModule } from "../../../src/modules/intelligence/index";
+import { createResearchTaskRuntime, registerResearchModule } from "../../../src/modules/research/index";
 import {
   assertProjectWritable,
   listProjectBatchIds,
@@ -48,6 +49,7 @@ import {
   resolveProjectScope,
 } from "../../../src/modules/projects/index";
 import { registerWorkspaceModule } from "../../../src/modules/workspace/index";
+import { createCpuExecutor } from "../../../src/platform/cpu-executor";
 import type { DeclarativeRouteAuth } from "../../../src/platform/route-auth";
 import { fail } from "../../../src/shared/errors";
 import { resolveRoutePolicy } from "./route-policy";
@@ -228,8 +230,6 @@ export async function buildApp(options: {
     const method = request.method;
     const policy = resolveRoutePolicy(method, route, {
       publicRead: Boolean(options.publicRead),
-      accountEmailEnabled: Boolean(options.accountEmail),
-      mfaEnabled: Boolean(options.mfa),
       declarative,
     });
     if (policy.browserOnlyAuthRoute && request.headers.authorization !== undefined) {
@@ -305,8 +305,12 @@ export async function buildApp(options: {
   await jobRoutes(app, options.pool, listProjectBatchIds);
 
   const shutdown = new AbortController();
+  const cpuExecutor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
+  const researchRuntime = createResearchTaskRuntime();
   app.addHook("preClose", async () => {
     shutdown.abort();
+    await researchRuntime.stop();
+    await cpuExecutor.stop();
   });
   await registerContentModule(app, options.pool, shutdown.signal,
     actor => assertBrowserExportAllowed(options.pool, actor), resolveProjectScope, contentVisibility);
@@ -317,6 +321,7 @@ export async function buildApp(options: {
   await registerWorkspaceModule(app, options.pool, contentVisibility);
   await registerFeedModule(app, options.pool, contentVisibility);
   await registerIntelligenceModule(app, options.pool, providers, assertProjectWritable);
+  await registerResearchModule(app, options.pool, cpuExecutor, researchRuntime);
 
   app.get(
     "/v1/openapi.json",
