@@ -1,0 +1,7 @@
+.git
+node_modules
+dist
+output
+plugins
+.env*
+**/*.env

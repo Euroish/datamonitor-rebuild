@@ -1,0 +1,56 @@
+{
+  servers {
+    trusted_proxies static {$TUNNEL_CONNECTOR_IP:192.0.2.255}
+    trusted_proxies_strict
+    client_ip_headers CF-Connecting-IP
+  }
+}
+
+{$SITE_ADDRESS} {
+  {$TLS_CONFIG}
+  encode zstd gzip
+  header {
+    X-Content-Type-Options nosniff
+    Referrer-Policy strict-origin-when-cross-origin
+    Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    Content-Security-Policy "frame-ancestors 'none'"
+  }
+  @wwwRedirect {
+    header_regexp wwwHost Host ^www\.([^:]+)(?::\d+)?$
+  }
+  handle @wwwRedirect {
+    redir https://{re.wwwHost.1}{uri} permanent
+  }
+  handle /api {
+    header Cache-Control no-store
+    respond 404
+  }
+  @tunnelReadiness {
+    remote_ip {$TUNNEL_CONNECTOR_IP:192.0.2.255}
+    path /readyz /api/readyz
+  }
+  handle @tunnelReadiness {
+    header Cache-Control no-store
+    respond 404
+  }
+  handle_path /api/* {
+    header >Cache-Control no-store
+    reverse_proxy {$API_UPSTREAM:app:3000} {
+      header_up X-Forwarded-For {client_ip}
+      header_up -CF-Connecting-IP
+      header_up -Forwarded
+      flush_interval -1
+    }
+  }
+  handle /healthz {
+    reverse_proxy {$API_UPSTREAM:app:3000}
+  }
+  handle /readyz {
+    header Cache-Control no-store
+    reverse_proxy {$API_UPSTREAM:app:3000}
+  }
+  handle {
+    header Cache-Control no-store
+    respond 404
+  }
+}

@@ -1,0 +1,132 @@
+x-log-policy: &log-policy
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    mem_limit: 1350m
+    logging: *log-policy
+    image: postgres:16-alpine
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - effective_cache_size=1536MB
+      - -c
+      - autovacuum_naptime=20s
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
+      - -c
+      - autovacuum_analyze_scale_factor=0.02
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - jit=off
+    environment:
+      POSTGRES_DB: monitoring
+      POSTGRES_USER: monitoring
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U monitoring -d monitoring']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  app:
+    mem_limit: 1536m
+    logging: *log-policy
+    image: ${APP_IMAGE:-monitoring-local-app}
+    build:
+      context: .
+      target: runtime
+    init: true
+    stop_grace_period: 20s
+    environment:
+      DATABASE_URL: postgres://monitoring:${POSTGRES_PASSWORD:?required}@db:5432/monitoring
+      SESSION_SECRET: ${SESSION_SECRET:?required}
+      APP_ORIGIN: ${APP_ORIGIN:?required}
+      TRUST_PROXY_ADDRESS: ${PROXY_TRANSPORT_IP:-172.30.253.2}
+      ADMIN_BOOTSTRAP_EMAIL: ${ADMIN_BOOTSTRAP_EMAIL:-owner@localhost}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-}
+      SOURCE_NETWORK_ENABLED: ${SOURCE_NETWORK_ENABLED:-false}
+      CREDENTIALS_MASTER_KEY: ${CREDENTIALS_MASTER_KEY:-}
+      APIFY_API_TOKEN: ${APIFY_API_TOKEN:-}
+      TWITTERAPIS_API_KEY: ${TWITTERAPIS_API_KEY:-}
+      SCRAPEBADGER_API_KEY: ${SCRAPEBADGER_API_KEY:-}
+      FEED_ALLOWED_URLS: ${FEED_ALLOWED_URLS:-}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-6}
+      PUBLIC_READ_ENABLED: ${PUBLIC_READ_ENABLED:-true}
+      AUTH_THROTTLE_KEY: ${AUTH_THROTTLE_KEY:-}
+      AUTH_SCRYPT_V2_WRITE_ENABLED: ${AUTH_SCRYPT_V2_WRITE_ENABLED:-false}
+      PUBLIC_REGISTRATION_ENABLED: ${PUBLIC_REGISTRATION_ENABLED:-false}
+      AUTH_EMAIL_ENABLED: ${AUTH_EMAIL_ENABLED:-false}
+      AUTH_EMAIL_FROM: ${AUTH_EMAIL_FROM:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      AUTH_MFA_ENCRYPTION_KEY: ${AUTH_MFA_ENCRYPTION_KEY:-}
+      AUTH_MFA_REQUIRED: ${AUTH_MFA_REQUIRED:-false}
+      AI_HISTORY_DATASET: ${AI_HISTORY_DATASET:-v1}
+      AI_SYNC_ENABLED: ${AI_SYNC_ENABLED:-false}
+      AI_SYNC_INTERVAL_SECONDS: ${AI_SYNC_INTERVAL_SECONDS:-7200}
+      AI_AUTO_PUBLISH_SHADOW: ${AI_AUTO_PUBLISH_SHADOW:-true}
+      ARTIFICIAL_ANALYSIS_API_KEY: ${ARTIFICIAL_ANALYSIS_API_KEY:-}
+      ARTIFICIAL_ANALYSIS_PUBLIC_REDISTRIBUTION: ${ARTIFICIAL_ANALYSIS_PUBLIC_REDISTRIBUTION:-false}
+    networks:
+      default: {}
+      proxy_transport:
+        ipv4_address: ${APP_TRANSPORT_IP:-172.30.253.3}
+        aliases: [siftline-api-proxy]
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  proxy:
+    mem_limit: 128m
+    logging: *log-policy
+    image: ${PROXY_IMAGE:-monitoring-local-proxy}
+    build:
+      context: .
+      target: proxy
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?required}
+      TLS_CONFIG: ${TLS_CONFIG:-}
+      API_UPSTREAM: siftline-api-proxy:3000
+    ports:
+      - '${PROXY_BIND:-127.0.0.1}:${HTTPS_PORT:-443}:443'
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      edge: {}
+      proxy_transport:
+        ipv4_address: ${PROXY_TRANSPORT_IP:-172.30.253.2}
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+networks:
+  edge: {}
+  proxy_transport:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${PROXY_TRANSPORT_SUBNET:-172.30.253.0/29}
+volumes:
+  database:
+  caddy_data:
+  caddy_config:

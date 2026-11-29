@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+output/
+.DS_Store
+.tmp*
+.algo-profile/
+.env
+.env.*
+*.env
+*.log
+*.db
+*.sqlite
+
+# Per-user agent configuration and local reference material
+.codex/
+.workbuddy/
