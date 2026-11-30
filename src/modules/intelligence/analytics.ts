@@ -18,7 +18,7 @@ import {
   queryCommunityMatrix,
   queryMonitorPosts,
   queryScopedBucketStats,
-} from "../content/index";
+} from "./queries";
 import {
   computeEngagementRate,
   computeShareOfVoice,

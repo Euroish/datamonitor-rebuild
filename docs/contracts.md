@@ -25,6 +25,7 @@
 ## 4. 信息流与长期监测
 
 - Stories、Stories 洞察、Feed 和 Hot 都接受 `channelScope=info|social|all`：`info` 只选 Web，`social` 只选 Reddit/X/Bluesky；与 `platform` 取交集。Stories 的 `includeTrends` 不属于 Feed/Hot 契约。匿名流不使用个人状态；展示层只读取已采评论。独立信源数是当前候选证据，火花线来自真实观测，允许缺测。
+- `GET /v1/content/stories/insights` 在当前窗口的洞察尚未算出时返回 `202`、`{ "status": "pending", "retryAfterMs": 1000 }` 和 `Retry-After`；客户端按相同筛选重试，完成后返回 `200`。Stories 的 `topicId` 下钻也遵循同一约定，普通 Stories 不等待洞察。洞察使用 30 秒窗口锚点；每次读取重新检查当前可见内容，来源或权限变化后不会复用旧输入的结果。
 - 曝光和行为按用户与内容记录，收藏/有用事件按语义幂等；`accepted` 返回实际接受数。个性化状态不能泄漏到其他账户或公共缓存。
 - 监测支持关键词、作者组和社区包。**现行 `keyword` 监测不会根据 `subreddits` 限制 Reddit 搜索**，板块限定仍是[计划功能](plans/backend-monitoring-and-compute-refactor.md#31-板块限定关键词需要时扩展具名计划)。修改用 `revision`。普通浏览器只访问本人监测器；管理员可跨账号处理，机器只访问本账号且所用来源须全部落在 Key 范围内。新建、改目标/周期、重新启用托管监测须管理员浏览器；停用后不得发起新采集，历史幂等结果仍可只读。
 - 多监测共用托管来源时使用最短启用周期；无启用引用时停止调度并撤未发起任务，不清除来源和历史。定时、手动和自动水合共享预算；社区自动补采基于已观测 P80 并仅抓受限 Top 评论。带时间窗的搜索或回填可能受排序/截断影响，不能声明完整覆盖。

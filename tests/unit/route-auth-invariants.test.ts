@@ -6,7 +6,7 @@ import test from "node:test";
 import type { Pool } from "pg";
 import { buildApp } from "../../apps/api/src/app";
 import { auditTableReadOwnership, auditTableWriteOwnership } from "../../scripts/check-table-ownership";
-import { diversifyStories } from "../../src/modules/content/stories";
+import { diversifyStories } from "../../src/modules/feed/stories";
 
 const origin = "https://invariants.example.test";
 const sessionSecret = "route-auth-invariants-fixture-secret-key";

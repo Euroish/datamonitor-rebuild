@@ -1,6 +1,5 @@
-import { scoreObservation } from "./enrich";
+import { scoreObservation, type BatchMembership } from "../content/index";
 import { groupStories } from "./story-groups";
-import type { BatchMembership } from "./search";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { ChannelScope, ContentPlatform } from "../../../packages/contracts/src/common";
@@ -326,11 +325,12 @@ export async function loadFeedObservationHistory(
 
 export async function loadPlatformEngagementBaselines(
   pool: Pool | PoolClient,
+  actor: Actor,
   visibility?: BatchMembership,
 ): Promise<Map<ContentPlatform, PlatformEngagementBaseline>> {
-  const values: unknown[] = [];
+  const values: unknown[] = [actor.allowedSourceIds];
   const visSql = visibility
-    ? ` AND ${visibility.contains((v) => `$${values.push(v)}`, "c.id")}`
+    ? ` AND ${visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
     : "";
   const { rows } = await pool.query<{
     platform: ContentPlatform;
@@ -349,7 +349,12 @@ export async function loadPlatformEngagementBaselines(
      JOIN source s ON s.id = c.source_id
      WHERE c.availability = 'available'
        AND c.kind IN ('post', 'article')
-       AND COALESCE(c.created_at_source, c.first_seen_at) >= NOW() - interval '7 days'${visSql}
+       AND COALESCE(c.created_at_source, c.first_seen_at) >= NOW() - interval '7 days'
+       AND EXISTS (
+         SELECT 1 FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id
+         WHERE d.content_id=c.id AND cs.state='active' AND cs.feed_lane IN ('discussion','release','news')
+           AND ($1::uuid[] IS NULL OR cs.id=ANY($1::uuid[]))${visSql}
+       )
      GROUP BY s.code`,
     values,
   );
@@ -358,6 +363,7 @@ export async function loadPlatformEngagementBaselines(
 
 export async function loadTopCommentsForPosts(
   pool: Pool | PoolClient,
+  actor: Actor,
   posts: ReadonlyArray<{ id: string; platformId: string; kind: string; externalId: string }>,
   maxPerPost = 2,
   visibility?: BatchMembership,
@@ -365,9 +371,9 @@ export async function loadTopCommentsForPosts(
   const result = new Map<string, TopCommentPreview[]>();
   if (!posts.length) return result;
   const payload = posts.map((p) => JSON.stringify(p));
-  const values: unknown[] = [payload, maxPerPost];
+  const values: unknown[] = [payload, maxPerPost, actor.allowedSourceIds];
   const visSql = visibility
-    ? ` AND ${visibility.contains((v) => `$${values.push(v)}`, "c.id")}`
+    ? ` AND ${visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
     : "";
   const { rows } = await pool.query<{
     post_id: string;
@@ -394,7 +400,12 @@ export async function loadTopCommentsForPosts(
          AND (
            c.content_references @> jsonb_build_array(jsonb_build_object('relation', 'thread_root', 'kind', t.kind, 'externalId', t.external_id))
            OR c.content_references @> jsonb_build_array(jsonb_build_object('relation', 'reply_to', 'kind', t.kind, 'externalId', t.external_id))
-         )${visSql}
+         )
+         AND EXISTS (
+           SELECT 1 FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id
+           WHERE d.content_id=c.id AND cs.state='active' AND cs.feed_lane IN ('discussion','release','news')
+             AND ($3::uuid[] IS NULL OR cs.id=ANY($3::uuid[]))${visSql}
+         )
        ORDER BY c.engagement_score DESC, COALESCE(c.metric_score, c.metric_likes, 0) DESC, c.id
        LIMIT $2
      ) cm ON TRUE`,

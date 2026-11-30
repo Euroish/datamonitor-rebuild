@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import type { ContentPlatform } from "../../packages/contracts/src/common";
-import type { FeedCandidateRow, PlatformEngagementBaseline } from "../../src/modules/content/index";
+import type { FeedCandidateRow, PlatformEngagementBaseline } from "../../src/modules/feed/queries";
 import { computeUnifiedHeat, mixFeedStream } from "../../src/modules/feed/index";
 
 const nowMs = Date.parse("2026-11-22T12:00:00.000Z");
@@ -101,6 +101,25 @@ test("mixFeedStream prevents filter-bubble lock-in and enforces window diversity
   assert.equal(anon.picks.length, 12);
   assert.equal(anon.channelMix.affinity ?? 0, 0);
   assert.ok((anon.channelMix.hot ?? 0) >= 5);
+});
+
+test("a single-platform feed can diversify sources beyond a dominant candidate prefix", () => {
+  const items = Array.from({ length: 60 }, (_, i) => candidate(i + 1, {
+    platform: "web", kind: "article", sourceLane: "news", communityName: null,
+    sourceId: `source-${i < 30 ? 0 : 1 + Math.floor((i - 30) / 10)}`,
+    publishedAt: new Date(nowMs - 3_600_000).toISOString(),
+    engagementScore: 0, discussionRatio: 0, velocityScore: 0,
+  }));
+  const profile = { authenticated: false, exploreRatio: 0.2, followedTopics: [], affinities: [] };
+  const first = mixFeedStream(items, baselines, profile, { mode: "hot", limit: 12, seed: "single-platform", nowMs }).picks;
+  const firstIds = new Set(first.map(({ row }) => row.id));
+  const second = mixFeedStream(items.filter(({ id }) => !firstIds.has(id)), baselines, profile,
+    { mode: "hot", limit: 12, seed: "single-platform", nowMs }).picks;
+  assert.equal(first.length + second.length, 24);
+  assert.equal(second.filter(({ row }) => firstIds.has(row.id)).length, 0);
+  assert.ok(new Set(first.map(({ row }) => row.sourceId)).size > 1, "available sources should reach the sample");
+  const firstSource = first[0].row.sourceId;
+  assert.ok(first.filter(({ row }) => row.sourceId === firstSource).length <= 6, "one source should not dominate the first page");
 });
 
 test("computeUnifiedHeat normalizes across platforms and rewards velocity & discussion ratio", () => {

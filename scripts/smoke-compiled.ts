@@ -65,6 +65,15 @@ async function main() {
       const cookie = response.headers.get("set-cookie")?.split(";")[0];
       assert.ok(cookie);
       assert.equal((await request("/v1/sources", { headers: { cookie } })).status, 200);
+      let insights = await request("/v1/content/stories/insights");
+      assert.equal(insights.status, 202, await insights.clone().text());
+      const insightDeadline = Date.now() + 10_000;
+      while (insights.status === 202 && Date.now() < insightDeadline) {
+        await delay(100);
+        insights = await request("/v1/content/stories/insights");
+      }
+      assert.equal(insights.status, 200, await insights.clone().text());
+      assert.equal((await insights.json()).sample.analyzedCount, 0);
       passed = true;
     } finally {
       server.kill("SIGTERM");
@@ -77,7 +86,7 @@ async function main() {
         clearTimeout(timer);
       }
     }
-    console.log(`Compiled PG16 smoke passed: ${expected.length} migrations, readyz, login and authenticated read${process.platform === "win32" ? " (graceful shutdown checked on Linux only)" : " and graceful shutdown"}`);
+    console.log(`Compiled PG16 smoke passed: ${expected.length} migrations, readyz, login, authenticated read and story insight worker${process.platform === "win32" ? " (graceful shutdown checked on Linux only)" : " and graceful shutdown"}`);
   } finally {
     await db.close();
   }

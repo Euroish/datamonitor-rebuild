@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Static } from "@sinclair/typebox";
 import type { Pool, PoolClient } from "pg";
 import type { StoryEvidence, StoryFeed, StoryQuery } from "../../../packages/contracts/src/content-stories";
@@ -6,7 +7,7 @@ import type { ContentAuthor } from "../../../packages/contracts/src/content";
 import { fail } from "../../shared/errors";
 import { cleanTextForAnalysis, stemEnglishToken, tokenizeText } from "../../shared/text/analysis";
 import { detectLanguage } from "../../shared/text/language";
-import { compileContentFilter, contentSourceTables, type ContentVisibilityResolver } from "./search";
+import { compileContentFilter, contentSourceTables, type ContentVisibilityResolver } from "../content/index";
 import { groupStories, type StoryTitle } from "./story-groups";
 
 const hour = 3_600_000;
@@ -31,6 +32,23 @@ export interface StoryInsightMeta {
   stemSet?: Set<string>;
   hasComparableSource: boolean;
 }
+export interface StoryWindow {
+  view: StoryFeed["view"];
+  from: string;
+  to: string;
+  fromMs: number;
+  toMs: number;
+  latest: StoryFeed["items"];
+  hottest: StoryFeed["items"];
+  totalRankedCount: number;
+  metaByStoryKey: Map<string, StoryInsightMeta>;
+}
+
+export interface StoryWindowCache {
+  fingerprint?: string;
+  result?: StoryWindow;
+}
+
 export interface StoryDrilldownFilter {
   term?: string;
   topicId?: string;
@@ -256,7 +274,8 @@ export async function readStoryWindow(
   query: Query,
   now = Date.now(),
   resolveContentVisibility?: ContentVisibilityResolver,
-) {
+  cache?: StoryWindowCache,
+): Promise<StoryWindow> {
   const { view, from, lookback, to } = dateWindow(query, now);
   const toDate = new Date(to);
   const { discovery, values } = compileContentFilter(
@@ -306,12 +325,19 @@ export async function readStoryWindow(
           make_interval(secs => GREATEST(21600,2*COALESCE((cs.schedule->>'intervalSeconds')::int,(cs.schedule->>'cadenceSeconds')::int,3600))),false))) AS comparable
     FROM candidates k JOIN ${contentSourceTables} ON c.id=k.id
     JOIN content_discovery d ON d.content_id=c.id JOIN collection_source cs ON cs.id=d.collection_source_id
-    WHERE ${discovery} ${excludeTrends} ${activeOnly} AND COALESCE(c.created_at_source,d.first_fetched_at) >= ${start}
+    WHERE ${discovery} ${excludeTrends} ${activeOnly} AND cs.feed_lane <> 'monitor_only' AND COALESCE(c.created_at_source,d.first_fetched_at) >= ${start}
       AND d.first_fetched_at < ${end} AND c.kind<>'comment' AND c.availability NOT IN ('removed','deleted')
       AND COALESCE(NULLIF(btrim(c.title),''),NULLIF(btrim(left(c.body_text,240)),'')) IS NOT NULL ${platform} ${scopeSql} ${language}
     ORDER BY event_at,c.id,cs.tier,cs.id LIMIT $${values.push(MAX_STORY_DISCOVERIES + 1)}`, values);
   if (rows.length > MAX_STORY_DISCOVERIES)
     fail(503, "Story window is too large to rank; narrow by source or channel");
+
+  // Re-query visibility before reusing ranking. Source policy, evidence or content
+  // changes alter the fingerprint even while the time window remains warm.
+  const fingerprint = cache
+    ? createHash("sha256").update(JSON.stringify([view, from, to, rows])).digest("hex")
+    : undefined;
+  if (cache && cache.fingerprint === fingerprint && cache.result) return cache.result;
 
   const entries = new Map<string, Entry>();
   for (const row of rows) {
@@ -388,7 +414,9 @@ export async function readStoryWindow(
     b.updatedAt.localeCompare(a.updatedAt) || a.storyKey.localeCompare(b.storyKey);
   const latest = view === "digest" ? [] : [...ranked].sort(latestFirst).slice(0, MAX_STORED_STORIES);
   const hottest = ranked.sort((a, b) => b.heat48h - a.heat48h || latestFirst(a, b)).slice(0, MAX_STORED_STORIES);
-  return {
+  const retained = new Set([...latest, ...hottest].map((story) => story.storyKey));
+  for (const key of metaByStoryKey.keys()) if (!retained.has(key)) metaByStoryKey.delete(key);
+  const result: StoryWindow = {
     view,
     from: new Date(from).toISOString(),
     to: toDate.toISOString(),
@@ -399,6 +427,11 @@ export async function readStoryWindow(
     totalRankedCount,
     metaByStoryKey,
   };
+  if (cache) {
+    cache.fingerprint = fingerprint;
+    cache.result = result;
+  }
+  return result;
 }
 
 export function selectStoryFeed(

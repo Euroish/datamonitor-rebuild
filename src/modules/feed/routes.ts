@@ -6,6 +6,8 @@ import {
   FeedPreferencesPatch, FeedStreamQuery, FeedStreamResponse,
 } from "../../../packages/contracts/src/feed";
 import type { ContentVisibilityResolver } from "../content/index";
+import type { CpuExecutor } from "../../platform/cpu-executor";
+import { storyRoutes } from "./story-routes";
 import { fail } from "../../shared/errors";
 import {
   getFeedAdminSummary,
@@ -26,8 +28,11 @@ function parseExcludeIds(raw?: string): string[] {
 export async function feedRoutes(
   app: FastifyInstance,
   pool: Pool,
+  cpuExecutor: CpuExecutor,
+  shutdown: AbortSignal,
   resolveContentVisibility?: ContentVisibilityResolver,
 ) {
+  await storyRoutes(app, pool, cpuExecutor, shutdown, resolveContentVisibility);
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
   const publicReadAuth = { auth: { access: "public_read" as const, machineScope: "read" as const } };
   const authRead = { auth: { access: "authenticated" as const } };

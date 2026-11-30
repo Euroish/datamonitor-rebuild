@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import { getUserRoleStatus } from "../access/index";
 import { contentVisibility } from "../collection/index";
-import { queryScopedBucketStats, queryScopedTextSamples, type RawBucketStats } from "../content/index";
+import { queryScopedBucketStats, queryScopedTextSamples, type RawBucketStats } from "./queries";
 import { extractCooccurringTerms } from "./metrics";
 
 interface UpsertBucketRow {

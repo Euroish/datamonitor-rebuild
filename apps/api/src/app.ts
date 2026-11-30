@@ -319,7 +319,7 @@ export async function buildApp(options: {
   await registerAiModule(app, options.pool, readCollectionWorkerHealth, aiVault);
   await registerProjectsModule(app, options.pool, providers);
   await registerWorkspaceModule(app, options.pool, contentVisibility);
-  await registerFeedModule(app, options.pool, contentVisibility);
+  await registerFeedModule(app, options.pool, cpuExecutor, shutdown.signal, contentVisibility);
   await registerIntelligenceModule(app, options.pool, providers, assertProjectWritable);
   await registerResearchModule(app, options.pool, cpuExecutor, researchRuntime);
 

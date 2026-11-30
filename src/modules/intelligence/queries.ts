@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { ContentPlatform } from "../../../packages/contracts/src/common";
-import type { BatchMembership } from "./search";
+import type { BatchMembership } from "../content/index";
 
 export interface RawBucketStats {
   bucketAt: string;

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Pool } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type {
@@ -12,7 +13,7 @@ import type {
   ResearchTaskTypeValue,
 } from "../../../packages/contracts/src/research";
 import { fail } from "../../shared/errors";
-import type { CpuExecutor } from "../../platform/cpu-executor";
+import { CpuExecutorBusyError, type CpuExecutor } from "../../platform/cpu-executor";
 import { transaction } from "../../storage/db";
 import { contentVisibility } from "../collection/index";
 import { loadProjectAccess } from "../projects/index";
@@ -254,10 +255,7 @@ async function executeQueuedTask(
        WHERE id = $1 AND status = 'running'`,
       [taskId],
     );
-    const result = await cpuExecutor.run<{
-      summary: L3SentimentSummary | L3TopicSummary;
-      items: L3ItemAssignment[];
-    }>({
+    const job = {
       sourceEntry: "src/modules/research/worker.ts",
       compiledEntry: "dist/src/modules/research/worker.js",
       workerData: {
@@ -270,7 +268,19 @@ async function executeQueuedTask(
       timeoutMs: 120_000,
       memoryMb: 384,
       signal: controller.signal,
-    });
+    };
+    let result: { summary: L3SentimentSummary | L3TopicSummary; items: L3ItemAssignment[] };
+    for (;;) {
+      try {
+        result = await cpuExecutor.run(job);
+        break;
+      } catch (error) {
+        // This task already has a bounded runtime slot; a full shared CPU queue
+        // means it has not started, rather than that the accepted task failed.
+        if (!(error instanceof CpuExecutorBusyError)) throw error;
+        await sleep(100, undefined, { signal: controller.signal });
+      }
+    }
 
     if (controller.signal.aborted) {
       throw new Error("Task cancelled");

@@ -3,6 +3,8 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { buildApp } from "../../apps/api/src/app";
 import { bootstrapOwner } from "../../src/modules/access/sql";
+import { cancelResearchTask, createResearchTask, createResearchTaskRuntime } from "../../src/modules/research/tasks";
+import { createCpuExecutor } from "../../src/platform/cpu-executor";
 import { testDatabase } from "../helpers/database";
 
 async function loginAs(
@@ -264,4 +266,57 @@ test("project analysis scopes and deduplicates batches, caches comparisons, and 
     headers: ownerHeaders,
   });
   assert.equal(delRes.statusCode, 200);
+
+  await t.test("accepted tasks wait for shared CPU capacity and can be cancelled while waiting", async () => {
+    const { rows: [owner] } = await db.pool.query<{ id: string }>("SELECT id FROM app_user WHERE email='owner@research.test'");
+    const actor = { userId: owner.id, email: "owner@research.test", role: "owner" as const,
+      clientKind: "browser" as const, sessionId: randomUUID(), scopes: [], allowedSourceIds: null };
+    const executor = createCpuExecutor({ concurrency: 1, maxQueued: 0 });
+    const runtime = createResearchTaskRuntime();
+    let release!: () => void;
+    let markStarted!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const occupant = executor.run(async () => {
+      markStarted();
+      await gate;
+      return { sourceEntry: "src/modules/research/worker.ts", compiledEntry: "dist/src/modules/research/worker.js",
+        workerData: { taskType: "sentiment", docs: [], lang: "en" }, timeoutMs: 10_000 };
+    });
+    await started;
+    const create = () => createResearchTask(db.pool, actor, projectId,
+      { taskType: "sentiment", scope: { lang: "en" }, config: { sampleLimit: 500 } }, executor, runtime);
+    const readTask = async (id: string) => (await db.pool.query<{ status: string; progress_stage: string; sample_count: number }>(
+      "SELECT status,progress_stage,sample_count FROM intel_research_task WHERE id=$1", [id])).rows[0];
+    try {
+      const first = await create();
+      for (let i = 0; i < 30 && (await readTask(first.id)).status === "queued"; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.equal((await readTask(first.id)).status, "running", "temporary CPU contention must not fail an accepted task");
+      const second = await create();
+      for (let i = 0; i < 30 && (await readTask(second.id)).status === "queued"; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.equal((await readTask(second.id)).status, "running");
+      await cancelResearchTask(db.pool, actor, projectId, second.id, runtime);
+      release();
+      await occupant;
+      for (let i = 0; i < 100; i++) {
+        const task = await readTask(first.id);
+        if (task.status === "succeeded" || task.status === "failed") break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const completed = await readTask(first.id);
+      assert.equal(completed.status, "succeeded");
+      assert.ok(completed.sample_count > 0);
+      assert.equal((await readTask(second.id)).status, "cancelled");
+    } finally {
+      release();
+      await occupant.catch(() => {});
+      await runtime.stop();
+      await executor.stop();
+    }
+  });
 });

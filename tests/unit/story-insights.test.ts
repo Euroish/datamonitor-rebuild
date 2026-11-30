@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import Fastify from "fastify";
 import type { Pool } from "pg";
 import { buildApp } from "../../apps/api/src/app";
+import type { Actor } from "../../packages/contracts/src/access";
 import type { StoryFeed, StoryInsights } from "../../packages/contracts/src/content-stories";
-import { computeStoryInsights } from "../../src/modules/content/story-insights";
-import { readStoryWindow, selectStoryFeed, type StoryInsightMeta } from "../../src/modules/content/stories";
+import { CpuExecutorBusyError, type CpuExecutor, type CpuJob } from "../../src/platform/cpu-executor";
+import { storyRoutes } from "../../src/modules/feed/story-routes";
+import type { StoryInsightsJob } from "../../src/modules/feed/story-insights-worker";
+import { computeStoryInsights } from "../../src/modules/feed/story-insights";
+import { readStoryWindow, selectStoryFeed, type StoryInsightMeta } from "../../src/modules/feed/stories";
 import { cleanTextForAnalysis, tokenizeText } from "../../src/shared/text/analysis";
 
 type StoryWindow = Awaited<ReturnType<typeof readStoryWindow>>;
@@ -194,6 +199,84 @@ test("Channel Insights includes the entire supported 600-story window", () => {
   assert.equal(insights.sample.analyzedCount, 600);
 });
 
+test("story insight requests coalesce while basic reading remains available", async () => {
+  const app = Fastify();
+  const actor = { userId: "00000000-0000-0000-0000-000000000000", sessionId: "00000000-0000-0000-0000-000000000000",
+    email: "", role: "viewer", clientKind: "browser", scopes: [], allowedSourceIds: null } satisfies Actor;
+  app.decorateRequest("actor", null);
+  app.addHook("onRequest", async (request) => { request.actor = actor; });
+  const pool = { query: async () => ({ rows: [] }) } as unknown as Pool;
+  const shutdown = new AbortController();
+  let calls = 0;
+  let finish: (() => void) | undefined;
+  const executor: CpuExecutor = {
+    run<T>(job: CpuJob<T> | (() => Promise<CpuJob<T>>)): Promise<T> {
+      assert.notEqual(typeof job, "function");
+      const input = (job as { workerData: StoryInsightsJob }).workerData;
+      calls++;
+      return new Promise<T>((resolve) => {
+        finish = () => resolve(computeStoryInsights(input.window, input.query, input.now) as T);
+      });
+    },
+    async stop() {},
+  };
+  await storyRoutes(app, pool, executor, shutdown.signal);
+  try {
+    const first = await app.inject({ url: "/v1/content/stories/insights" });
+    const second = await app.inject({ url: "/v1/content/stories/insights" });
+    assert.equal(first.statusCode, 202);
+    assert.equal(second.statusCode, 202);
+    assert.equal(first.headers["retry-after"], "1");
+    assert.equal(calls, 1);
+    assert.equal((await app.inject({ url: "/v1/content/stories" })).statusCode, 200);
+    assert.equal((await app.inject({ url: "/v1/content/stories?topicId=missing" })).statusCode, 202);
+    assert.equal(calls, 1);
+    finish!();
+    await Promise.resolve();
+    const ready = await app.inject({ url: "/v1/content/stories/insights" });
+    assert.equal(ready.statusCode, 200, ready.body);
+    assert.equal(ready.json().sample.analyzedCount, 0);
+    const topic = await app.inject({ url: "/v1/content/stories?topicId=missing" });
+    assert.equal(topic.statusCode, 200, topic.body);
+    assert.equal(topic.json().totalCount, 0);
+    assert.equal(calls, 1);
+  } finally {
+    shutdown.abort();
+    await app.close();
+  }
+});
+
+test("story insights remain pending when the shared CPU queue is temporarily full", async () => {
+  const app = Fastify();
+  const actor = { userId: "00000000-0000-0000-0000-000000000000", sessionId: "00000000-0000-0000-0000-000000000000",
+    email: "", role: "viewer", clientKind: "browser", scopes: [], allowedSourceIds: null } satisfies Actor;
+  app.decorateRequest("actor", null);
+  app.addHook("onRequest", async (request) => { request.actor = actor; });
+  const pool = { query: async () => ({ rows: [] }) } as unknown as Pool;
+  let calls = 0;
+  const executor: CpuExecutor = {
+    run<T>(job: CpuJob<T> | (() => Promise<CpuJob<T>>)): Promise<T> {
+      if (++calls === 1) return Promise.reject(new CpuExecutorBusyError());
+      assert.notEqual(typeof job, "function");
+      const input = (job as { workerData: StoryInsightsJob }).workerData;
+      return Promise.resolve(computeStoryInsights(input.window, input.query, input.now) as T);
+    },
+    async stop() {},
+  };
+  await storyRoutes(app, pool, executor, new AbortController().signal);
+  try {
+    assert.equal((await app.inject({ url: "/v1/content/stories/insights" })).statusCode, 202);
+    const retry = await app.inject({ url: "/v1/content/stories/insights" });
+    assert.equal(retry.statusCode, 202, retry.body);
+    assert.equal(retry.headers["retry-after"], "1");
+    assert.equal((await app.inject({ url: "/v1/content/stories" })).statusCode, 200);
+    assert.equal((await app.inject({ url: "/v1/content/stories/insights" })).statusCode, 200);
+    assert.equal(calls, 2);
+  } finally {
+    await app.close();
+  }
+});
+
 test("Channel Insights HTTP routes enforce visibility, preserve base insights and isolate channel scopes", async (t) => {
   const storyWhereClauses: string[] = [];
   const now = Date.now();
@@ -257,12 +340,21 @@ test("Channel Insights HTTP routes enforce visibility, preserve base insights an
   });
 
   try {
-    const insightsRes = await app.inject({
-      method: "GET",
-      url: "/v1/content/stories/insights?view=latest&lang=zh",
-    });
-    assert.equal(insightsRes.statusCode, 200);
-    const body = insightsRes.json();
+    const readInsights = async (query: string) => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const res = await app.inject({ url: `/v1/content/stories/insights?${query}` });
+        if (res.statusCode === 200) return res.json<StoryInsights>();
+        assert.equal(res.statusCode, 202, res.body);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      throw new Error("Story insights did not finish");
+    };
+    const insightsRes = await app.inject({ url: "/v1/content/stories/insights?view=latest&lang=zh" });
+    assert.equal(insightsRes.statusCode, 202);
+    assert.deepEqual(insightsRes.json(), { status: "pending", retryAfterMs: 1000 });
+    const basicRead = await app.inject({ url: "/v1/content/stories?view=latest" });
+    assert.equal(basicRead.statusCode, 200, "basic reading must not wait for insights");
+    const body = await readInsights("view=latest&lang=zh");
     assert.equal(body.sample.analyzedCount, 9);
     assert.equal(body.sample.coverage, "stored_sample");
     assert.ok(
@@ -289,11 +381,6 @@ test("Channel Insights HTTP routes enforce visibility, preserve base insights an
       const res = await app.inject({ url: `/v1/content/stories?${query}` });
       assert.equal(res.statusCode, 200, res.body);
       return res.json<StoryFeed>();
-    };
-    const readInsights = async (query: string) => {
-      const res = await app.inject({ url: `/v1/content/stories/insights?${query}` });
-      assert.equal(res.statusCode, 200, res.body);
-      return res.json<StoryInsights>();
     };
     const platforms = (feed: StoryFeed) => feed.items.map(item => item.representative.platform).sort();
     const channels = (insights: StoryInsights) => insights.composition.byChannel.map(channel => channel.key).sort();

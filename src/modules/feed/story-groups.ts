@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { normalizePublicSearchText } from "./search";
+import { normalizePublicSearchText } from "../content/index";
 
 export type StoryTitle = { id: string; title: string; url: string | null; links: string[] };
 

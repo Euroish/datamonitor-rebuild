@@ -1,7 +1,6 @@
 import type { Static } from "@sinclair/typebox";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
-import type { ContentPlatform } from "../../../packages/contracts/src/common";
 import type {
   FeedEventBatchBody,
   FeedHotQuery,
@@ -11,17 +10,15 @@ import type {
 } from "../../../packages/contracts/src/feed";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
+import type { ContentVisibilityResolver } from "../content/index";
 import {
   loadContentDimensionsByIds,
   loadFeedObservationHistory,
   loadPlatformEngagementBaselines,
   loadTopCommentsForPosts,
   queryFeedCandidates,
-  type BatchMembership,
   type ContentDimensionSummary,
-  type ContentVisibilityResolver,
-  type PlatformEngagementBaseline,
-} from "../content/index";
+} from "./queries";
 import {
   computeUnifiedHeat,
   formatFeedCard,
@@ -31,22 +28,9 @@ import {
 } from "./ranking";
 
 const GUEST_USER_ID = "00000000-0000-0000-0000-000000000000";
-const baselineCache = new WeakMap<Pool, { expiresAt: number; data: Map<ContentPlatform, PlatformEngagementBaseline> }>();
 
 export function isAuthenticatedUser(actor: Actor): boolean {
   return Boolean(actor.userId && actor.userId !== GUEST_USER_ID);
-}
-
-async function getBaselines(
-  pool: Pool,
-  visibility?: BatchMembership,
-): Promise<Map<ContentPlatform, PlatformEngagementBaseline>> {
-  const cached = baselineCache.get(pool);
-  const now = Date.now();
-  if (cached && cached.expiresAt > now && cached.data.size > 0) return cached.data;
-  const data = await loadPlatformEngagementBaselines(pool, visibility);
-  if (data.size > 0) baselineCache.set(pool, { expiresAt: now + 15_000, data });
-  return data;
 }
 
 interface LoadedFeedState {
@@ -137,13 +121,14 @@ export async function readFeedStream(
       mutedSourceIds: state.mutedSources, mutedAuthors: state.mutedAuthors, mutedKeywords: state.mutedKeywords,
       visibility: publicVisibility,
     }),
-    getBaselines(pool, publicVisibility),
+    loadPlatformEngagementBaselines(pool, actor, publicVisibility),
   ]);
   const { picks, channelMix } = mixFeedStream(candidates, baselines, state.profile, { mode, limit, seed: query.seed });
   const pickedRows = picks.map((p) => p.row);
   const [commentsMap, viewerStateMap] = await Promise.all([
     loadTopCommentsForPosts(
       pool,
+      actor,
       pickedRows.map((r) => ({ id: r.id, platformId: r.platformId, kind: r.kind, externalId: r.externalId })),
       2,
       publicVisibility,
@@ -185,7 +170,7 @@ export async function readFeedHotBoard(
       includeNews: false,
       visibility: publicVisibility,
     }),
-    getBaselines(pool, publicVisibility),
+    loadPlatformEngagementBaselines(pool, actor, publicVisibility),
   ]);
   const ranked = candidates
     .map((row) => ({ row, ...computeUnifiedHeat(row, baselines, nowMs) }))
@@ -194,6 +179,7 @@ export async function readFeedHotBoard(
   const [commentsMap, viewerMap, histories] = await Promise.all([
     loadTopCommentsForPosts(
       pool,
+      actor,
       slice.map((s) => ({ id: s.row.id, platformId: s.row.platformId, kind: s.row.kind, externalId: s.row.externalId })),
       2,
       publicVisibility,

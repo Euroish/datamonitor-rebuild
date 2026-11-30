@@ -78,6 +78,11 @@ const Story = Type.Object({
   updatedAt: DateTime,
 });
 
+export const StoryInsightsPending = Type.Object({
+  status: Type.Literal("pending"),
+  retryAfterMs: Type.Integer({ minimum: 1 }),
+});
+
 export const StoryFeed = Type.Object({
   view: View,
   from: DateTime,

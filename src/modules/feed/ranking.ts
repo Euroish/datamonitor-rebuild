@@ -4,7 +4,7 @@ import type {
   FeedCandidateRow,
   PlatformEngagementBaseline,
   TopCommentPreview,
-} from "../content/index";
+} from "./queries";
 
 export type PoolChannel = "affinity" | "hot" | "explore" | "rising" | "following";
 
@@ -168,7 +168,12 @@ export function diversifyFeedCards<T extends { row: FeedCandidateRow }>(
   const selected: T[] = [];
   while (remaining.length && selected.length < limit) {
     const idx = remaining.findIndex((item) => canPlaceCard(selected, item.row));
-    const chosenIdx = idx >= 0 ? idx : 0;
+    // A single-platform or single-topic feed may make the full set of
+    // constraints impossible. Still avoid adjacent repeats when possible.
+    const otherSource = idx < 0
+      ? remaining.findIndex((item) => item.row.sourceId !== selected.at(-1)?.row.sourceId)
+      : -1;
+    const chosenIdx = idx >= 0 ? idx : Math.max(0, otherSource);
     selected.push(remaining[chosenIdx]);
     remaining.splice(chosenIdx, 1);
   }
@@ -248,7 +253,8 @@ export function mixFeedStream(
     if (quota <= 0) continue;
     const pool = pools[channel];
     const avail = pool.list.filter((c) => !pickedIds.has(c.row.id));
-    const sampled = plackettLuceSample(avail, pool.score, quota, 12, rng);
+    const sampleCandidates = diversifyFeedCards(avail, Math.min(avail.length, quota * 2));
+    const sampled = plackettLuceSample(sampleCandidates, pool.score, quota, 12, rng);
     for (const item of sampled) {
       pickedIds.add(item.row.id);
       combined.push({ ...item, channel });

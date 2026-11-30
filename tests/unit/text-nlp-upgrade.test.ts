@@ -3,8 +3,8 @@ import test from "node:test";
 import type { StoryFeed } from "../../packages/contracts/src/content-stories";
 import { classifyIntent, normalizeCleanText } from "../../src/modules/content/enrich";
 import { publicSearchDocument } from "../../src/modules/content/search";
-import { selectStoryFeed, type StoryInsightMeta, type readStoryWindow } from "../../src/modules/content/stories";
-import { computeStoryInsights } from "../../src/modules/content/story-insights";
+import { selectStoryFeed, type StoryInsightMeta, type readStoryWindow } from "../../src/modules/feed/stories";
+import { computeStoryInsights } from "../../src/modules/feed/story-insights";
 import {
   buildStemCanonicalMap,
   cleanTextForAnalysis,

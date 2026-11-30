@@ -6,35 +6,13 @@
 export { canonical } from "./batch";
 export {
   heuristicV1Enricher,
+  scoreObservation,
   upgradeContentEnrichment,
   type ContentEnricher,
   type ContentEnrichmentUpgrade,
   type EnrichedContentFields,
 } from "./enrich";
 export { summarizeScopedContent } from "./facets";
-export {
-  loadContentDimensionsByIds,
-  loadPlatformEngagementBaselines,
-  loadFeedObservationHistory,
-  loadTopCommentsForPosts,
-  queryFeedCandidates,
-  type ContentDimensionSummary,
-  type FeedCandidateRow,
-  type PlatformEngagementBaseline,
-  type TopCommentPreview,
-} from "./feed-queries";
-export {
-  queryAuthorDirectory,
-  queryCommunityBreakdowns,
-  queryCommunityMatrix,
-  queryMonitorPosts,
-  queryScopedBucketStats,
-  queryScopedTextSamples,
-  type AuthorDirectoryRow,
-  type CommunityMatrixRow,
-  type MonitorPostRow,
-  type RawBucketStats,
-} from "./intel-queries";
 export {
   countDiscoveriesBySourceSince,
   findHydratableRedditPosts,
@@ -55,6 +33,7 @@ export {
   contentTables,
   matchedAnchors,
   matchingNodes,
+  normalizePublicSearchText,
   type ContentScope,
   type ContentScopeResolver,
 } from "./search";

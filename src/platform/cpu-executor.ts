@@ -2,6 +2,12 @@ import { Worker } from "node:worker_threads";
 import { join } from "node:path";
 import { AppError } from "../shared/errors";
 
+export class CpuExecutorBusyError extends AppError {
+  constructor() {
+    super(503, "CPU executor is busy");
+  }
+}
+
 export interface CpuJob<_T> {
   sourceEntry: string;
   compiledEntry: string;
@@ -91,7 +97,7 @@ export function createCpuExecutor(options: { concurrency?: number; maxQueued?: n
     run<T>(job: CpuJob<T> | (() => Promise<CpuJob<T>>)): Promise<T> {
       if (stopping) return Promise.reject(new AppError(503, "CPU executor is stopping"));
       if (active >= concurrency && queue.length >= maxQueued) {
-        return Promise.reject(new AppError(503, "CPU executor is busy"));
+        return Promise.reject(new CpuExecutorBusyError());
       }
       return new Promise<T>((resolve, reject) => {
         queue.push({ job, resolve, reject } as PendingJob<unknown>);

@@ -7,7 +7,7 @@ import { webSource } from "../../src/connectors/web/sources";
 import { bootstrapOwner } from "../../src/modules/access/sql";
 import { scheduleDueSourcesOnce } from "../../src/modules/collection/schedule";
 import { workOnce } from "../../src/modules/collection/worker";
-import { readStoryWindow, selectStoryFeed } from "../../src/modules/content/stories";
+import { readStoryWindow, selectStoryFeed } from "../../src/modules/feed/stories";
 import { commitContentBatch, prepareContentBatch } from "../../src/modules/content/sql";
 import { transaction } from "../../src/storage/db";
 import { batchItem } from "../helpers/content-batch-fixtures";
@@ -80,14 +80,14 @@ test("Hacker News and Google Trends preview, schedule and publish stories with r
   assert.equal(latest.json().nextOffset, null);
   assert.equal(hot.json().totalCount, 3);
   assert.equal(hot.json().nextOffset, 1);
-  assert.equal(aggregations(), 3, "Latest, hot and digest each cache their own window");
+  assert.equal(aggregations(), 3, "Latest, hot and digest use separate windows");
   const larger = await app.inject({ url: "/v1/content/stories?limit=50", headers });
   assert.deepEqual(larger.json(), latest.json());
-  assert.equal(aggregations(), 3);
+  assert.equal(aggregations(), 4, "subsequent reads recheck visibility");
   const filtered = await app.inject({ url: `/v1/content/stories?sourceId=${ids[0]}`, headers });
   assert.equal(filtered.statusCode, 200, filtered.body);
   assert.equal(filtered.json().items.length, 1);
-  assert.equal(aggregations(), 4);
+  assert.equal(aggregations(), 5);
   const key = await app.inject({ method: "POST", url: "/v1/access/keys", headers,
     payload: { label: "Google-only reader", scopes: ["read"], allowedSourceIds: [ids[1]], expiresInDays: 1 } });
   assert.equal(key.statusCode, 200, key.body);
@@ -95,15 +95,15 @@ test("Hacker News and Google Trends preview, schedule and publish stories with r
     headers: { authorization: `Bearer ${key.json().token}` } });
   assert.equal(scoped.statusCode, 200, scoped.body);
   assert.equal(scoped.json().items.length, 2, "Scoped keys must not reuse the full-scope cached view");
-  assert.equal(aggregations(), 5);
+  assert.equal(aggregations(), 6);
   now += 30_000;
   const refreshed = await app.inject({ url: "/v1/content/stories?view=hot", headers });
   assert.equal(refreshed.statusCode, 200, refreshed.body);
   assert.equal(refreshed.json().to, new Date(now).toISOString());
-  assert.equal(aggregations(), 6);
+  assert.equal(aggregations(), 7);
   const hidden = await app.inject({ url: "/v1/content/stories" });
   assert.equal(hidden.statusCode, 401);
-  assert.equal(aggregations(), 6);
+  assert.equal(aggregations(), 7);
 });
 
 test("visible story evidence selects the best tier, deduplicates owners and rolls over the morning edition", async t => {
@@ -433,11 +433,18 @@ test("PG16 stories and insights isolate info/social and preserve the legacy mixe
     assert.deepEqual(body.items.flatMap(item => [item.representative, ...item.related]).map(item => item.platform).sort(), platforms);
   };
   const assertInsights = async (query: string, groups: string[]) => {
-    const res = await app.inject({ url: `/v1/content/stories/insights${query}` });
-    assert.equal(res.statusCode, 200, res.body);
-    const body = res.json<StoryInsights>();
-    assert.equal(body.sample.analyzedCount, groups.length);
-    assert.deepEqual(body.composition.byChannel.map(channel => channel.key).sort(), groups);
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const res = await app.inject({ url: `/v1/content/stories/insights${query}` });
+      if (res.statusCode === 200) {
+        const body = res.json<StoryInsights>();
+        assert.equal(body.sample.analyzedCount, groups.length);
+        assert.deepEqual(body.composition.byChannel.map(channel => channel.key).sort(), groups);
+        return;
+      }
+      assert.equal(res.statusCode, 202, res.body);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("Story insights did not finish");
   };
   for (const query of ["", "?channelScope=all"]) {
     await assertStories(query, ["reddit", "web"]);
