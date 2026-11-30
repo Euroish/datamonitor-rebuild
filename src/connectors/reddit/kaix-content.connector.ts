@@ -191,7 +191,7 @@ export class KaixContentConnector implements ContentProvider {
     return target.type === "community"
       ? { type: "community", community: name, ...filter, ...hints }
       : target.type === "account"
-        ? { type: "account", account: name, ...filter }
+        ? { type: "account", account: name, ...filter, ...(target.sort ? { sort: target.sort } : {}) }
         : { type: "post", postId: name, ...filter };
   }
 

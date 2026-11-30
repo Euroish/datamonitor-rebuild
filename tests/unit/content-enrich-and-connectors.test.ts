@@ -5,6 +5,7 @@ import type { JsonValue } from "../../packages/contracts/src/common";
 import type { CollectionSource } from "../../packages/contracts/src/collection";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import { redCrawler } from "../../src/connectors/reddit/red-crawler";
+import { extractRedditMedia } from "../../src/connectors/reddit/reddit-fields";
 import { twitterApis } from "../../src/connectors/x/twitterapis";
 import { scrapeBadger } from "../../src/connectors/x/scrapebadger";
 import { heuristicV1Enricher } from "../../src/modules/content/index";
@@ -133,7 +134,13 @@ test("Reddit kaix & red_crawler extract media, metadata, sort=top and enforce mi
         preview: { images: [{ source: { url: "https://preview.redd.it/a.jpg" } }] },
       }]);
     }
-    assert.equal(JSON.parse(String(init?.body)).search_sort, "top");
+    const input = JSON.parse(String(init?.body));
+    if (input.endpoint === "community_feed") {
+      assert.equal(input.community_feed_sort, "top");
+      assert.equal(input.community_feed_time, "month");
+    } else {
+      assert.equal(input.search_sort, "top");
+    }
     return Response.json({ data: { id: "r1", defaultDatasetId: "d1", status: "SUCCEEDED" } });
   });
   const rcPage = await rc.collectPage({
@@ -146,6 +153,25 @@ test("Reddit kaix & red_crawler extract media, metadata, sort=top and enforce mi
   });
   assert.equal(rcPage.items.length, 1);
   assert.equal(rcPage.items[0].media[0]?.type, "image");
+  await rc.collectPage({
+    source: { ...source, primaryProvider: "red_crawler",
+      target: { type: "community", community: "LocalLLaMA", sort: "top", timeRange: "month" } },
+    from: "2026-11-21T00:00:00Z", to: now, limit: 20, checkpoint: null,
+    execution: { state: {}, saveState: async () => {} },
+  });
+});
+
+test("Reddit media retains Actor previewImages and video fields without accepting unsafe URLs", () => {
+  const image = "https://preview.redd.it/preview.jpg";
+  const video = "https://v.redd.it/example/video.mp4";
+  const media = extractRedditMedia({
+    previewImages: [{ url: image, width: 1200, height: 600 }, { url: image }, { url: "javascript:alert(1)" }],
+    video: { url: video, durationSeconds: 26 },
+  }, null, null);
+  assert.deepEqual(media.map(({ type, url, durationSeconds }) => ({ type, url, durationSeconds })), [
+    { type: "image", url: image, durationSeconds: null },
+    { type: "video", url: video, durationSeconds: 26 },
+  ]);
 });
 
 test("X connectors support Top sort, native min_faves/min_replies operators, batch accounts & rich profile extraction", async () => {

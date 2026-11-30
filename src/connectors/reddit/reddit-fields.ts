@@ -36,9 +36,12 @@ function pushMedia(seen: Map<string, ContentMedia>, item: ContentMedia) {
 
 function collectPreviewMedia(seen: Map<string, ContentMedia>, row: Row) {
   const preview = obj(row.preview);
-  const images = Array.isArray(preview?.images) ? preview.images : [];
+  const images = [
+    ...(Array.isArray(preview?.images) ? preview.images : []),
+    ...(Array.isArray(row.previewImages) ? row.previewImages : []),
+  ];
   for (const img of images) {
-    const src = obj(obj(img)?.source);
+    const src = obj(obj(img)?.source) ?? obj(img);
     const url = safeHttpUrl(src?.url);
     if (url) pushMedia(seen, { type: "image", url, previewUrl: url, altText: null, durationSeconds: null });
   }
@@ -58,11 +61,12 @@ function collectPreviewMedia(seen: Map<string, ContentMedia>, row: Row) {
 }
 
 function collectVideoAndThumb(seen: Map<string, ContentMedia>, row: Row, linkedUrl: string | null) {
-  const video = obj(row.redditVideo) ?? obj(obj(row.media)?.reddit_video) ?? obj(obj(row.secure_media)?.reddit_video);
+  const video = obj(row.redditVideo) ?? obj(row.video) ?? obj(obj(row.media)?.reddit_video) ?? obj(obj(row.secure_media)?.reddit_video);
   const thumb = safeHttpUrl(row.thumbnail) ?? safeHttpUrl(row.thumbnailUrl);
-  const videoUrl = safeHttpUrl(video?.fallback_url ?? video?.hls_url ?? row.videoUrl);
+  const videoUrl = safeHttpUrl(video?.fallback_url ?? video?.url ?? video?.hls_url ?? video?.hlsUrl ?? row.videoUrl);
   if (videoUrl) {
-    const dur = typeof video?.duration === "number" && video.duration >= 0 ? video.duration : null;
+    const duration = video?.duration ?? video?.durationSeconds;
+    const dur = typeof duration === "number" && Number.isFinite(duration) && duration >= 0 ? duration : null;
     pushMedia(seen, { type: "video", url: videoUrl, previewUrl: thumb, altText: null, durationSeconds: dur });
   }
   const imageUrl = safeHttpUrl(row.imageUrl);

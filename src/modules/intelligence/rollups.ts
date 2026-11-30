@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
-import { contentVisibility, getUserRoleStatus } from "../collection/index";
+import { getUserRoleStatus } from "../access/index";
+import { contentVisibility } from "../collection/index";
 import { queryScopedBucketStats, queryScopedTextSamples, type RawBucketStats } from "../content/index";
 import { extractCooccurringTerms } from "./metrics";
 

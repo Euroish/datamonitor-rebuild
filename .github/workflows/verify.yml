@@ -2,9 +2,9 @@ name: Verify backend
 
 on:
   push:
-    branches: [private]
+    branches: [main]
   pull_request:
-    branches: [private]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

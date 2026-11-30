@@ -1,8 +1,8 @@
 # 前端参考研究：产品、源码与技术取舍
 
-**研究日期：2026-11-30。** 本次读取了仓内 API/契约/代理、下列公开官方文档和列出的具体源码文件。源码链接固定到读取时提交，**不是依赖版本推荐**。没有运行这些外部仓库、桌面宿主或客户端性能基准，也没有审计整个项目；厂商性能/相关性宣传不作为 SIFTLINE 的验收数据。
+**研究与追加核对日期：2026-11-30。** 初次研究保留的固定提交/许可见 §2–3；本轮追加核对推荐控制、渐进分析、界面层级与浏览器运行机制，见 §7。**产品现在优先 Web、服务端计算，桌面暂缓；下文 Tauri/Electron 等仅为历史研究，不是当前选型或首发前置。** 源码固定提交不是依赖版本推荐。
 
-最终设计见[产品设计](client-product-design.md)、[技术设计](web-desktop-architecture.md)与[分析契约](analysis-and-client-contract.md)。本页保存“证据 → 机制 → 采用/排除”的依据，不另列开发路线。
+没有运行这些外部仓库、桌面宿主或客户端性能基准，没有审计整个项目，也未对所引用产品进行账号内的操作测试；厂商性能/相关性宣传不作为 SIFTLINE 证据。详细规格见[产品设计](client-product-design.md)、[技术设计](web-desktop-architecture.md)、[分析契约](analysis-and-client-contract.md)，交付切片从主计划的 [R7](web-productization-r7.md)进入。
 
 ## 1. 成熟产品：借工作方式，不复制页面皮肤
 
@@ -11,7 +11,9 @@
 | [Readwise Reader：Filtered Views](https://docs.readwise.io/reader/docs/faqs/filtered-views) | 作者/来源/标签可生成并保存查询视图；split 在该文中特指按 Location/Seen 分成状态标签 | 保存范围、点击来源进入过滤视图、返回保留阅读上下文 | 不把这篇文档的 split 误读为双栏布局；不要求普通用户先学过滤 DSL，也不复制离线库 |
 | [Feedly：构建 Market Intel Feed](https://docs.feedly.com/article/699-guide-to-ai-feeds-market-intel) | 查询构建、限定来源、NOT 排噪、存量预览、保存后迭代，内容可进入 Boards | 监测先预览再开始、逐步显露高级条件、收藏与研究连接 | “AI 理解”“9X 更相关”等属于厂商主张，不是本项目能力；也不复制自动化/第三方集成平台 |
 | [Folo 源码](#21-folo阅读与本地架构必须拆开看) | 多类阅读条目、虚拟列表、桌面 renderer/main 分离 | 连续阅读、合适的媒体呈现、虚拟化与快捷操作思路 | 其本地 SQLite/IDB 与本需求冲突；不 fork 整个应用，不复制 AGPL 实现 |
-| [Linear：快捷键帮助](https://linear.app/changelog/2021-03-25-keyboard-shortcuts-help) | 快捷键覆盖常用操作，有可搜索帮助，也有鼠标入口 | 可发现的加速操作、紧凑而一致的任务 UI | 不声称读过 Linear 私有源码；不将其本地同步架构、营销“快”或黑色 UI 当技术证据 |
+| [TikTok：推荐机制说明](https://newsroom.tiktok.com/how-tiktok-recommends-videos-for-you?lang=en) | 用户反馈/内容特征、Not Interested、多样性与打破重复模式的产品机制说明 | 推荐理由、负反馈、冷启动、重复/来源集中度与用户控制共同设计 | 不是获取其算法源码；不将它的规模/效果迁移成本项目指标，不照搬全屏视频/自动播放 |
+| [Linear：UI 重设计](https://linear.app/now/how-we-redesigned-the-linear-ui)、[快捷键帮助](https://linear.app/changelog/2021-03-25-keyboard-shortcuts-help) | 调整导航层级/密度、对齐与视觉噪声；主视图压力测试、行为定义和渐进发布 | 同一壳/控件语法、读与分析的不同密度、真实任务而非单图评审 | 未读私有源码，不将其本地同步、Electron 或品牌外观当本产品性能方案 |
+| [PostHog：Creating insights](https://posthog.com/docs/product-analytics/insights) | 以不同问题的 insight 组织分析，支持保留、切换分析类型和引用 | 问题到结果的有限入口、从浅到深、结果身份与复用 | 不照搬 event/funnel/SQL 等不属于本数据的语义，不要求用户先建 BI 项目 |
 | [Metabase：drill-through](https://www.metabase.com/docs/latest/questions/visualizations/drill-through)、[dashboard interactivity](https://www.metabase.com/docs/latest/dashboards/interactive) | 点图/表可过滤、缩放和看记录；其下钻可能生成新查询，且受查询权限约束 | 图→明确范围→证据的连续动作、统一过滤条 | SIFTLINE 点击词必须回同任务证据，不能不加区别照搬“生成新查询”；不引入其通用 BI/任意 SQL 权限模型 |
 | [Grafana：dashboard practices](https://grafana.com/docs/grafana/latest/dashboards/build-dashboards/best-practices/)及[面板源码](#25-grafana借数据与绘图分离不借插件平台) | 围绕问题组织监测，数据、字段配置和绘图组件分离 | 统一时间/单位、缺测表达、绘图生命周期与错误边界 | 不把监测全做成可拖拽面板墙，不引入 datasource/plugin/dashboard JSON 平台 |
 
@@ -78,7 +80,7 @@
 - [capabilities](https://v2.tauri.app/security/capabilities/)明确默认只允许打包本地代码访问 API，远程地址须显式授权。产品内容、Markdown 和外链都不应因此获得任意原生访问。
 - [updater](https://v2.tauri.app/plugin/updater/)要求制品签名；[macOS](https://v2.tauri.app/distribute/sign/macos/)与[Windows 签名](https://v2.tauri.app/distribute/sign/windows/)是另一层分发工作。
 
-**决定：** 列为桌面首选验证候选，不将包小推导成图更快。只有具名 IPC/字段白名单，不开放远程 URL、shell 或整个文件系统；选定版本时再按文件/包确认许可与 notice。
+**历史判断（桌面已暂缓）：** 当时列为桌面验证候选，不将包小推导成图更快。只有具名 IPC/字段白名单，不开放远程 URL、shell 或整个文件系统；选定版本时再按文件/包确认许可与 notice。
 
 ### 2.7 Electron：一致运行时的收益与代价
 
@@ -86,7 +88,7 @@
 
 renderer、main、preload/IPC 必须分界；contextIsolation、sandbox、不向页面暴露 Node/原始 IPC、校验 sender/导航/外链是设计要求。打包本地 UI 优先使用受控自定义协议，而不是以 file:// 获得多余文件能力。
 
-**决定：** 是正式竞争方案，不是“Tauri 不行随便套 Electron”。同 UI/Worker 原型比较跨平台表现和维护成本；若选它，需要承担 Chromium 安全升级与较大资源/更新成本。本机计算也不放 main/UI 线程。
+**历史判断（桌面已暂缓）：** 当时是正式竞争方案，不是“Tauri 不行随便套 Electron”。同 UI/Worker 原型比较跨平台表现和维护成本；若选它，需要承担 Chromium 安全升级与较大资源/更新成本。本机计算也不放 main/UI 线程。
 
 ## 3. 其他可视化方案的定位
 
@@ -113,7 +115,7 @@ renderer、main、preload/IPC 必须分界；contextIsolation、sandbox、不向
 | [`feed/sql.ts`](../../src/modules/feed/sql.ts)、[`workspace/sql.ts`](../../src/modules/workspace/sql.ts)、[`workspace routes`](../../src/modules/workspace/routes.ts) | bookmarked 由行为事件推得，favorite 则是独立可改注释；saved query 已有 name/filter | 收藏真源需在消费切片收敛，前端不双写补洞；保存筛选复用已有能力 |
 | [`Caddyfile`](../../deploy/Caddyfile) | API no-store、非 API 路径当前 404 | 新增 Web 静态托管，不误称现有 Web 已可发布，不公共缓存私有 API |
 
-读取时处于 `main` 且有 R4 在途改动，仓库说明的独立重构线称为 `private`。本轮没有切换分支、复制旧前端或操作远端；这里记录事实，不据此重写另一线程状态。
+初次读取时处于 `main` 且有 R4 在途改动，独立重构线历史称 `private`；用户后来已将默认分支设为 `main`。本次 Web 规格修订未切分支、复制/诊断旧前端、改 R4 代码或操作远端。另一线程用户原话与实现证据分开，不能把助手建议写成已批准路线。
 
 ## 5. 性能、安全与可访问性的原始依据
 
@@ -127,10 +129,54 @@ renderer、main、preload/IPC 必须分界；contextIsolation、sandbox、不向
 
 Context7 本次选用的库 ID：`/tanstack/query`、`/tauri-apps/tauri-docs`、`/apache/echarts-handbook`，分别核对请求取消、Tauri IPC capability 和图表更新/清理。实现时按实际锁定版本重查；没有在本轮安装这些依赖。
 
-## 6. 决策收敛与尚缺证据
+## 6. 当前决定与尚缺证据
 
-**现在可以确定：** 双路径产品、证据下钻、单一协议与有限读模型、Worker 隔离、无本地业务数据库/离线副本、服务器授权与费用真源、后端独立验证。
+**已确认：** 公开数据分析产品、采集/监控核心、服务端低消耗计算优先、Web 专注现代交互与绘图、无手工项目/反复登录、无本地业务数据库、2–5 秒端到端可用结果期望。性能同时看多接口吞吐、精度/完整性、占用、排队和恢复，不只看接口延迟。保留 R4，按实际能力接 Web，不机械返工整轮 R2/R3。
 
-**明确推荐但可由实验推翻：** React/Vite + Query/Virtual + ECharts；阅读分栏与问题工作台结合；Tauri 为第一桌面验证候选，Electron 为正式对照。
+**建议待验证：** React/Vite + Query/Virtual + 模块化 ECharts，内容优先阅读与问题驱动分析，产品设计中的三个视觉方向。公共全文索引要求可能改变 SPA/SSR 裁决；没有用户选择不固化视觉稿。
 
-**仍未验证：** 真实用户偏好的密度/布局、Windows/macOS 宿主表现、JS/WASM/原生净收益、工作集大小、Arrow 是否必要、实际 RPS 与混合负载退化。验证输入、预算与停止条件在[技术设计](web-desktop-architecture.md#10-测量预算与取舍实验)；没有这些数据就不输出“最优性能”或“已生产就绪”的结论。
+**后置：** 桌面、本机批量语料、原生计算、Arrow/GPU 与外部 Agent 不作 Web 首发前置。需重启桌面决策时再验证宿主，历史参考不代表仍在推进。
+
+**仍缺证据：** 真实设备/数据/网络的端到端表现、目标并发的有效吞吐与总资源、长会话/绘图成本、最终视觉密度，以及首次新词含第三方完整采集是否也要求同一 2–5 秒窗口。方法见[技术设计](web-desktop-architecture.md#10-测量预算与取舍实验)，未执行不填虚构成绩。
+
+## 7. 本轮 Web 深化的直接证据与推导
+
+### 7.1 推荐流成熟度不是短视频换皮
+
+实际读取 TikTok 官方说明中 User interactions、Seeing less of what you're not interested in、Interrupting repetitive patterns、Diversifying recommendations。它说明反馈与探索是产品系统的一部分，不只是一条滚动列表；这是机制说明，不是性能证明或可复用源码。
+
+对应本仓已经有的 mode/reason/event/preferences，R7 应完成连续会话、负反馈、默认推荐、可理解控制、候选耗尽和返回锚点。当前 Stream excludeIds 120/无 cursor 的事实来自本仓 TypeBox 与 routes，不因外部产品有无限流而虚构本仓能力。匿名反馈、收藏撤销和多源归并均按实际 API 分开设计。
+
+### 7.2 深度分析靠问题、比较与追溯
+
+实际读取 PostHog 的 insight 类型/创建/保留，以及 Metabase 当前 drill-through 文档。Metabase 明确区分结果内变换与重写查询，下钻受 query-building 权限约束；新查询不等于原结果的固定成员。
+
+因此借用“问题→图/表→记录”的连续动作，不照搬 SQL builder/数据仓库平台。本产品要保留任务成员、精确窗口、口径和当前权限；深度结论至少能回答变化、差异位置、证据/反例与限制。监测现有 days 参数不足任意精确刷选，是后端消费契约断点，不是视觉配置问题。
+
+### 7.3 顶级任务 UI 的精度来自系统性行为
+
+实际读取 Linear 的主文，而非只看黑色截图：导航层级/密度、sidebar/header/panel 的对齐、主题变量、主视图压力测试、组件行为定义和迭代发布是其描述的改进过程。
+
+对应设计：公开阅读与分析不必同等密度，但壳、控件、状态和焦点语法一致；三个方向需要在相同内容/任务/极端状态下比较。本轮不做样板，不据文字研究声称已达到其视觉完成度；颜色/字体/动效参数仍是可验证候选。
+
+### 7.4 Query、React 与 Motion：能力及不能代劳的部分
+
+本轮 Context7 选用 `/tanstack/query`（v5 文档）、`/reactjs/react.dev`、`/websites/motion_dev`，未安装依赖或锁定生产版本：
+
+- [Query infinite queries](https://tanstack.com/query/latest/docs/framework/react/guides/infinite-queries)：保留多页增加内存与顺序 refetch 成本；maxPages 限制页数，但依赖可正确前后取页。不能对当前无回读协议的 Stream 只删页就承诺任意返回。
+- [React useDeferredValue](https://react.dev/reference/react/useDeferredValue)、[useTransition](https://react.dev/reference/react/useTransition)：输入与后台显示更新可区分；deferred value 不自动减少网络请求，transition 不将任意同步计算变成 Worker。
+- [Motion accessibility](https://motion.dev/docs/react-accessibility)、[LazyMotion](https://motion.dev/docs/react-lazy-motion)、[motion component](https://motion.dev/docs/react-motion-component)：尊重 reduced motion，可延迟加载功能，并限制不必要 layout 测量。官方示例中的包体数字不是本产品 bundle 预算/实测。
+
+采用边界：先 CSS/浏览器完成基本反馈；只在具体动效需要时接一个 Motion 子集。现代感由选择/详情/证据/返回的连续性表达，不装三套动画库，也不让动画遮蔽结果迟到。
+
+### 7.5 全链路与目标口径
+
+读取 [Web Vitals 阈值](https://web.dev/articles/defining-core-web-vitals-thresholds)和 [Chrome Performance 参考](https://developer.chrome.com/docs/devtools/performance/reference)，用于区分真实用户指标、实验室 trace、JS/布局/绘制和网络阶段。Web Vitals 不是业务分析的完成时间；本项目 2–5 秒目标来自用户原话，不能用 202、骨架、单 API 或 Lighthouse 分数代替。
+
+采集响应解码、数据处理与可复用聚合优先服务端，浏览器仍要解析响应和真正绘图。对比计算放置时必须计入多用户重复工作、传输与内存，不把服务端或客户端预先判为无限廉价。首次未采集主题的首批/完整结果分别计时；该时间上限尚未被用户确认。
+
+### 7.6 用户原话校准
+
+只读定位 Pi 会话 `01a22c5d-6088-766f-8347-6c47dd775088`，从 2026-11-30 13:36:12 的消息 `0ea1befe` 起，沿当时活动分支读到 13:46:08；重点是后续用户 `27fbe682`、`453cd6a7`，不读取/复述私有推理作为需求。
+
+原话确认了公开数据分析定位、采集/监控核心、2–5 秒端到端结果、服务端优先分工与对整轮返工的反对。另一助手所建议的具体合并排程、某处 15 秒等待的影响、持久队列优先级等不是用户已批准决策，也不是本轮测量；需要时仍从实际源码和实验核验。

@@ -150,6 +150,7 @@ function buildRedCrawlerInput(
         endpoint: "community_feed",
         community_feed_name: target.community,
         community_feed_sort: sort === "top" || sort === "hot" ? sort : "new",
+        community_feed_time: target.timeRange,
         community_feed_limit: limit,
       },
     };

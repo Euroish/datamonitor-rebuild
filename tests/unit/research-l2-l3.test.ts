@@ -13,7 +13,7 @@ import {
   extractTfIdfKeywords,
   tokenizeClauses,
   tokenizeText,
-} from "../../src/modules/intelligence/index";
+} from "../../src/shared/text/analysis";
 import {
   clearL2ResearchCacheForTests,
   runL2ResearchComparison,

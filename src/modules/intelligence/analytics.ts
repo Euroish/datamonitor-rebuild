@@ -10,6 +10,7 @@ import type {
   MonitorPostsQuery,
 } from "../../../packages/contracts/src/intelligence";
 import { fail } from "../../shared/errors";
+import { computePeriodDelta } from "../../shared/metrics";
 import { contentVisibility, listSourcesByIds } from "../collection/index";
 import {
   queryAuthorDirectory,
@@ -20,7 +21,6 @@ import {
 } from "../content/index";
 import {
   computeEngagementRate,
-  computePeriodDelta,
   computeShareOfVoice,
   mergeTopDomains,
 } from "./metrics";

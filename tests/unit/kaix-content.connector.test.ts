@@ -109,6 +109,17 @@ test("small search jobs without comments (and account jobs) stay single-run", as
   }
 });
 
+test("account sort survives normalization and reaches the paid Actor input", async () => {
+  const f = fixture([receipt("SUCCEEDED"), [{ ...root, author: "alice" }]]);
+  const target = { type: "account" as const, account: "u/Alice", sort: "top" as const };
+  assert.deepEqual(f.connector.normalizeTarget(target, "post"), { type: "account", account: "alice", sort: "top" });
+  await f.connector.collectPage({
+    ...bounds, source: sourceFixture({ target }), limit: 20, checkpoint: null, execution: f.execution(),
+  });
+  assert.equal(f.requests[0].input?.mode, "user");
+  assert.equal(f.requests[0].input?.sort, "top");
+});
+
 test("staged search ranks in-window communities, adds older unique posts, then hydrates only qualified threads", async () => {
   const a = post("alpha", { numComments: 3 });
   const b = post("beta");

@@ -12,12 +12,12 @@ import type { ContentProvider } from "../../connectors/shared/content-provider.i
 import { notifyChannel } from "../../platform/pg-notify";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
+import { getUserRoleStatus } from "../access/index";
 import { canonical } from "../content/index";
 import {
   cancelUnstartedMonitorHydrations,
   checkAndDebitViewerQuota,
   enqueueCollectionForSource,
-  getUserRoleStatus,
   listLegacySources,
   listSourcesByIds,
   loadEffectivePolicyForUser,

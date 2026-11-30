@@ -3,12 +3,8 @@ import type {
   L3TopicItem,
   L3TopicSummary,
 } from "../../../packages/contracts/src/research";
-import {
-  cleanTextForAnalysis,
-  scoreBilingualSentiment,
-  SENTIMENT_ALGO_VERSION,
-  tokenizeClauses,
-} from "../intelligence/index";
+import { cleanTextForAnalysis, tokenizeClauses } from "../../shared/text/analysis";
+import { scoreBilingualSentiment, SENTIMENT_ALGO_VERSION } from "../../shared/text/sentiment";
 
 export interface L3SourceDocument {
   id: string;

@@ -8,19 +8,16 @@ import { computeStoryInsights } from "../../src/modules/content/story-insights";
 import {
   buildStemCanonicalMap,
   cleanTextForAnalysis,
-  decodeHtmlEntities,
   extractNgrams,
   extractTfIdfKeywords,
   normalizeEnglishInflection,
-  scoreBilingualSentiment,
   segmentCjkRun,
-  SENTIMENT_ALGO_VERSION,
-  splitContrastiveClauses,
   stemEnglishToken,
-  stripHtmlToPlainText,
   tokenizeClauses,
   tokenizeText,
-} from "../../src/modules/intelligence/text-analysis";
+} from "../../src/shared/text/analysis";
+import { decodeHtmlEntities, stripHtmlToPlainText } from "../../src/shared/text/html";
+import { scoreBilingualSentiment, SENTIMENT_ALGO_VERSION, splitContrastiveClauses } from "../../src/shared/text/sentiment";
 import { runSentimentAnalysisTask as runL3SentimentTask } from "../../src/modules/research/algorithms";
 import { detectLanguage } from "../../src/shared/text/language";
 

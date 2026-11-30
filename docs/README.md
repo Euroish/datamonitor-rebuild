@@ -1,6 +1,6 @@
 # 产品边界与文档索引
 
-SIFTLINE 从外部来源收集可追溯证据，服务四个入口：资讯/社交信息流、持续监测、研究与内容查询、AI 发布情报。重点是发现变化并能回到来源，不做通用新闻搬运、SEO 排位或无法核验的 AI 评分。
+SIFTLINE 是以采集与持续监控为核心的公开数据分析产品：用户通过资讯/社交阅读、监测变化、分析与可视化、AI 发布情报消费可追溯资料。`research` 是内部能力命名，不要求用户先建项目或学习研究流程。重点是准确可用的结果与来源证据，不做通用新闻搬运、SEO 排位或无法核验的 AI 评分。
 
 - 读取只访问库内已有证据，不暗中触发付费。付费采集先估价、核对授权与预算。
 - 分开发布时间、源端观测时间和采集时间；样本量或样本内份额不称为全网覆盖，缺测不当作零。
@@ -8,16 +8,17 @@ SIFTLINE 从外部来源收集可追溯证据，服务四个入口：资讯/社�
 
 | 文档 | 用途 |
 |---|---|
-| [二开重构主计划](plans/v2-reconstruction.md) | 需求与源码取舍、模块/执行/生命周期、Apify 与完整数据资产、数据库/契约/测试设计及 R1–R6 顺序；开工从这里进入 |
-| [产品事实](../PRODUCT.md) | 已确认的双路径、Windows/macOS 目标、无本地数据库和极简语言；未决事项不冒充已批准设计 |
-| [Web/桌面产品与可视化设计](plans/client-product-design.md) | 三种交互方案、逐页流程、图表/证据联动、状态/文案、响应式、视觉讨论与任务验收；未实施 |
-| [Web/桌面技术设计](plans/web-desktop-architecture.md) | 主栈/替代栈、Tauri/Electron 等宿主比较、身份接入、本机工作集/计算、网络/内存/部署与实验；未实施 |
-| [前端参考研究](plans/frontend-reference-research.md) | 成熟产品、固定提交源码、官方资料、许可证据及采用/排除边界；不是实测性能报告 |
+| [二开重构主计划](plans/v2-reconstruction.md) | 全域源码证据、已删/保留/待替换；保留 R1/R4，以 R5.A 意图/字段→B 回收→C 监测/精确分析贯穿，不按编号返工 |
+| [R7 · Web 产品化](plans/web-productization-r7.md) | 与 R5 衔接的阅读、监测、分析、视觉/动效/资源、首发切片；不等 R6 全部结束，不是第二套路线 |
+| [产品事实](../PRODUCT.md) | 公开数据分析定位、采集/监控核心、服务端优先、2–5 秒端到端期望、桌面暂缓与极简操作 |
+| [Web 产品与可视化设计](plans/client-product-design.md) | 成熟推荐流、无手工项目的渐进分析、结论/证据、三个视觉方向、逐屏 UI/UX/动效；未实施 |
+| [Web 技术设计](plans/web-desktop-architecture.md) | 页面真实 API 请求链、当前缺口、计算/状态/渲染分工、并发/资源/端到端验证；桌面暂缓 |
+| [前端参考研究](plans/frontend-reference-research.md) | 推荐控制、渐进分析、视觉层级、库/源码与许可证据；桌面部分仅为历史参考，不是实测性能报告 |
 | [开发手册](development.md) | 本地启动、快速检查、PG16 和 CI |
 | [架构](architecture.md) | 模块和表所有权、拓扑与 IO 边界 |
 | [核心不变量](invariants.md) | 必须保留的业务与安全行为 |
 | [数据与 API 契约](contracts.md) | 语义、兼容性与路由发现 |
 | [状态与证据](status.md) | 独立支线的已知事实和验证缺口 |
-| [信息流、监测与算力规格](plans/backend-monitoring-and-compute-refactor.md) | 主计划下的领域细节：采集、覆盖、评论、信息流质量与混合负载验收 |
-| [分析扩展与前后端契约](plans/analysis-and-client-contract.md) | 版本化分析、任务/证据、本机与服务器结果身份、有界工作集、图表与 Agent 权限；新增协议未实施 |
+| [信息流、监测与算力规格](plans/backend-monitoring-and-compute-refactor.md) | 主计划下的 Actor/API 真实能力、数据完整性、计划/回收/监测与混合负载；信息流质量后续 |
+| [分析扩展与前后端契约](plans/analysis-and-client-contract.md) | 上游→入库→分析字段语义、渐进结果/结论/证据；长任务按需，工作集/Agent 后置；新增协议未实施 |
 | [独立运行手册](plans/production-readiness.md) | 账号生命周期、故障处置、恢复放量和 AI 质量；非日常门禁 |

@@ -33,4 +33,3 @@ export { readCollectionWorkerHealth, startWorker } from "./worker";
 
 export { batchMembership, contentVisibility, createSnapshotBatch, loadAuthorizedBatches } from "./batches";
 export { assertBrowserExportAllowed, checkAndDebitViewerQuota, loadEffectivePolicyForUser } from "./policy";
-export { getUserRoleStatus, listStaffOwnerIds } from "../access/index";

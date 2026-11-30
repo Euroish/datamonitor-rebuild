@@ -1,8 +1,8 @@
 # SIFTLINE
 
-面向研究者和产品团队的独立后端：消费资讯与社媒讨论，监测关键词和社区，检索、对比并追溯证据。提供信息流、热榜、内容线程、监测项目、研究任务和 AI 发布目录。数据覆盖以实际采集样本为准。
+公开数据分析产品的独立后端基座：以采集与持续监控为核心，提供资讯/社媒阅读、变化分析、可视化与原文证据，以及 AI 发布目录。数据覆盖以实际采集样本为准，`research` 是内部分析能力名称，不是产品定位。
 
-`private` 是独立二开重构线。当前交付纯后端基座：Fastify 5、TypeBox、PostgreSQL 16。未来可在本分支新建界面和图表，作为 API 消费者独立构建与验证；当前没有前端或浏览器依赖。Web 与 Windows/macOS 的[产品和可视化设计](docs/plans/client-product-design.md)、[技术实现方案](docs/plans/web-desktop-architecture.md)及[参考研究](docs/plans/frontend-reference-research.md)已补充为待实施规格：双路径并重、本机重渲染/分析、无本地数据库；不表示已交付客户端。
+独立二开重构线当前默认分支为 `main`（历史称 `private`）。当前交付后端：Fastify 5、TypeBox、PostgreSQL 16，没有前端或浏览器依赖。下一阶段 [R7 · Web 产品化](docs/plans/web-productization-r7.md)与采集/监控链路的实际优化衔接：服务端优先计算，Web 承担现代交互与绘图，目标是 2–5 秒内正确可用的端到端结果及稳定并发。详见 [Web 产品设计](docs/plans/client-product-design.md)、[技术设计](docs/plans/web-desktop-architecture.md)与[参考研究](docs/plans/frontend-reference-research.md)。桌面暂缓，不先建项目、不反复登录；规格尚未实施，后端仍可独立构建与验证。
 
 ```sh
 npm ci --ignore-scripts

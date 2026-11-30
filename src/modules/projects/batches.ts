@@ -2,7 +2,8 @@ import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/source-content";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
-import { getUserRoleStatus, loadAuthorizedBatches } from "../collection/index";
+import { getUserRoleStatus } from "../access/index";
+import { loadAuthorizedBatches } from "../collection/index";
 import { assertProjectWritable, projectSources } from "./sql";
 
 export interface ProjectBatchItem {

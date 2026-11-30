@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { computePeriodDelta } from "../../src/shared/metrics";
 import {
   computeEngagementRate,
-  computePeriodDelta,
   computeShareOfVoice,
   extractCooccurringTerms,
   mergeTopDomains,
   packXAccountBatches,
-} from "../../src/modules/intelligence/index";
+} from "../../src/modules/intelligence/metrics";
 
 test("computePeriodDelta, computeEngagementRate, and ShareOfVoice handle zero/missing edges honestly", () => {
   assert.equal(computePeriodDelta(10, null).status, "unknown");

@@ -1,6 +1,6 @@
 # 独立后端开发手册
 
-`private` 是独立重构线，当前只交付后端。后端验证不依赖其他分支、浏览器或 UI 产物；后续新前端进入本分支时独立维护客户端构建与测试。当前 CI 不触发发布或部署。先确认 `git branch --show-current` 和 `git status --short`；保留同一工作区已有改动。目标结构、减法清单与开发顺序从[二开重构主计划](plans/v2-reconstruction.md)进入，现行契约从[文档索引](README.md)进入。
+当前 `main` 是独立重构线（历史称 `private`），当前只交付后端。后端验证不依赖其他分支、浏览器或 UI 产物；后续新前端进入本分支时独立维护客户端构建与测试。当前 CI 不触发发布或部署。先确认 `git branch --show-current` 和 `git status --short`；保留同一工作区已有改动。目标结构、减法清单与开发顺序从[二开重构主计划](plans/v2-reconstruction.md)进入，现行契约从[文档索引](README.md)进入。
 
 ## 1. 两个验证入口
 
@@ -18,7 +18,7 @@ npm run check
 | `npm run build` 与 `npm run smoke:compiled` | 编译产物能否迁移空库、启动、登录、读保护接口；Linux 上能否正常退出 | CI；动构建、迁移打包、启动/关闭时本地验证 |
 | 按需验真 | 同一镜像经过代理是否可用，备份能否恢复，混合负载是否达标，真实 Actor/模型值不值得用 | 由相关切片或独立运行验收触发；不进入日常 CI |
 
-[Verify backend](../.github/workflows/verify.yml) 对 `private` 推送、目标为 `private` 的 PR 和手动派发执行同一条流水线：快速检查 → PG16 全量 → 编译冒烟。没有路径分类、重复流水线、自动发布或定时付费探测。远端分支保护由托管平台设置；仓内文件不修改它。
+[Verify backend](../.github/workflows/verify.yml) 对 `main` 推送、目标为 `main` 的 PR 和手动派发执行同一条流水线：快速检查 → PG16 全量 → 编译冒烟。没有路径分类、重复流水线、自动发布或定时付费探测。远端分支保护由托管平台设置；仓内文件不修改它。
 
 **写测试的默认做法：** 先找最近的行为用例扩充。纯规则用固定输入输出；HTTP 用 Fastify `inject`；权限、去重、事务和并发以真实 PG16 为准，供应商固定 fixture。不要在 mock 中重算同一份 SQL 结果，再断言 SQL 使用某个 CTE、JOIN 或行数。保留队列上限、取消、未知付费、私有数据这类失败断言；不锁定机器耗时、整个响应 JSON 或无契约价值的内部调用次数。性能比较用同输入对照，不做 CI 纳秒竞赛。
 
