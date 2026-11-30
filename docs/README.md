@@ -9,11 +9,15 @@ SIFTLINE 从外部来源收集可追溯证据，服务四个入口：资讯/社�
 | 文档 | 用途 |
 |---|---|
 | [二开重构主计划](plans/v2-reconstruction.md) | 需求与源码取舍、模块/执行/生命周期、Apify 与完整数据资产、数据库/契约/测试设计及 R1–R6 顺序；开工从这里进入 |
+| [产品事实](../PRODUCT.md) | 已确认的双路径、Windows/macOS 目标、无本地数据库和极简语言；未决事项不冒充已批准设计 |
+| [Web/桌面产品与可视化设计](plans/client-product-design.md) | 三种交互方案、逐页流程、图表/证据联动、状态/文案、响应式、视觉讨论与任务验收；未实施 |
+| [Web/桌面技术设计](plans/web-desktop-architecture.md) | 主栈/替代栈、Tauri/Electron 等宿主比较、身份接入、本机工作集/计算、网络/内存/部署与实验；未实施 |
+| [前端参考研究](plans/frontend-reference-research.md) | 成熟产品、固定提交源码、官方资料、许可证据及采用/排除边界；不是实测性能报告 |
 | [开发手册](development.md) | 本地启动、快速检查、PG16 和 CI |
 | [架构](architecture.md) | 模块和表所有权、拓扑与 IO 边界 |
 | [核心不变量](invariants.md) | 必须保留的业务与安全行为 |
 | [数据与 API 契约](contracts.md) | 语义、兼容性与路由发现 |
 | [状态与证据](status.md) | 独立支线的已知事实和验证缺口 |
 | [信息流、监测与算力规格](plans/backend-monitoring-and-compute-refactor.md) | 主计划下的领域细节：采集、覆盖、评论、信息流质量与混合负载验收 |
-| [分析扩展与前后端契约](plans/analysis-and-client-contract.md) | 版本化分析、任务与证据、词云/图表、新客户端请求和 Agent 权限 |
+| [分析扩展与前后端契约](plans/analysis-and-client-contract.md) | 版本化分析、任务/证据、本机与服务器结果身份、有界工作集、图表与 Agent 权限；新增协议未实施 |
 | [独立运行手册](plans/production-readiness.md) | 账号生命周期、故障处置、恢复放量和 AI 质量；非日常门禁 |
