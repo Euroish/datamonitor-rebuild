@@ -6,11 +6,12 @@ import { publicSearchDocument } from "./search";
 import { heuristicV1Enricher, toAuthorProfileRecord, type AuthorProfileRecord } from "./enrich";
 import {
   canonical,
+  prepareContentBatch as prepareBatch,
   type ContentBatchSource,
-  type PreparedContentBatch,
+  type PreparedContentBatch as Batch,
 } from "./batch";
-export { prepareContentBatch } from "./batch";
-export type { ContentBatchSource, PreparedContentBatch } from "./batch";
+export type { ContentBatchSource } from "./batch";
+export type PreparedContentBatch = Batch & { values: string[]; profiles: string[] };
 const conflict = (message: string): never => fail(409, message);
 const identity = (item: { kind: string; externalId: string }) =>
   `${item.kind}:${item.externalId}`;
@@ -147,14 +148,26 @@ function mergeProfileRecord(prev: AuthorProfileRecord | undefined, next: AuthorP
   };
 }
 
-async function upsertAuthorProfiles(client: PoolClient, platformId: string, nodes: PreparedContentBatch["nodes"]) {
+export function prepareContentBatch(items: Parameters<typeof prepareBatch>[0]): PreparedContentBatch {
+  const batch = prepareBatch(items);
   const byHandle = new Map<string, AuthorProfileRecord>();
-  for (const { item } of nodes) {
+  const values = batch.nodes.map(({ item, firstFetchedAt, lastFetchedAt }) => {
     const rec = toAuthorProfileRecord(item);
     if (rec) byHandle.set(rec.handle, mergeProfileRecord(byHandle.get(rec.handle), rec));
-  }
-  if (!byHandle.size) return;
-  const profiles = [...byHandle.values()].sort((a, b) => a.handle.localeCompare(b.handle));
+    return JSON.stringify({
+      ...item,
+      language: item.language ?? detectLanguage(item.title, item.text),
+      id: stableUuidFromString(`${item.platform}:content:${item.kind}:${item.externalId}`),
+      firstFetchedAt, lastFetchedAt,
+      enriched: heuristicV1Enricher.enrich(item),
+    });
+  });
+  const profiles = [...byHandle.values()].sort((a, b) => a.handle.localeCompare(b.handle)).map(p => JSON.stringify(p));
+  return { ...batch, values, profiles };
+}
+
+async function upsertAuthorProfiles(client: PoolClient, platformId: string, profiles: string[]) {
+  if (!profiles.length) return;
   await client.query(
     `INSERT INTO content_author_profile(
        platform_id,author_handle,author_external_id,display_name,avatar_url,bio,location,
@@ -177,7 +190,7 @@ async function upsertAuthorProfiles(client: PoolClient, platformId: string, node
        account_created_at=COALESCE(EXCLUDED.account_created_at,content_author_profile.account_created_at),
        last_seen_at=GREATEST(content_author_profile.last_seen_at,EXCLUDED.last_seen_at),
        metrics_updated_at=GREATEST(content_author_profile.metrics_updated_at,EXCLUDED.metrics_updated_at)`,
-    [platformId, profiles.map((p) => JSON.stringify(p))],
+    [platformId, profiles],
   );
 }
 
@@ -198,16 +211,6 @@ export async function commitContentBatch(
       fail(422, "Page/source identity mismatch");
   }
   if (!batch.nodes.length) return { added: 0, updated: 0, contentIds: [] as string[] };
-  const values = batch.nodes.map(({ item, firstFetchedAt, lastFetchedAt }) =>
-    JSON.stringify({
-      ...item,
-      language: item.language ?? detectLanguage(item.title, item.text),
-      id: stableUuidFromString(`${item.platform}:content:${item.kind}:${item.externalId}`),
-      firstFetchedAt,
-      lastFetchedAt,
-      enriched: heuristicV1Enricher.enrich(item),
-    }),
-  );
   const result = await client.query(
     `WITH input AS (SELECT v FROM UNNEST($2::jsonb[]) AS input(v)),
     prior AS MATERIALIZED (
@@ -261,10 +264,10 @@ export async function commitContentBatch(
       FROM written w LEFT JOIN prior p USING(id)
       UNION ALL SELECT c.id,c.kind,c.external_id,c.title,c.body_text,FALSE,FALSE FROM prior p JOIN content c USING(id)
       WHERE NOT p.conflict AND NOT EXISTS(SELECT 1 FROM written w WHERE w.id=p.id)`,
-    [source.platformId, values],
+    [source.platformId, batch.values],
   );
   await resolveMissingBatchNodes(client, source.platformId, batch.nodes, result.rows);
-  await upsertAuthorProfiles(client, source.platformId, batch.nodes);
+  await upsertAuthorProfiles(client, source.platformId, batch.profiles);
   const identities = new Map(result.rows.map((row) => [`${row.kind}:${row.external_id}`, row.id as string]));
   const documents = result.rows.filter((row) => row.changed).map((row) => JSON.stringify({ id: row.id, ...publicSearchDocument(row.title, row.body_text, now) }));
   if (documents.length) {

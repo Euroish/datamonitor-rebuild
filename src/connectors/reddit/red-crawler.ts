@@ -1,14 +1,17 @@
 import { createHash } from "node:crypto";
 import type { ContentReference } from "../../../packages/contracts/src/content";
-import type { SourceTarget } from "../../../packages/contracts/src/collection";
+import type { SourceCapability, SourceTarget } from "../../../packages/contracts/src/collection";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
 import { fail } from "../../shared/errors";
 import { ContentProviderError, type CollectedContent, type ContentProvider } from "../shared/content-provider.interface";
-import { KaixContentConnector } from "./kaix-content.connector";
 import { resolveKaixConfig } from "./kaix.config";
 import { buildRedditDetails, extractRedditMedia, safeHttpUrl } from "./reddit-fields";
+import { ApifyClient } from "./apify-client";
+import { normalizeRedditTarget, redditSnapshotMetrics } from "./reddit-target";
 
 const text = (value: unknown) => typeof value === "string" ? value : null;
+const object = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const metric = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : null;
 
 interface RedditRow extends Record<string, unknown> {
@@ -165,14 +168,16 @@ export function redCrawler(
 ): ContentProvider {
   const baseConfig = resolveKaixConfig(env);
   const config = getSecret ? { ...baseConfig, getApiToken: getSecret } : baseConfig;
-  const kaix = new KaixContentConnector(config);
-  const capability = {
-    ...kaix.capability, provider: "red_crawler",
+  const client = new ApifyClient(config, fetchPage);
+  const capability: SourceCapability = {
+    platform: "reddit", provider: "red_crawler",
     get enabled() {
       return config.networkEnabled && Boolean(config.getApiToken?.() ?? config.apiToken);
     },
-    targetTypes: ["search", "community", "post"] as SourceTarget["type"][],
-    refreshByIds: false, limitations: ["One bounded search, community feed or post comment run per task"],
+    contentKinds: ["post", "comment"], targetTypes: ["search", "community", "post"],
+    keywordSearch: "global", observationModel: "snapshot", metrics: redditSnapshotMetrics,
+    requestResourceUpperBound: 101, automaticRequestReplay: false, refreshByIds: false,
+    limitations: ["One bounded search, community feed or post comment run per task"],
   };
   const normalizeTarget: ContentProvider["normalizeTarget"] = (target, kind) => {
     if (target.type === "search" && ["post", "comment"].includes(kind) && target.query.trim()) {
@@ -186,7 +191,7 @@ export function redCrawler(
       };
     }
     if (target.type === "community" || target.type === "post") {
-      try { return kaix.normalizeTarget(target, kind); } catch { fail(422, "Invalid Reddit fallback target"); }
+      try { return normalizeRedditTarget(target, kind); } catch { fail(422, "Invalid Reddit fallback target"); }
     }
     return fail(422, "red_crawler supports search, community feeds and post comments");
   };
@@ -200,46 +205,33 @@ export function redCrawler(
       const post = target.type === "post";
       const limit = post ? Math.min(50, request.limit) : Math.min(100, request.limit);
       const { actor, input } = buildRedCrawlerInput(target, request.source.contentKind, limit, request.commentSort);
-      async function read(path: string, body?: object) {
-        const timer = AbortSignal.timeout(20000);
-        const response = await fetchPage(`https://api.apify.com/v2/${path}`, {
-          method: body ? "POST" : "GET",
-          body: body ? JSON.stringify(body) : undefined,
-          headers: { Authorization: `Bearer ${config.getApiToken?.() ?? config.apiToken}`, "Content-Type": "application/json" },
-          signal: request.signal ? AbortSignal.any([timer, request.signal]) : timer,
-          redirect: "error",
-        });
-        if (!response.ok) {
-          await response.body?.cancel();
-          throw new ContentProviderError(`Apify returned HTTP ${response.status}`, false, 30, response.status);
-        }
-        return response.json();
-      }
-      const saved = execution.state;
-      const oldId = saved && typeof saved === "object" && !Array.isArray(saved) ? saved.runId : null;
-      const run = (await (typeof oldId === "string"
-        ? read(`actor-runs/${encodeURIComponent(oldId)}`)
-        : read(`acts/red_crawler~${actor}/runs?waitForFinish=0&restartOnError=false`, input))).data;
-      const runId = text(run?.id), datasetId = text(run?.defaultDatasetId);
-      if (!runId || !datasetId || !/^[A-Za-z0-9]+$/.test(runId) || !/^[A-Za-z0-9]+$/.test(datasetId))
-        throw new ContentProviderError("Invalid red_crawler run receipt", false);
+      const state = object(execution.state);
       const base = { nextCheckpoint: null, coverage: "partial" as const, warning: null };
-      await execution.saveState({ phase: "running", runId, datasetId });
-      if (["READY", "RUNNING", "TIMING-OUT", "ABORTING"].includes(run.status))
-        return { ...base, items: [], exhausted: false, pending: true };
-      if (run.status !== "SUCCEEDED") throw new ContentProviderError("red_crawler run did not succeed", false);
-      await execution.saveState({ phase: "reading", runId, datasetId });
-      const rows = await read(`datasets/${datasetId}/items?clean=true&limit=${limit + 1}`);
-      if (!Array.isArray(rows)) throw new ContentProviderError("Invalid red_crawler dataset", false);
+      const run = await client.run({
+        actor: `red_crawler~${actor}`, build: null, input, sourceRevision: request.source.revision ?? null,
+        execution, signal: request.signal, deferDataset: request.deferDataset,
+      });
+      if (run.kind === "pending") return { ...base, items: [], exhausted: false, pending: true };
+      const { runId, datasetId, state: runState } = run;
+      const offset = state?.phase === "reading" ? (state.datasetOffset ?? 0) : 0;
+      if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0)
+        throw new ContentProviderError("Invalid red_crawler dataset offset", false);
+      const chunkSize = 500;
+      const rows = await client.json(new URL(`https://api.apify.com/v2/datasets/${datasetId}/items?format=json&offset=${offset}&limit=${chunkSize}`), {}, request.signal);
+      if (!Array.isArray(rows) || rows.length > chunkSize) throw new ContentProviderError("Invalid red_crawler dataset", false);
       const fetchedAt = new Date().toISOString();
       const kind = post || (target.type === "search" && request.source.contentKind === "comment") ? "comment" : "post";
       const minLikes = "minLikes" in target ? target.minLikes : undefined;
       const minComments = "minComments" in target ? target.minComments : undefined;
-      const items = rows.slice(0, limit).map((row) => normalize(row, request.source.id, fetchedAt, runId, kind, post ? target.postId : undefined))
+      const items = rows.map((row) => normalize(row, request.source.id, fetchedAt, runId, kind, post ? target.postId : undefined))
         .filter((item) => post || (item.publishedAt! >= request.from && item.publishedAt! < request.to))
         .filter((item) => minLikes === undefined || (item.observation.metrics["reddit.score"] ?? 0) >= minLikes)
         .filter((item) => minComments === undefined || (item.observation.metrics["reddit.num_comments"] ?? 0) >= minComments);
-      return { ...base, items, exhausted: rows.length < limit };
+      const hasMore = rows.length === chunkSize;
+      const failure = runState.remoteStatus !== "SUCCEEDED"
+        ? `Apify run ${runId} ended ${runState.remoteStatus}; partial dataset recovered` : undefined;
+      return { ...base, items, exhausted: !failure && !hasMore && offset + rows.length < limit,
+        runChunk: { hasMore, ...(failure ? { failure } : {}), state: { ...runState, datasetOffset: offset + rows.length } } };
     },
   };
 }

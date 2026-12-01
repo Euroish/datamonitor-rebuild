@@ -32,7 +32,9 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
   const connector = new KaixContentConnector({ networkEnabled: true, apiToken: "synthetic-token" }, async (_, init) => {
     if (init?.method === "POST") {
       const { rows: [row] } = await db.pool.query("SELECT provider_state,request_count,provider_run_id FROM source_collection_job WHERE id=$1", [jobId]);
-      assert.deepEqual(row.provider_state, { phase: "starting" });
+      assert.equal(row.provider_state.phase, "starting");
+      assert.equal(row.provider_state.executionSpec.actor, "kaix~reddit-scraper");
+      assert.match(row.provider_state.executionSpec.inputHash, /^[a-f0-9]{64}$/);
       assert.equal(row.provider_run_id, null);
       assert.equal(row.request_count, inputs.length % 3 + 1);
       const input = JSON.parse(String(init.body));
@@ -70,21 +72,33 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
     jobId = collected.json().jobId;
   };
   const job = async () => (await db.pool.query("SELECT * FROM source_collection_job WHERE id=$1", [jobId])).rows[0];
+  const runStage = async () => {
+    assert.equal(await workOnce(db.pool, [connector]), true);
+    if ((await job()).provider_state.phase === "reading") {
+      await db.pool.query("UPDATE source_collection_job SET next_run_at=now() WHERE id=$1", [jobId]);
+      assert.equal(await workOnce(db.pool, [connector]), true);
+    }
+  };
   await createJob("Staged success");
   assert.equal((await job()).max_pages, 8);
-  for (const phase of ["fanout", "hydrate_comments"]) {
-    assert.equal(await workOnce(db.pool, [connector]), true);
+  for (const [index, phase] of ["fanout", "hydrate_comments"].entries()) {
+    await runStage();
     const state = await job();
     assert.equal(state.status, "queued");
     assert.equal(state.checkpoint.phase, phase);
-    assert.deepEqual(state.provider_state, {});
+    assert.equal(state.provider_state.completedRuns.length, index + 1);
+    assert.equal(state.provider_state.completedRuns[index].runId, `run${index + 1}`);
+    assert.equal(state.provider_state.completedRuns[index].datasetId, "fixtureDataset");
+    assert.match(state.provider_state.completedRuns[index].executionSpec.inputHash, /^[a-f0-9]{64}$/);
     assert.equal(state.page_request_attempts, 0);
   }
   assert.equal((await job()).records_processed, scope.limit);
-  assert.equal(await workOnce(db.pool, [connector]), true);
+  await runStage();
   assert.equal((await job()).status, "succeeded");
   assert.equal((await job()).records_processed, 253);
   assert.equal((await job()).coverage, "partial");
+  assert.deepEqual((await job()).provider_state.completedRuns.map((run: { runId: string }) => run.runId), ["run1", "run2"]);
+  assert.equal((await job()).provider_state.runId, "run3");
   assert.deepEqual(inputs.map(input => input.maxItems ?? input.postUrls), [251, 1, ["t3_older", "t3_seed0"]]);
   assert.deepEqual((await db.pool.query("SELECT item_count FROM collection_batch WHERE job_id=$1", [jobId])).rows, [{ item_count: 253 }]);
   assert.deepEqual((await db.pool.query("SELECT requests,resources_reserved FROM source_provider_usage WHERE provider='kaix'")).rows,
@@ -92,9 +106,10 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
 
   failHydration = true;
   await createJob("Staged interruption");
-  for (let i = 0; i < 3; i++) assert.equal(await workOnce(db.pool, [connector]), true);
+  for (let i = 0; i < 3; i++) await runStage();
   assert.equal((await job()).status, "failed");
   assert.equal((await job()).provider_state.phase, "unknown");
+  assert.deepEqual((await job()).provider_state.completedRuns.map((run: { runId: string }) => run.runId), ["run4", "run5"]);
   assert.equal((await job()).pages_committed, 2);
   assert.equal(await workOnce(db.pool, [connector]), false);
   assert.equal(inputs.length, 6);
@@ -280,17 +295,19 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
       jobId,
     ])
   ).rows[0];
-  assert.deepEqual(running.provider_state, {
-    phase: "running",
-    runId: "fixtureRun",
-    datasetId: "fixtureDataset",
-  });
+  assert.equal(running.provider_state.phase, "running");
+  assert.equal(running.provider_state.runId, "fixtureRun");
+  assert.equal(running.provider_state.datasetId, "fixtureDataset");
+  assert.equal(running.provider_state.remoteStatus, "RUNNING");
+  assert.equal(running.provider_state.executionSpec.actor, "kaix~reddit-scraper");
   await wake();
   await Promise.all([
     workOnce(db.pool, [connector]),
     workOnce(db.pool, [connector]),
   ]);
   assert.equal(posts, 1, "Restart/polling never resubmits paid POST");
+  await wake();
+  await workOnce(db.pool, [connector]);
   assert.equal(
     (
       await db.pool.query(
@@ -346,9 +363,14 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
     ).statusCode,
     409,
   );
+  const reconciledUnknown = await app.inject({ method: "POST", url: `/v1/source-jobs/${unknownJob}/reconcile`,
+    headers, payload: { confirmedRemoteTerminal: true } });
+  assert.equal(reconciledUnknown.statusCode, 200, reconciledUnknown.body);
   mode = "pause";
   const paused = await create("Paused operation"),
     pausedJob = await enqueue(paused);
+  await workOnce(db.pool, [connector]);
+  await wake();
   await workOnce(db.pool, [connector]);
   await wake();
   await workOnce(db.pool, [connector]);
@@ -388,6 +410,9 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
     ).rows[0].provider_state.phase,
     "unknown",
   );
+  const reconciledCrash = await app.inject({ method: "POST", url: `/v1/source-jobs/${crashedJob}/reconcile`,
+    headers, payload: { confirmedRemoteTerminal: true } });
+  assert.equal(reconciledCrash.statusCode, 200, reconciledCrash.body);
   const safeSource = await app.inject({
     method: "POST",
     url: "/v1/sources",
@@ -487,6 +512,8 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
     const beforeHydrate = (await db.pool.query("SELECT incremental_to FROM collection_source WHERE id=$1", [first])).rows[0];
     await workOnce(db.pool, [connector]);
     assert.equal(await workOnce(db.pool, [connector]), false, "Waiting for the first run holds its source");
+    await wake();
+    await workOnce(db.pool, [connector]);
     await wake();
     await workOnce(db.pool, [connector]);
     assert.equal(runInput.mode, "post");
@@ -669,14 +696,17 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
         VALUES ('expired', interval '20 days', NULL, NULL, '{}'::jsonb),
                ('manual', interval '20 days', 'old-manual-key', NULL, '{}'::jsonb),
                ('push', interval '20 days', NULL, 'old-ingest-key', '{}'::jsonb),
-               ('unknown', interval '20 days', NULL, NULL, '{"phase":"unknown"}'::jsonb)
+               ('unknown', interval '20 days', NULL, NULL, '{"phase":"unknown"}'::jsonb),
+               ('resolved', interval '20 days', NULL, NULL, '{"phase":"resolved"}'::jsonb),
+               ('paid', interval '20 days', NULL, NULL, '{"phase":"committed","runId":"paidRun"}'::jsonb),
+               ('staged', interval '20 days', NULL, NULL, '{"completedRuns":[{"runId":"stageRun"}]}'::jsonb)
         UNION ALL
         SELECT 'new',make_interval(hours=>age),NULL,NULL,'{}'::jsonb FROM generate_series(1,5) age
       ) jobs(kind,age,request_key,ingest_key,provider_state)
       WHERE cs.label='Fixture feed'
       RETURNING id,request_key,ingest_key,provider_state->>'phase' AS phase,finished_at < now()-interval '14 days' AS aged`);
     const aged = rows.filter(row => row.aged);
-    assert.equal(aged.length, 4);
+    assert.equal(aged.length, 7);
     const expired = aged.find(row => !row.request_key && !row.ingest_key && !row.phase);
     const worker = startWorker(db.pool, []);
     try {
@@ -713,20 +743,31 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
   const starts: string[] = [];
   const polls: string[] = [];
   let startFailure: (() => Response) | undefined;
+  let terminalStatus = "SUCCEEDED";
   let failReads = false;
+  let holdStart: Promise<void> | undefined;
+  let onStart: (() => void) | undefined;
+  let datasetRows: unknown[] | undefined;
+  const offsets: number[] = [];
   const receipt = (id: string, status: string) => Response.json({ data: { id, status, defaultDatasetId: "fixtureDataset" } });
   const kaix = new KaixContentConnector({ networkEnabled: true, apiToken: "synthetic-token" }, async (input, init) => {
     if (init?.method === "POST") {
       starts.push(JSON.parse(String(init.body)).keyword);
+      onStart?.();
+      if (holdStart) await holdStart;
       return startFailure?.() ?? receipt(`run${starts.length}`, "RUNNING");
     }
     const path = new URL(String(input)).pathname;
     if (path.startsWith("/v2/actor-runs/")) {
       const id = path.split("/").at(-1)!;
       polls.push(id);
-      return receipt(id, "SUCCEEDED");
+      return receipt(id, terminalStatus);
     }
-    return failReads ? new Response(null, { status: 502 }) : Response.json([]);
+    if (failReads) return new Response(null, { status: 502 });
+    const url = new URL(String(input));
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    offsets.push(offset);
+    return Response.json(datasetRows?.slice(offset, offset + Number(url.searchParams.get("limit"))) ?? []);
   });
   const feedUrl = "https://pool.example.test/rss";
   let feedChecks = 0;
@@ -753,10 +794,10 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
     assert.equal(response.statusCode, 200, response.body);
     return response.json().source.id as string;
   };
-  const enqueue = async (sourceId: string) => {
+  const enqueue = async (sourceId: string, limit = 5) => {
     const result = await app.inject({ method: "POST", url: `/v1/sources/${sourceId}/collect`,
       headers: { ...headers, "idempotency-key": randomUUID() }, payload: {
-        from: new Date(Date.now() - 3_600_000).toISOString(), to: new Date().toISOString(), limit: 5,
+        from: new Date(Date.now() - 3_600_000).toISOString(), to: new Date().toISOString(), limit,
       } });
     assert.equal(result.statusCode, 200, result.body);
     return result.json().jobId as string;
@@ -792,12 +833,18 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
     await wake(expired.id);
     assert.equal(await tick(), true);
     assert.deepEqual(polls, [expired.provider_run_id]);
-    assert.equal((await job(expired.id)).status, "succeeded");
+    assert.equal((await job(expired.id)).provider_state.phase, "reading");
     assert.equal(starts.length, 2, "paused source only reconciles its existing run");
     assert.equal(await tick(), true);
-    assert.equal(starts.length, 3);
+    assert.equal(starts.length, 3, "a confirmed terminal run releases its remote slot before recovery");
+    await wake(expired.id);
+    assert.equal(await tick(), true);
+    assert.equal((await job(expired.id)).status, "succeeded");
     await db.pool.query("UPDATE source_collection_job SET provider='kaix' WHERE id=$1", [peer.id]);
     for (const id of [peer.id, waiting.id]) {
+      await wake(id);
+      assert.equal(await tick(), true);
+      assert.equal((await job(id)).provider_state.phase, "reading");
       await wake(id);
       assert.equal(await tick(), true);
       assert.equal((await job(id)).status, "succeeded");
@@ -852,7 +899,240 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
       assert.equal(row.automatic_collection_blocked, expected === "unknown");
       assert.equal(await tick(), false);
       assert.equal(starts.length - before, 1);
+      if (expected === "unknown") {
+        const resolved = await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/reconcile`,
+          headers, payload: { confirmedRemoteTerminal: true } });
+        assert.equal(resolved.statusCode, 200, resolved.body);
+        const again = await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/retry`, headers, payload: {} });
+        assert.equal(again.statusCode, 409, "a reconciled receipt cannot be reused for a new paid run");
+      }
     }
+  });
+
+  await t.test("unknown starts retain capacity until an administrator reconciles the original run", async () => {
+    process.env.KAIX_MAX_CONCURRENT_JOBS = "1";
+    startFailure = () => new Response(null, { status: 502 });
+    const sourceId = await createSource("Reconcile unknown");
+    const id = await enqueue(sourceId);
+    const before = starts.length;
+    assert.equal(await tick(), true);
+    assert.equal((await job(id)).provider_state.phase, "unknown");
+    const retry = await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/retry`,
+      headers, payload: { acknowledgePotentialCharge: true } });
+    assert.equal(retry.statusCode, 409);
+    const unblock = await app.inject({ method: "POST", url: `/v1/sources/${sourceId}/unblock`,
+      headers, payload: { acknowledgePotentialCharge: true } });
+    assert.equal(unblock.statusCode, 409);
+    const fresh = await enqueue(await createSource("Waiting for reconciliation"));
+    assert.equal(await tick(), false);
+    assert.equal(starts.length, before + 1);
+    const invalid = await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/reconcile`,
+      headers, payload: { runId: "recoveredRun" } });
+    assert.equal(invalid.statusCode, 400);
+    const recovered = await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/reconcile`,
+      headers, payload: { runId: "recoveredRun", verifiedRunBelongsToJob: true } });
+    assert.equal(recovered.statusCode, 200, recovered.body);
+    assert.equal((await job(id)).automatic_collection_blocked, true);
+    assert.equal(await tick(), true);
+    assert.equal((await job(id)).provider_state.phase, "reading");
+    assert.equal(starts.length, before + 1, "reconciliation only polls the original run");
+    startFailure = undefined;
+    assert.equal(await tick(), true);
+    assert.equal(starts.length, before + 2);
+    await wake(id);
+    assert.equal(await tick(), true);
+    assert.equal((await job(id)).status, "succeeded");
+    await wake(fresh);
+    assert.equal(await tick(), true);
+    await wake(fresh);
+    assert.equal(await tick(), true);
+    process.env.KAIX_MAX_CONCURRENT_JOBS = "2";
+  });
+
+  await t.test("raw offsets and content memberships commit together and resume the same paid run", async () => {
+    startFailure = undefined;
+    datasetRows = Array.from({ length: 501 }, (_, i) => ({
+      type: "post", id: `item${i}`, fullName: `t3_item${i}`, subreddit: "fixture",
+      title: `Item ${i}`, createdUtc: Math.floor(Date.now() / 1000) - 60,
+    }));
+    const id = await enqueue(await createSource("Chunked fixture"), 501);
+    await db.pool.query("UPDATE source_collection_job SET request_json=request_json||$2::jsonb WHERE id=$1", [id,
+      JSON.stringify({ projectId: randomUUID() })]);
+    const before = starts.length;
+    const initialOffsetCount = offsets.length;
+    assert.equal(await tick(), true);
+    await wake(id);
+    assert.equal(await tick(), true);
+    assert.equal((await job(id)).provider_state.phase, "reading");
+    await wake(id);
+    const failingHook = { onProjectBatchCommitted: async () => { throw new Error("fixture rollback"); } };
+    assert.equal(await workOnce(db.pool, providers, undefined, undefined, failingHook), true);
+    let row = await job(id);
+    assert.equal(row.status, "failed");
+    assert.equal(row.provider_state.phase, "reading");
+    assert.equal(row.provider_state.datasetOffset ?? 0, 0);
+    assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM collection_batch WHERE job_id=$1", [id])).rows[0].n, 0);
+    await db.pool.query("UPDATE source_collection_job SET status='queued',next_run_at=now() WHERE id=$1", [id]);
+    const hooks = { onProjectBatchCommitted: async () => {} };
+    assert.equal(await workOnce(db.pool, providers, undefined, undefined, hooks), true);
+    row = await job(id);
+    assert.equal(row.status, "queued");
+    assert.equal(row.provider_state.datasetOffset, 500);
+    assert.equal(row.provider_state.datasetChunksCommitted, 1);
+    assert.equal(row.pages_committed, 0);
+    assert.equal(row.records_processed, 500);
+    assert.equal(await workOnce(db.pool, providers, undefined, undefined, hooks), true);
+    row = await job(id);
+    assert.equal(row.status, "succeeded");
+    assert.equal(row.provider_state.datasetOffset, 501);
+    assert.equal(row.provider_state.datasetChunksCommitted, 2);
+    assert.equal(row.pages_committed, 1);
+    assert.equal(row.records_processed, 501);
+    assert.equal(row.request_count, 1);
+    assert.equal(starts.length - before, 1);
+    assert.deepEqual(offsets.slice(initialOffsetCount), [0, 0, 500]);
+    const batch = await db.pool.query(`SELECT b.item_count,cs.health->>'lastFetchedCount' AS fetched
+      FROM collection_batch b JOIN collection_source cs ON cs.id=b.collection_source_id WHERE b.job_id=$1`, [id]);
+    assert.equal(batch.rows[0].item_count, 501);
+    assert.equal(batch.rows[0].fetched, "501");
+    datasetRows = undefined;
+  });
+
+  await t.test("failed remote runs retain recovered partial content without reporting success", async () => {
+    terminalStatus = "FAILED";
+    datasetRows = [{ type: "post", id: "partial1", fullName: "t3_partial1", subreddit: "fixture",
+      title: "Partial result", createdUtc: Math.floor(Date.now() / 1000) - 60 }];
+    const sourceId = await createSource("Partial remote failure");
+    const id = await enqueue(sourceId);
+    const before = starts.length;
+    assert.equal(await tick(), true);
+    await wake(id);
+    assert.equal(await tick(), true);
+    assert.equal((await job(id)).provider_state.remoteStatus, "FAILED");
+    await wake(id);
+    assert.equal(await tick(), true);
+    const row = await job(id);
+    assert.equal(row.status, "failed");
+    assert.equal(row.provider_state.phase, "committed");
+    assert.equal(row.provider_state.remoteStatus, "FAILED");
+    assert.match(row.error, /partial dataset recovered/);
+    assert.equal(row.coverage, "partial");
+    assert.equal(row.exhausted, false);
+    assert.equal(row.records_processed, 1);
+    assert.equal(starts.length, before + 1);
+    const retry = await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/retry`, headers, payload: {} });
+    assert.equal(retry.statusCode, 409, "a completed paid receipt cannot be reused for a new POST");
+    const result = await db.pool.query(`SELECT b.item_count,cs.health->>'lastStatus' AS health
+      FROM collection_batch b JOIN collection_source cs ON cs.id=b.collection_source_id WHERE b.job_id=$1`, [id]);
+    assert.deepEqual(result.rows[0], { item_count: 1, health: "failed" });
+    terminalStatus = "SUCCEEDED";
+    datasetRows = undefined;
+  });
+
+  await t.test("local recovery is separately bounded and backlog stops new starts", async () => {
+    process.env.KAIX_MAX_CONCURRENT_JOBS = "1";
+    const active = await enqueue(await createSource("Active recovery"));
+    const queued = await enqueue(await createSource("Waiting recovery"));
+    const fresh = await enqueue(await createSource("Backpressure start"));
+    await db.pool.query(`UPDATE source_collection_job SET status='running',lease_token=$2,
+      lease_until=now()+interval '2 minutes',next_run_at=now()+interval '1 day',
+      provider_state='{"phase":"reading","runId":"activeRun","datasetId":"fixtureDataset"}' WHERE id=$1`, [active, randomUUID()]);
+    await db.pool.query(`UPDATE source_collection_job SET provider_state=
+      '{"phase":"reading","runId":"queuedRun","datasetId":"fixtureDataset"}' WHERE id=$1`, [queued]);
+    const before = starts.length;
+    assert.equal(await tick(), false, "a full read slot and recovery backlog prevent both claims");
+    assert.equal(starts.length, before);
+    await db.pool.query(`UPDATE source_collection_job SET status='succeeded',lease_token=NULL,lease_until=NULL,
+      provider_state='{"phase":"committed"}' WHERE id=$1`, [active]);
+    assert.equal(await tick(), true);
+    assert.equal((await job(queued)).status, "succeeded");
+    assert.equal(await tick(), true);
+    assert.equal(starts.length, before + 1);
+    await wake(fresh);
+    assert.equal(await tick(), true);
+    await wake(fresh);
+    assert.equal(await tick(), true);
+    assert.equal((await job(fresh)).status, "succeeded");
+    process.env.KAIX_MAX_CONCURRENT_JOBS = "2";
+  });
+
+  await t.test("cancelling locally does not release an unconfirmed remote run slot", async () => {
+    process.env.KAIX_MAX_CONCURRENT_JOBS = "1";
+    const cancelled = await enqueue(await createSource("Cancelled remote"));
+    assert.equal(await tick(), true);
+    const cancel = await app.inject({ method: "POST", url: `/v1/source-jobs/${cancelled}/cancel`, headers, payload: {} });
+    assert.equal(cancel.statusCode, 200, cancel.body);
+    const fresh = await enqueue(await createSource("After cancellation"));
+    const before = starts.length;
+    assert.equal(await tick(), false);
+    assert.equal(starts.length, before);
+    const resume = await app.inject({ method: "POST", url: `/v1/source-jobs/${cancelled}/continue`, headers, payload: {} });
+    assert.equal(resume.statusCode, 200, resume.body);
+    assert.equal(await tick(), true);
+    assert.equal((await job(cancelled)).provider_state.phase, "reading");
+    assert.equal(await tick(), true);
+    assert.equal(starts.length, before + 1);
+    await wake(cancelled);
+    assert.equal(await tick(), true);
+    await wake(fresh);
+    assert.equal(await tick(), true);
+    await wake(fresh);
+    assert.equal(await tick(), true);
+    process.env.KAIX_MAX_CONCURRENT_JOBS = "2";
+  });
+
+  await t.test("disabling the provider budget stops starts but not known-run recovery", async () => {
+    const id = await enqueue(await createSource("Budget disabled after start"));
+    const before = starts.length;
+    assert.equal(await tick(), true);
+    await db.pool.query("UPDATE source_provider_budget SET enabled=false WHERE provider='kaix'");
+    await wake(id);
+    assert.equal(await tick(), true);
+    await wake(id);
+    assert.equal(await tick(), true);
+    assert.equal((await job(id)).status, "succeeded");
+    assert.equal(starts.length, before + 1);
+    await db.pool.query("UPDATE source_provider_budget SET enabled=true WHERE provider='kaix'");
+  });
+
+  await t.test("a missing adapter cannot erase an unresolved paid start", async () => {
+    const id = await enqueue(await createSource("Missing adapter"));
+    await db.pool.query(`UPDATE source_collection_job SET status='running',lease_until=now()-interval '1 second',
+      provider_state='{"phase":"starting"}',request_count=1 WHERE id=$1`, [id]);
+    assert.equal(await workOnce(db.pool, []), true);
+    const row = await job(id);
+    assert.equal(row.status, "failed");
+    assert.equal(row.provider_state.phase, "unknown");
+    assert.equal(row.automatic_collection_blocked, true);
+    const resolved = await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/reconcile`,
+      headers, payload: { confirmedRemoteTerminal: true } });
+    assert.equal(resolved.statusCode, 200, resolved.body);
+  });
+
+  await t.test("an expired lease cannot persist a late paid receipt or replay the start", async () => {
+    const id = await enqueue(await createSource("Expired start lease"));
+    let release!: () => void;
+    holdStart = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { onStart = resolve; });
+    const before = starts.length;
+    const work = tick();
+    await started;
+    await db.pool.query("UPDATE source_collection_job SET lease_until=now()-interval '1 second' WHERE id=$1", [id]);
+    release();
+    await work;
+    holdStart = undefined;
+    onStart = undefined;
+    let row = await job(id);
+    assert.equal(row.provider_state.phase, "starting");
+    assert.equal(row.provider_run_id, null);
+    assert.equal(await tick(), true);
+    row = await job(id);
+    assert.equal(row.status, "failed");
+    assert.equal(row.provider_state.phase, "unknown");
+    assert.equal(starts.length, before + 1);
+    const resolved = await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/reconcile`,
+      headers, payload: { confirmedRemoteTerminal: true } });
+    assert.equal(resolved.statusCode, 200, resolved.body);
   });
 
   await t.test("read retries survive state saves and terminate while retaining the paid run ID", async () => {
@@ -863,12 +1143,20 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
     assert.equal(await tick(), true);
     const runId = (await job(id)).provider_run_id;
     assert.ok(runId);
+    await wake(id);
+    assert.equal(await tick(), true);
+    assert.equal((await job(id)).provider_state.phase, "reading");
     for (let retry = 1; retry <= 13; retry++) {
       await wake(id);
       assert.equal(await tick(), true);
       const row = await job(id);
       assert.equal(row.status, retry <= 12 ? "retrying" : "failed");
-      assert.deepEqual(row.provider_state, { phase: "reading", runId, datasetId: "fixtureDataset", readRetries: Math.min(retry, 12) });
+      assert.equal(row.provider_state.phase, "reading");
+      assert.equal(row.provider_state.runId, runId);
+      assert.equal(row.provider_state.datasetId, "fixtureDataset");
+      assert.equal(row.provider_state.readRetries, Math.min(retry, 12));
+      assert.equal(row.provider_state.executionSpec.actor, "kaix~reddit-scraper");
+      assert.match(row.provider_state.executionSpec.inputHash, /^[a-f0-9]{64}$/);
       assert.equal(row.provider_run_id, runId);
     }
     assert.equal(await tick(), false);

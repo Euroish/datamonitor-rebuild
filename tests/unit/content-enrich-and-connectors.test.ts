@@ -149,7 +149,7 @@ test("Reddit kaix & red_crawler extract media, metadata, sort=top and enforce mi
     to: now,
     limit: 20,
     checkpoint: null,
-    execution: { state: {}, saveState: async () => {} },
+    execution: { state: { phase: "starting" }, saveState: async () => {} },
   });
   assert.equal(rcPage.items.length, 1);
   assert.equal(rcPage.items[0].media[0]?.type, "image");
@@ -157,7 +157,7 @@ test("Reddit kaix & red_crawler extract media, metadata, sort=top and enforce mi
     source: { ...source, primaryProvider: "red_crawler",
       target: { type: "community", community: "LocalLLaMA", sort: "top", timeRange: "month" } },
     from: "2026-11-21T00:00:00Z", to: now, limit: 20, checkpoint: null,
-    execution: { state: {}, saveState: async () => {} },
+    execution: { state: { phase: "starting" }, saveState: async () => {} },
   });
 });
 

@@ -54,12 +54,74 @@ test("red_crawler accepts bare IDs for comments, parents and roots", async () =>
   });
   const page = await reddit.collectPage({
     ...request, source: source({ type: "post", postId: "t3_root1" }, "comment"),
-    execution: { state: {}, saveState: async () => {} },
+    execution: { state: { phase: "starting" }, saveState: async () => {} },
   });
   assert.deepEqual(page.items.map((item) => [item.externalId, ...item.references.map((ref) => ref.externalId)]), [
     ["t1_comment1", "t3_root1", "t3_root1"],
     ["t1_comment2", "t3_root1", "t1_comment1"],
   ]);
+});
+
+test("red_crawler never starts from unresolved paid state and bounds dataset responses", async () => {
+  let calls = 0;
+  const reddit = redCrawler({ ...env, APIFY_API_TOKEN: "fixture" }, async (url) => {
+    calls++;
+    if (String(url).includes("datasets/")) return new Response(`[{"padding":"${"x".repeat(17 * 1024 * 1024)}"}]`);
+    return Response.json({ data: { id: "run1", defaultDatasetId: "data1", status: "SUCCEEDED" } });
+  });
+  const input = { ...request, source: source({ type: "post", postId: "root1" }, "comment") };
+  await assert.rejects(reddit.collectPage({ ...input, execution: { state: { phase: "unknown" }, saveState: async () => {} } }), /Unresolved|durable/i);
+  await assert.rejects(reddit.collectPage({ ...input, execution: { state: { phase: "starting", runId: 42 }, saveState: async () => {} } }), /receipt/i);
+  assert.equal(calls, 0);
+  await assert.rejects(reddit.collectPage({ ...input, execution: { state: { phase: "starting" }, saveState: async () => {} } }), /16 MiB/);
+  assert.equal(calls, 2);
+});
+
+test("red_crawler reads every raw dataset row without clean projection or silent truncation", async () => {
+  const rows = Array.from({ length: 110 }, (_, i) => ({ id: `id${i}`, createdAt: from,
+    subreddit: { prefixedName: "r/fixture" }, title: `Post ${i}` }));
+  const urls: URL[] = [];
+  const reddit = redCrawler({ ...env, APIFY_API_TOKEN: "fixture" }, async (input, init) => {
+    const url = new URL(String(input));
+    urls.push(url);
+    if (init?.method === "POST") return Response.json({ data: { id: "run1", defaultDatasetId: "data1", status: "SUCCEEDED" } });
+    return Response.json(rows.slice(Number(url.searchParams.get("offset") ?? 0),
+      Number(url.searchParams.get("offset") ?? 0) + Number(url.searchParams.get("limit"))));
+  });
+  const page = await reddit.collectPage({ ...request, limit: 100, source: source({ type: "search", query: "fixture" }, "post"),
+    execution: { state: { phase: "starting" }, saveState: async () => {} } });
+  assert.equal(page.items.length, 110);
+  assert.equal(page.exhausted, false);
+  assert.equal(page.runChunk?.hasMore, false);
+  assert.equal(urls[1].searchParams.has("clean"), false);
+});
+
+test("red_crawler resumes raw offsets after filtering without starting another run", async () => {
+  const rows = Array.from({ length: 510 }, (_, i) => ({ id: `id${i}`, createdAt: from,
+    subreddit: { prefixedName: "r/fixture" }, score: i < 500 ? 1 : 10 }));
+  const requests: URL[] = [];
+  let starts = 0;
+  const reddit = redCrawler({ ...env, APIFY_API_TOKEN: "fixture" }, async (input, init) => {
+    const url = new URL(String(input));
+    requests.push(url);
+    if (init?.method === "POST") { starts++; return Response.json({ data: { id: "run1", defaultDatasetId: "data1", status: "SUCCEEDED" } }); }
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    return Response.json(rows.slice(offset, offset + Number(url.searchParams.get("limit"))));
+  });
+  let state: import("../../packages/contracts/src/common").JsonValue = { phase: "starting" };
+  const run = () => reddit.collectPage({ ...request, limit: 100,
+    source: source({ type: "search", query: "fixture", minLikes: 5 }, "post"),
+    execution: { state, saveState: async value => { state = value; } } });
+  const first = await run();
+  assert.equal(first.items.length, 0);
+  assert.equal(first.runChunk?.hasMore, true);
+  state = first.runChunk!.state;
+  const last = await run();
+  assert.equal(last.items.length, 10);
+  assert.equal(last.runChunk?.hasMore, false);
+  assert.equal((last.runChunk?.state as { datasetOffset: number }).datasetOffset, 510);
+  assert.equal(starts, 1);
+  assert.deepEqual(requests.filter(url => url.pathname.includes("/datasets/")).map(url => Number(url.searchParams.get("offset"))), [0, 500]);
 });
 
 test("ScrapeBadger scopes account searches upstream and records refresh credits", async () => {

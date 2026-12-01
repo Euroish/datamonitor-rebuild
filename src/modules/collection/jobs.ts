@@ -116,6 +116,53 @@ export async function jobRoutes(app: FastifyInstance, pool: Pool, listProjectBat
       return { job };
     },
   );
+  api.post(
+    "/v1/source-jobs/:id/reconcile",
+    {
+      config: { auth: { access: "admin_mfa", browserOnly: true } },
+      schema: {
+        params: ParamsId,
+        body: Type.Union([
+          Type.Object({ runId: Type.String({ pattern: "^[A-Za-z0-9]{1,64}$" }), verifiedRunBelongsToJob: Type.Literal(true) }, { additionalProperties: false }),
+          Type.Object({ confirmedRemoteTerminal: Type.Literal(true) }, { additionalProperties: false }),
+        ]),
+      },
+    },
+    async (request) => {
+      const result = await transaction(pool, async (client) => {
+        const { rows: [found] } = await client.query("SELECT collection_source_id FROM source_collection_job WHERE id=$1", [request.params.id]);
+        if (!found) fail(404, "Job not found");
+        await lockSource(client, request.actor!, found.collection_source_id, false);
+        const { rows: [job] } = await client.query(
+          "SELECT *,lease_until>now() AS leased FROM source_collection_job WHERE id=$1 FOR UPDATE", [request.params.id],
+        );
+        if (!job || !["kaix", "red_crawler"].includes(job.provider) ||
+            !["starting", "unknown"].includes(job.provider_state.phase) || job.provider_state.runId || job.provider_run_id ||
+            (job.status === "running" && job.leased))
+          fail(409, "Job has no reconcilable unknown Apify start");
+        if ("runId" in request.body) {
+          await client.query(
+            `UPDATE source_collection_job SET status='queued',provider_run_id=$2,
+              provider_state=(provider_state-'datasetId'-'remoteStatus')||jsonb_build_object('phase','running','runId',$2::text),
+              next_run_at=now(),lease_token=NULL,lease_until=NULL,finished_at=NULL,error=NULL WHERE id=$1`,
+            [job.id, request.body.runId],
+          );
+          await audit(client, request.actor!, "collection.reconcile_run", job.id);
+        } else {
+          await client.query(
+            `UPDATE source_collection_job SET status=CASE WHEN status='cancelled' THEN 'cancelled' ELSE 'failed' END,
+              provider_state=provider_state||jsonb_build_object('phase','resolved','resolution','remote_terminal_confirmed','resolvedAt',now()),
+              lease_token=NULL,lease_until=NULL,finished_at=COALESCE(finished_at,now()) WHERE id=$1`,
+            [job.id],
+          );
+          await audit(client, request.actor!, "collection.reconcile_terminal", job.id);
+        }
+        return { jobId: job.id, recoveryQueued: "runId" in request.body };
+      });
+      if (result.recoveryQueued) await notifyChannel(pool, "collection_jobs_ready");
+      return result;
+    },
+  );
   for (const action of ["cancel", "retry", "continue"] as const) {
     api.post(
       `/v1/source-jobs/:id/${action}`,
@@ -181,9 +228,16 @@ export async function jobRoutes(app: FastifyInstance, pool: Pool, listProjectBat
               !["running", "reading"].includes(phase)
             )
               fail(409, "No persisted run to continue");
-            if (unresolved && !request.body.acknowledgePotentialCharge)
-              fail(409, "Confirm potential duplicate charge before retrying");
+            if (unresolved)
+              fail(409, "Reconcile the unknown paid run before retrying");
             const resume = ["running", "reading"].includes(phase);
+            if (!resume && (phase === "resolved" || job.provider_run_id || job.provider_state.runId ||
+                (Array.isArray(job.provider_state.completedRuns) && job.provider_state.completedRuns.length)))
+              fail(409, "Create a new job for a new paid run; this receipt is retained");
+            if (!resume && (await client.query(
+              `SELECT 1 FROM source_collection_job WHERE collection_source_id=$1
+               AND provider_state->>'phase' IN ('starting','unknown') LIMIT 1`, [source.id],
+            )).rowCount) fail(409, "Reconcile the unknown paid run before retrying");
             if (!resume && request.actor!.role === "viewer") {
               const pageSize = job.page_size ?? 20;
               const refresh = Array.isArray(job.request_json?.externalIds);
@@ -204,7 +258,9 @@ export async function jobRoutes(app: FastifyInstance, pool: Pool, listProjectBat
               ],
             );
             await client.query(
-              "UPDATE collection_source SET automatic_collection_blocked=FALSE WHERE id=$1",
+              `UPDATE collection_source SET automatic_collection_blocked=FALSE WHERE id=$1
+               AND NOT EXISTS (SELECT 1 FROM source_collection_job WHERE collection_source_id=$1
+                 AND provider_state->>'phase' IN ('starting','unknown'))`,
               [source.id],
             );
           }
@@ -242,8 +298,8 @@ export async function jobRoutes(app: FastifyInstance, pool: Pool, listProjectBat
             [source.id],
           )
         ).rowCount;
-        if (unresolved && !request.body.acknowledgePotentialCharge)
-          fail(409, "Confirm potential charge before unblocking");
+        if (unresolved)
+          fail(409, "Reconcile the unknown paid run before unblocking");
         await client.query(
           "UPDATE collection_source SET automatic_collection_blocked=FALSE WHERE id=$1",
           [source.id],

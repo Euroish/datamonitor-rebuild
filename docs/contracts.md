@@ -17,7 +17,8 @@
 
 ## 3. 采集、检索与导出
 
-- `/v1/sources/:id/collect` 和 `/ingest` 用 `Idempotency-Key`；同源同键同体复用回执，异体返回 `409`。摄入每批 `1..100` 条、解压后不超过 1 MiB。受限机器摄入还必须绑定来源。付费 `unknown` 立即阻断，只有显式确认潜在费用后才允许人工解封；已知 Run 只读原 Run。配置的切备并不是任意失败均可重试。
+- `/v1/sources/:id/collect` 和 `/ingest` 用 `Idempotency-Key`；同源同键同体复用回执，异体返回 `409`。摄入每批 `1..100` 条、解压后不超过 1 MiB。受限机器摄入还必须绑定来源。已知付费 Run 只读原 Run；配置的切备并不是任意失败均可重试。
+- 付费 `unknown` 阻断来源并占用远端槽，不能凭确认潜在费用直接重试或解封。浏览器管理员按 `admin_mfa` 策略调用 `POST /v1/source-jobs/:id/reconcile`，核对确属该任务的 Run 后提交 `{ "runId": "…", "verifiedRunBelongsToJob": true }`，只续读该 Run；或确认远端已终止后提交 `{ "confirmedRemoteTerminal": true }`，保留原回执。后者需要新采集时须另建任务并重新授权和预算。
 - 研究采集先预估选中目标、可见存量、字段权限和费用；提交与 Worker 派发时重验授权和预算。全站社媒上限当前为每日 20,000 资源预留单位，不等同独立内容数；项目批次归档保留可追溯性。
 - 内容列表以 keyset 翻页，游标与 scope 签名绑定，范围变更返回 `409 cursor_scope_changed`。检索、分面及线程只读库内内容，在授权范围内执行；线程缺父节点标 `contextMissing`，不把采样评论当完整线程。
 - 导出采用单槽并发（忙时 `429`），按相同对象权限和导出资格授权。JSON 的 `complete` 表示写完整；CSV 处理公式前缀。缺少 `complete` 的 JSON 流不能视为成功。

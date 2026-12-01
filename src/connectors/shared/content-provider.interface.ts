@@ -24,6 +24,8 @@ export interface CollectedPage {
   httpEtag?: string | null;
   httpLastModified?: string | null;
   truncated?: boolean;
+  /** Persist only with this chunk's content and memberships, never at fetch time. */
+  runChunk?: { state: JsonValue; hasMore: boolean; failure?: string };
 }
 export interface CollectContentPageRequest {
   source: CollectionSource;
@@ -39,6 +41,8 @@ export interface CollectContentPageRequest {
   };
   signal?: AbortSignal;
   preview?: boolean;
+  /** Yield after recording a terminal receipt so dataset reads use separate admission. */
+  deferDataset?: boolean;
   /** Preserve the input of jobs admitted as single runs, including already-paid runs. */
   singleRun?: boolean;
   includeComments?: boolean;

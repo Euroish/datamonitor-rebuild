@@ -218,6 +218,7 @@ test("paid kaix run persists identifiers, polls without another POST and keeps n
     phase: "running",
     runId: "fixtureRun",
     datasetId: "fixtureDataset",
+    remoteStatus: "RUNNING",
   });
   const page = await f.connector.collectPage({
     ...request,
@@ -231,6 +232,71 @@ test("paid kaix run persists identifiers, polls without another POST and keeps n
   for (const field of ["memory", "timeout", "maxTotalChargeUsd"])
     assert.equal(f.requests[0].url.searchParams.has(field), false);
   assert.equal(f.requests[0].input!.maxItems, 300);
+});
+
+test("Kaix checkpoints raw dataset offsets between bounded chunks, including filtered rows", async () => {
+  const rows = Array.from({ length: 650 }, (_, i) => post(`id${i}`, {
+    score: i < 500 ? 1 : 10,
+  }));
+  const requests: URL[] = [];
+  let posts = 0;
+  const connector = new KaixContentConnector({ networkEnabled: true, apiToken: "synthetic-token" }, async (input, init) => {
+    const url = new URL(String(input));
+    requests.push(url);
+    if (init?.method === "POST") { posts++; return Response.json(receipt("SUCCEEDED")); }
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    const limit = Number(url.searchParams.get("limit"));
+    return Response.json(rows.slice(offset, offset + limit));
+  }, () => now);
+  let state: JsonValue = { phase: "starting" };
+  const run = () => connector.collectPage({
+    ...bounds, source: sourceFixture({ target: { type: "search", query: "fixture", minLikes: 5 } }),
+    limit: 700, checkpoint: null, singleRun: true,
+    execution: { state, saveState: async value => { state = value; } },
+  });
+  const first = await run();
+  assert.equal(first.items.length, 0);
+  assert.equal(first.runChunk?.hasMore, true);
+  assert.equal((first.runChunk?.state as { datasetOffset: number }).datasetOffset, 500);
+  assert.equal((state as { datasetOffset?: number }).datasetOffset ?? 0, 0, "offset waits for the content transaction");
+  state = first.runChunk!.state;
+  const second = await run();
+  assert.equal(second.items.length, 150);
+  assert.equal(second.runChunk?.hasMore, false);
+  assert.equal((second.runChunk?.state as { datasetOffset: number }).datasetOffset, 650);
+  assert.equal(posts, 1);
+  assert.deepEqual(requests.filter(url => url.pathname.includes("/datasets/")).map(url => Number(url.searchParams.get("offset") ?? 0)), [0, 500]);
+});
+
+test("staged Kaix ranking and deduplication survive a chunk boundary", async () => {
+  const rows = Array.from({ length: 500 }, (_, i) => post(`item${i}`, {
+    subreddit: i < 250 ? "fixture" : "another", numComments: i === 1 ? 8 : 0,
+  }));
+  rows.push(rows[0], post("fresh1", { subreddit: "another", numComments: 99 }),
+    post("fresh2", { subreddit: "another", numComments: 2 }));
+  let posts = 0;
+  const connector = new KaixContentConnector({ networkEnabled: true, apiToken: "synthetic-token" }, async (input, init) => {
+    if (init?.method === "POST") { posts++; return Response.json(receipt("SUCCEEDED")); }
+    const url = new URL(String(input));
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    return Response.json(rows.slice(offset, offset + Number(url.searchParams.get("limit"))));
+  }, () => now);
+  let state: JsonValue = { phase: "starting" };
+  const request = { ...bounds, source: sourceFixture(), limit: 600, checkpoint: null,
+    includeComments: true, maxCommentsPerPost: 2 };
+  const run = () => connector.collectPage({ ...request, execution: { state, saveState: async value => { state = value; } } });
+  const first = await run();
+  assert.equal(first.items.length, 500);
+  assert.equal(first.runChunk?.hasMore, true);
+  state = first.runChunk!.state;
+  const last = await run();
+  assert.deepEqual(last.items.map(item => item.externalId), ["t3_fresh1", "t3_fresh2"]);
+  assert.equal(posts, 1);
+  const next = last.nextCheckpoint as { phase: string; subreddits: string[]; seenPostIds: string[]; candidates: { id: string }[] };
+  assert.equal(next.phase, "fanout");
+  assert.deepEqual(next.subreddits.slice(0, 2), ["another", "fixture"]);
+  assert.equal(next.seenPostIds.length, 502);
+  assert.equal(next.candidates[0].id, "t3_fresh1");
 });
 
 test("kaix still enforces the exact window and both engagement thresholds on new/all results", async () => {
@@ -370,7 +436,6 @@ test("ambiguous paid failures never retry and invalid bounds or missing durable 
   for (const response of [
     new Error("interrupted"),
     new Response("private upstream data", { status: 429 }),
-    receipt("FAILED"),
   ]) {
     const f = fixture([response]),
       request = {

@@ -22,16 +22,26 @@ const cleanupIntervalMs = 3600_000;
 const jobLeaseSeconds = 180; // Allow the supported 120s provider timeout plus local work.
 const maxIdleWaitMs = 15_000;
 const maxReadRetries = 12;
+const apifyProviderNames = new Set(["kaix", "red_crawler"]);
 const apifyProviders = "('kaix','red_crawler')";
 const occupiedApifySlots = `FROM source_collection_job act
   WHERE act.provider IN ${apifyProviders}
-    AND act.status IN ('queued','retrying','running')
-    AND (act.provider_state->>'runId' IS NOT NULL
-      OR COALESCE(act.provider_state->>'phase','') IN ('running','reading')
-      OR (act.status='running' AND act.lease_until>NOW()))`;
+    AND COALESCE(act.provider_state->>'phase','') <> 'reading'
+    AND ((act.status IN ('queued','retrying','running') AND
+      (act.provider_state->>'runId' IS NOT NULL
+        OR COALESCE(act.provider_state->>'phase','') = 'running'
+        OR (act.status='running' AND act.lease_until>NOW())))
+      OR (act.status IN ('queued','retrying','running','failed','cancelled')
+        AND act.provider_state->>'phase' IN ('starting','unknown'))
+      OR (act.status IN ('failed','cancelled') AND act.provider_state->>'phase'='running'
+        AND act.provider_state->>'runId' IS NOT NULL))`;
+const pendingApifyReads = `FROM source_collection_job act
+  WHERE act.provider IN ${apifyProviders} AND act.status IN ('queued','retrying','running')
+    AND act.provider_state->>'phase'='reading'`;
+const activeApifyReads = `${pendingApifyReads} AND act.status='running' AND act.lease_until>NOW()`;
 
 export function providerMaxConcurrentRuns(provider: string): number | null {
-  if (provider !== "kaix" && provider !== "red_crawler") return null;
+  if (!apifyProviderNames.has(provider)) return null;
   const raw = process.env.KAIX_MAX_CONCURRENT_JOBS?.trim();
   const configured = raw && /^[+-]?\d+$/.test(raw) ? Number(raw) : NaN;
   return Number.isInteger(configured) ? Math.min(6, Math.max(1, configured)) : 2;
@@ -41,9 +51,12 @@ async function lockApifySlots(client: PoolClient) {
   await client.query(`SELECT provider FROM source_provider_budget WHERE provider IN ${apifyProviders} ORDER BY provider FOR UPDATE`);
 }
 
-async function apifySlotsFull(client: PoolClient, jobId: string, maxConcurrent: number) {
+async function apifyCapacityFull(client: PoolClient, jobId: string, maxConcurrent: number, reading: boolean) {
   const { rows: [row] } = await client.query<{ full: boolean }>(
-    `SELECT COUNT(*) >= $2 AS full ${occupiedApifySlots} AND act.id<>$1`,
+    reading
+      ? `SELECT COUNT(*) >= $2 AS full ${activeApifyReads} AND act.id<>$1`
+      : `SELECT (SELECT COUNT(*) ${occupiedApifySlots} AND act.id<>$1) >= $2
+          OR (SELECT COUNT(*) ${pendingApifyReads} AND act.id<>$1) >= $2 * 2 AS full`,
     [jobId, maxConcurrent],
   );
   return row.full;
@@ -73,10 +86,12 @@ async function claimNextJob(pool: Pool, cooledHosts: string[], hostCooldown?: Ma
             (j.status='running' OR j.provider_state->>'runId' IS NOT NULL
               OR COALESCE(j.provider_state->>'phase' IN ('starting','running','reading'),FALSE)) DESC,j.created_at,j.id
         ) head ON head.collection_source_id=cs.id AND head.next_run_at<=NOW() AND (head.status<>'running' OR head.lease_until<NOW())
-        WHERE (cs.state='active' OR (cs.state='paused'
+        WHERE (cs.state='active' OR (cs.state IN ('paused','archived')
             AND COALESCE(head.provider_state->>'phase','') IN ('running','reading')
             AND head.provider_state->>'runId' IS NOT NULL))
-          AND cs.delivery_mode='pull' AND NOT cs.automatic_collection_blocked
+          AND cs.delivery_mode='pull' AND (NOT cs.automatic_collection_blocked OR (
+            COALESCE(head.provider_state->>'phase','') IN ('running','reading')
+            AND head.provider_state->>'runId' IS NOT NULL))
           AND (cs.primary_provider<>'feed' OR (
             NOT (split_part(cs.target->>'url','/',3)=ANY($1::text[]))
             AND NOT EXISTS (
@@ -86,9 +101,12 @@ async function claimNextJob(pool: Pool, cooledHosts: string[], hostCooldown?: Ma
           ))
           AND (
             head.provider NOT IN ${apifyProviders}
-            OR head.provider_state->>'runId' IS NOT NULL
-            OR COALESCE(head.provider_state->>'phase','') IN ('running','reading')
-            OR (SELECT COUNT(*) ${occupiedApifySlots}) < $2
+            OR (head.provider_state->>'phase'='reading' AND (SELECT COUNT(*) ${activeApifyReads}) < $2)
+            OR (COALESCE(head.provider_state->>'phase','') <> 'reading' AND (
+              head.provider_state->>'runId' IS NOT NULL
+              OR head.provider_state->>'phase' IN ('running','starting','unknown')
+              OR ((SELECT COUNT(*) ${occupiedApifySlots}) < $2 AND (SELECT COUNT(*) ${pendingApifyReads}) < $2 * 2)
+            ))
           )
         ORDER BY head.next_run_at,cs.id FOR UPDATE OF cs SKIP LOCKED LIMIT 1`,
         [cooledHosts, kaixMaxConcurrent],
@@ -97,12 +115,12 @@ async function claimNextJob(pool: Pool, cooledHosts: string[], hostCooldown?: Ma
     if (!candidate) return null;
     const source = await lockSource(client, workerActor, candidate.id, false);
     const maxConcurrent = providerMaxConcurrentRuns(candidate.provider);
-    if (maxConcurrent !== null && !candidate.provider_state.runId &&
-        !["running", "reading"].includes(candidate.provider_state.phase)) {
-      // Recheck before creating a lease: simultaneous candidate reads can
-      // overclaim. Lock budget rows before the queued job, as budget updates do.
+    if (maxConcurrent !== null) {
+      // Serialize both remote-start and local-recovery admission across workers.
       await lockApifySlots(client);
-      if (await apifySlotsFull(client, candidate.job_id, maxConcurrent)) return null;
+      const reading = candidate.provider_state.phase === "reading";
+      if ((reading || (!candidate.provider_state.runId && !["running", "starting", "unknown"].includes(candidate.provider_state.phase))) &&
+          await apifyCapacityFull(client, candidate.job_id, maxConcurrent, reading)) return null;
     }
     const job = (
       await client.query(
@@ -194,7 +212,7 @@ async function admitJobDispatch(
       await client.query("SELECT 1 FROM source_provider_budget WHERE provider=$1 FOR UPDATE", [job.provider]);
     } else {
       await lockApifySlots(client);
-      if (await apifySlotsFull(client, job.id, maxConcurrent)) {
+      if (await apifyCapacityFull(client, job.id, maxConcurrent, false)) {
         await client.query(
           `UPDATE source_collection_job
            SET status='queued', next_run_at=NOW() + interval '15 seconds',
@@ -249,7 +267,9 @@ async function admitJobDispatch(
       }
       monitorAuthorized = true;
     }
-    const startingState = { phase: "starting", ...(monitorAuthorized ? { monitorAuthorized } : {}) };
+    const completedRuns = Array.isArray(job.provider_state?.completedRuns) ? job.provider_state.completedRuns : [];
+    const startingState = { phase: "starting", ...(monitorAuthorized ? { monitorAuthorized } : {}),
+      ...(completedRuns.length ? { completedRuns } : {}) };
     const updated = await client.query(
       `UPDATE source_collection_job SET provider_state=$4,error=NULL,
         request_count=request_count+1,page_request_attempts=page_request_attempts+1,lease_until=NOW()+make_interval(secs=>$3)
@@ -361,22 +381,49 @@ async function commitCollectedPage(
       batchId: committed.batchId, projectId, userId: job.requested_by_user_id ?? null,
     });
   }
+  const chunkState = page.runChunk?.state;
+  if (page.runChunk && (!chunkState || typeof chunkState !== "object" || Array.isArray(chunkState)))
+    fail(422, "Invalid collection chunk state");
+  const runProcessed = Number(current.provider_state.runRecordsProcessed ?? 0) + page.items.length;
+  const runInserted = Number(current.provider_state.runRecordsInserted ?? 0) + counts.added;
+  const datasetChunksCommitted = Number(current.provider_state.datasetChunksCommitted ?? 0) +
+    (chunkState && typeof chunkState === "object" && !Array.isArray(chunkState) &&
+      Number(chunkState.datasetOffset) > Number(current.provider_state.datasetOffset ?? 0) ? 1 : 0);
+  const committedState = chunkState && typeof chunkState === "object" && !Array.isArray(chunkState)
+    ? { ...chunkState, runRecordsProcessed: runProcessed, runRecordsInserted: runInserted, datasetChunksCommitted }
+    : null;
+  if (page.runChunk?.hasMore) {
+    await client.query(
+      `UPDATE source_collection_job SET status='queued',
+        provider_state=(provider_state-'readRetries')||$3::jsonb,
+        records_processed=records_processed+$4,records_inserted=records_inserted+$5,records_updated=records_updated+$6,
+        lease_token=NULL,lease_until=NULL,next_run_at=now(),request_duration_ms=request_duration_ms+$7
+       WHERE id=$1 AND lease_token=$2`,
+      [job.id, token, JSON.stringify(committedState), page.items.length, counts.added, counts.updated, elapsedMs],
+    );
+    return counts.added + counts.updated > 0;
+  }
+  const runFailure = page.runChunk?.failure ?? null;
   const scheduled = job.purpose === "scheduled";
   const targetLimit = typeof job.request_json?.limit === "number" ? job.request_json.limit : job.page_size * job.max_pages;
   const nextPage =
-    finishingSource.state === "active" &&
+    !runFailure && finishingSource.state === "active" &&
     job.provider !== "feed" &&
     page.nextCheckpoint !== null &&
     job.pages_committed + 1 < job.max_pages &&
     (scheduled
       ? Boolean(finishingSource.schedule.enabled)
       : job.purpose === "collect" && (page.continueAfterLimit || job.records_processed + page.items.length < targetLimit));
-  const summary = page.warning || page.creditsUsed !== undefined
-    ? { warning: page.warning ?? undefined, creditsUsed: page.creditsUsed }
+  const summary = runFailure || page.warning || page.creditsUsed !== undefined
+    ? { warning: runFailure ?? page.warning ?? undefined, creditsUsed: page.creditsUsed }
     : null;
   await client.query(
-    `UPDATE source_collection_job SET status=CASE WHEN $9 THEN 'queued' ELSE 'succeeded' END,
-      provider_state=CASE WHEN $9 THEN '{}' ELSE provider_state||'{"phase":"committed"}' END,
+    `UPDATE source_collection_job SET status=CASE WHEN $12::text IS NOT NULL THEN 'failed' WHEN $9 THEN 'queued' ELSE 'succeeded' END,
+      error=$12::text,
+      provider_state=CASE WHEN $9 AND $11::jsonb IS NOT NULL THEN jsonb_build_object(
+          'completedRuns',COALESCE(provider_state->'completedRuns','[]'::jsonb)||jsonb_build_array(
+            (provider_state-'completedRuns'-'readRetries'-'kaixProgress')||$11::jsonb||'{"phase":"committed"}'::jsonb))
+        WHEN $9 THEN '{}' ELSE (provider_state-'readRetries'-'kaixProgress')||COALESCE($11::jsonb,'{}'::jsonb)||'{"phase":"committed"}' END,
       provider_run_id=CASE WHEN $9 THEN NULL ELSE provider_run_id END,
       page_request_attempts=CASE WHEN $9 THEN 0 ELSE page_request_attempts END,
       checkpoint=$3,pages_committed=pages_committed+1,records_processed=records_processed+$4,
@@ -384,7 +431,8 @@ async function commitCollectedPage(
       coverage='partial',exhausted=$7,finished_at=CASE WHEN NOT $9 THEN now() END,
       lease_token=NULL,lease_until=NULL,next_run_at=now(),
       request_duration_ms=request_duration_ms+$10 WHERE id=$1 AND lease_token=$2`,
-    [job.id, token, page.nextCheckpoint, page.items.length, counts.added, counts.updated, page.exhausted, summary, nextPage, elapsedMs],
+    [job.id, token, page.nextCheckpoint, page.items.length, counts.added, counts.updated, page.exhausted, summary, nextPage, elapsedMs,
+      committedState ? JSON.stringify(committedState) : null, runFailure],
   );
   const interval = computeNextScheduleInterval(job, finishingSource.schedule, page, counts.added);
   const advanceCursor = scheduled && job.operation !== "hydrate" &&
@@ -392,14 +440,15 @@ async function commitCollectedPage(
   const updateSchedule = scheduled && !nextPage && finishingSource.schedule.enabled && finishingSource.state === "active";
   await client.query(
     `UPDATE collection_source SET last_checked_at=now(),coverage='partial',
-      last_success_at=CASE WHEN $4 THEN last_success_at ELSE now() END,
+      last_success_at=CASE WHEN $4 OR $13::text IS NOT NULL THEN last_success_at ELSE now() END,
       incremental_to=CASE WHEN $3 THEN GREATEST(incremental_to,$2) ELSE incremental_to END,
       next_due_at=CASE WHEN $5 THEN now()+make_interval(secs => $6) ELSE next_due_at END,
       schedule=CASE WHEN $5 THEN schedule||jsonb_build_object('intervalSeconds',$6::int) ELSE schedule END,
       http_etag=COALESCE($7::text,http_etag),
       http_last_modified=COALESCE($8::text,http_last_modified),
       health=COALESCE(health,'{}'::jsonb)||jsonb_build_object(
-        'consecutiveFailures',0,'lastError',NULL,'lastStatus','succeeded',
+        'consecutiveFailures',CASE WHEN $13::text IS NULL THEN 0 ELSE COALESCE((health->>'consecutiveFailures')::int,0)+1 END,
+        'lastError',$13::text,'lastStatus',CASE WHEN $13::text IS NULL THEN 'succeeded' ELSE 'failed' END,
         'lastDurationMs',$9::double precision,'lastTruncated',$10::boolean,'lastNotModified',$4::boolean,
         'lastFetchedCount',$11::int,'lastInsertedCount',$12::int,
         'totalRuns',COALESCE((health->>'totalRuns')::int,0)+1,
@@ -408,7 +457,8 @@ async function commitCollectedPage(
       ) WHERE id=$1`,
     [
       source.id, job.to_at, advanceCursor, page.notModified ?? false, updateSchedule, interval,
-      page.httpEtag ?? null, page.httpLastModified ?? null, elapsedMs, !page.exhausted, page.items.length, counts.added,
+      page.httpEtag ?? null, page.httpLastModified ?? null, elapsedMs, !page.exhausted,
+      page.runChunk ? runProcessed : page.items.length, page.runChunk ? runInserted : counts.added, runFailure,
     ],
   );
   return counts.added + counts.updated > 0;
@@ -464,7 +514,8 @@ export function classifyJobFailure(
     ? confirmedCapacity || providerError?.startOutcome?.outcomeUnknown === false
     : httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408;
   const uncharged = rejected || (job.provider === "scrapebadger" && (httpStatus ?? 0) >= 500);
-  const paidStart = provider?.capability.automaticRequestReplay === false && phase === "starting" && !hasRunId;
+  const paidStart = (provider?.capability.automaticRequestReplay === false || apifyProviderNames.has(job.provider)) &&
+    phase === "starting" && !hasRunId;
   const unknown = phase === "unknown" || (paidStart && !uncharged);
   const retryRejectedCapacity = !unknown && phase === "starting" && !hasRunId &&
     confirmedCapacity && transient && job.page_request_attempts < 6;
@@ -492,7 +543,7 @@ async function handleJobError(
 ) {
   const failedSource = await lockSource(client, workerActor, source.id, false);
   const current = (
-    await client.query("SELECT provider_state FROM source_collection_job WHERE id=$1 AND lease_token=$2 AND status='running' FOR UPDATE", [
+    await client.query("SELECT provider_state FROM source_collection_job WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>NOW() FOR UPDATE", [
       job.id, token,
     ])
   ).rows[0];
@@ -502,7 +553,8 @@ async function handleJobError(
   const hasRunId = Boolean(state.runId);
   // A shutdown cannot turn an unresolved paid POST into a fresh attempt.
   if (signal?.aborted && phase !== "unknown" &&
-      !(phase === "starting" && !hasRunId && provider?.capability.automaticRequestReplay === false)) {
+      !(phase === "starting" && !hasRunId &&
+        (provider?.capability.automaticRequestReplay === false || apifyProviderNames.has(job.provider)))) {
     await client.query(
       "UPDATE source_collection_job SET status='queued',next_run_at=NOW(),lease_token=NULL,lease_until=NULL,error=NULL WHERE id=$1 AND lease_token=$2",
       [job.id, token],
@@ -516,7 +568,8 @@ async function handleJobError(
       : error instanceof ContentProviderError ? error.retryAfterSeconds : 30;
     const retryState = plan.retryRead
       ? { ...state, readRetries: Number(state.readRetries ?? 0) + 1 }
-      : plan.retryRejectedCapacity && state.monitorAuthorized === true ? { monitorAuthorized: true } : {};
+      : { ...(Array.isArray(state.completedRuns) && state.completedRuns.length ? { completedRuns: state.completedRuns } : {}),
+          ...(plan.retryRejectedCapacity && state.monitorAuthorized === true ? { monitorAuthorized: true } : {}) };
     await client.query(
       `UPDATE source_collection_job SET status='retrying',provider_state=$4,next_run_at=now()+make_interval(secs => $3),
         lease_token=NULL,lease_until=NULL,request_duration_ms=request_duration_ms+$5 WHERE id=$1 AND lease_token=$2`,
@@ -594,6 +647,7 @@ async function fetchProviderPage(
         to: job.to_at.toISOString(),
         limit: job.page_size,
         checkpoint,
+        deferDataset: job.provider === "kaix" || job.provider === "red_crawler",
         singleRun: job.provider === "kaix" && (job.purpose !== "collect" || job.max_pages === 1),
         httpEtag: source.http_etag ?? null,
         httpLastModified: source.http_last_modified ?? null,
@@ -644,12 +698,11 @@ export async function workOnce(
   const saveState = async (state: JsonValue) =>
     transaction(pool, async (client) => {
       await lockSource(client, workerActor, source.id, false);
-      const readRetries = job.provider_state.readRetries;
-      const nextState = readRetries !== undefined && state && typeof state === "object" && !Array.isArray(state)
-        ? { ...state, readRetries }
+      const nextState = state && typeof state === "object" && !Array.isArray(state)
+        ? { ...job.provider_state, ...state }
         : state;
       const updated = await client.query(
-        "UPDATE source_collection_job SET provider_state=$3,provider_run_id=$3::jsonb->>'runId',lease_until=NOW()+make_interval(secs=>$4) WHERE id=$1 AND lease_token=$2 AND status='running' RETURNING id",
+        "UPDATE source_collection_job SET provider_state=$3,provider_run_id=$3::jsonb->>'runId',lease_until=NOW()+make_interval(secs=>$4) WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>NOW() RETURNING id",
         [job.id, token, nextState, jobLeaseSeconds],
       );
       if (!updated.rowCount) fail(409, "Collection lease lost");
@@ -677,7 +730,7 @@ export async function workOnce(
     }
     if (page.pending) {
       await pool.query(
-        "UPDATE source_collection_job SET status='queued',next_run_at=NOW()+interval '2 seconds',lease_token=NULL,lease_until=NULL,request_duration_ms=request_duration_ms+$3 WHERE id=$1 AND lease_token=$2",
+        "UPDATE source_collection_job SET status='queued',next_run_at=NOW()+interval '2 seconds',lease_token=NULL,lease_until=NULL,request_duration_ms=request_duration_ms+$3 WHERE id=$1 AND lease_token=$2 AND lease_until>NOW()",
         [job.id, token, elapsedMs],
       );
       return true;
@@ -773,7 +826,9 @@ export function startWorker(pool: Pool, providers: ContentProvider[], onError?: 
        WHERE j.id=r.id AND r.rn>5 AND r.status IN ('succeeded','failed','cancelled')
          AND COALESCE(r.finished_at,r.created_at)<now()-interval '14 days'
          AND j.request_key IS NULL AND j.ingest_key IS NULL
-         AND COALESCE(j.provider_state->>'phase','') NOT IN ('starting','unknown','running','reading')
+         AND COALESCE(j.provider_state->>'phase','') NOT IN ('starting','unknown','resolved','running','reading')
+         AND j.provider_run_id IS NULL AND j.provider_state->>'runId' IS NULL
+         AND COALESCE(j.provider_state->'completedRuns','[]'::jsonb)='[]'::jsonb
          AND NOT EXISTS (
            SELECT 1 FROM source_collection_job child
            WHERE child.parent_job_id=j.id OR child.fallback_of_job_id=j.id

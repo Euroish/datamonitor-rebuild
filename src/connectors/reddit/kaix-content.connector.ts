@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import type { ContentReference } from "../../../packages/contracts/src/content";
-import { type JsonValue, type PublicContentKind } from "../../../packages/contracts/src/common";
-import { SourceCapability, SourceTarget } from "../../../packages/contracts/src/collection";
+import type { JsonValue } from "../../../packages/contracts/src/common";
+import type { SourceCapability } from "../../../packages/contracts/src/collection";
 import { KAIX_FANOUT_COMMUNITIES } from "../../../packages/contracts/src/collection-budget";
 import { kaixCommunityName, kaixPageScope } from "./kaix-pages";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
 import type { KaixConfig } from "./kaix.config";
 import { buildRedditDetails, extractRedditMedia } from "./reddit-fields";
+import { ApifyClient } from "./apify-client";
+import { normalizeRedditTarget, redditSnapshotMetrics } from "./reddit-target";
 import {
   ContentProviderError,
   type CollectedContent,
@@ -22,31 +24,6 @@ const object = (v: unknown): Row | null =>
 const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const number = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) ? v : null;
-async function apify402Type(body: ReadableStream<Uint8Array> | null): Promise<unknown> {
-  if (!body) return undefined;
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  try {
-    reader = body.getReader();
-    const buffer = Buffer.alloc(4096);
-    let bytes = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytes)));
-        return parsed?.error?.type;
-      }
-      // Without EOF we cannot trust a JSON-looking prefix at the limit.
-      if (bytes + value.byteLength >= buffer.length) return undefined;
-      buffer.set(value, bytes);
-      bytes += value.byteLength;
-    }
-  } catch {
-    return undefined;
-  } finally {
-    void reader?.cancel().catch(() => {});
-    reader?.releaseLock();
-  }
-}
 
 function httpUrl(v: unknown): string | null {
   if (typeof v !== "string") return null;
@@ -65,11 +42,13 @@ function httpUrl(v: unknown): string | null {
 /** One bounded Actor run per checkpoint. Never automatically resubmit an ambiguous paid POST. */
 export class KaixContentConnector implements ContentProvider {
   readonly capability: SourceCapability;
+  private readonly client: ApifyClient;
   constructor(
-    private readonly config: KaixConfig,
-    private readonly fetcher: typeof fetch = fetch,
+    config: KaixConfig,
+    fetcher: typeof fetch = fetch,
     private readonly now = () => new Date().toISOString(),
   ) {
+    this.client = new ApifyClient(config, fetcher);
     this.capability = {
       platform: "reddit",
       provider: "kaix",
@@ -80,35 +59,7 @@ export class KaixContentConnector implements ContentProvider {
       targetTypes: ["community", "account", "post", "search"],
       keywordSearch: "global",
       observationModel: "snapshot",
-      metrics: [
-        {
-          key: "reddit.score",
-          label: "Score",
-          unit: "count",
-          cumulative: false,
-          signed: true,
-          contentKinds: ["post", "comment"],
-          direction: "higher",
-        },
-        {
-          key: "reddit.num_comments",
-          label: "Comments",
-          unit: "count",
-          cumulative: true,
-          signed: false,
-          contentKinds: ["post"],
-          direction: "higher",
-        },
-        {
-          key: "reddit.upvote_ratio",
-          label: "Upvote ratio",
-          unit: "ratio",
-          cumulative: false,
-          signed: false,
-          contentKinds: ["post"],
-          direction: "higher",
-        },
-      ],
+      metrics: redditSnapshotMetrics,
       requestResourceUpperBound: 101,
       automaticRequestReplay: false,
       limitations: [
@@ -122,78 +73,7 @@ export class KaixContentConnector implements ContentProvider {
     };
   }
 
-  normalizeTarget(target: SourceTarget, kind: PublicContentKind): SourceTarget {
-    if (
-      !target ||
-      !["post", "comment"].includes(kind) ||
-      !this.capability.targetTypes.includes(target.type)
-    )
-      throw new ContentProviderError(
-        "Unsupported kaix target/content kind",
-        false,
-      );
-    const query = "query" in target ? target.query : undefined;
-    if (
-      query !== undefined &&
-      (typeof query !== "string" ||
-        !query.trim() ||
-        query.length > 200 ||
-        /[\u0000-\u001f\u007f]/.test(query))
-    )
-      throw new ContentProviderError(
-        "Kaix query must contain 1–200 characters without controls",
-        false,
-      );
-    const hints = {
-      ...("sort" in target && target.sort ? { sort: target.sort } : {}),
-      ...("timeRange" in target && target.timeRange ? { timeRange: target.timeRange } : {}),
-      ...("minLikes" in target && target.minLikes !== undefined ? { minLikes: target.minLikes } : {}),
-      ...("minComments" in target && target.minComments !== undefined ? { minComments: target.minComments } : {}),
-    };
-    if (target.type === "search") {
-      if (!query || kind !== "post")
-        throw new ContentProviderError(
-          "Kaix global search collects posts only",
-          false,
-        );
-      return { type: "search", query: query.trim(), ...hints };
-    }
-    if (target.type === "feed")
-      throw new ContentProviderError("Unsupported kaix target", false);
-    if (
-      (target.type === "community" && kind !== "post") ||
-      (target.type === "post" && kind !== "comment")
-    )
-      throw new ContentProviderError(
-        "Kaix community targets collect posts; post targets collect comments",
-        false,
-      );
-    const raw =
-      target.type === "community"
-        ? target.community
-        : target.type === "account"
-          ? target.account
-          : target.postId;
-    if (typeof raw !== "string")
-      throw new ContentProviderError("Invalid kaix target identifier", false);
-    const name = raw
-      .trim()
-      .replace(/^[ru]\//i, "")
-      .replace(/^t3_/i, "")
-      .toLowerCase();
-    if (
-      !(
-        target.type === "post" ? /^[a-z0-9]{2,32}$/ : /^[a-z0-9_-]{2,40}$/
-      ).test(name)
-    )
-      throw new ContentProviderError("Invalid kaix target identifier", false);
-    const filter = query ? { query: query.trim() } : {};
-    return target.type === "community"
-      ? { type: "community", community: name, ...filter, ...hints }
-      : target.type === "account"
-        ? { type: "account", account: name, ...filter, ...(target.sort ? { sort: target.sort } : {}) }
-        : { type: "post", postId: name, ...filter };
-  }
+  normalizeTarget = normalizeRedditTarget;
 
   async collectPage(request: CollectContentPageRequest) {
     if (!this.capability.enabled)
@@ -264,128 +144,41 @@ export class KaixContentConnector implements ContentProvider {
         userContent:
           request.source.contentKind === "comment" ? "comments" : "submitted",
       });
-    const start = new URL(
-      "https://api.apify.com/v2/acts/kaix~reddit-scraper/runs",
+    if (!request.execution)
+      throw new ContentProviderError("Kaix requires durable execution state before starting a paid run", false);
+    const saved = object(request.execution.state);
+    const run = await this.client.run({
+      actor: "kaix~reddit-scraper", build: "0.2.25", input, sourceRevision: request.source.revision ?? null,
+      execution: request.execution, signal: request.signal, deferDataset: request.deferDataset,
+    });
+    if (run.kind === "pending") return {
+      items: [], pending: true, nextCheckpoint: null, exhausted: false,
+      coverage: "partial" as const, warning: WARNING,
+    };
+    const { runId, datasetId, state: base } = run;
+
+    const offset = saved?.phase === "reading" ? (saved.datasetOffset ?? 0) : 0;
+    if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > maxRows)
+      throw new ContentProviderError("Invalid kaix dataset offset", false);
+    const previous = offset > 0 ? object(saved?.kaixProgress) : null;
+    if (offset > 0 && !previous)
+      throw new ContentProviderError("Invalid kaix dataset progress", false);
+    const limit = Math.min(500, maxRows - offset + 1);
+    const pageData = await this.json(
+      new URL(`https://api.apify.com/v2/datasets/${datasetId}/items?format=json&offset=${offset}&limit=${limit}`),
+      {}, request.signal,
     );
-    start.search = new URLSearchParams({
-      build: "0.2.25",
-      waitForFinish: "0",
-      restartOnError: "false",
-    }).toString();
-    const saved = object(request.execution?.state);
-    let run = saved?.runId
-      ? object(
-          object(
-            await this.json(
-              new URL(`https://api.apify.com/v2/actor-runs/${saved.runId}`),
-              {},
-              request.signal,
-            ),
-          )?.data,
-        )
-      : null;
-    if (!saved?.runId) {
-      if (!request.execution)
-        throw new ContentProviderError(
-          "Kaix requires durable execution state before starting a paid run",
-          false,
-        );
-      if (saved?.phase !== "starting")
-        throw new ContentProviderError(
-          "Unresolved paid start; inspect provider console",
-          false,
-        );
-      run = object(
-        object(
-          await this.json(
-            start,
-            { method: "POST", body: JSON.stringify(input) },
-            request.signal,
-            65_000,
-            true,
-          ),
-        )?.data,
-      );
-    }
-    const runId = text(run?.id),
-      datasetId = text(run?.defaultDatasetId);
-    if (
-      !runId ||
-      !/^[a-zA-Z0-9]{1,64}$/.test(runId) ||
-      !datasetId ||
-      !/^[a-zA-Z0-9]{1,64}$/.test(datasetId)
-    )
-      throw new ContentProviderError(
-        "Invalid kaix run receipt; inspect provider console",
-        false,
-      );
-    await request.execution!.saveState({ phase: "running", runId, datasetId });
-    if (
-      ["READY", "RUNNING", "TIMING-OUT", "ABORTING"].includes(
-        String(run?.status),
-      )
-    )
-      return {
-        items: [],
-        pending: true,
-        nextCheckpoint: null,
-        exhausted: false,
-        coverage: "partial" as const,
-        warning: WARNING,
-      };
-    if (run?.status !== "SUCCEEDED")
-      throw new ContentProviderError(
-        `Kaix run ${runId} did not succeed; inspect provider console`,
-        false,
-      );
-    await request.execution!.saveState({ phase: "reading", runId, datasetId });
-    let data: unknown[];
-    if (maxRows <= 1000) {
-      const pageData = await this.json(
-        new URL(
-          `https://api.apify.com/v2/datasets/${datasetId}/items?format=json&limit=${maxRows + 1}`,
-        ),
-        {},
-        request.signal,
-      );
-      if (!Array.isArray(pageData) || pageData.length > maxRows)
-        throw new ContentProviderError(
-          `Invalid kaix dataset for run ${runId}`,
-          false,
-        );
-      data = pageData;
-    } else {
-      data = [];
-      const chunkSize = 1000;
-      for (let offset = 0; offset <= maxRows; offset += chunkSize) {
-        const remaining = maxRows - data.length + 1;
-        const limit = Math.min(chunkSize, remaining);
-        const pageData = await this.json(
-          new URL(
-            `https://api.apify.com/v2/datasets/${datasetId}/items?format=json&offset=${offset}&limit=${limit}`,
-          ),
-          {},
-          request.signal,
-        );
-        if (!Array.isArray(pageData))
-          throw new ContentProviderError(
-            `Invalid kaix dataset for run ${runId}`,
-            false,
-          );
-        data.push(...pageData);
-        if (data.length > maxRows)
-          throw new ContentProviderError(
-            `Invalid kaix dataset for run ${runId}`,
-            false,
-          );
-        if (pageData.length < limit) break;
-      }
-    }
+    if (!Array.isArray(pageData) || pageData.length > limit || pageData.length > maxRows - offset)
+      throw new ContentProviderError(`Invalid kaix dataset for run ${runId}`, false);
+    const data: unknown[] = pageData;
     const fetchedAt = this.now();
     const items: CollectedContent[] = [];
-    const seen = new Set(stage?.phase === "fanout" ? stage.seenPostIds : []);
-    const commentThreads = new Set<string>();
     const staged = fanoutPages > 0 || hydratePosts > 0;
+    const seen = new Set<string>(previous ? previous.seen as string[] : stage?.phase === "fanout" ? stage.seenPostIds : []);
+    const commentThreads = new Set<string>(previous ? previous.commentThreads as string[] : []);
+    const candidates = previous ? previous.candidates as { id: string; count: number }[]
+      : stage?.phase === "fanout" ? [...stage.candidates] : [];
+    const density = new Map<string, number>(previous ? previous.density as [string, number][] : []);
     for (const value of data) {
       const row = object(value);
       if (!row || !["post", "comment"].includes(String(row.type)))
@@ -446,19 +239,13 @@ export class KaixContentConnector implements ContentProvider {
       }
       items.push(item);
     }
-    const returnedItems = data.filter(row => object(row)?.type === request.source.contentKind).length;
-    const reportedComments = items.some(item =>
+    const returnedItems = Number(previous?.returnedItems ?? 0) +
+      data.filter(row => object(row)?.type === request.source.contentKind).length;
+    const reportedComments = Boolean(previous?.reportedComments) || items.some(item =>
       item.kind === "post" && (item.observation.metrics["reddit.num_comments"] ?? 0) > 0,
     );
-    let missingComments = comments && reportedComments && !items.some(item => item.kind === "comment");
-    let nextCheckpoint: JsonValue = null;
-    if (stage?.phase === "hydrate_comments") {
-      missingComments = stage.missingComments || batchIds.some(id => !commentThreads.has(id));
-      const postIds = stage.postIds.slice(batchIds.length);
-      if (postIds.length) nextCheckpoint = { phase: "hydrate_comments", postIds, missingComments };
-    } else if (staged) {
-      const candidates = stage?.phase === "fanout" ? [...stage.candidates] : [];
-      const density = new Map<string, number>();
+    const hasComments = Boolean(previous?.hasComments) || items.some(item => item.kind === "comment");
+    if (staged && stage?.phase !== "hydrate_comments") {
       for (const item of items) {
         const count = item.observation.metrics["reddit.num_comments"] ?? 0;
         if (hydratePosts && count > 0) candidates.push({ id: item.externalId, count });
@@ -469,6 +256,29 @@ export class KaixContentConnector implements ContentProvider {
       }
       candidates.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
       candidates.length = Math.min(candidates.length, hydratePosts);
+    }
+    const hasMore = data.length === limit;
+    const datasetOffset = offset + data.length;
+    const runChunk = {
+      hasMore,
+      ...(base.remoteStatus !== "SUCCEEDED" ? { failure: `Apify run ${runId} ended ${base.remoteStatus}; partial dataset recovered` } : {}),
+      state: hasMore ? {
+        ...base, datasetOffset,
+        kaixProgress: { seen: [...seen], commentThreads: [...commentThreads], candidates,
+          density: [...density.entries()], returnedItems, reportedComments, hasComments },
+      } : { ...base, datasetOffset },
+    };
+    if (hasMore) return {
+      items, runChunk, nextCheckpoint: null, exhausted: false,
+      coverage: "partial" as const, warning: WARNING,
+    };
+    let missingComments = comments && reportedComments && !hasComments;
+    let nextCheckpoint: JsonValue = null;
+    if (stage?.phase === "hydrate_comments") {
+      missingComments = stage.missingComments || batchIds.some(id => !commentThreads.has(id));
+      const postIds = stage.postIds.slice(batchIds.length);
+      if (postIds.length) nextCheckpoint = { phase: "hydrate_comments", postIds, missingComments };
+    } else if (staged) {
       const subreddits = stage?.subreddits ??
         [...density].sort(([a, n], [b, m]) => m - n || a.localeCompare(b)).slice(0, KAIX_FANOUT_COMMUNITIES).map(([sub]) => sub);
       const subIndex = stage ? stage.subIndex + 1 : 0;
@@ -479,10 +289,11 @@ export class KaixContentConnector implements ContentProvider {
     }
     return {
       items,
+      runChunk,
       nextCheckpoint,
       continueAfterLimit: nextCheckpoint?.phase === "hydrate_comments",
       // A bounded staged sample cannot certify exhaustion of the search window.
-      exhausted: !staged && !missingComments && (target.type === "post" || returnedItems < request.limit),
+      exhausted: !runChunk.failure && !staged && !missingComments && (target.type === "post" || returnedItems < request.limit),
       coverage: "partial" as const,
       warning: missingComments
         ? "Kaix returned no comment records for one or more requested threads. Check the Actor run before retrying."
@@ -490,87 +301,8 @@ export class KaixContentConnector implements ContentProvider {
     };
   }
 
-  private async json(
-    url: URL,
-    init: RequestInit,
-    parent?: AbortSignal,
-    timeoutMs = 20_000,
-    isRunStart = false,
-  ): Promise<unknown> {
-    const signal = parent
-      ? AbortSignal.any([parent, AbortSignal.timeout(timeoutMs)])
-      : AbortSignal.timeout(timeoutMs);
-    try {
-      const response = await this.fetcher(url, {
-        ...init,
-        signal,
-        redirect: "error",
-        headers: {
-          Authorization: `Bearer ${this.config.getApiToken?.() ?? this.config.apiToken}`,
-          Accept: "application/json",
-          "Content-Type": "application/json",
-        },
-      });
-      if (!response.ok) {
-        if (isRunStart && response.status === 402) {
-          const errType = await apify402Type(response.body);
-          if (errType === "actor-memory-limit-exceeded") {
-            throw new ContentProviderError(
-              "Apify concurrent memory limit reached (actor-memory-limit-exceeded)",
-              true,
-              25,
-              402,
-              { confirmedPreStartRejection: true },
-            );
-          }
-          const billingRejected = errType === "monthly-usage-exceeded";
-          throw new ContentProviderError(
-            billingRejected
-              ? "Apify HTTP 402 (monthly-usage-exceeded); check provider billing"
-              : "Apify HTTP 402; paid start outcome unconfirmed, inspect provider console",
-            false,
-            30,
-            402,
-            { outcomeUnknown: !billingRejected },
-          );
-        }
-        void response.body?.cancel().catch(() => {});
-        throw new ContentProviderError(
-          `Apify HTTP ${response.status}; check console before Retry (paid run may exist)`,
-          false,
-          30,
-          response.status,
-        );
-      }
-      const chunks: Uint8Array[] = [];
-      let bytes = 0;
-      const reader = response.body?.getReader();
-      if (reader)
-        try {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            bytes += value.byteLength;
-            if (bytes > 16 * 1024 * 1024) {
-              await reader.cancel();
-              throw new ContentProviderError(
-                "Kaix response exceeds 16 MiB",
-                false,
-              );
-            }
-            chunks.push(value);
-          }
-        } finally {
-          reader.releaseLock();
-        }
-      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    } catch (error) {
-      if (error instanceof ContentProviderError) throw error;
-      throw new ContentProviderError(
-        "Kaix request interrupted or invalid JSON; check Apify console before Retry (paid run may exist)",
-        false,
-      );
-    }
+  private json(...args: Parameters<ApifyClient["json"]>) {
+    return this.client.json(...args);
   }
 
   private normalize(
