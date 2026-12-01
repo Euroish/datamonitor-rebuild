@@ -9,6 +9,8 @@ import {
   Inbox,
   LogIn,
   PanelLeft,
+  Radar,
+  Rss,
   Search,
   Sparkles,
 } from "lucide-react";
@@ -21,6 +23,8 @@ interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onToggleSidebar: () => void;
+  onOpenRssDrawer: () => void;
+  onOpenMonitorWizard: () => void;
 }
 
 /**
@@ -28,7 +32,13 @@ interface CommandPaletteProps {
  * - Instant zero-latency navigation & actions.
  * - Debounced live `/v1/content?query=...` search (never fires heavy `/facets` on open).
  */
-export function CommandPalette({ open, onOpenChange, onToggleSidebar }: CommandPaletteProps) {
+export function CommandPalette({
+  open,
+  onOpenChange,
+  onToggleSidebar,
+  onOpenRssDrawer,
+  onOpenMonitorWizard,
+}: CommandPaletteProps) {
   const navigate = useNavigate();
   const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
   const [rawQuery, setRawQuery] = useState("");
@@ -159,6 +169,22 @@ export function CommandPalette({ open, onOpenChange, onToggleSidebar }: CommandP
                   heading="快捷操作"
                   className="mt-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--color-ink-muted)]"
                 >
+                  <Command.Item
+                    value="新建监测 补充采集 免项目 关注 估价"
+                    onSelect={() => runAndClose(onOpenMonitorWizard)}
+                    className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
+                  >
+                    <Radar className="size-4 text-[var(--color-series-blue)]" />
+                    <span>新建监测 / 免项目补采估价向导</span>
+                  </Command.Item>
+                  <Command.Item
+                    value="自定义 RSS 订阅 嗅探 OPML 导入"
+                    onSelect={() => runAndClose(onOpenRssDrawer)}
+                    className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
+                  >
+                    <Rss className="size-4 text-[var(--color-accent)]" />
+                    <span>管理自定义 RSS 订阅与 OPML 导入</span>
+                  </Command.Item>
                   <Command.Item
                     value="折叠 展开 侧边栏 专注阅读"
                     onSelect={() => runAndClose(onToggleSidebar)}

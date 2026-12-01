@@ -96,6 +96,21 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForTimeout(200);
 
+  // Module A: Open Custom RSS Sniffing & Subscriptions Drawer -> sniff URL -> capture -> close
+  await page.locator('button[aria-label="添加自定义 RSS 订阅源"]').click();
+  await page.waitForSelector('[data-slot="rss-subscriptions-drawer"]', { timeout: 5000 });
+  await page.locator("#rss-url-input").fill("simonwillison.net/atom/everything/");
+  await page.getByRole("button", { name: /探测预览/ }).click();
+  await page.waitForSelector('[data-slot="rss-preview-panel"]', { timeout: 5000 });
+  await page.waitForTimeout(260);
+  const rssOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  if (rssOverflow > 1) throw new Error(`RSS drawer 1440 overflow: ${rssOverflow}px`);
+  await page.screenshot({ path: path.join(OUT_DIR, "rss-drawer-1440x900.png"), fullPage: false });
+  await page.locator('button[aria-label="关闭抽屉"]').click();
+  await page.waitForTimeout(200);
+
   // Navigate to Monitors workspace
   await page.goto(`${BASE_URL}/monitors`, { waitUntil: "networkidle" });
   await page.waitForSelector('[data-slot="echart-canvas"] canvas', { timeout: 10_000 });
@@ -122,6 +137,48 @@ try {
   await page.waitForSelector('[data-slot="evidence-drawer"]', { timeout: 5000 });
   await page.waitForTimeout(380);
   await page.screenshot({ path: path.join(OUT_DIR, "monitors-1440x900-drawer.png"), fullPage: false });
+  await page.locator('button[aria-label="关闭抽屉"]').click();
+  await page.waitForTimeout(220);
+
+  // Module B: Open Backfill / Monitor Wizard Drawer -> verify projectless backfill preview & monitor preview
+  await page.getByRole("button", { name: /补充采集/ }).click();
+  await page.waitForSelector('[data-slot="monitor-wizard-drawer"]', { timeout: 5000 });
+  await page.getByRole("button", { name: /检查存量与补采估价/ }).click();
+  await page.waitForSelector('[data-slot="backfill-preview-panel"]', { timeout: 5000 });
+  await page.waitForTimeout(220);
+  await page.getByRole("tab", { name: /新建监测/ }).click();
+  await page.getByRole("button", { name: /估算覆盖与费用/ }).click();
+  await page.waitForSelector('[data-slot="monitor-preview-panel"]', { timeout: 5000 });
+  await page.waitForTimeout(250);
+  const wizOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  if (wizOverflow > 1) throw new Error(`Monitor wizard 1440 overflow: ${wizOverflow}px`);
+  await page.screenshot({ path: path.join(OUT_DIR, "monitor-wizard-1440x900.png"), fullPage: false });
+  await page.locator('button[aria-label="关闭抽屉"]').click();
+  await page.waitForTimeout(200);
+
+  // Module C: Enter R6 Discovery & Co-Occurrence Matrix via "比较对象" -> heatmap + DataTable + Vaul annotation drawer
+  await page.getByRole("button", { name: /比较对象/ }).click();
+  await page.waitForSelector('[data-slot="r6-discovery-matrix"]', { timeout: 5000 });
+  await page.waitForSelector('[data-slot="echart-canvas"] canvas', { timeout: 5000 });
+  await page.waitForTimeout(350);
+  const r6Overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  if (r6Overflow > 1) throw new Error(`R6 Matrix 1440 overflow: ${r6Overflow}px`);
+  await page.screenshot({ path: path.join(OUT_DIR, "r6-matrix-1440x900.png"), fullPage: false });
+
+  await page.getByRole("tab", { name: /可排序明细/ }).click();
+  await page.waitForSelector('[data-slot="editorial-data-table"] tbody tr', { timeout: 5000 });
+  await page.locator('[data-slot="editorial-data-table"] tbody tr').first().click();
+  await page.waitForSelector('[data-slot="r6-evidence-drawer-body"]', { timeout: 5000 });
+  await page.waitForSelector('[data-slot="r6-evidence-card"]', { timeout: 5000 });
+  await page.locator('[data-slot="r6-evidence-card"]').first().getByRole("button", { name: /^支持$/ }).click();
+  await page.waitForTimeout(280);
+  await page.screenshot({ path: path.join(OUT_DIR, "r6-evidence-drawer-1440x900.png"), fullPage: false });
+  await page.locator('button[aria-label="关闭抽屉"]').click();
+  await page.waitForTimeout(180);
 
   if (errors.length > 0) throw new Error(`Desktop errors: ${errors.join(" | ")}`);
   await desktopCtx.close();
@@ -156,6 +213,16 @@ try {
   );
   if (mMonOverflow > 1) throw new Error(`Monitors 390 overflow: ${mMonOverflow}px`);
   await mPage.screenshot({ path: path.join(OUT_DIR, "monitors-390x844.png"), fullPage: true });
+
+  // Mobile Module C: verify R6 Discovery & Mention Matrix zero-overflow on 390x844
+  await mPage.getByRole("button", { name: /比较对象/ }).click();
+  await mPage.waitForSelector('[data-slot="r6-discovery-matrix"]', { timeout: 5000 });
+  await mPage.waitForTimeout(350);
+  const mR6Overflow = await mPage.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  if (mR6Overflow > 1) throw new Error(`R6 Matrix 390 overflow: ${mR6Overflow}px`);
+  await mPage.screenshot({ path: path.join(OUT_DIR, "r6-matrix-390x844.png"), fullPage: true });
 
   if (mErrors.length > 0) throw new Error(`Mobile errors: ${mErrors.join(" | ")}`);
   await mobileCtx.close();

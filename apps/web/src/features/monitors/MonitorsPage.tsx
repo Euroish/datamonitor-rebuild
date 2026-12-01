@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  ArrowLeft,
   ArrowRight,
   ArrowUpRight,
   Calendar,
@@ -15,8 +16,7 @@ import {
   X,
 } from "lucide-react";
 import * as m from "motion/react-m";
-import { useMemo, useState } from "react";
-import { toast } from "sonner";
+import { Suspense, lazy, useMemo, useState } from "react";
 import { monitorsListQueryOptions } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { Badge } from "@/ui/Badge";
@@ -40,6 +40,10 @@ import {
   DEMO_TERM_ROWS,
   type KpiMetricId,
 } from "./demoMetrics";
+import type { MonitorWizardTab } from "./MonitorWizardDrawer";
+import { R6DiscoveryMatrixView } from "./R6DiscoveryMatrixView";
+
+const LazyMonitorWizardDrawer = lazy(() => import("./MonitorWizardDrawer"));
 
 type WindowRange = "7d" | "14d" | "30d";
 type LeftBreakdownTab = "sov" | "terms";
@@ -59,7 +63,8 @@ interface EvidenceFocus {
  * - Never silently mixes live monitor names with fake curves: demo mode is explicitly labeled.
  */
 export default function MonitorsPage() {
-  const { isAuthenticated, authGeneration, openAuthPrompt } = useAuthSession();
+  const { isAuthenticated, authGeneration } = useAuthSession();
+  const [workspaceView, setWorkspaceView] = useState<"overview" | "compare">("overview");
   const [activeMetric, setActiveMetric] = useState<KpiMetricId>("volume");
   const [windowRange, setWindowRange] = useState<WindowRange>("14d");
   const [chartView, setChartView] = useState<"chart" | "table">("chart");
@@ -68,9 +73,15 @@ export default function MonitorsPage() {
   const [focus, setFocus] = useState<EvidenceFocus | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [scopeGeneration, setScopeGeneration] = useState(1);
+  const [wizardState, setWizardState] = useState<{ open: boolean; tab: MonitorWizardTab }>({
+    open: false,
+    tab: "collect",
+  });
 
   const monitorsQuery = useQuery(monitorsListQueryOptions(authGeneration, isAuthenticated));
-  const liveMonitorCount = monitorsQuery.data?.monitors.length ?? 0;
+  const liveMonitors = monitorsQuery.data?.monitors ?? [];
+  const liveMonitorCount = liveMonitors.length;
+  const activeLiveMonitor = liveMonitors[0] ?? null;
 
   const metric = DEMO_KPI_METRICS[activeMetric];
   const focusedBucketAt = focus?.kind === "bucket" ? focus.key : null;
@@ -157,14 +168,6 @@ export default function MonitorsPage() {
     [metric.label, metric.unitLabel],
   );
 
-  const handleProtectedAction = (actionName: string) => {
-    if (!isAuthenticated) {
-      openAuthPrompt(`「${actionName}」需要先登录账号并确认预算与范围。`);
-      return;
-    }
-    toast.info(`已准备「${actionName}」流程（联调阶段接入实时估价与确认）`);
-  };
-
   return (
     <div data-slot="monitors-workspace" className="h-full overflow-y-auto bg-[var(--color-canvas)]">
       <div className="mx-auto max-w-[1120px] space-y-6 px-5 py-6 sm:px-7 lg:px-10 lg:py-8">
@@ -186,21 +189,41 @@ export default function MonitorsPage() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => handleProtectedAction("补充采集")}
+              onClick={() => setWizardState({ open: true, tab: "collect" })}
               icon={<Download className="size-3.5" />}
             >
               补充采集
             </Button>
             <Button
-              variant="primary"
+              variant={workspaceView === "compare" ? "secondary" : "primary"}
               size="sm"
-              onClick={() => handleProtectedAction("对象比较分析")}
+              onClick={() =>
+                setWorkspaceView((prev) => (prev === "compare" ? "overview" : "compare"))
+              }
             >
-              <span>比较对象</span>
-              <ArrowRight className="size-3.5" />
+              {workspaceView === "compare" ? (
+                <>
+                  <ArrowLeft className="size-3.5" />
+                  <span>返回监测总览</span>
+                </>
+              ) : (
+                <>
+                  <span>比较对象</span>
+                  <ArrowRight className="size-3.5" />
+                </>
+              )}
             </Button>
           </div>
         </header>
+
+        {workspaceView === "compare" ? (
+          <R6DiscoveryMatrixView
+            monitorId={activeLiveMonitor?.id ?? null}
+            projectId={activeLiveMonitor?.projectId ?? null}
+            windowRange={windowRange}
+          />
+        ) : (
+          <>
 
         {/* Soft Tonal Filter Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -480,6 +503,8 @@ export default function MonitorsPage() {
             </div>
           </section>
         </div>
+          </>
+        )}
       </div>
 
       <Drawer
@@ -533,6 +558,16 @@ export default function MonitorsPage() {
           />
         )}
       </Drawer>
+
+      {wizardState.open ? (
+        <Suspense fallback={null}>
+          <LazyMonitorWizardDrawer
+            open={wizardState.open}
+            initialTab={wizardState.tab}
+            onOpenChange={(nextOpen) => setWizardState((prev) => ({ ...prev, open: nextOpen }))}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

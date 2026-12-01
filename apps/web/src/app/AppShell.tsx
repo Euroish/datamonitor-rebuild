@@ -16,7 +16,7 @@ import {
   User,
 } from "lucide-react";
 import * as m from "motion/react-m";
-import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, Suspense, lazy, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
 import { toast } from "sonner";
 import { useAuthSession } from "./AuthSessionProvider";
@@ -27,6 +27,14 @@ import { Drawer } from "@/ui/Drawer";
 import { SPRING_SNAPPY } from "@/ui/MotionShell";
 import { PopoverMenu } from "@/ui/PopoverMenu";
 import { StateNotice } from "@/ui/StateNotice";
+import type { MonitorWizardTab } from "@/features/monitors/MonitorWizardDrawer";
+
+const LazyRssSubscriptionsDrawer = lazy(
+  () => import("@/features/subscriptions/RssSubscriptionsDrawer"),
+);
+const LazyMonitorWizardDrawer = lazy(
+  () => import("@/features/monitors/MonitorWizardDrawer"),
+);
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -286,9 +294,13 @@ function WorkspaceModeRail({
 
 function ContextNavigator({
   onNavigate,
+  onOpenRssDrawer,
+  onOpenMonitorWizard,
   showModeTabs = false,
 }: {
   onNavigate?: () => void;
+  onOpenRssDrawer?: () => void;
+  onOpenMonitorWizard?: (tab?: MonitorWizardTab) => void;
   showModeTabs?: boolean;
 }) {
   const location = useLocation();
@@ -310,15 +322,18 @@ function ContextNavigator({
         </div>
 
         {isMonitors ? (
-          <Link
-            to="/monitors"
-            onClick={onNavigate}
+          <button
+            type="button"
+            onClick={() => {
+              onNavigate?.();
+              onOpenMonitorWizard?.("monitor");
+            }}
             aria-label="新建监测"
-            className="tactile-press inline-flex h-6.5 items-center gap-1 rounded-full bg-[var(--color-surface)] px-2.5 text-[11.5px] font-medium text-[var(--color-ink)] shadow-[var(--shadow-tile)] hover:bg-white"
+            className="tactile-press inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full bg-[var(--color-surface)] px-2.5 text-[11.5px] font-medium text-[var(--color-ink)] shadow-[var(--shadow-tile)] hover:bg-white"
           >
             <Plus className="size-3" />
             <span>新建</span>
-          </Link>
+          </button>
         ) : null}
       </div>
 
@@ -429,26 +444,18 @@ function ContextNavigator({
                   <Rss className="size-3 opacity-75" />
                   <span>订阅源</span>
                 </span>
-                <PopoverMenu
-                  align="start"
-                  trigger={
-                    <button
-                      type="button"
-                      aria-label="添加自定义 RSS 订阅源"
-                      className="inline-flex h-5.5 cursor-pointer items-center gap-0.5 rounded-full px-1.5 text-[11px] font-medium text-[var(--color-ink-muted)] transition-colors hover:bg-white/75 hover:text-[var(--color-ink)]"
-                    >
-                      <Plus className="size-3" />
-                      <span>订阅</span>
-                    </button>
-                  }
+                <button
+                  type="button"
+                  aria-label="添加自定义 RSS 订阅源"
+                  onClick={() => {
+                    onNavigate?.();
+                    onOpenRssDrawer?.();
+                  }}
+                  className="tactile-press inline-flex h-5.5 cursor-pointer items-center gap-0.5 rounded-full px-1.5 text-[11px] font-medium text-[var(--color-ink-muted)] transition-colors hover:bg-white/75 hover:text-[var(--color-ink)]"
                 >
-                  <div className="space-y-2">
-                    <p className="font-semibold text-[var(--color-ink)]">自定义 RSS 订阅</p>
-                    <p className="text-[12px] leading-relaxed text-[var(--color-ink-secondary)]">
-                      粘贴任意公开 RSS / Atom / 博客链接即可自动嗅探并订阅。后端自定义订阅接口已就绪，联调阶段直接接通。
-                    </p>
-                  </div>
-                </PopoverMenu>
+                  <Plus className="size-3" />
+                  <span>订阅</span>
+                </button>
               </div>
 
               {SOURCE_ITEMS.map((src) => (
@@ -505,6 +512,13 @@ export function AppShell() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [rssDrawerOpen, setRssDrawerOpen] = useState(false);
+  const [monitorWizard, setMonitorWizard] = useState<{ open: boolean; tab: MonitorWizardTab }>({
+    open: false,
+    tab: "monitor",
+  });
+  const openMonitorWizard = (tab: MonitorWizardTab = "monitor") =>
+    setMonitorWizard({ open: true, tab });
   const location = useLocation();
   const isMonitors = location.pathname.startsWith("/monitors");
 
@@ -603,7 +617,10 @@ export function AppShell() {
           aria-label="侧边导航"
           className="hidden h-full w-[204px] shrink-0 border-l border-[var(--color-border-subtle)] lg:block"
         >
-          <ContextNavigator />
+          <ContextNavigator
+            onOpenRssDrawer={() => setRssDrawerOpen(true)}
+            onOpenMonitorWizard={openMonitorWizard}
+          />
         </aside>
       ) : null}
 
@@ -614,7 +631,12 @@ export function AppShell() {
         description="阅读、自定义订阅与公开监测分析"
       >
         <div className="-mx-6 -my-5">
-          <ContextNavigator showModeTabs onNavigate={() => setMobileNavOpen(false)} />
+          <ContextNavigator
+            showModeTabs
+            onNavigate={() => setMobileNavOpen(false)}
+            onOpenRssDrawer={() => setRssDrawerOpen(true)}
+            onOpenMonitorWizard={openMonitorWizard}
+          />
         </div>
       </Drawer>
 
@@ -630,7 +652,23 @@ export function AppShell() {
         open={commandOpen}
         onOpenChange={setCommandOpen}
         onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
+        onOpenRssDrawer={() => setRssDrawerOpen(true)}
+        onOpenMonitorWizard={() => openMonitorWizard("monitor")}
       />
+      {rssDrawerOpen ? (
+        <Suspense fallback={null}>
+          <LazyRssSubscriptionsDrawer open={rssDrawerOpen} onOpenChange={setRssDrawerOpen} />
+        </Suspense>
+      ) : null}
+      {monitorWizard.open ? (
+        <Suspense fallback={null}>
+          <LazyMonitorWizardDrawer
+            open={monitorWizard.open}
+            initialTab={monitorWizard.tab}
+            onOpenChange={(nextOpen) => setMonitorWizard((prev) => ({ ...prev, open: nextOpen }))}
+          />
+        </Suspense>
+      ) : null}
       <AuthDialog />
     </div>
   );

@@ -1,6 +1,15 @@
 /**
  * Warm stone loading skeletons (never replace content regions with centered spinners).
  */
+export function SkeletonBlock({ className = "h-16 w-full" }: { className?: string }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={`animate-pulse rounded-[var(--radius-tile)] bg-[var(--color-inset)] ${className}`}
+    />
+  );
+}
+
 export function FeedListSkeleton() {
   return (
     <div aria-busy="true" aria-label="正在加载内容流" className="space-y-2 px-2.5 py-2">
