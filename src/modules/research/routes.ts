@@ -8,6 +8,8 @@ import {
   L2ComparisonInput,
   MentionMatrixInput,
   MentionMatrixResponse,
+  MonitorMentionMatrixInput,
+  MonitorMentionMatrixResponse,
   MonitorResearchDiscoveryInput,
   MonitorResearchDiscoveryResponse,
   ResearchDiscoveryInput,
@@ -18,7 +20,7 @@ import {
 import type { CpuExecutor } from "../../platform/cpu-executor";
 import { runL2ResearchComparison } from "./comparison";
 import { runMonitorResearchDiscovery, runResearchDiscovery } from "./discovery";
-import { runMentionMatrix } from "./mention-matrix";
+import { runMentionMatrix, runMonitorMentionMatrix } from "./mention-matrix";
 import { runL1ResearchOverview } from "./overview";
 import { getProjectResearchScopeTree } from "./scope";
 import {
@@ -66,6 +68,10 @@ export async function researchRoutes(
   api.post("/v1/projects/:id/research/mention-matrix",
     { handlerTimeout: 25_000, config: browserAuth, schema: { params: ParamsId, body: MentionMatrixInput, response: { 200: MentionMatrixResponse } } },
     (request) => runMentionMatrix(pool, request.actor!, request.params.id, request.body, cpuExecutor));
+
+  api.post("/v1/intelligence/monitors/:id/research/mention-matrix",
+    { handlerTimeout: 25_000, config: browserAuth, schema: { params: ParamsId, body: MonitorMentionMatrixInput, response: { 200: MonitorMentionMatrixResponse } } },
+    (request) => runMonitorMentionMatrix(pool, request.actor!, request.params.id, request.body, cpuExecutor));
 
   api.get("/v1/projects/:id/research/tasks",
     { config: readAuth, schema: { params: ParamsId } },

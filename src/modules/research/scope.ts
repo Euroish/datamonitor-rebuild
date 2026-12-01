@@ -325,7 +325,7 @@ export async function resolveMonitorResearchContext(
   monitorId: string,
   input: MonitorResearchScopeRequest = {},
 ): Promise<ScopedResearchContext> {
-  if ("batchIds" in input) fail(422, "Monitor discovery does not support batch selection");
+  if ("batchIds" in input) fail(422, "Monitor research does not support batch selection");
   if (input.sourceIds !== undefined && input.targetKeys !== undefined) {
     fail(422, "Select either sourceIds or targetKeys, not both");
   }

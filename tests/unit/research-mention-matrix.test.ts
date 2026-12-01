@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
+import type { Pool } from "pg";
+import type { Actor } from "../../packages/contracts/src/access";
 import { analyzeMentionMatrix, normalizeMentionDefinitions, summarizeMentionComparisons, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
+import { runMonitorMentionMatrix } from "../../src/modules/research/mention-matrix";
 import type { ResearchTextDocument } from "../../src/modules/research/text-sample";
-import { createCpuExecutor } from "../../src/platform/cpu-executor";
+import { CpuExecutorBusyError, createCpuExecutor } from "../../src/platform/cpu-executor";
 
 const object = { label: "Model A", aliases: ["Model A"] };
 const attribute = { label: "sealing", aliases: ["leak", "leaks"] };
@@ -11,6 +14,29 @@ const document = (n: number, body: string, overrides: Partial<ResearchTextDocume
   id: `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`,
   platform: "reddit", title: null, body_text: body, title_truncated: false, body_truncated: false,
   author_handle: null, thread_kind: null, thread_external_id: null, fingerprint: "fixture", ...overrides,
+});
+
+test("monitor matrix waits for CPU admission before loading any research scope", async () => {
+  const executor = createCpuExecutor({ concurrency: 1, maxQueued: 1 });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const finished = new Error("fixture stopped");
+  const occupied = executor.run(async () => { await gate; throw finished; });
+  let dbCalls = 0;
+  const pool = { connect: () => { dbCalls++; throw new Error("unexpected database access"); } } as unknown as Pool;
+  const actor: Actor = { sessionId: "session", userId: "viewer", email: "", role: "viewer", clientKind: "browser", scopes: [], allowedSourceIds: null };
+  const input = { objects: [object], attributes: [attribute] };
+  const queued = runMonitorMentionMatrix(pool, actor, "monitor", input, executor);
+  const drained = Promise.allSettled([occupied, queued]);
+  try {
+    await assert.rejects(runMonitorMentionMatrix(pool, actor, "monitor", input, executor), CpuExecutorBusyError);
+    assert.equal(dbCalls, 0, "queued and rejected analyses must not load scope or samples");
+  } finally {
+    await executor.stop();
+    release();
+    await drained;
+  }
+  assert.equal(dbCalls, 0);
 });
 
 test("literal co-mentions retain negation and opposing evidence without assigning sentiment", () => {

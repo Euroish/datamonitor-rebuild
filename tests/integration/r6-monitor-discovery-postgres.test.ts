@@ -6,10 +6,12 @@ import type { Actor } from "../../packages/contracts/src/access";
 import { createSession } from "../../src/modules/access/sql";
 import { analyzeResearchDiscovery, type DiscoveryAnalysisJob } from "../../src/modules/research/discovery-analysis";
 import { runMonitorResearchDiscovery } from "../../src/modules/research/discovery";
+import { analyzeMentionMatrix, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
+import { runMonitorMentionMatrix } from "../../src/modules/research/mention-matrix";
 import type { CpuExecutor } from "../../src/platform/cpu-executor";
 import { testDatabase } from "../helpers/database";
 
-test("monitor discovery reads only the current viewer's stored scope without creating projects or collection jobs", async (t) => {
+test("monitor discovery and matrix use the authorized stored scope without creating projects or collection jobs", async (t) => {
   const db = await testDatabase();
   t.after(db.close);
   const origin = "http://monitor-research.test";
@@ -127,6 +129,66 @@ test("monitor discovery reads only the current viewer's stored scope without cre
   const empty = await app.inject({ method: "POST", url: `/v1/intelligence/monitors/${emptyMonitorId}/research/discovery`, headers: viewerHeaders, payload: {} });
   assert.equal(empty.statusCode, 200, empty.body);
   assert.equal(empty.json().status, "empty_scope");
+  const matrixUrl = `/v1/intelligence/monitors/${monitorId}/research/mention-matrix`;
+  const matrixInput = { objects: [{ label: "coffee", aliases: ["coffee"] }], attributes: [{ label: "grinder", aliases: ["grinder"] }] };
+  const matrixPost = (payload: object, requestHeaders = viewerHeaders) => app.inject({ method: "POST", url: matrixUrl, headers: requestHeaders, payload });
+  const matrixResponse = await matrixPost(matrixInput);
+  assert.equal(matrixResponse.statusCode, 200, matrixResponse.body);
+  const matrix = matrixResponse.json();
+  assert.equal(matrix.monitorId, monitorId);
+  assert.equal(matrix.projectId, undefined);
+  assert.equal(matrix.scope.timeBasis, "published_at_or_first_seen");
+  assert.deepEqual(matrix.sampling.sampledContentIds, result.sampling.sampledContentIds);
+  assert.equal(matrix.cells[0].contentCount, 3);
+  assert.deepEqual(new Set(matrix.cells[0].evidence.map((item: { contentId: string }) => item.contentId)), new Set([contents[0], contents[2], contents[3]]));
+  assert.ok(!matrixResponse.body.includes("hiddenprivate") && !matrixResponse.body.includes("outsidemonitor"));
+  assert.equal((await app.inject({ method: "POST", url: matrixUrl, headers: { origin }, payload: matrixInput })).statusCode, 401);
+  assert.equal((await matrixPost(matrixInput, otherHeaders)).statusCode, 404);
+  assert.equal((await matrixPost(matrixInput, headers(restrictedSession.token))).statusCode, 404);
+  assert.equal((await app.inject({ method: "POST", url: matrixUrl, headers: { origin, authorization: `Bearer ${machineSession.token}` }, payload: matrixInput })).statusCode, 403);
+  assert.equal((await matrixPost({ ...matrixInput, scope: { batchIds: [batches[0]] } })).statusCode, 400);
+  assert.equal((await matrixPost({ ...matrixInput, scope: { threadAware: true } })).statusCode, 400);
+  assert.equal((await matrixPost({ ...matrixInput, scope: { sourceIds: [sources[0]], targetKeys: ["search:r6-0"] } })).statusCode, 422);
+  const matrixEmpty = await matrixPost({ ...matrixInput, scope: { sourceIds: [] } });
+  assert.equal(matrixEmpty.statusCode, 200, matrixEmpty.body);
+  assert.equal(matrixEmpty.json().sampling.totalInScope, 0);
+  assert.equal(matrixEmpty.json().cells[0].sampleSharePct, null);
+  const matrixWindow = await matrixPost({ ...matrixInput, scope: { from: "2026-01-03T00:00:00Z", to: "2026-01-04T00:00:00Z" } });
+  assert.equal(matrixWindow.statusCode, 200, matrixWindow.body);
+  assert.deepEqual(new Set(matrixWindow.json().sampling.sampledContentIds), new Set([contents[2], contents[5]]));
+  assert.equal(matrixWindow.json().cells[0].contentCount, 1);
+  const pushMatrix = await matrixPost({ ...matrixInput, scope: { sourceIds: [sources[1]] } });
+  assert.equal(pushMatrix.statusCode, 200, pushMatrix.body);
+  assert.equal(pushMatrix.json().sampling.totalInScope, 2);
+  assert.equal(pushMatrix.json().cells[0].contentCount, 2);
+  const publishedMatrix = await matrixPost({ ...matrixInput, scope: { from: "2026-01-03T00:00:00Z", to: "2026-01-04T00:00:00Z", timeBasis: "published" } });
+  assert.equal(publishedMatrix.statusCode, 200, publishedMatrix.body);
+  assert.deepEqual(publishedMatrix.json().sampling.sampledContentIds, [contents[2]]);
+  const pageMatrixInput = { ...matrixInput, evidence: { objectLabel: "coffee", attributeLabel: "grinder", offset: 1, limit: 1,
+    expectedFingerprint: matrix.analysisFingerprint } };
+  const matrixPage = await matrixPost(pageMatrixInput);
+  assert.equal(matrixPage.statusCode, 200, matrixPage.body);
+  assert.equal(matrixPage.json().cells[0].evidence[0].contentId, matrix.cells[0].evidence[1].contentId);
+  assert.equal(matrixPage.json().evidencePage.hasMore, true);
+  const changedDefinition = await matrixPost({ ...pageMatrixInput, attributes: [{ label: "grinder", aliases: ["infuser"] }] });
+  assert.equal(changedDefinition.statusCode, 409, changedDefinition.body);
+  const item = matrix.cells[0].evidence[0];
+  const reviewInput = { ...matrixInput, review: { claim: "User hypothesis", expectedFingerprint: matrix.analysisFingerprint, entries: [{
+    objectLabel: "coffee", attributeLabel: "grinder", verdict: "supports", reference: {
+      contentId: item.contentId, field: item.field, projectionSha256: item.projectionSha256,
+      objectStart: item.objectMatch.start, objectEnd: item.objectMatch.end,
+      attributeStart: item.attributeMatch.start, attributeEnd: item.attributeMatch.end,
+    },
+  }] } };
+  const reviewed = await matrixPost(reviewInput);
+  assert.equal(reviewed.statusCode, 200, reviewed.body);
+  assert.equal(reviewed.json().review.reviewedCount, 1);
+  assert.equal(reviewed.json().review.unreviewedCandidateCount, 2);
+  assert.equal(reviewed.json().cells[0].review.supports, 1);
+  const forgedReview = await matrixPost({ ...reviewInput, review: { ...reviewInput.review, entries: [{
+    ...reviewInput.review.entries[0], reference: { ...reviewInput.review.entries[0].reference, contentId: contents[1] },
+  }] } });
+  assert.equal(forgedReview.statusCode, 422, forgedReview.body);
   const after = await db.pool.query("SELECT (SELECT COUNT(*) FROM monitor_project) AS projects, (SELECT COUNT(*) FROM source_collection_job) AS jobs");
   assert.deepEqual(after.rows, before.rows);
 
@@ -135,6 +197,11 @@ test("monitor discovery reads only the current viewer's stored scope without cre
   const revokedPage = await post(pageRequest);
   assert.equal(revokedPage.statusCode, 409, revokedPage.body);
   assert.ok(!revokedPage.body.includes(texts[2]));
+  for (const payload of [pageMatrixInput, reviewInput]) {
+    const revokedMatrix = await matrixPost(payload);
+    assert.equal(revokedMatrix.statusCode, 409, revokedMatrix.body);
+    assert.ok(!revokedMatrix.body.includes(texts[2]));
+  }
   await db.pool.query("UPDATE collection_batch SET visibility='shared', created_by_user_id=$2 WHERE id=$1", [batches[2], viewerId]);
 
   const executor = (change: () => Promise<unknown>): CpuExecutor => ({
@@ -146,6 +213,33 @@ test("monitor discovery reads only the current viewer's stored scope without cre
     },
     async stop() {},
   });
+  const matrixExecutor = (change: () => Promise<unknown>): CpuExecutor => ({
+    async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
+      const ready = typeof job === "function" ? await job() : job;
+      const output = analyzeMentionMatrix(ready.workerData as MentionAnalysisJob);
+      await change();
+      return output as T;
+    },
+    async stop() {},
+  });
+  try {
+    await assert.rejects(runMonitorMentionMatrix(db.pool, actor, monitorId, matrixInput, matrixExecutor(() =>
+      db.pool.query("UPDATE collection_batch SET visibility='private', created_by_user_id=$2 WHERE id=$1", [batches[2], otherId]))), { statusCode: 409 });
+  } finally {
+    await db.pool.query("UPDATE collection_batch SET visibility='shared', created_by_user_id=$2 WHERE id=$1", [batches[2], viewerId]);
+  }
+  try {
+    await assert.rejects(runMonitorMentionMatrix(db.pool, actor, monitorId, matrixInput, matrixExecutor(() =>
+      db.pool.query("UPDATE content SET body_text='changed during matrix' WHERE id=$1", [contents[2]]))), { statusCode: 409 });
+  } finally {
+    await db.pool.query("UPDATE content SET body_text=$2 WHERE id=$1", [contents[2], texts[2]]);
+  }
+  try {
+    await assert.rejects(runMonitorMentionMatrix(db.pool, actor, monitorId, matrixInput, matrixExecutor(() =>
+      db.pool.query("DELETE FROM intel_monitor_source WHERE monitor_id=$1 AND collection_source_id=$2", [monitorId, sources[1]]))), { statusCode: 409 });
+  } finally {
+    await db.pool.query("INSERT INTO intel_monitor_source(monitor_id,collection_source_id) VALUES($1,$2)", [monitorId, sources[1]]);
+  }
   try {
     await assert.rejects(runMonitorResearchDiscovery(db.pool, actor, monitorId, {}, executor(() =>
       db.pool.query("UPDATE collection_batch SET visibility='private', created_by_user_id=$2 WHERE id=$1", [batches[2], otherId]))), { statusCode: 409 });
@@ -175,6 +269,12 @@ test("monitor discovery reads only the current viewer's stored scope without cre
       db.pool.query("UPDATE intel_monitor SET owner_user_id=$2 WHERE id=$1", [monitorId, otherId]))), { statusCode: 404 });
   } finally {
     await db.pool.query("UPDATE intel_monitor SET owner_user_id=$2 WHERE id=$1", [monitorId, viewerId]);
+  }
+  try {
+    await assert.rejects(runMonitorMentionMatrix(db.pool, actor, monitorId, matrixInput, matrixExecutor(() =>
+      db.pool.query("UPDATE app_session SET allowed_source_ids='{}'::uuid[] WHERE id=$1", [viewerSession.id]))), { statusCode: 404 });
+  } finally {
+    await db.pool.query("UPDATE app_session SET allowed_source_ids=NULL WHERE id=$1", [viewerSession.id]);
   }
   try {
     await assert.rejects(runMonitorResearchDiscovery(db.pool, actor, monitorId, {}, executor(() =>

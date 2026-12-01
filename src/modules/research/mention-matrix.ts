@@ -1,16 +1,36 @@
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
-import type { MentionMatrixRequest, MentionMatrixResponse } from "../../../packages/contracts/src/research";
+import type { MentionMatrixRequest, MentionMatrixResponse, MonitorMentionMatrixRequest, MonitorMentionMatrixResponse } from "../../../packages/contracts/src/research";
 import type { CpuExecutor } from "../../platform/cpu-executor";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { normalizeMentionDefinitions, summarizeMentionComparisons, type MentionAnalysisJob } from "./mention-analysis";
-import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, validateResearchSample, type ResearchTextSample } from "./sample-snapshot";
+import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, validateResearchSample, type ResearchSampleSource, type ResearchTextSample } from "./sample-snapshot";
 
 export async function runMentionMatrix(
   pool: Pool, actor: Actor, projectId: string, input: MentionMatrixRequest, cpuExecutor: CpuExecutor,
 ): Promise<MentionMatrixResponse> {
+  return { projectId, ...await mentionMatrix(pool, actor, projectId, input, cpuExecutor) };
+}
+
+export async function runMonitorMentionMatrix(
+  pool: Pool, actor: Actor, monitorId: string, input: MonitorMentionMatrixRequest, cpuExecutor: CpuExecutor,
+): Promise<MonitorMentionMatrixResponse> {
+  return { monitorId, ...await mentionMatrix(pool, actor, { monitorId }, input, cpuExecutor) };
+}
+
+async function mentionMatrix(
+  pool: Pool, actor: Actor, source: string, input: MentionMatrixRequest, cpuExecutor: CpuExecutor,
+): Promise<Omit<MentionMatrixResponse, "projectId">>;
+async function mentionMatrix(
+  pool: Pool, actor: Actor, source: { monitorId: string }, input: MonitorMentionMatrixRequest, cpuExecutor: CpuExecutor,
+): Promise<Omit<MonitorMentionMatrixResponse, "monitorId">>;
+async function mentionMatrix(
+  pool: Pool, actor: Actor, source: ResearchSampleSource,
+  input: MentionMatrixRequest | MonitorMentionMatrixRequest, cpuExecutor: CpuExecutor,
+): Promise<Omit<MonitorMentionMatrixResponse, "monitorId">> {
+  const scope = input.scope ?? {};
   const objects = normalizeMentionDefinitions(input.objects);
   const attributes = normalizeMentionDefinitions(input.attributes);
   const evidencePage = input.evidence ? {
@@ -39,7 +59,7 @@ export async function runMentionMatrix(
   let snapshot: ResearchTextSample | undefined;
   const cells = await cpuExecutor.run<MentionMatrixResponse["cells"]>(async () => {
     if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
-    snapshot = await transaction(pool, (client) => loadResearchSample(client, actor, projectId, input.scope));
+    snapshot = await transaction(pool, (client) => loadResearchSample(client, actor, source, scope));
     const remaining = RESEARCH_SAMPLE_BUDGET_MS - (Date.now() - started);
     if (remaining <= 1_000) fail(503, "Research analysis timed out");
     return {
@@ -51,10 +71,9 @@ export async function runMentionMatrix(
     };
   });
   if (!snapshot) fail(503, "Research analysis did not load its input");
-  if (snapshot.ctx.scope.timeBasis === "published_at_or_first_seen") fail(422, "Unsupported project time basis");
-  const projectScope = { ...snapshot.ctx.scope, timeBasis: snapshot.ctx.scope.timeBasis };
+  if (typeof source === "string" && snapshot.ctx.scope.timeBasis === "published_at_or_first_seen") fail(422, "Unsupported project time basis");
   const finished = snapshot;
-  await transaction(pool, (client) => validateResearchSample(client, actor, projectId, input.scope, finished));
+  await transaction(pool, (client) => validateResearchSample(client, actor, source, scope, finished));
   if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
   const segmentationEngine = `Intl.Segmenter/ICU ${process.versions.icu ?? "unknown"}`;
   const analysisFingerprint = createHash("sha256").update(JSON.stringify({
@@ -79,12 +98,11 @@ export async function runMentionMatrix(
   })).digest("hex");
 
   return {
-    projectId,
     dataVersion: snapshot.ctx.dataVersion,
     analysisFingerprint,
     snapshotAt: snapshot.snapshotAt,
     generatedAt: new Date().toISOString(),
-    scope: projectScope,
+    scope: snapshot.ctx.scope,
     method: {
       version: "literal-sentence-cooccurrence-v2",
       offsetUnit: "utf16_code_units_half_open",

@@ -357,6 +357,11 @@ export const MentionMatrixInput = Type.Object({
   }, { additionalProperties: false })),
 }, { additionalProperties: false });
 export type MentionMatrixRequest = Static<typeof MentionMatrixInput>;
+export const MonitorMentionMatrixInput = Type.Object({
+  ...Type.Omit(MentionMatrixInput, ["scope"]).properties,
+  scope: Type.Optional(MonitorResearchScopeInput),
+}, { additionalProperties: false });
+export type MonitorMentionMatrixRequest = Static<typeof MonitorMentionMatrixInput>;
 
 const MentionMatch = Type.Object({
   text: Type.String(),
@@ -511,6 +516,12 @@ export const MentionMatrixResponse = Type.Object({
   })),
 }, { additionalProperties: false });
 export type MentionMatrixResponse = Static<typeof MentionMatrixResponse>;
+export const MonitorMentionMatrixResponse = Type.Object({
+  monitorId: Id,
+  ...Type.Omit(MentionMatrixResponse, ["projectId", "scope"]).properties,
+  scope: Type.Object({ ...MentionMatrixResponse.properties.scope.properties, timeBasis: MonitorResearchTimeBasis }),
+}, { additionalProperties: false });
+export type MonitorMentionMatrixResponse = Static<typeof MonitorMentionMatrixResponse>;
 
 const DiscoveryEvidenceKind = Type.Union([Type.Literal("keyword"), Type.Literal("phrase")]);
 export const ResearchDiscoveryInput = Type.Object({

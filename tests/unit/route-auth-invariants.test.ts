@@ -35,6 +35,7 @@ test("INV-001: unauthenticated requests to protected routes are rejected before 
     ["POST", "/v1/projects/99999999-9999-9999-9999-999999999902/research/l2"],
     ["POST", "/v1/projects/99999999-9999-9999-9999-999999999902/research/discovery"],
     ["POST", "/v1/intelligence/monitors/99999999-9999-9999-9999-999999999902/research/discovery"],
+    ["POST", "/v1/intelligence/monitors/99999999-9999-9999-9999-999999999902/research/mention-matrix"],
     ["GET", "/v1/projects/99999999-9999-9999-9999-999999999902/research/tasks"],
     ["POST", "/v1/projects/99999999-9999-9999-9999-999999999902/research/tasks"],
     ["GET", "/v1/workspace/queries"],
