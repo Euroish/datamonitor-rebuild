@@ -14,28 +14,28 @@ interface ButtonProps extends useRender.ComponentProps<"button"> {
 
 const VARIANT_CLASS: Record<ButtonVariant, string> = {
   primary:
-    "border-[var(--color-primary)] bg-[var(--color-primary)] text-[var(--color-primary-foreground)] shadow-[var(--shadow-xs)] [box-shadow:inset_0_1px_0_rgba(255,255,255,0.16),0_1px_2px_rgba(0,0,0,0.14)] hover:bg-[var(--color-primary-hover)]",
+    "border-transparent bg-[var(--color-primary)] text-[var(--color-primary-foreground)] [box-shadow:inset_0_1px_0_rgba(255,255,255,0.14),0_1px_3px_rgba(28,25,23,0.16)] hover:bg-[var(--color-primary-hover)]",
   outline:
     "border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)] hover:bg-[var(--color-canvas)]",
   secondary:
-    "border-transparent bg-[var(--color-surface-muted)] text-[var(--color-ink)] hover:bg-[var(--color-surface-hover)]",
+    "border-transparent bg-[var(--color-inset)] text-[var(--color-ink)] hover:bg-[var(--color-surface-hover)]",
   ghost:
     "border-transparent bg-transparent text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-ink)]",
 };
 
 const SIZE_CLASS: Record<ButtonSize, string> = {
-  xs: "h-6.5 px-2 text-[12px] gap-1 rounded-[6px]",
+  xs: "h-6.5 px-2.5 text-[12px] gap-1 rounded-[7px]",
   sm: "h-7.5 px-2.5 text-[13px] gap-1.5 rounded-[var(--radius-control)]",
-  default: "h-8.5 px-3 text-[13px] gap-1.5 rounded-[var(--radius-control)]",
+  default: "h-8.5 px-3.5 text-[13px] gap-1.5 rounded-[var(--radius-control)]",
   "icon-sm": "size-7.5 rounded-[var(--radius-control)]",
 };
 
 /**
- * Authentic Coss UI / Base UI Button primitive.
- * Uses `@base-ui/react/use-render` + `mergeProps` with refined achromatic elevation.
+ * Soft editorial Coss/Base UI Button primitive.
+ * Uses `@base-ui/react/use-render` + `mergeProps` with tonal elevation instead of stiff wireframe borders.
  */
 export function Button({
-  variant = "outline",
+  variant = "secondary",
   size = "default",
   active = false,
   icon,
@@ -46,7 +46,7 @@ export function Button({
   ...rest
 }: ButtonProps) {
   const visualClass = active
-    ? "border-[var(--color-border-strong)] bg-[var(--color-surface-active)] text-[var(--color-ink)]"
+    ? "border-transparent bg-[var(--color-inset)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
     : VARIANT_CLASS[variant];
 
   const defaultProps: useRender.ElementProps<"button"> = {

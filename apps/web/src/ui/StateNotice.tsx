@@ -21,7 +21,7 @@ const ICON_MAP: Record<NoticeKind, ReactNode> = {
 };
 
 /**
- * Coss-grade neutral in-place status notice (no loud pastel walls).
+ * Soft warm-tonal in-place status notice (borderless paper inset, zero harsh box chrome).
  */
 export function StateNotice({ kind, title, description, requestId, action }: StateNoticeProps) {
   const [copied, setCopied] = useState(false);
@@ -37,10 +37,10 @@ export function StateNotice({ kind, title, description, requestId, action }: Sta
     <div
       role={kind === "error" || kind === "conflict" ? "alert" : "status"}
       data-slot="state-notice"
-      className="rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 shadow-[var(--shadow-xs)]"
+      className="rounded-[var(--radius-panel)] bg-[var(--color-inset)] p-4"
     >
       <div className="flex items-start gap-3">
-        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-[var(--color-surface-muted)]">
+        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] bg-[var(--color-surface)] shadow-[var(--shadow-xs)]">
           {ICON_MAP[kind]}
         </span>
         <div className="min-w-0 flex-1 space-y-1">

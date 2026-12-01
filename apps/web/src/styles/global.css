@@ -3,7 +3,7 @@
 
 @layer base {
   html {
-    background-color: var(--color-canvas);
+    background-color: var(--color-shell);
     color: var(--color-ink);
     font-family: var(--font-sans);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
@@ -15,11 +15,11 @@
   body {
     margin: 0;
     min-height: 100dvh;
-    background-color: var(--color-canvas);
+    background-color: var(--color-shell);
     color: var(--color-ink);
     font-size: 14px;
-    line-height: 1.5;
-    caret-color: var(--color-ink);
+    line-height: 1.55;
+    caret-color: var(--color-accent);
   }
 
   ::selection {
@@ -28,9 +28,9 @@
   }
 
   :focus-visible {
-    outline: 2px solid rgba(23, 23, 23, 0.45);
+    outline: 2px solid rgba(28, 25, 23, 0.36);
     outline-offset: 2px;
-    border-radius: 6px;
+    border-radius: 7px;
   }
 
   a {
@@ -40,7 +40,7 @@
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(0, 0, 0, 0.14) transparent;
+    scrollbar-color: rgba(28, 25, 23, 0.14) transparent;
   }
 }
 
@@ -50,11 +50,11 @@
 
 .tactile-press {
   transition:
-    transform 120ms var(--sift-ease-out),
-    background-color 140ms ease,
-    border-color 140ms ease,
-    color 140ms ease,
-    box-shadow 140ms ease;
+    transform 130ms var(--sift-ease-out),
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease;
 }
 
 .tactile-press:active:not(:disabled) {

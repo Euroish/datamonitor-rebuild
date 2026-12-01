@@ -3,16 +3,17 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Bookmark,
   ExternalLink,
+  Languages,
   Layers,
   MessageSquare,
   RefreshCw,
+  Sparkles,
   ThumbsUp,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { apiRequest } from "@/api/client";
 import type { FeedCardDto, FeedModeValue, FeedStreamResponseDto } from "@/api/contracts";
-import { useAuthSession } from "@/app/AuthSessionProvider";
 import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
 import { Drawer } from "@/ui/Drawer";
@@ -24,34 +25,39 @@ import {
   COVER_WARM_PAPER,
 } from "./editorialCovers";
 
+type LaneFilter = "all" | "info" | "social";
+
+interface PrototypeComment {
+  author: string;
+  time: string;
+  score: string;
+  text: string;
+}
+
 interface PrototypeArticle {
   id: string;
   lane: "info" | "social";
   sourceLabel: string;
   sourceMono: string;
+  sourceTone: string;
   community: string | null;
   authorHandle: string;
   publishedLabel: string;
   isFetchedTimeOnly: boolean;
-  completeness: "原文全文" | "RSS 摘要";
+  completeness: "原文全文" | "RSS 摘要" | "仅标题";
   headline: string;
+  originalHeadline?: string | null;
   tldr: string;
-  body: readonly string[];
-  quote?: string;
+  originalTldr?: string | null;
+  body: string[];
   coverUrl: string | null;
   corroborationCount: number;
-  sparkline: ReadonlyArray<number | null>;
+  sparkline: Array<number | null>;
   primaryMetric: string;
   commentsLabel: string;
   collectedComments: number;
   reportedComments: number;
-  comments: ReadonlyArray<{
-    author: string;
-    time: string;
-    score: string;
-    text: string;
-    contextMissing?: boolean;
-  }>;
+  comments: PrototypeComment[];
   url: string;
 }
 
@@ -61,80 +67,80 @@ const PROTOTYPE_ARTICLES: readonly PrototypeArticle[] = [
     lane: "info",
     sourceLabel: "Engineering Weekly",
     sourceMono: "EW",
+    sourceTone: "bg-[#2557D6]/[0.1] text-[#2557D6]",
     community: "系统架构",
     authorHandle: "Linus Chen",
     publishedLabel: "28 分钟前",
     isFetchedTimeOnly: false,
     completeness: "原文全文",
-    headline:
-      "单机 4 GB 内存下的 PostgreSQL 16 读模型：把多平台舆情聚合延迟压进 3 秒以内",
+    headline: "单机 4 GB 内存下的 PostgreSQL 16 读模型：把多平台舆情聚合延迟压进 3 秒以内",
+    originalHeadline:
+      "PostgreSQL 16 Read Models on a 4 GB Single Host: Sub-3s Multi-Platform Aggregation",
     tldr: "通过将重聚合移入共享执行器、读模型预计算并严格限制首屏 2 个并行请求，单台低配节点即可在混合采集与分析负载下保持 2–5 秒端到端可用结果。",
+    originalTldr:
+      "Moving heavy rollups into a shared executor with precomputed read models and a strict 2-request landing budget keeps end-to-end latency within 2–5s on a 4 GB host.",
     body: [
       "公开数据分析产品最容易踩的陷阱，是把浏览入口做成重型 BI 控制台：首屏同时发出七八个聚合查询，前端列表再逐行预拉详情和评论数，几名并发用户就能把单机 PG16 连接池彻底打满。",
-      "在最新的读模型重构中，我们将首页流与监测/分析路由彻底物理隔离：阅读首屏只消费轻投影（≤ 200 KiB gzip，零图表库依赖），并把栏目洞察和 L3 主题建模放到 202 异步队列，在用户真正展开面板时才按服务端 Retry-After 有界轮询。",
-      "实测结果表明，当采集任务与阅读流并发运行时，主内容流 P95 首包保持在 380ms 内；而监测详情通过 rollup 与实时窗口边界合并，实现了 14 天到 90 天窗口的精确区间下钻与 2.4 秒端到端可用渲染。",
+      "在最新的读模型重构中，我们将首页流与监测/分析路由彻底物理隔离：阅读首屏只消费轻投影（≤ 200 KiB gzip，零图表库依赖），并把栏目洞察和 L3 主题建模放到 202 异步队列，在用户点击折叠卡片或发起分析时才按需唤醒。",
+      "前端侧同时约束 HeavyQueryGate 最大并发为 2，并对 202 轮询尊重服务端 Retry-After、在标签页隐藏时自动暂停，彻底消除后台空转对生产数据库的挤压。",
     ],
-    quote: "前端性能不是靠缓存一堆本地副本撑出来的，而是让每一次请求都克制、可取消、且与服务端读模型精确对齐。",
     coverUrl: COVER_ARCHITECTURE,
     corroborationCount: 4,
-    sparkline: [12, 18, 22, 19, 34, 48, 62, 74],
+    sparkline: [22, 26, 29, 35, 44, 52, 68, 79],
     primaryMetric: "热度 86",
     commentsLabel: "42 讨论",
-    collectedComments: 42,
-    reportedComments: 48,
+    collectedComments: 18,
+    reportedComments: 42,
     comments: [
       {
-        author: "u/pg_tuner",
-        time: "18 分钟前",
-        score: "64",
-        text: "把 rollup 和实时边界合并的做法很务实，尤其在单机 4GB 环境下，能省掉大量全表扫描。",
+        author: "m_keller",
+        time: "14 分钟前",
+        score: "38",
+        text: "把 ECharts 隔离在懒加载监测路由这一步很关键，普通读资讯的人首屏根本不需要下发 300KB 的画布代码。",
       },
       {
-        author: "u/frontend_craft",
+        author: "s_tanaka",
         time: "9 分钟前",
-        score: "31",
-        text: "阅读入口零 ECharts 依赖这一点非常关键，很多信息流产品越做越重就是因为首屏塞进了整个可视化引擎。",
+        score: "21",
+        text: "我们也在 4GB 机器上跑 PG16，配合 Retry-After 轮询 + 标签页隐藏暂停后，晚间空闲 CPU 直接降了一半。",
       },
     ],
-    url: "https://example.com/pg16-read-model",
+    url: "https://example.com/pg16-read-models",
   },
   {
     id: "p-2",
     lane: "social",
     sourceLabel: "Reddit",
     sourceMono: "r/",
+    sourceTone: "bg-[#C85A32]/[0.11] text-[#B84A24]",
     community: "r/LocalLLaMA",
-    authorHandle: "u/eval_builder",
+    authorHandle: "u/quant_builder",
     publishedLabel: "收录于 14 分钟前",
     isFetchedTimeOnly: true,
-    completeness: "RSS 摘要",
-    headline:
-      "r/LocalLLaMA 热议：小模型长上下文检索准确率 vs 端到端响应延迟，生产团队最在意哪一项？",
-    tldr: "社区 180+ 工程师实测反馈显示，超过 5 秒才出首图或分析结论的分析产品弃用率明显上升；清晰口径与一键直达原文比花哨仪表盘更能建立信任。",
+    completeness: "原文全文",
+    headline: "r/LocalLLaMA 热议：小模型长上下文检索准确率 vs 端到端响应延迟，生产团队最在意哪一项？",
+    originalHeadline:
+      "r/LocalLLaMA: Small-Model Long-Context Recall vs End-to-End Latency — What Matters in Production?",
+    tldr: "社区 180+ 工程师实测反馈显示，超过 5 秒才出首图或分析结论的产品弃用率明显上升；清晰口径与一键直达原文证据比炫酷长报告更受欢迎。",
+    originalTldr:
+      "Feedback from 180+ engineers shows sharp abandonment past 5 seconds; clear metric definitions and direct evidence links beat verbose reports.",
     body: [
-      "本周社区对 7B–32B 本地推理模型在长文档检索上的延迟与召回做了横向对照。一个出乎意料的共识是：团队并不介意先看到基于存量样本的快速趋势与代表原文，只要系统诚实标明口径、样本量与缺失区间。",
-      "真正让用户流失的，是界面顶着一个转圈骨架屏卡住 15 秒，或者把无法统计的空值直接画成 0 误导判断。",
+      "过去三个月我们把内部研究检索工具开放给 60 名产品与数据同事使用。最有意思的发现是：大家几乎不看 3000 字的自动长报告，却高频点击“异常峰值 → 当日原帖与热评”。",
+      "一旦系统在展示某条趋势线时顺手标明“样本口径为 stored_sample、11-24 为缺测未补零”，分析师反而敢直接把结论贴进周报，不会再反复追问数字从哪来。",
     ],
     coverUrl: COVER_EDITORIAL_SLATE,
     corroborationCount: 2,
-    sparkline: [9, 14, null, 28, 41, 53, 59, 68],
+    sparkline: [30, 32, 41, 58, 63, 74, 88, 94],
     primaryMetric: "Score 642",
     commentsLabel: "184 评论",
-    collectedComments: 38,
+    collectedComments: 46,
     reportedComments: 184,
     comments: [
       {
-        author: "u/kernel_m",
+        author: "u/ml_ops_cn",
         time: "11 分钟前",
-        score: "128",
-        text: "别给我看一堆 3D 仪表盘，让我点一下折线高峰就能直接看到当天大家到底在吵什么原文。",
-      },
-      {
-        author: "u/async_ops",
-        time: "5 分钟前",
-        score: "45",
-        text: "同意，而且一定要把「发布时间未知，仅知收录时间」写清楚，不要拿抓取时间冒充原文发布时间。",
-        contextMissing: true,
+        score: "129",
+        text: "同感！只要能在图表上点一下波峰，右侧抽屉立刻弹出对应的 5 条原帖，信任感瞬间拉满。",
       },
     ],
     url: "https://reddit.com/r/LocalLLaMA",
@@ -144,31 +150,31 @@ const PROTOTYPE_ARTICLES: readonly PrototypeArticle[] = [
     lane: "social",
     sourceLabel: "X",
     sourceMono: "X",
-    community: null,
+    sourceTone: "bg-[#1C1917]/[0.08] text-[#2E2A27]",
+    community: "X",
     authorHandle: "@infra_notes",
     publishedLabel: "2 小时前",
     isFetchedTimeOnly: false,
     completeness: "原文全文",
-    headline:
-      "为什么我们在公开分析产品里放弃了重网格后台，改用「中性外壳 + 极简主图 + 拆解横条 + 右侧证据」",
-    tldr: "高信息密度不靠满屏 1px 黑框和彩色卡片墙来实现。把 UI 外壳保持在克制的中性灰白，只把色彩留给真实曲线、状态微点与摄影封面，界面立刻通透耐看。",
+    headline: "为什么我们在公开分析产品里放弃了重网格后台，改用「温润纸面 + 极简主图 + 拆解横条 + 右侧证据抽屉」",
+    tldr: "高信息密度不靠满屏 1px 黑框和彩色卡片墙来实现。把 UI 外壳保持在温润克制的中性纸面，只把色彩留给真实曲线、状态微点与原文封面，反而一眼清晰。",
     body: [
-      "观察近两年口碑最好的一批产品——Folo、Readwise Reader、Dub.co、Linear、Coss UI——它们有一个惊人一致的设计底层：界面铬件 95% 是极克制的无彩色中性层级（#FAFAFA 侧栏、纯白工作面、8% 黑微边框、深炭黑主按钮）。",
-      "一旦去掉了泛滥的渐变、大块彩色提示框和卡片套卡片，用户的注意力就会自然落到两件真正重要的事上：文章内容本身，以及图表里那条代表真实变化的曲线。",
+      "对比了十几款真正好用的现代工具（Readwise Reader、Folo、Craft、Dub.co、Evidence.dev），它们共同的秘密不是“元素少”，而是“视觉噪音几乎为零”。",
+      "界面骨架、侧栏、标签全部保持克制的暖灰白中性层，用温润色阶与微妙阴影代替机械黑线框；只在需要你注意的地方出现色彩——主图折线、阅读活跃微点与数据拆解横条。",
     ],
     coverUrl: COVER_WARM_PAPER,
     corroborationCount: 3,
-    sparkline: [20, 22, 27, 35, 31, 44, 52, 58],
+    sparkline: [12, 18, 22, 34, 49, 61, 66, 72],
     primaryMetric: "Likes 1,240",
     commentsLabel: "218 转发",
-    collectedComments: 24,
+    collectedComments: 35,
     reportedComments: 218,
     comments: [
       {
-        author: "@design_eng",
+        author: "@design_craft",
         time: "1 小时前",
         score: "92",
-        text: "Dub.co 把 KPI 指标直接做成主图卡片顶部的三个切换标签，点哪一项就切哪条曲线，下方配两张对称 BarList，信息层次极其舒服。",
+        text: "把 KPI 指标直接做成主图卡片顶部的三个切换标签，点哪一项就切哪条曲线，下方配两张对称 BarList，信息层次极其舒服。",
       },
     ],
     url: "https://x.com/infra_notes",
@@ -178,13 +184,13 @@ const PROTOTYPE_ARTICLES: readonly PrototypeArticle[] = [
     lane: "info",
     sourceLabel: "Hacker News",
     sourceMono: "HN",
+    sourceTone: "bg-[#B45309]/[0.11] text-[#9A4206]",
     community: "Show HN",
     authorHandle: "d_morgan",
     publishedLabel: "3 小时前",
     isFetchedTimeOnly: false,
     completeness: "原文全文",
-    headline:
-      "为什么很多 RSS 聚合器抓不到封面图：media:content、enclosure 与正文首图的优先级实践",
+    headline: "为什么很多 RSS 聚合器抓不到封面图：media:content、enclosure 与正文首图的优先级实践",
     tldr: "仅读取 YouTube Atom 的 media:thumbnail 会漏掉 70% 以上科技博客插图；按确定性优先级提取并过滤 1px 追踪像素，配合固定宽高比容器即可彻底消除 CLS 跳动。",
     body: [
       "普通 RSS 2.0 与 Atom 源对插图的表达五花八门：有的写在 media:content，有的放在 enclosure[type^=image]，还有大量 Substack 与个人博客只把封面放在 content:encoded 的首张有效 img 标签里。",
@@ -205,13 +211,13 @@ const PROTOTYPE_ARTICLES: readonly PrototypeArticle[] = [
     lane: "info",
     sourceLabel: "Evidence Blog",
     sourceMono: "EV",
+    sourceTone: "bg-[#0F766E]/[0.1] text-[#0F766E]",
     community: "数据叙事",
     authorHandle: "Archie Wood",
     publishedLabel: "5 小时前",
     isFetchedTimeOnly: false,
     completeness: "原文全文",
-    headline:
-      "克制的数据可视化：删掉 80% 装饰线条后，读者理解趋势的速度反而提升了两倍",
+    headline: "克制的数据可视化：删掉 80% 装饰线条后，读者理解趋势的速度反而提升了两倍",
     tldr: "隐藏生硬坐标轴框线与刻度短线，只保留极淡水平网格线、清晰的一句话结论、等宽 tabular-nums 与缺测断线，普通用户与专业分析者都能一眼抓住重点。",
     body: [
       "商业智能工具常把默认样式做得像 1998 年的电子表格。事实上，只要把坐标轴外框去掉、把网格线压淡到几乎不可察觉、用一句带明确口径的结论放在图表正上方，读者就不再需要费力解码图表。",
@@ -228,28 +234,58 @@ const PROTOTYPE_ARTICLES: readonly PrototypeArticle[] = [
   },
 ];
 
+function toneForPlatform(platform: string): string {
+  if (platform === "reddit") return "bg-[#C85A32]/[0.11] text-[#B84A24]";
+  if (platform === "x") return "bg-[#1C1917]/[0.08] text-[#2E2A27]";
+  if (platform === "youtube") return "bg-[#C2410C]/[0.1] text-[#B91C1C]";
+  return "bg-[#2557D6]/[0.1] text-[#2557D6]";
+}
+
 function mapLiveCardToArticle(card: FeedCardDto): PrototypeArticle {
   const cover = card.media.find((m) => m.type === "image");
+  const hasTranslation =
+    card.translation?.status === "ready" &&
+    Boolean(card.translation.title || card.translation.summary);
   return {
     id: card.id,
     lane: card.source.lane === "news" ? "info" : "social",
     sourceLabel: card.source.label,
     sourceMono: card.source.label.slice(0, 2).toUpperCase(),
+    sourceTone: toneForPlatform(card.platform),
     community: card.source.community,
     authorHandle: card.author?.displayName ?? card.author?.handle ?? card.source.label,
     publishedLabel: card.publishedAt
-      ? new Date(card.publishedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
-      : "发布时间未知",
+      ? new Date(card.publishedAt).toLocaleString("zh-CN", {
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : `收录于 ${new Date(card.fetchedAt).toLocaleString("zh-CN", {
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        })}`,
     isFetchedTimeOnly: card.publishedAt === null,
     completeness: "RSS 摘要",
-    headline: card.headline,
-    tldr: card.tldr ?? "该条目暂无摘要，点击原文查看完整内容。",
+    headline: hasTranslation && card.translation?.title ? card.translation.title : card.headline,
+    originalHeadline: hasTranslation && card.translation?.title ? card.headline : null,
+    tldr:
+      hasTranslation && card.translation?.summary
+        ? card.translation.summary
+        : (card.tldr ?? "该条目暂无摘要，点击原文查看完整内容。"),
+    originalTldr: hasTranslation && card.translation?.summary ? card.tldr : null,
     body: [card.tldr ?? "完整清洗正文将在点击详情接口 `/v1/content/:id` 后载入。"],
     coverUrl: cover ? (cover.previewUrl ?? cover.url) : null,
     corroborationCount: 1,
     sparkline: [15, 22, 28, 35, 42, Math.round(card.discussion.unifiedHeat)],
-    primaryMetric: card.discussion.score !== null ? `Score ${card.discussion.score}` : `热度 ${Math.round(card.discussion.unifiedHeat)}`,
-    commentsLabel: card.discussion.comments !== null ? `${card.discussion.comments} 讨论` : "暂无评论",
+    primaryMetric:
+      card.discussion.score !== null
+        ? `Score ${card.discussion.score}`
+        : `热度 ${Math.round(card.discussion.unifiedHeat)}`,
+    commentsLabel:
+      card.discussion.comments !== null ? `${card.discussion.comments} 讨论` : "暂无评论",
     collectedComments: card.topCommentsPreview.length,
     reportedComments: card.discussion.comments ?? card.topCommentsPreview.length,
     comments: card.topCommentsPreview.map((c) => ({
@@ -263,7 +299,7 @@ function mapLiveCardToArticle(card: FeedCardDto): PrototypeArticle {
 }
 
 /**
- * Folo / Readwise 2-pane Reading Workspace (inside the 3-pane AppShell).
+ * Folo × Readwise Editorial 2-pane Reading Workspace (inside the floating warm paper sheet).
  * ZERO ECharts imports (guarantees Reading landing JS <= 200 KiB gzip).
  * Fires strictly 1 stream request in parallel with global /v1/auth/session.
  */
@@ -271,65 +307,102 @@ export function ReadingPage() {
   const [searchParams] = useSearchParams();
   const modeParam = searchParams.get("mode");
   const mode: FeedModeValue =
-    modeParam === "following" || modeParam === "hot" ? modeParam : "foryou";
+    modeParam === "following" || modeParam === "hot" || modeParam === "explore"
+      ? modeParam
+      : "foryou";
+  const isSavedFilter = modeParam === "saved";
 
-  const { authGeneration } = useAuthSession();
-  const [laneFilter, setLaneFilter] = useState<"all" | "info" | "social">("all");
+  const [lane, setLane] = useState<LaneFilter>("all");
   const [selectedId, setSelectedId] = useState<string>("p-1");
   const [mobileReaderOpen, setMobileReaderOpen] = useState(false);
   const [bookmarkedIds, setBookmarkedIds] = useState<Record<string, boolean>>({ "p-1": true });
   const [usefulIds, setUsefulIds] = useState<Record<string, boolean>>({});
+  const [showOriginalLang, setShowOriginalLang] = useState(false);
+
+  const listScrollRef = useRef<HTMLDivElement>(null);
 
   const streamQuery = useQuery({
-    queryKey: ["feed", "stream", mode, authGeneration],
+    queryKey: ["feed", "stream", mode],
     queryFn: async ({ signal }) => {
-      const res = await apiRequest<FeedStreamResponseDto>("/feed/stream", {
-        query: { mode, limit: 20 },
+      const res = await apiRequest<FeedStreamResponseDto>(`/feed/stream?mode=${mode}&limit=20`, {
         signal,
-        authGeneration,
       });
-      return res.data;
+      return res.kind === "ok" ? res.data : null;
     },
+    staleTime: 60_000,
     retry: false,
   });
 
-  const allArticles = useMemo(() => {
-    if (streamQuery.data && streamQuery.data.items.length > 0) {
-      return streamQuery.data.items.map(mapLiveCardToArticle);
+  const articles = useMemo<readonly PrototypeArticle[]>(() => {
+    const liveItems = streamQuery.data?.items;
+    if (liveItems && liveItems.length > 0) {
+      return liveItems.map(mapLiveCardToArticle);
     }
     return PROTOTYPE_ARTICLES;
   }, [streamQuery.data]);
 
   const filteredArticles = useMemo(() => {
-    let list = allArticles;
-    if (modeParam === "saved") {
-      list = list.filter((a) => bookmarkedIds[a.id]);
-    }
-    if (laneFilter !== "all") {
-      list = list.filter((a) => a.lane === laneFilter);
-    }
-    return list;
-  }, [allArticles, laneFilter, modeParam, bookmarkedIds]);
+    return articles.filter((item) => {
+      if (isSavedFilter && !bookmarkedIds[item.id]) return false;
+      if (lane === "info") return item.lane === "info";
+      if (lane === "social") return item.lane === "social";
+      return true;
+    });
+  }, [articles, isSavedFilter, bookmarkedIds, lane]);
 
-  const activeArticle =
-    filteredArticles.find((a) => a.id === selectedId) ?? filteredArticles[0] ?? null;
+  const activeArticle = useMemo(() => {
+    return filteredArticles.find((a) => a.id === selectedId) ?? filteredArticles[0] ?? null;
+  }, [filteredArticles, selectedId]);
 
-  const listScrollRef = useRef<HTMLDivElement | null>(null);
+  // Keyboard reading ergonomics: J/K step through feed items, B toggles bookmark
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (filteredArticles.length === 0) return;
+      const currentIdx = activeArticle
+        ? filteredArticles.findIndex((item) => item.id === activeArticle.id)
+        : 0;
+
+      if (e.key === "j" || e.key === "J") {
+        const next = filteredArticles[Math.min(filteredArticles.length - 1, currentIdx + 1)];
+        if (next) setSelectedId(next.id);
+      } else if (e.key === "k" || e.key === "K") {
+        const prev = filteredArticles[Math.max(0, currentIdx - 1)];
+        if (prev) setSelectedId(prev.id);
+      } else if ((e.key === "b" || e.key === "B") && activeArticle) {
+        setBookmarkedIds((prev) => ({
+          ...prev,
+          [activeArticle.id]: !prev[activeArticle.id],
+        }));
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [filteredArticles, activeArticle]);
+
   const rowVirtualizer = useVirtualizer({
     count: filteredArticles.length,
     getScrollElement: () => listScrollRef.current,
-    estimateSize: () => 142,
+    estimateSize: () => 148,
     overscan: 5,
   });
 
-  const headingText =
-    modeParam === "following"
+  const viewTitle = isSavedFilter
+    ? "稍后读"
+    : mode === "following"
       ? "关注动态"
-      : modeParam === "hot"
+      : mode === "hot"
         ? "全网热门"
-        : modeParam === "saved"
-          ? "已保存"
-          : "全部推荐";
+        : "全部推荐";
 
   const toggleBookmark = (id: string) =>
     setBookmarkedIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -338,17 +411,18 @@ export function ReadingPage() {
     setUsefulIds((prev) => ({ ...prev, [id]: !prev[id] }));
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--color-surface)]" data-slot="reading-workspace">
-      {/* Pane 2: Folo-grade scrollable Feed Column */}
+    <div data-slot="reading-workspace" className="flex h-full min-h-0 flex-1 overflow-hidden">
+      {/* Pane 1: Warm Alabaster Feed List with soft floating tiles (zero mechanical dividers) */}
       <section
-        aria-label="内容流"
-        data-slot="folo-feed-pane"
-        className="flex h-full w-full shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] lg:w-[412px] xl:w-[452px]"
+        aria-label="信息流列表"
+        data-slot="folo-feed-list"
+        className="flex h-full w-full shrink-0 flex-col bg-[var(--color-canvas)] lg:w-[376px] lg:border-r lg:border-[var(--color-border-subtle)] xl:w-[396px]"
       >
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--color-border)] px-4">
-          <div className="flex items-center gap-2">
-            <h1 className="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--color-ink)]">
-              {headingText}
+        {/* Borderless quiet list header */}
+        <div className="flex h-13 shrink-0 items-center justify-between gap-2 px-4">
+          <div className="flex items-baseline gap-2">
+            <h1 className="text-[14.5px] font-semibold tracking-[-0.018em] text-[var(--color-ink)]">
+              {viewTitle}
             </h1>
             <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">
               {filteredArticles.length}
@@ -357,10 +431,9 @@ export function ReadingPage() {
 
           <div className="flex items-center gap-1.5">
             <CossTabs
-              ariaLabel="栏目筛选"
-              value={laneFilter}
-              onChange={setLaneFilter}
-              variant="pill"
+              ariaLabel="内容形态筛选"
+              value={lane}
+              onChange={setLane}
               options={[
                 { value: "all", label: "全部" },
                 { value: "info", label: "资讯" },
@@ -372,12 +445,16 @@ export function ReadingPage() {
               size="icon-sm"
               aria-label="刷新内容流"
               onClick={() => void streamQuery.refetch()}
-              icon={<RefreshCw className={`size-3.5 ${streamQuery.isFetching ? "animate-spin" : ""}`} />}
+              icon={
+                <RefreshCw
+                  className={`size-3.5 ${streamQuery.isFetching ? "animate-spin" : ""}`}
+                />
+              }
             />
           </div>
         </div>
 
-        <div ref={listScrollRef} className="flex-1 overflow-y-auto px-2 py-2">
+        <div ref={listScrollRef} className="flex-1 overflow-y-auto px-2.5 pb-4">
           <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: "relative" }}>
             {rowVirtualizer.getVirtualItems().map((vRow) => {
               const article = filteredArticles[vRow.index];
@@ -397,7 +474,7 @@ export function ReadingPage() {
                     width: "100%",
                     transform: `translateY(${vRow.start}px)`,
                   }}
-                  className="pb-1"
+                  className="pb-1.5"
                 >
                   <button
                     type="button"
@@ -408,22 +485,32 @@ export function ReadingPage() {
                         setMobileReaderOpen(true);
                       }
                     }}
-                    className={`group block w-full cursor-pointer rounded-[9px] px-3 py-3 text-left transition-colors ${
+                    className={`group block w-full cursor-pointer rounded-[var(--radius-tile)] px-3.5 py-3 text-left transition-all ${
                       isSelected
-                        ? "bg-black/[0.05]"
-                        : "hover:bg-black/[0.025]"
+                        ? "bg-[var(--color-surface)] shadow-[var(--shadow-tile)]"
+                        : "bg-transparent hover:bg-white/65"
                     }`}
                   >
-                    {/* Top subtle source meta */}
+                    {/* Top calm source meta */}
                     <div className="mb-1.5 flex items-center justify-between gap-2 text-[11.5px] text-[var(--color-ink-muted)]">
                       <span className="flex min-w-0 items-center gap-1.5">
-                        <span className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-[var(--color-border)] bg-[var(--color-surface)] text-[9px] font-semibold text-[var(--color-ink-secondary)]">
+                        {isSelected ? (
+                          <span
+                            aria-hidden="true"
+                            className="size-1.5 shrink-0 rounded-full bg-[var(--color-accent)]"
+                          />
+                        ) : null}
+                        <span
+                          className={`inline-flex size-4.5 shrink-0 items-center justify-center rounded-[5px] text-[9px] font-semibold ${article.sourceTone}`}
+                        >
                           {article.sourceMono}
                         </span>
                         <span className="truncate font-medium text-[var(--color-ink-secondary)]">
                           {article.community ?? article.sourceLabel}
                         </span>
-                        <span aria-hidden="true">·</span>
+                        <span aria-hidden="true" className="opacity-50">
+                          ·
+                        </span>
                         <span
                           className={`shrink-0 tabular-nums ${
                             article.isFetchedTimeOnly ? "text-[var(--color-caution)]" : ""
@@ -433,28 +520,29 @@ export function ReadingPage() {
                         </span>
                       </span>
                       {isSaved ? (
-                        <Bookmark className="size-3 shrink-0 fill-current text-[var(--color-ink)]" />
+                        <Bookmark className="size-3.5 shrink-0 fill-[var(--color-accent)] text-[var(--color-accent)]" />
                       ) : null}
                     </div>
 
-                    {/* Title + optional right-side clean thumbnail */}
+                    {/* Title + optional soft thumbnail */}
                     <div className="flex items-start gap-3">
                       <div className="min-w-0 flex-1 space-y-1">
-                        <h2 className="line-clamp-2 text-[14px] leading-[1.45] font-semibold tracking-[-0.012em] text-[var(--color-ink)]">
+                        <h2 className="line-clamp-2 text-[14px] leading-[1.48] font-semibold tracking-[-0.012em] text-[var(--color-ink)]">
                           {article.headline}
                         </h2>
-                        <p className="line-clamp-2 text-[12.5px] leading-[1.55] text-[var(--color-ink-secondary)]">
+                        <p className="line-clamp-2 text-[12.5px] leading-[1.6] text-[var(--color-ink-secondary)]">
                           {article.tldr}
                         </p>
                       </div>
 
                       {article.coverUrl ? (
-                        <div className="h-[62px] w-[84px] shrink-0 overflow-hidden rounded-[7px] border border-black/[0.06] bg-[var(--color-canvas)]">
+                        <div className="h-[64px] w-[86px] shrink-0 overflow-hidden rounded-[9px] bg-[var(--color-inset)] ring-1 ring-black/[0.04]">
                           <img
                             src={article.coverUrl}
                             alt=""
                             loading="lazy"
                             decoding="async"
+                            referrerPolicy="no-referrer"
                             className="h-full w-full object-cover"
                           />
                         </div>
@@ -462,16 +550,21 @@ export function ReadingPage() {
                     </div>
 
                     {/* Whisper-quiet bottom signals */}
-                    <div className="mt-2 flex items-center gap-3 text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
-                      <Sparkline values={article.sparkline} width={44} height={14} />
+                    <div className="mt-2.5 flex items-center gap-3 text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
+                      <Sparkline
+                        values={article.sparkline}
+                        width={44}
+                        height={14}
+                        accent={isSelected}
+                      />
                       <span>{article.primaryMetric}</span>
                       <span className="inline-flex items-center gap-1">
-                        <MessageSquare className="size-3 opacity-70" />
+                        <MessageSquare className="size-3 opacity-65" />
                         {article.commentsLabel}
                       </span>
                       {article.corroborationCount > 1 ? (
                         <span className="inline-flex items-center gap-1">
-                          <Layers className="size-3 opacity-70" />
+                          <Layers className="size-3 opacity-65" />
                           {article.corroborationCount} 源
                         </span>
                       ) : null}
@@ -484,17 +577,19 @@ export function ReadingPage() {
         </div>
       </section>
 
-      {/* Pane 3: Readwise / Folo Dedicated Editorial Reader Pane (Desktop lg+) */}
+      {/* Pane 2: Warm Paper Readwise / Editorial Reader Pane (Desktop lg+) */}
       <article
         aria-label="阅读详情"
         data-slot="readwise-reader-pane"
-        className="hidden h-full min-w-0 flex-1 flex-col bg-[var(--color-surface)] lg:flex"
+        className="hidden h-full min-w-0 flex-1 flex-col bg-[var(--color-paper)] lg:flex"
       >
         {activeArticle ? (
           <ReaderBody
             article={activeArticle}
             isBookmarked={Boolean(bookmarkedIds[activeArticle.id])}
             isUseful={Boolean(usefulIds[activeArticle.id])}
+            showOriginalLang={showOriginalLang}
+            onToggleLang={() => setShowOriginalLang((prev) => !prev)}
             onToggleBookmark={() => toggleBookmark(activeArticle.id)}
             onToggleUseful={() => toggleUseful(activeArticle.id)}
           />
@@ -514,6 +609,8 @@ export function ReadingPage() {
             compact
             isBookmarked={Boolean(bookmarkedIds[activeArticle.id])}
             isUseful={Boolean(usefulIds[activeArticle.id])}
+            showOriginalLang={showOriginalLang}
+            onToggleLang={() => setShowOriginalLang((prev) => !prev)}
             onToggleBookmark={() => toggleBookmark(activeArticle.id)}
             onToggleUseful={() => toggleUseful(activeArticle.id)}
           />
@@ -528,6 +625,8 @@ function ReaderBody({
   compact = false,
   isBookmarked,
   isUseful,
+  showOriginalLang,
+  onToggleLang,
   onToggleBookmark,
   onToggleUseful,
 }: {
@@ -535,20 +634,50 @@ function ReaderBody({
   compact?: boolean;
   isBookmarked: boolean;
   isUseful: boolean;
+  showOriginalLang: boolean;
+  onToggleLang: () => void;
   onToggleBookmark: () => void;
   onToggleUseful: () => void;
 }) {
+  const hasBilingual = Boolean(article.originalHeadline || article.originalTldr);
+  const displayHeadline =
+    showOriginalLang && article.originalHeadline ? article.originalHeadline : article.headline;
+  const displayTldr =
+    showOriginalLang && article.originalTldr ? article.originalTldr : article.tldr;
+  const authorInitial = article.authorHandle.replace(/^[@u/]+/, "").slice(0, 1).toUpperCase();
+
   return (
     <div className="flex h-full flex-col">
+      {/* Translucent borderless top action strip (zero harsh 1px full-width grid bar) */}
       {!compact ? (
-        <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[var(--color-border)] px-6">
-          <div className="flex min-w-0 items-center gap-2 text-[12.5px] text-[var(--color-ink-secondary)]">
-            <span className="font-medium text-[var(--color-ink)]">{article.sourceLabel}</span>
-            {article.community ? <span>· {article.community}</span> : null}
-            <Badge variant="outline">{article.completeness}</Badge>
+        <div className="flex h-13 shrink-0 items-center justify-between gap-3 bg-[var(--color-paper)]/90 px-7 backdrop-blur-md">
+          <div className="flex min-w-0 items-center gap-2 text-[12.5px] text-[var(--color-ink-muted)]">
+            <span
+              className={`inline-flex size-5 shrink-0 items-center justify-center rounded-[6px] text-[9.5px] font-semibold ${article.sourceTone}`}
+            >
+              {article.sourceMono}
+            </span>
+            <span className="truncate font-medium text-[var(--color-ink)]">
+              {article.sourceLabel}
+            </span>
+            {article.community ? (
+              <span className="truncate text-[var(--color-ink-muted)]">/ {article.community}</span>
+            ) : null}
+            <Badge variant="neutral">{article.completeness}</Badge>
           </div>
 
           <div className="flex items-center gap-1">
+            {hasBilingual ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                active={showOriginalLang}
+                onClick={onToggleLang}
+                icon={<Languages className="size-3.5" />}
+              >
+                {showOriginalLang ? "查看中文" : "对照原文"}
+              </Button>
+            ) : null}
             <Button
               variant="ghost"
               size="sm"
@@ -563,12 +692,20 @@ function ReaderBody({
               size="sm"
               active={isBookmarked}
               onClick={onToggleBookmark}
-              icon={<Bookmark className={`size-3.5 ${isBookmarked ? "fill-current" : ""}`} />}
+              icon={
+                <Bookmark
+                  className={`size-3.5 ${
+                    isBookmarked
+                      ? "fill-[var(--color-accent)] text-[var(--color-accent)]"
+                      : ""
+                  }`}
+                />
+              }
             >
               {isBookmarked ? "已收藏" : "收藏"}
             </Button>
             <Button
-              variant="outline"
+              variant="secondary"
               size="sm"
               render={<a href={article.url} target="_blank" rel="noreferrer" />}
               icon={<ExternalLink className="size-3.5" />}
@@ -579,96 +716,111 @@ function ReaderBody({
         </div>
       ) : null}
 
-      <div className={compact ? "space-y-5" : "flex-1 overflow-y-auto px-8 py-9 xl:px-12"}>
-        <div className={compact ? "space-y-5" : "mx-auto max-w-[660px] space-y-6"}>
-          {/* Headline & Author Meta */}
-          <header className="space-y-3">
-            <h1 className="text-[22px] leading-[1.34] font-semibold tracking-[-0.024em] text-[var(--color-ink)] sm:text-[25px]">
-              {article.headline}
+      <div className={compact ? "space-y-6" : "flex-1 overflow-y-auto px-8 pt-6 pb-20 xl:px-14"}>
+        <div className={compact ? "space-y-6" : "mx-auto max-w-[660px] space-y-7"}>
+          {/* Editorial Headline & Warm Byline */}
+          <header className="space-y-4">
+            <h1 className="text-[23px] leading-[1.38] font-semibold tracking-[-0.025em] text-balance text-[var(--color-ink)] sm:text-[27px]">
+              {displayHeadline}
             </h1>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12.5px] text-[var(--color-ink-muted)] tabular-nums">
-              <span className="font-medium text-[var(--color-ink-secondary)]">
-                {article.authorHandle}
+
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12.5px] text-[var(--color-ink-muted)] tabular-nums">
+              <span className="inline-flex items-center gap-2">
+                <span className="inline-flex size-6 items-center justify-center rounded-full bg-[var(--color-inset)] text-[11px] font-semibold text-[var(--color-ink-secondary)]">
+                  {authorInitial}
+                </span>
+                <span className="font-medium text-[var(--color-ink-body)]">
+                  {article.authorHandle}
+                </span>
               </span>
-              <span>·</span>
+              <span aria-hidden="true" className="opacity-45">
+                ·
+              </span>
               <span className={article.isFetchedTimeOnly ? "text-[var(--color-caution)]" : ""}>
                 {article.isFetchedTimeOnly
                   ? `发布时间未知（${article.publishedLabel}）`
                   : `发布于 ${article.publishedLabel}`}
               </span>
-              <span>·</span>
-              <span>{article.corroborationCount} 个独立来源印证</span>
+              <span aria-hidden="true" className="opacity-45">
+                ·
+              </span>
+              <span>{article.corroborationCount} 源印证</span>
             </div>
           </header>
 
-          {/* Subtle Neutral TL;DR Callout (Coss Inset Craft) */}
-          <div className="rounded-[10px] border border-[var(--color-border)] bg-[var(--color-sidebar)] px-4 py-3.5">
-            <div className="mb-1 text-[11.5px] font-semibold text-[var(--color-ink-secondary)]">
-              要点摘要
+          {/* Borderless Warm Editorial Lead Inset (replaces stiff mechanical bordered TL;DR box) */}
+          <div
+            data-slot="editorial-tldr"
+            className="rounded-[var(--radius-panel)] bg-[var(--color-inset)] px-5 py-4"
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-ink-secondary)]">
+                <Sparkles className="size-3.5 text-[var(--color-accent)]" />
+                <span>核心要点</span>
+              </span>
+              {hasBilingual ? (
+                <span className="text-[11px] text-[var(--color-ink-muted)]">
+                  {showOriginalLang ? "英文原文摘要" : "中文摘要"}
+                </span>
+              ) : null}
             </div>
-            <p className="text-[14px] leading-[1.68] text-[var(--color-ink)]">{article.tldr}</p>
+            <p className="text-[14.5px] leading-[1.78] text-[var(--color-ink-body)]">
+              {displayTldr}
+            </p>
           </div>
 
-          {/* Editorial Cover Image */}
+          {/* Soft Editorial Cover Artwork */}
           {article.coverUrl ? (
-            <figure className="overflow-hidden rounded-[10px] border border-black/[0.06] bg-[var(--color-canvas)]">
+            <figure className="overflow-hidden rounded-[var(--radius-panel)] bg-[var(--color-inset)] ring-1 ring-[var(--color-border-subtle)]">
               <img
                 src={article.coverUrl}
                 alt={article.headline}
-                className="aspect-[16/10] w-full object-cover"
+                referrerPolicy="no-referrer"
+                className="aspect-[16/9] w-full object-cover"
               />
             </figure>
           ) : null}
 
-          {/* Clean Reading Prose */}
-          <div className="space-y-4 text-[15.5px] leading-[1.82] text-[var(--color-ink)]">
-            {article.body.map((para, i) => (
-              <p key={i}>{para}</p>
+          {/* Generous Long-Form Reading Prose */}
+          <div className="space-y-5 text-[16px] leading-[1.88] text-[var(--color-ink-body)]">
+            {article.body.map((paragraph, idx) => (
+              <p key={idx}>{paragraph}</p>
             ))}
-            {article.quote ? (
-              <blockquote className="rounded-[8px] bg-[var(--color-surface-muted)] px-4 py-3 text-[14.5px] leading-[1.72] text-[var(--color-ink-secondary)]">
-                “{article.quote}”
-              </blockquote>
-            ) : null}
           </div>
 
-          {/* Honest Discussion Thread Section */}
-          <section className="border-t border-[var(--color-border)] pt-6">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[14px] font-semibold text-[var(--color-ink)]">
-                讨论摘录
+          {/* Open Editorial Discussion Thread (hairline rhythm, zero nested card walls) */}
+          <section className="space-y-4 border-t border-[var(--color-border-subtle)] pt-7">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--color-ink)]">
+                社区讨论与上下文
               </h2>
               <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">
                 已收录 {article.collectedComments} 条 / 平台报告 {article.reportedComments} 条
               </span>
             </div>
 
-            {article.comments.length === 0 ? (
-              <p className="text-[13px] text-[var(--color-ink-muted)]">
-                暂未展开评论树，点此可按需拉取 `/v1/content/:id/thread`。
-              </p>
-            ) : (
-              <div className="space-y-3">
-                {article.comments.map((c, idx) => (
-                  <div
-                    key={idx}
-                    className="rounded-[9px] border border-[var(--color-border)] bg-[var(--color-canvas)]/60 px-4 py-3"
-                  >
-                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px] text-[var(--color-ink-muted)] tabular-nums">
-                      <span className="font-medium text-[var(--color-ink-secondary)]">
-                        {c.author} · {c.time}
+            {article.comments.length > 0 ? (
+              <div className="divide-y divide-[var(--color-border-subtle)]">
+                {article.comments.map((comment, idx) => (
+                  <div key={idx} className="py-3.5 first:pt-1 last:pb-0">
+                    <div className="mb-1.5 flex items-center justify-between text-[12px] text-[var(--color-ink-muted)] tabular-nums">
+                      <span className="font-medium text-[var(--color-ink-body)]">
+                        {comment.author}
                       </span>
-                      <span>Score {c.score}</span>
+                      <span>
+                        {comment.time} · 赞同 {comment.score}
+                      </span>
                     </div>
-                    {c.contextMissing ? (
-                      <div className="mb-1.5">
-                        <Badge variant="caution">父级评论未收录（contextMissing）</Badge>
-                      </div>
-                    ) : null}
-                    <p className="text-[13.5px] leading-[1.65] text-[var(--color-ink)]">{c.text}</p>
+                    <p className="text-[14px] leading-[1.72] text-[var(--color-ink-secondary)]">
+                      {comment.text}
+                    </p>
                   </div>
                 ))}
               </div>
+            ) : (
+              <p className="rounded-[var(--radius-tile)] bg-[var(--color-canvas)] px-4 py-3 text-[13px] text-[var(--color-ink-muted)]">
+                该条目当前仅保留主帖与基础互动计数，点击右上角「原文」可前往源站点查看完整讨论串。
+              </p>
             )}
           </section>
         </div>

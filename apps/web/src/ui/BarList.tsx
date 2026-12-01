@@ -18,22 +18,21 @@ interface BarListProps {
 
 const FILL_BG = {
   blue: {
-    base: "bg-blue-600/[0.08] group-hover:bg-blue-600/[0.12]",
-    active: "bg-blue-600/[0.15]",
+    base: "bg-[#2557D6]/[0.075] group-hover:bg-[#2557D6]/[0.12]",
+    active: "bg-[#2557D6]/[0.15]",
   },
   violet: {
-    base: "bg-violet-600/[0.08] group-hover:bg-violet-600/[0.12]",
-    active: "bg-violet-600/[0.15]",
+    base: "bg-[#6D4AFF]/[0.075] group-hover:bg-[#6D4AFF]/[0.12]",
+    active: "bg-[#6D4AFF]/[0.15]",
   },
   teal: {
-    base: "bg-teal-600/[0.08] group-hover:bg-teal-600/[0.12]",
-    active: "bg-teal-600/[0.15]",
+    base: "bg-[#0F766E]/[0.08] group-hover:bg-[#0F766E]/[0.125]",
+    active: "bg-[#0F766E]/[0.16]",
   },
 } as const;
 
 /**
- * Dub.co signature BarList component.
- * Clean proportional bar fill behind crisp left icon/title and right-aligned tabular count.
+ * Dub.co signature BarList harmonized with warm editorial paper surfaces.
  */
 export function BarList({
   items,
@@ -45,7 +44,7 @@ export function BarList({
   const fillPalette = FILL_BG[accentColor];
 
   return (
-    <div className="space-y-1" data-slot="dub-bar-list">
+    <div className="space-y-1.5" data-slot="dub-bar-list">
       {items.map((item) => {
         const isActive = focusedKey === item.key;
         const isDimmed = Boolean(focusedKey && !isActive);
@@ -57,16 +56,16 @@ export function BarList({
             type="button"
             onClick={() => onSelect(item.key)}
             aria-pressed={isActive}
-            className={`group relative flex h-9 w-full cursor-pointer items-center justify-between gap-3 overflow-hidden rounded-[7px] px-2.5 text-left transition-all ${
+            className={`group relative flex h-9.5 w-full cursor-pointer items-center justify-between gap-3 overflow-hidden rounded-[9px] px-3 text-left transition-all ${
               isActive
-                ? "ring-1 ring-inset ring-neutral-900/20"
-                : "hover:bg-neutral-950/[0.02]"
+                ? "ring-1 ring-inset ring-[#1C1917]/18"
+                : "hover:bg-[#1C1917]/[0.02]"
             } ${isDimmed ? "opacity-45 hover:opacity-85" : "opacity-100"}`}
           >
             <span
               aria-hidden="true"
               style={{ width: `${widthPct}%` }}
-              className={`pointer-events-none absolute inset-y-0 left-0 rounded-[7px] transition-all duration-300 ease-out ${
+              className={`pointer-events-none absolute inset-y-0 left-0 rounded-[9px] transition-all duration-300 ease-out ${
                 isActive ? fillPalette.active : fillPalette.base
               }`}
             />

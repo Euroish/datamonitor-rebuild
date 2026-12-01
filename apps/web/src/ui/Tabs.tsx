@@ -16,8 +16,8 @@ interface CossTabsProps<T extends string> {
 }
 
 /**
- * Authentic Coss UI Tabs built directly on `@base-ui/react/tabs`.
- * Zero external animation library needed: Base UI computes indicator bounds natively.
+ * Warm editorial Tabs built directly on `@base-ui/react/tabs`.
+ * Native Base UI indicator motion with zero external motion bundle cost.
  */
 export function CossTabs<T extends string>({
   value,
@@ -38,8 +38,8 @@ export function CossTabs<T extends string>({
         aria-label={ariaLabel}
         className={
           variant === "pill"
-            ? "relative z-0 inline-flex items-center gap-0.5 rounded-[var(--radius-control)] bg-[var(--color-surface-muted)] p-0.5"
-            : "relative z-0 inline-flex items-center gap-4 border-b border-[var(--color-border)]"
+            ? "relative z-0 inline-flex items-center gap-0.5 rounded-[10px] bg-[var(--color-inset)] p-0.5"
+            : "relative z-0 inline-flex items-center gap-5"
         }
       >
         {options.map((opt) => (
@@ -48,19 +48,20 @@ export function CossTabs<T extends string>({
             value={opt.value}
             className={
               variant === "pill"
-                ? "relative z-10 inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 text-[12.5px] font-medium whitespace-nowrap text-[var(--color-ink-muted)] transition-colors select-none hover:text-[var(--color-ink)] data-[active]:text-[var(--color-ink)]"
-                : "relative z-10 inline-flex h-9 cursor-pointer items-center gap-1.5 text-[13px] font-medium whitespace-nowrap text-[var(--color-ink-muted)] transition-colors select-none hover:text-[var(--color-ink)] data-[active]:text-[var(--color-ink)]"
+                ? "relative z-10 inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] font-medium whitespace-nowrap text-[var(--color-ink-secondary)] transition-colors outline-none hover:text-[var(--color-ink)] data-[active]:text-[var(--color-ink)]"
+                : "relative z-10 inline-flex h-10 cursor-pointer items-center gap-1.5 px-0.5 text-[13px] font-medium whitespace-nowrap text-[var(--color-ink-muted)] transition-colors outline-none hover:text-[var(--color-ink)] data-[active]:text-[var(--color-ink)]"
             }
           >
             {opt.icon}
-            {opt.label}
+            <span>{opt.label}</span>
           </BaseTabs.Tab>
         ))}
+
         <BaseTabs.Indicator
           className={
             variant === "pill"
-              ? "pointer-events-none absolute top-0.5 left-0 z-0 h-[calc(100%-4px)] w-[var(--active-tab-width)] translate-x-[var(--active-tab-left)] rounded-[6px] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-xs)] transition-all duration-200 ease-out"
-              : "pointer-events-none absolute bottom-[-1px] left-0 z-10 h-[2px] w-[var(--active-tab-width)] translate-x-[var(--active-tab-left)] rounded-full bg-[var(--color-ink)] transition-all duration-200 ease-out"
+              ? "pointer-events-none absolute top-0.5 left-0 z-0 h-[calc(100%-4px)] w-[var(--active-tab-width)] translate-x-[var(--active-tab-left)] rounded-[8px] bg-[var(--color-surface)] shadow-[var(--shadow-tile)] transition-[transform,width] duration-200 ease-[var(--sift-ease-out)]"
+              : "pointer-events-none absolute bottom-0 left-0 z-0 h-[2px] w-[var(--active-tab-width)] translate-x-[var(--active-tab-left)] rounded-full bg-[var(--color-ink)] transition-[transform,width] duration-200 ease-[var(--sift-ease-out)]"
           }
         />
       </BaseTabs.List>

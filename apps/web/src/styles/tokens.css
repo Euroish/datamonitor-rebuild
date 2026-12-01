@@ -1,55 +1,65 @@
-/* SIFTLINE Design Tokens — Authentic Coss UI Achromatic Neutral + Evidence/Dub Data Accents
- * Chrome & controls stay 95% refined neutral ink/white/zinc; color is reserved for data & status signals.
+/* SIFTLINE Design Tokens — Warm Editorial Paper + Restrained Ink & Signal Accents
+ * 93% warm alabaster/paper/ink neutral chrome; restrained persimmon & editorial data hues for focus and charts.
  */
 
 @theme {
-  /* Coss UI Neutral Surfaces */
-  --color-canvas: #fafafa;
-  --color-sidebar: #f7f7f8;
+  /* Warm Architectural Shell & Editorial Paper Surfaces */
+  --color-shell: #f2efea;
+  --color-canvas: #f8f6f2;
+  --color-sidebar: #f2efea;
+  --color-paper: #fdfcfa;
   --color-surface: #ffffff;
-  --color-surface-muted: rgba(0, 0, 0, 0.038);
-  --color-surface-hover: rgba(0, 0, 0, 0.055);
-  --color-surface-active: rgba(0, 0, 0, 0.075);
+  --color-inset: #f4f1ea;
+  --color-surface-muted: rgba(28, 25, 23, 0.045);
+  --color-surface-hover: rgba(28, 25, 23, 0.068);
+  --color-surface-active: rgba(28, 25, 23, 0.095);
 
-  /* Ink Hierarchy (WCAG 2.2 AA) */
-  --color-ink: #171717;
-  --color-ink-secondary: #525252;
-  --color-ink-muted: #737373;
-  --color-ink-subtle: #a3a3a3;
+  /* Warm Ink Hierarchy (WCAG 2.2 AA/AAA on #FDFCFA & #FFFFFF) */
+  --color-ink: #1c1917;
+  --color-ink-body: #2e2a27;
+  --color-ink-secondary: #57534e;
+  --color-ink-muted: #78716c;
+  --color-ink-subtle: #a8a29e;
 
-  /* Coss Primary Action (Refined Charcoal, NOT loud Bootstrap blue) */
-  --color-primary: #1f1f23;
-  --color-primary-hover: #303036;
-  --color-primary-foreground: #fafafa;
+  /* Primary Charcoal CTA & Editorial Signal Accent */
+  --color-primary: #201e1c;
+  --color-primary-hover: #332f2c;
+  --color-primary-foreground: #fdfcfa;
+  --color-accent: #c85a32;
+  --color-accent-soft: rgba(200, 90, 50, 0.095);
 
-  /* Data & Signal Accents (Evidence.dev & Dub.co palette) */
-  --color-series-blue: #2563eb;
-  --color-series-violet: #7c3aed;
-  --color-series-teal: #0d9488;
-  --color-series-amber: #d97706;
-  --color-positive: #059669;
-  --color-positive-soft: rgba(5, 150, 105, 0.09);
+  /* Data & Signal Accents (Evidence.dev & Dub.co harmony on warm neutral) */
+  --color-series-blue: #2557d6;
+  --color-series-violet: #6d4aff;
+  --color-series-teal: #0f766e;
+  --color-series-amber: #c26d1c;
+  --color-positive: #0f766e;
+  --color-positive-soft: rgba(15, 118, 110, 0.09);
   --color-caution: #b45309;
-  --color-caution-soft: rgba(217, 119, 6, 0.1);
-  --color-danger: #dc2626;
-  --color-danger-soft: rgba(220, 38, 38, 0.09);
+  --color-caution-soft: rgba(180, 83, 9, 0.095);
+  --color-danger: #c2410c;
+  --color-danger-soft: rgba(194, 65, 12, 0.09);
 
-  /* Hairline Borders */
-  --color-border: rgba(0, 0, 0, 0.08);
-  --color-border-strong: rgba(0, 0, 0, 0.14);
-  --color-border-subtle: rgba(0, 0, 0, 0.05);
+  /* Whisper-Soft Warm Hairlines (eliminating harsh mechanical grid lines) */
+  --color-border: rgba(28, 25, 23, 0.065);
+  --color-border-strong: rgba(28, 25, 23, 0.115);
+  --color-border-subtle: rgba(28, 25, 23, 0.042);
 
-  /* Radii (Coss standard 10px base) */
-  --radius-frame: 14px;
-  --radius-panel: 12px;
-  --radius-control: 8px;
-  --radius-media: 8px;
+  /* Organic Modern Radii */
+  --radius-sheet: 16px;
+  --radius-frame: 15px;
+  --radius-panel: 14px;
+  --radius-tile: 12px;
+  --radius-control: 9px;
+  --radius-media: 10px;
   --radius-pill: 9999px;
 
-  /* Micro-crafted Shadows (Coss xs + diffused popover/drawer) */
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.045);
-  --shadow-float: 0 10px 28px -8px rgba(0, 0, 0, 0.12), 0 2px 6px -2px rgba(0, 0, 0, 0.05);
-  --shadow-drawer: -12px 0 36px -12px rgba(0, 0, 0, 0.14);
+  /* Soft Diffused Editorial Shadows */
+  --shadow-xs: 0 1px 2px rgba(28, 25, 23, 0.04);
+  --shadow-tile: 0 1px 3px rgba(28, 25, 23, 0.06), 0 0 0 1px rgba(28, 25, 23, 0.045);
+  --shadow-sheet: 0 1px 2px rgba(28, 25, 23, 0.035), 0 10px 28px -14px rgba(28, 25, 23, 0.09);
+  --shadow-float: 0 12px 32px -10px rgba(28, 25, 23, 0.14), 0 2px 8px -2px rgba(28, 25, 23, 0.05);
+  --shadow-drawer: -14px 0 40px -14px rgba(28, 25, 23, 0.14);
 
   /* Typography */
   --font-sans: "Inter Variable", -apple-system, BlinkMacSystemFont, "PingFang SC",
@@ -58,6 +68,6 @@
 }
 
 :root {
-  --sift-selection: rgba(37, 99, 235, 0.14);
+  --sift-selection: rgba(200, 90, 50, 0.14);
   --sift-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }

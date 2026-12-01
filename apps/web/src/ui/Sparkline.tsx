@@ -2,17 +2,19 @@ interface SparklineProps {
   values: ReadonlyArray<number | null>;
   width?: number;
   height?: number;
+  accent?: boolean;
   ariaLabel?: string;
 }
 
 /**
  * Native SVG sparkline (0 KB chart library cost).
- * Breaks cleanly across null missing values and aligns nicely with tabular figures.
+ * Breaks cleanly across null missing values and harmonizes with warm editorial ink.
  */
 export function Sparkline({
   values,
-  width = 68,
-  height = 22,
+  width = 52,
+  height = 16,
+  accent = false,
   ariaLabel = "热度趋势微图",
 }: SparklineProps) {
   const valid = values.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
@@ -30,7 +32,7 @@ export function Sparkline({
   const min = Math.min(...valid);
   const max = Math.max(...valid);
   const span = max - min || 1;
-  const padY = 3;
+  const padY = 2.5;
   const stepX = width / Math.max(1, values.length - 1);
 
   const segments: string[] = [];
@@ -45,18 +47,12 @@ export function Sparkline({
       return;
     }
     const x = Number((idx * stepX).toFixed(1));
-    const y = Number((height - padY - ((val - min) / span) * (height - padY * 2)).toFixed(1));
-    current.push(`${current.length === 0 ? "M" : "L"}${x},${y}`);
+    const norm = (val - min) / span;
+    const y = Number((height - padY - norm * (height - padY * 2)).toFixed(1));
+    current.push(`${current.length === 0 ? "M" : "L"}${x} ${y}`);
   });
-  if (current.length > 0) segments.push(current.join(" "));
 
-  const lastIdx = values.reduce<number>((acc, val, i) => (val !== null ? i : acc), -1);
-  const lastVal = lastIdx >= 0 ? values[lastIdx] : null;
-  const lastX = lastIdx >= 0 ? Number((lastIdx * stepX).toFixed(1)) : 0;
-  const lastY =
-    typeof lastVal === "number"
-      ? Number((height - padY - ((lastVal - min) / span) * (height - padY * 2)).toFixed(1))
-      : 0;
+  if (current.length > 0) segments.push(current.join(" "));
 
   return (
     <svg
@@ -65,23 +61,20 @@ export function Sparkline({
       viewBox={`0 0 ${width} ${height}`}
       role="img"
       aria-label={ariaLabel}
-      data-slot="sparkline"
-      className="shrink-0 overflow-visible"
+      className="inline-block shrink-0 align-middle"
     >
-      {segments.map((d, i) => (
+      {segments.map((d, idx) => (
         <path
-          key={i}
+          key={idx}
           d={d}
           fill="none"
-          stroke="var(--color-ink-muted)"
-          strokeWidth={1.4}
+          stroke={accent ? "var(--color-accent)" : "var(--color-ink-muted)"}
+          strokeWidth={1.45}
           strokeLinecap="round"
           strokeLinejoin="round"
+          opacity={accent ? 0.9 : 0.72}
         />
       ))}
-      {lastIdx >= 0 ? (
-        <circle cx={lastX} cy={lastY} r={1.9} fill="var(--color-ink-secondary)" />
-      ) : null}
     </svg>
   );
 }

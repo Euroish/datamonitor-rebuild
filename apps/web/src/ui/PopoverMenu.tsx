@@ -8,7 +8,7 @@ interface PopoverMenuProps {
 }
 
 /**
- * Accessible Base UI floating popover with crisp border & low-spread diffused shadow.
+ * Accessible Base UI floating popover with warm diffused elevation.
  * Passes the native button element directly via `render` to preserve button semantics.
  */
 export function PopoverMenu({ trigger, children, align = "end" }: PopoverMenuProps) {
@@ -19,7 +19,7 @@ export function PopoverMenu({ trigger, children, align = "end" }: PopoverMenuPro
         <Popover.Positioner align={align} sideOffset={8} className="z-50">
           <Popover.Popup
             data-slot="popover-panel"
-            className="w-72 rounded-[var(--radius-card)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5 text-[13px] text-[var(--color-ink)] shadow-[var(--shadow-float)] outline-none"
+            className="w-76 rounded-[var(--radius-panel)] bg-[var(--color-paper)] p-4 text-[13px] text-[var(--color-ink)] shadow-[var(--shadow-float)] ring-1 ring-[var(--color-border)] outline-none"
           >
             {children}
           </Popover.Popup>

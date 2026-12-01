@@ -1,45 +1,39 @@
-# SIFTLINE Web Design System (`apps/web/DESIGN.md`)
+# SIFTLINE Web Design System (`DESIGN.md`)
 
-> Single source of visual truth for human & AI contributors. Every color, radius, shadow, and spring lives in `src/styles/tokens.css`, `src/styles/motion.ts`, and `src/viz/theme.ts`. Never invent one-off hex colors, ad-hoc shadows, or extra animation libraries.
+> Single source of truth for visual craft, tokens, layout architecture, and anti-rot guardrails in `apps/web`.
 
-## 1. Aesthetic Calibration: Balanced Precision
+## 1. Aesthetic Direction (Warm Editorial Paper × Precision Intelligence)
 
-We explicitly reject **two extremes**:
-- **Rejected extreme A (Hard / Academic / Terminal):** cold 1px black grid walls, harsh right-angle tables, zero tactile feedback, admin-console clutter.
-- **Rejected extreme B (Overly Soft / Toy Consumer):** 24px jelly bubbles, rainbow gradients, neon glows, heavy full-screen blur, decorative motion that slows reading.
+We deliberately avoid both visual extremes:
+- **No cold wireframe / academic terminal UI** (no harsh edge-to-edge 1px black grids, no heavy bordered boxes around every callout, no generic AI-agent chat sidebar).
+- **No overly soft / candy consumer UI** (no thick pastel blobs, no neon gradients, no slow bounce choreography).
 
-**Locked target synthesis:**
-- **Reading feel (Folo / Readwise):** calm 640–760px reading measure, real editorial thumbnails with safe `aspect-ratio` (`10–12px` radius), graceful compact no-image layout, honest `publishedAt` vs `fetchedAt` timestamps, snappy bookmark/useful tactile feedback.
-- **Controls (Coss UI / Base UI):** crisp borders (`rgba(15, 23, 42, 0.08)`), subtle tonal elevation, accessible keyboard focus rings, clear 8-state control feedback (`default / hover / focus-visible / active / selected / disabled / pending / error`).
-- **Data Visualization (Evidence.dev minimalist ECharts):** zero heavy axis boxes, faint horizontal dashed gridlines only, moderately smooth curves (`smooth: 0.28`), low-opacity vertical area fade, rounded bar caps `[6, 6, 0, 0]`, floating soft-shadow tooltip with `tabular-nums`, honest missing-bucket line breaks (`connectNulls: false`), partial-bucket dashed styling.
-- **Linked Analysis UX (OpenStatus / Dub.co):** 1 scoped headline conclusion + 1 primary chart (with Chart ↔ Data Table toggle) → compact clickable breakdown bars → smooth Vaul Evidence Drawer synced via **Evidence Focus** (`scopeGeneration` guarded).
+Benchmarks:
+- **Editorial Shell & Reading (Folo × Readwise Reader × Craft):** Warm linen architectural shell (`#F2EFEA`) with a distinctive 2-tier Editorial Dock (`62px` Visual Workspace Rail + `204px` Contextual Library Navigator) framing a floating warm-paper workspace sheet (`#FDFCFA`, `16px` radius, soft diffused elevation). Borderless warm tonal TL;DR inset (`#F4F1EA`) and floating rounded feed tiles eliminate mechanical box-in-box framing.
+- **Linked Analytics (Evidence.dev × Dub.co):** Unified 3-KPI tabbed chart sheet → Evidence.dev minimalist Canvas ECharts (warm `#EFECE5` horizontal hairlines, honest missing-bucket line breaks `connectNulls: false`, partial-bucket dashed marker) → Dual proportional `BarList` cards → Right-hand Vaul Evidence Drawer synced via `scopeGeneration`.
 
 ## 2. Tokens & Surface Hierarchy (`src/styles/tokens.css`)
 
-- **Canvas:** `#F6F7F9` (`oklch(0.974 0.004 250)`)
-- **Primary Surface:** `#FFFFFF` (`oklch(1 0 0)`)
-- **Subtle Tonal Surface:** `#F1F3F6` (`oklch(0.958 0.006 250)`)
-- **Primary Ink:** `#161E29` (`oklch(0.228 0.018 250)`) — contrast > 15:1 on white
-- **Secondary Ink:** `#526071` (`oklch(0.478 0.022 250)`) — contrast > 5.8:1 on white (WCAG AA)
-- **Muted Ink:** `#64748B` (`oklch(0.554 0.024 250)`) — >= 4.5:1 on white
-- **Soft Border:** `rgba(15, 23, 42, 0.08)` / Hover `rgba(15, 23, 42, 0.14)`
-- **Primary Accent:** `#2558D4` (`oklch(0.515 0.195 262)`) — restrained editorial cobalt
-- **Radii:** Panels `12–14px`, Controls `8–10px`, Pills/Segmented controls `9999px`
-- **Shadows:** Prefer tonal elevation + soft border; floating layers use diffused low-spread shadow `0 8px 24px -8px rgba(15, 23, 42, 0.10)`.
+- **Outer Architectural Shell:** `#F2EFEA` (`--color-shell`)
+- **Warm Alabaster Canvas (Feed List / Monitor Backdrop):** `#F8F6F2` (`--color-canvas`)
+- **Editorial Reading Paper:** `#FDFCFA` (`--color-paper`) — contrast > 14.5:1 with warm ink
+- **Elevated Surface / Active Tile:** `#FFFFFF` (`--color-surface`)
+- **Borderless Tonal Inset (TL;DR Lead, Pills, Badges):** `#F4F1EA` (`--color-inset`)
+- **Ink Hierarchy:** Warm ink `#1C1917` → Reading body `#2E2A27` → Secondary `#57534E` (AA >= 6.8:1) → Muted `#78716C` (AA >= 4.6:1) → Subtle `#A8A29E`
+- **Primary Action:** `#201E1C` warm espresso-charcoal CTA; **Editorial Signal Accent:** `#C85A32` restrained warm persimmon (active dot, bookmark fill, reading focus)
+- **Data Accents:** Editorial Cobalt `#2557D6`, Refined Iris `#6D4AFF`, Editorial Pine `#0F766E`
+- **Hairlines & Shadows:** Whisper-soft warm hairlines `rgba(28, 25, 23, 0.065)` / subtle `0.042`; diffused floating sheet shadow `0 1px 2px rgba(28, 25, 23, 0.035), 0 10px 28px -14px rgba(28, 25, 23, 0.09)`.
 
 ## 3. Typography & Browser Surfaces
 
 - **Font stack:** `"Inter Variable", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif` (zero CJK webfont payload).
-- **Scale:** Page title `22–26px`, Article title `18–20px`, Section heading `15–16px`, Reading body `16px` (`line-height: 1.7`), UI/Data `14px`, Meta `12–13px`.
-- **Tabular figures:** Every number, delta, count, timestamp, and chart axis uses `font-variant-numeric: tabular-nums`.
-- **No eyebrow kickers:** Never place uppercase micro-eyebrow labels above headings; headings carry their own weight. Never nest cards inside cards. Never put colored accent stripes on one side of a rounded box.
+- **Scale:** Editorial headline `24–27px` (`line-height: 1.38`), Page title `21px`, Feed item title `14px`, Long-form body `16px` (`line-height: 1.88`, `max-w-[660px]`), TL;DR lead `14.5px` (`line-height: 1.78`), Meta `11.5–12.5px`.
+- **Tabular figures:** All numbers, deltas, counts, timestamps, and chart axes use `font-variant-numeric: tabular-nums`.
+- **Craft Floor Bans:** No uppercase eyebrow kickers above headings; no nested bordered cards; no one-sided accent stripe bars on rounded boxes; themed selection (`rgba(200, 90, 50, 0.14)`), caret, and warm subtle scrollbars.
 
-## 4. Motion Rules (`src/styles/motion.ts`)
+## 4. Motion Rules
 
-- Animate ONLY `transform` and `opacity`.
-- Button tactile press: `120–150ms`, `scale(0.975)` on active.
-- Segmented tab indicator: spring `{ type: "spring", stiffness: 460, damping: 36, mass: 0.8 }` via `LazyMotion`.
-- Evidence & Detail drawers: `180–240ms` damped Vaul slide.
+- Base UI native CSS-variable Tabs indicator (`200ms cubic-bezier(0.22, 1, 0.36, 1)`) + CSS tactile press (`130ms`, `scale(0.975)`) + Vaul damped drawer physics.
 - Respect `prefers-reduced-motion: reduce` globally. Zero per-row stagger entrances.
 
 ## 5. Anti-Rot Gates

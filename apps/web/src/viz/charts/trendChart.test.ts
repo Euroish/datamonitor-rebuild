@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildChartOption } from "../registry";
+import { VIZ_THEME } from "../theme";
 
 describe("viz/charts pure builders", () => {
   it("preserves null missing-bucket breaks, marks partial bucket, and renders Evidence Focus band", () => {
@@ -40,7 +41,7 @@ describe("viz/charts pure builders", () => {
     const series = option.series as Array<{ data: Array<{ name: string; itemStyle: { color: string } }> }>;
     const xBar = series[0]?.data.find((d) => d.name === "X");
     const redditBar = series[0]?.data.find((d) => d.name === "Reddit");
-    expect(redditBar?.itemStyle.color).toBe("#2563EB");
+    expect(redditBar?.itemStyle.color).toBe(VIZ_THEME.series[0]);
     expect(xBar?.itemStyle.color).toContain("rgba");
   });
 });
