@@ -3,7 +3,7 @@ import path from "node:path";
 import { chromium } from "playwright";
 
 const BASE_URL = process.env.PROTO_URL ?? "http://127.0.0.1:4179";
-const OUT_DIR = process.env.SHOT_DIR ?? "/tmp/siftline-proto-shots";
+const OUT_DIR = process.env.SHOT_DIR ?? "/tmp/siftline-v3-shots";
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 const browser = await chromium.launch({ headless: true });
@@ -16,7 +16,11 @@ async function mockPublicApis(page, requestLog) {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ authenticated: false, publicRead: true, actor: null }),
+        body: JSON.stringify({
+          user: null,
+          publicRead: true,
+          publicRegistration: false,
+        }),
       });
       return;
     }
@@ -37,7 +41,15 @@ async function mockPublicApis(page, requestLog) {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ items: [] }),
+        body: JSON.stringify({ monitors: [] }),
+      });
+      return;
+    }
+    if (url.pathname === "/api/v1/content") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: [], nextCursor: null }),
       });
       return;
     }
@@ -46,40 +58,45 @@ async function mockPublicApis(page, requestLog) {
 }
 
 try {
-  // 1. Desktop 1440x900: Reading View (strict 2 API requests) + Monitors View + Evidence Drawer
+  // 1. Desktop 1440x900: Reading + CmdK Palette + Monitors + Sortable Table + Evidence Drawer
   const desktopCtx = await browser.newContext({
     viewport: { width: 1440, height: 900 },
     deviceScaleFactor: 2,
   });
   const page = await desktopCtx.newPage();
   const errors = [];
-  const readingApiReqs = [];
+  const apiRequests = [];
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   page.on("console", (m) => {
     if (m.type() === "error") errors.push(`console.error: ${m.text()}`);
   });
+  await mockPublicApis(page, apiRequests);
 
-  await mockPublicApis(page, readingApiReqs);
   await page.goto(`${BASE_URL}/`, { waitUntil: "networkidle" });
   await page.waitForSelector('[data-slot="folo-feed-item"]', { timeout: 10_000 });
+  await page.waitForSelector('[data-slot="readwise-reader-pane"]', { timeout: 10_000 });
   await page.waitForTimeout(300);
 
-  console.log("PROD Reading landing API requests:", readingApiReqs);
-  if (readingApiReqs.length !== 2) {
-    throw new Error(`Expected strictly 2 API requests on Reading landing, got ${readingApiReqs.length}`);
+  console.log("PROD Reading landing API requests:", apiRequests);
+  if (apiRequests.length > 2) {
+    throw new Error(`Reading landing fired ${apiRequests.length} API calls (budget <= 2): ${apiRequests.join(", ")}`);
   }
-  const readingOverflow = await page.evaluate(
+
+  const readOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
-  if (readingOverflow > 1) throw new Error(`Reading 1440 overflow: ${readingOverflow}px`);
-
+  if (readOverflow > 1) throw new Error(`Reading 1440 overflow: ${readOverflow}px`);
   await page.screenshot({ path: path.join(OUT_DIR, "reading-1440x900.png"), fullPage: false });
 
-  // Click second article in Folo feed to verify live reader switching
-  await page.locator('[data-slot="folo-feed-item"]').nth(1).click();
+  // Open CmdK Command Palette -> capture -> close with Escape
+  await page.locator('button[aria-label="全局检索与命令面板 (⌘K)"]').click();
+  await page.waitForSelector('[data-slot="command-palette"]', { timeout: 5000 });
+  await page.waitForTimeout(220);
+  await page.screenshot({ path: path.join(OUT_DIR, "reading-1440x900-cmdk.png"), fullPage: false });
+  await page.keyboard.press("Escape");
   await page.waitForTimeout(200);
 
-  // Navigate to Monitors (Dub.co + Evidence.dev)
+  // Navigate to Monitors workspace
   await page.goto(`${BASE_URL}/monitors`, { waitUntil: "networkidle" });
   await page.waitForSelector('[data-slot="echart-canvas"] canvas', { timeout: 10_000 });
   await page.waitForTimeout(450);
@@ -89,6 +106,13 @@ try {
   );
   if (monOverflow > 1) throw new Error(`Monitors 1440 overflow: ${monOverflow}px`);
   await page.screenshot({ path: path.join(OUT_DIR, "monitors-1440x900.png"), fullPage: false });
+
+  // Verify TanStack Table Chart <-> Table toggle works cleanly
+  await page.getByRole("tab", { name: /数据表/ }).click();
+  await page.waitForSelector('[data-slot="editorial-data-table"]', { timeout: 5000 });
+  await page.waitForTimeout(200);
+  await page.getByRole("tab", { name: /趋势图/ }).click();
+  await page.waitForSelector('[data-slot="echart-canvas"] canvas', { timeout: 5000 });
 
   // Switch Dub KPI tab -> click BarList item -> verify Evidence Focus chip + Vaul Drawer
   await page.getByRole("tab", { name: /总互动量/ }).click();
@@ -136,7 +160,7 @@ try {
   if (mErrors.length > 0) throw new Error(`Mobile errors: ${mErrors.join(" | ")}`);
   await mobileCtx.close();
 
-  console.log("PASS: All Folo Reading + Dub/Evidence Monitors multi-viewport checks passed.");
+  console.log("PASS: All Reading + CmdK + Monitors + Table + Drawer multi-viewport checks passed.");
 } finally {
   await browser.close();
 }

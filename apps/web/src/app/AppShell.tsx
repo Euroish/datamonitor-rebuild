@@ -5,18 +5,26 @@ import {
   BookOpen,
   Flame,
   Inbox,
+  LogIn,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Rss,
   Search,
   Sparkles,
   User,
 } from "lucide-react";
-import { Component, useState, type ErrorInfo, type ReactNode } from "react";
+import * as m from "motion/react-m";
+import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router";
+import { toast } from "sonner";
 import { useAuthSession } from "./AuthSessionProvider";
+import { AuthDialog } from "@/features/auth/AuthDialog";
 import { Button } from "@/ui/Button";
+import { CommandPalette } from "@/ui/CommandPalette";
 import { Drawer } from "@/ui/Drawer";
+import { SPRING_SNAPPY } from "@/ui/MotionShell";
 import { PopoverMenu } from "@/ui/PopoverMenu";
 import { StateNotice } from "@/ui/StateNotice";
 
@@ -73,42 +81,16 @@ const MONITOR_ITEMS = [
 ] as const;
 
 const SOURCE_ITEMS = [
-  {
-    label: "Engineering Weekly",
-    mono: "EW",
-    tone: "bg-[#2557D6]/[0.1] text-[#2557D6]",
-    count: 6,
-  },
-  {
-    label: "r/LocalLLaMA",
-    mono: "r/",
-    tone: "bg-[#C85A32]/[0.11] text-[#B84A24]",
-    count: 11,
-  },
-  {
-    label: "X · @infra_notes",
-    mono: "X",
-    tone: "bg-[#1C1917]/[0.08] text-[#2E2A27]",
-    count: 5,
-  },
-  {
-    label: "Hacker News",
-    mono: "HN",
-    tone: "bg-[#B45309]/[0.11] text-[#9A4206]",
-    count: 2,
-  },
+  { label: "Engineering Weekly", mono: "EW", tone: "bg-[#2557D6]/[0.1] text-[#2557D6]", count: 6 },
+  { label: "r/LocalLLaMA", mono: "r/", tone: "bg-[#C85A32]/[0.11] text-[#B84A24]", count: 11 },
+  { label: "X · @infra_notes", mono: "X", tone: "bg-[#1C1917]/[0.08] text-[#2E2A27]", count: 5 },
+  { label: "Hacker News", mono: "HN", tone: "bg-[#B45309]/[0.11] text-[#9A4206]", count: 2 },
 ] as const;
 
 function SiftlineMark() {
   return (
     <span className="relative inline-flex size-8 items-center justify-center rounded-[10px] bg-[var(--color-primary)] text-[var(--color-primary-foreground)] shadow-[var(--shadow-xs)]">
-      <svg
-        width="17"
-        height="17"
-        viewBox="0 0 18 18"
-        fill="none"
-        aria-hidden="true"
-      >
+      <svg width="17" height="17" viewBox="0 0 18 18" fill="none" aria-hidden="true">
         <path
           d="M3.25 6.25C5.5 4.2 8.2 4.2 10.45 6.25C12.2 7.85 13.8 7.85 14.75 7.1"
           stroke="currentColor"
@@ -128,24 +110,32 @@ function SiftlineMark() {
   );
 }
 
-/**
- * Column 1 (62px): Signature Editorial Workspace Dock.
- * Breaks the generic "AI chat sidebar" silhouette with unmistakable Reading / Monitors / Saved modes.
- */
-function WorkspaceModeRail() {
-  const { session, signOut } = useAuthSession();
+function WorkspaceModeRail({
+  sidebarCollapsed,
+  onToggleSidebar,
+  onOpenCommand,
+}: {
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
+  onOpenCommand: () => void;
+}) {
+  const { user, isAuthenticated, status, errorMessage, openAuthPrompt, signOut } = useAuthSession();
   const location = useLocation();
-  const searchParams = new URLSearchParams(location.search);
-  const currentMode = searchParams.get("mode") ?? "foryou";
-  const isReading = location.pathname === "/" && currentMode !== "saved";
-  const isSaved = location.pathname === "/" && currentMode === "saved";
   const isMonitors = location.pathname.startsWith("/monitors");
 
   const railItems = [
-    { id: "reading", label: "阅读", to: "/", active: isReading, icon: BookOpen },
+    { id: "reading", label: "阅读", to: "/", active: !isMonitors, icon: BookOpen },
     { id: "monitors", label: "监测", to: "/monitors", active: isMonitors, icon: Activity },
-    { id: "saved", label: "收藏", to: "/?mode=saved", active: isSaved, icon: Bookmark },
   ] as const;
+
+  const handleSignOut = async () => {
+    const { remoteConfirmed } = await signOut();
+    if (remoteConfirmed) {
+      toast.success("已安全退出并清空本地私有缓存");
+    } else {
+      toast.warning("已清空本地私有内容，但服务端登出未确认，请稍后重试");
+    }
+  };
 
   return (
     <aside
@@ -162,6 +152,7 @@ function WorkspaceModeRail() {
           <SiftlineMark />
         </Link>
 
+        {/* Streamlined 2-mode primary switcher with spring layoutId pill */}
         <nav aria-label="核心模式" className="flex flex-col items-center gap-1.5">
           {railItems.map((item) => {
             const Icon = item.icon;
@@ -170,35 +161,60 @@ function WorkspaceModeRail() {
                 key={item.id}
                 to={item.to}
                 aria-current={item.active ? "page" : undefined}
-                className={`tactile-press relative flex h-[48px] w-[48px] flex-col items-center justify-center gap-1 rounded-[12px] transition-all ${
+                className={`tactile-press relative flex h-[48px] w-[48px] flex-col items-center justify-center gap-1 rounded-[12px] transition-colors ${
                   item.active
-                    ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-tile)]"
-                    : "text-[var(--color-ink-muted)] hover:bg-white/55 hover:text-[var(--color-ink)]"
+                    ? "text-[var(--color-ink)]"
+                    : "text-[var(--color-ink-muted)] hover:bg-white/50 hover:text-[var(--color-ink)]"
                 }`}
               >
                 {item.active ? (
-                  <span
+                  <m.span
+                    layoutId="rail-active-bg"
+                    transition={SPRING_SNAPPY}
                     aria-hidden="true"
-                    className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-[var(--color-accent)]"
+                    className="absolute inset-0 rounded-[12px] bg-[var(--color-surface)] shadow-[var(--shadow-tile)]"
                   />
                 ) : null}
-                <Icon className="size-[17px]" strokeWidth={item.active ? 2 : 1.75} />
-                <span className="text-[10px] font-medium leading-none">{item.label}</span>
+                {item.active ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1.5 right-1.5 z-10 size-1.5 rounded-full bg-[var(--color-accent)]"
+                  />
+                ) : null}
+                <Icon className="relative z-10 size-[17px]" strokeWidth={item.active ? 2 : 1.75} />
+                <span className="relative z-10 text-[10px] font-medium leading-none">
+                  {item.label}
+                </span>
               </Link>
             );
           })}
         </nav>
       </div>
 
-      {/* Bottom utilities: Quick Search + Account Popover */}
-      <div className="flex flex-col items-center gap-2">
+      {/* Bottom utilities: CmdK Search, Focus Collapse, Session Popover */}
+      <div className="flex flex-col items-center gap-1.5">
         <button
           type="button"
-          aria-label="快速检索 (⌘K)"
-          title="快速检索 (⌘K)"
+          onClick={onOpenCommand}
+          aria-label="全局检索与命令面板 (⌘K)"
+          title="全局检索与命令面板 (⌘K)"
           className="tactile-press inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-[var(--color-ink-muted)] transition-colors hover:bg-white/70 hover:text-[var(--color-ink)]"
         >
           <Search className="size-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleSidebar}
+          aria-label={sidebarCollapsed ? "展开上下文导航 ([)" : "折叠上下文导航 ([)"}
+          title={sidebarCollapsed ? "展开导航 ([)" : "折叠导航 ([)"}
+          className="tactile-press inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-[var(--color-ink-muted)] transition-colors hover:bg-white/70 hover:text-[var(--color-ink)]"
+        >
+          {sidebarCollapsed ? (
+            <PanelLeftOpen className="size-4" />
+          ) : (
+            <PanelLeftClose className="size-4" />
+          )}
         </button>
 
         <PopoverMenu
@@ -207,27 +223,60 @@ function WorkspaceModeRail() {
             <button
               type="button"
               aria-label="会话与账号"
-              title={session?.authenticated && session.actor ? session.actor.email : "公开只读会话"}
-              className="tactile-press inline-flex size-9 cursor-pointer items-center justify-center rounded-full bg-[var(--color-surface)] text-[var(--color-ink-secondary)] shadow-[var(--shadow-tile)] transition-colors hover:text-[var(--color-ink)]"
+              title={user ? user.email : "公开浏览会话"}
+              className="tactile-press relative inline-flex size-9 cursor-pointer items-center justify-center rounded-full bg-[var(--color-surface)] text-[var(--color-ink-secondary)] shadow-[var(--shadow-tile)] transition-colors hover:text-[var(--color-ink)]"
             >
-              <User className="size-4" />
+              {isAuthenticated && user ? (
+                <span className="text-[12px] font-semibold text-[var(--color-ink)]">
+                  {user.email.slice(0, 1).toUpperCase()}
+                </span>
+              ) : (
+                <User className="size-4" />
+              )}
+              {status === "error" ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-0.5 bottom-0.5 size-2 rounded-full bg-[var(--color-caution)] ring-2 ring-[var(--color-surface)]"
+                />
+              ) : null}
             </button>
           }
         >
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             <p className="font-semibold text-[var(--color-ink)]">
-              {session?.authenticated ? "当前会话已登录" : "公开只读会话"}
+              {isAuthenticated
+                ? user?.email
+                : status === "error"
+                  ? "会话状态暂时不可用"
+                  : "公开浏览模式"}
             </p>
             <p className="text-[12.5px] leading-relaxed text-[var(--color-ink-secondary)]">
-              {session?.authenticated
-                ? `${session.actor?.email ?? "已认证账号"} · 阅读、自定义 RSS 与分析共享同一会话。`
-                : "无需登录即可直接浏览公开内容流；收藏、自定义 RSS 订阅或创建监测时再按需登录。"}
+              {isAuthenticated
+                ? "阅读、收藏、自定义 RSS 与监测分析共享同一会话。"
+                : status === "error"
+                  ? errorMessage ?? "无法连接会话服务，请确认后端 API 可达。"
+                  : "无需登录即可直接阅读公开流；收藏、订阅自定义 RSS 或新建监测时按需登录。"}
             </p>
-            {session?.authenticated ? (
-              <Button size="sm" variant="secondary" className="w-full" onClick={() => void signOut()}>
+            {isAuthenticated ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                className="w-full"
+                onClick={() => void handleSignOut()}
+              >
                 退出当前会话
               </Button>
-            ) : null}
+            ) : (
+              <Button
+                size="sm"
+                variant="primary"
+                className="w-full"
+                icon={<LogIn className="size-3.5" />}
+                onClick={() => openAuthPrompt()}
+              >
+                登录账号
+              </Button>
+            )}
           </div>
         </PopoverMenu>
       </div>
@@ -235,10 +284,6 @@ function WorkspaceModeRail() {
   );
 }
 
-/**
- * Column 2 (204px): Contextual Editorial Library Navigator.
- * Adapts cleanly to Reading vs Monitors so the user never faces a cluttered AI-chat list.
- */
 function ContextNavigator({
   onNavigate,
   showModeTabs = false,
@@ -254,7 +299,6 @@ function ContextNavigator({
 
   return (
     <div className="flex h-full flex-col bg-[var(--color-shell)] text-[var(--color-ink)] select-none">
-      {/* Editorial Context Header */}
       <div className="flex h-13 shrink-0 items-center justify-between px-3.5">
         <div className="flex items-baseline gap-2">
           <span className="text-[14.5px] font-semibold tracking-[-0.024em] text-[var(--color-ink)]">
@@ -278,7 +322,6 @@ function ContextNavigator({
         ) : null}
       </div>
 
-      {/* Mobile-only top mode pills inside drawer */}
       {showModeTabs ? (
         <div className="flex gap-1.5 px-3 pb-3">
           <Link
@@ -306,7 +349,6 @@ function ContextNavigator({
         </div>
       ) : null}
 
-      {/* Contextual Scrollable Body */}
       <div className="flex-1 space-y-6 overflow-y-auto px-2.5 pb-4">
         {isMonitors ? (
           <nav aria-label="监测导航" className="space-y-1.5">
@@ -343,7 +385,6 @@ function ContextNavigator({
           </nav>
         ) : (
           <>
-            {/* Reading Streams */}
             <nav aria-label="阅读导航" className="space-y-0.5">
               {READING_VIEWS.map((item) => {
                 const active = !isMonitors && currentMode === item.key;
@@ -362,9 +403,7 @@ function ContextNavigator({
                   >
                     <span className="flex items-center gap-2.5">
                       <Icon
-                        className={`size-4 ${
-                          active ? "text-[var(--color-accent)]" : "opacity-70"
-                        }`}
+                        className={`size-4 ${active ? "text-[var(--color-accent)]" : "opacity-70"}`}
                       />
                       <span>{item.label}</span>
                     </span>
@@ -384,7 +423,6 @@ function ContextNavigator({
               })}
             </nav>
 
-            {/* Curated & Custom RSS Subscriptions */}
             <div className="space-y-1">
               <div className="flex items-center justify-between px-2.5 pb-1">
                 <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--color-ink-muted)]">
@@ -407,7 +445,7 @@ function ContextNavigator({
                   <div className="space-y-2">
                     <p className="font-semibold text-[var(--color-ink)]">自定义 RSS 订阅</p>
                     <p className="text-[12px] leading-relaxed text-[var(--color-ink-secondary)]">
-                      支持粘贴任意公开 RSS / Atom / 博客链接自动嗅探并订阅，或批量导入 OPML。下一步 R7.1 将直连已就绪的后端自定义订阅接口。
+                      粘贴任意公开 RSS / Atom / 博客链接即可自动嗅探并订阅。后端自定义订阅接口已就绪，联调阶段直接接通。
                     </p>
                   </div>
                 </PopoverMenu>
@@ -438,7 +476,6 @@ function ContextNavigator({
         )}
       </div>
 
-      {/* Quiet Editorial Footer Hint */}
       <div className="px-3.5 py-3">
         {isMonitors ? (
           <Link
@@ -451,7 +488,7 @@ function ContextNavigator({
           </Link>
         ) : (
           <p className="text-[11px] text-[var(--color-ink-subtle)] tabular-nums">
-            J / K 切换文章 · B 收藏
+            ⌘K 检索 · J/K 切换 · [ 专注
           </p>
         )}
       </div>
@@ -461,13 +498,39 @@ function ContextNavigator({
 
 /**
  * Unified Folo × Readwise × Craft Editorial App Shell:
- * - Warm linen shell (#F2EFEA) with 62px Visual Workspace Dock + 204px Contextual Navigator
- * - Floating warm-white rounded paper sheet for Reading & Monitors (zero harsh wireframe grids)
+ * - Streamlined 2-mode 62px Visual Workspace Dock + collapsible 204px Context Navigator
+ * - Global CmdK Command Palette, On-Demand AuthDialog, Floating Warm Paper Sheet
  */
 export function AppShell() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [commandOpen, setCommandOpen] = useState(false);
   const location = useLocation();
   const isMonitors = location.pathname.startsWith("/monitors");
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandOpen((prev) => !prev);
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "[" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        setSidebarCollapsed((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   return (
     <div
@@ -493,42 +556,57 @@ export function AppShell() {
           </Link>
         </div>
 
-        <nav aria-label="移动端模式切换" className="flex items-center gap-1 rounded-full bg-white/70 p-0.5 shadow-[var(--shadow-xs)]">
-          <Link
-            to="/"
-            className={`rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
-              !isMonitors
-                ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
-                : "text-[var(--color-ink-secondary)]"
-            }`}
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="全局检索"
+            onClick={() => setCommandOpen(true)}
+            icon={<Search className="size-4" />}
+          />
+          <nav
+            aria-label="移动端模式切换"
+            className="flex items-center gap-1 rounded-full bg-white/70 p-0.5 shadow-[var(--shadow-xs)]"
           >
-            阅读
-          </Link>
-          <Link
-            to="/monitors"
-            className={`rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
-              isMonitors
-                ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
-                : "text-[var(--color-ink-secondary)]"
-            }`}
-          >
-            监测
-          </Link>
-        </nav>
+            <Link
+              to="/"
+              className={`rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
+                !isMonitors
+                  ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
+                  : "text-[var(--color-ink-secondary)]"
+              }`}
+            >
+              阅读
+            </Link>
+            <Link
+              to="/monitors"
+              className={`rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
+                isMonitors
+                  ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
+                  : "text-[var(--color-ink-secondary)]"
+              }`}
+            >
+              监测
+            </Link>
+          </nav>
+        </div>
       </header>
 
-      {/* Desktop Column 1: 62px Visual Workspace Dock */}
-      <WorkspaceModeRail />
+      <WorkspaceModeRail
+        sidebarCollapsed={sidebarCollapsed}
+        onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
+        onOpenCommand={() => setCommandOpen(true)}
+      />
 
-      {/* Desktop Column 2: 204px Contextual Editorial Library */}
-      <aside
-        aria-label="侧边导航"
-        className="hidden h-full w-[204px] shrink-0 border-l border-[var(--color-border-subtle)] lg:block"
-      >
-        <ContextNavigator />
-      </aside>
+      {!sidebarCollapsed ? (
+        <aside
+          aria-label="侧边导航"
+          className="hidden h-full w-[204px] shrink-0 border-l border-[var(--color-border-subtle)] lg:block"
+        >
+          <ContextNavigator />
+        </aside>
+      ) : null}
 
-      {/* Mobile Navigation Drawer */}
       <Drawer
         open={mobileNavOpen}
         onOpenChange={setMobileNavOpen}
@@ -540,7 +618,6 @@ export function AppShell() {
         </div>
       </Drawer>
 
-      {/* Desktop Floating Paper Sheet / Mobile Full Canvas */}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col lg:py-2 lg:pr-2 lg:pl-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--color-paper)] lg:rounded-[var(--radius-sheet)] lg:shadow-[var(--shadow-sheet)] lg:ring-1 lg:ring-[var(--color-border)]">
           <AppErrorBoundary>
@@ -548,6 +625,13 @@ export function AppShell() {
           </AppErrorBoundary>
         </div>
       </main>
+
+      <CommandPalette
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
+      />
+      <AuthDialog />
     </div>
   );
 }

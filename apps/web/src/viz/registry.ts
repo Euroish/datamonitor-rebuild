@@ -1,5 +1,6 @@
 import type { EChartsCoreOption } from "echarts/core";
 import { buildBreakdownBarOption, type BreakdownBarChartInput } from "./charts/breakdownChart";
+import { buildMentionMatrixOption, type MentionMatrixChartInput } from "./charts/matrixChart";
 import { buildMonitorTrendOption, type MonitorTrendChartInput } from "./charts/trendChart";
 import { VIZ_THEME, type VizTheme } from "./theme";
 
@@ -11,6 +12,7 @@ import { VIZ_THEME, type VizTheme } from "./theme";
 interface ChartInputMap {
   "monitor-trend": MonitorTrendChartInput;
   "breakdown-bar": BreakdownBarChartInput;
+  "mention-matrix": MentionMatrixChartInput;
 }
 
 type ChartKind = keyof ChartInputMap;
@@ -23,6 +25,7 @@ type ChartBuilder<K extends ChartKind> = (
 const REGISTRY: { [K in ChartKind]: ChartBuilder<K> } = {
   "monitor-trend": buildMonitorTrendOption,
   "breakdown-bar": buildBreakdownBarOption,
+  "mention-matrix": buildMentionMatrixOption,
 };
 
 export function buildChartOption<K extends ChartKind>(
