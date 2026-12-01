@@ -1,0 +1,215 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { buildApp } from "../../apps/api/src/app";
+import { bootstrapOwner } from "../../src/modules/access/index";
+import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
+import { redCrawler } from "../../src/connectors/reddit/red-crawler";
+import { twitterApis } from "../../src/connectors/x/twitterapis";
+import type { ContentProvider } from "../../src/connectors/shared/content-provider.interface";
+import { workOnce } from "../../src/modules/collection/worker";
+import { commitContentBatch, prepareContentBatch } from "../../src/modules/content/index";
+import { authorizeScheduledSourceDispatch, refreshRollupsForSource } from "../../src/modules/intelligence/index";
+import { transaction } from "../../src/storage/db";
+import { batchItem } from "../helpers/content-batch-fixtures";
+import { testDatabase } from "../helpers/database";
+
+test("monitor plan preview and creation use the same normalized sources without side effects", async t => {
+  const db = await testDatabase();
+  t.after(db.close);
+  const origin = "http://monitor-plan.test";
+  await bootstrapOwner(db.pool, "fixture-password-123", "owner@monitor-plan.test");
+  const app = await buildApp({ pool: db.pool, origin, secureCookies: false, sessionSecret: "monitor-plan-secret".repeat(3),
+    providers: [new KaixContentConnector({ networkEnabled: true, apiToken: "fixture" }),
+      redCrawler({ SOURCE_NETWORK_ENABLED: "true", APIFY_API_TOKEN: "fixture" }),
+      twitterApis({ SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "fixture" })] });
+  t.after(() => app.close());
+  const login = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { origin },
+    payload: { email: "owner@monitor-plan.test", password: "fixture-password-123" } });
+  const headers = { origin, cookie: login.headers["set-cookie"]!.toString().split(";")[0] };
+  const body = { kind: "keyword", name: "Scoped search", scheduleIntervalHours: 6, dailyItemBudget: 5000,
+    config: { platforms: ["reddit"], keywords: [" llama ", "ollama"], subreddits: ["r/LocalLLaMA", "selfhosted"],
+      redditKeywordScope: "subreddits" } };
+  const before = (await db.pool.query(`SELECT (SELECT count(*)::int FROM intel_monitor) AS monitors,
+    (SELECT count(*)::int FROM collection_source) AS sources, (SELECT count(*)::int FROM source_collection_job) AS jobs,
+    (SELECT count(*)::int FROM source_provider_usage) AS usage`)).rows[0];
+  const preview = await app.inject({ method: "POST", url: "/v1/intelligence/monitors/preview", headers, payload: body });
+  assert.equal(preview.statusCode, 200, preview.body);
+  const plan = preview.json();
+  assert.equal(plan.sources.length, 4);
+  assert.equal(plan.estimatedDaily.requests, 16);
+  assert.ok(plan.sources.every((s: { target: { type: string; sort: string } }) => s.target.type === "community" && s.target.sort === "new"));
+  assert.equal(plan.sources[0].filters.engagement, "post_filter");
+  assert.equal(plan.sources[0].filters.language, "unsupported");
+  assert.equal(plan.sources[0].filters.requestedWindow, "post_filter");
+  assert.equal(plan.sources[0].scheduled.pageSize, 50);
+  assert.equal(plan.sources[0].scheduled.systemResources, 51);
+  assert.equal(plan.sources[0].scheduled.providerReady, false);
+  assert.ok(plan.blockers.some((reason: string) => reason.includes("budget")));
+  const popularPreview = await app.inject({ method: "POST", url: "/v1/intelligence/monitors/preview", headers,
+    payload: { ...body, config: { ...body.config, sort: "top" } } });
+  assert.equal(popularPreview.statusCode, 200, popularPreview.body);
+  assert.ok(popularPreview.json().sources.every((s: { target: { sort: string }; sampling: string }) =>
+    s.target.sort === "top" && s.sampling === "popular_sample"));
+  const after = (await db.pool.query(`SELECT (SELECT count(*)::int FROM intel_monitor) AS monitors,
+    (SELECT count(*)::int FROM collection_source) AS sources, (SELECT count(*)::int FROM source_collection_job) AS jobs,
+    (SELECT count(*)::int FROM source_provider_usage) AS usage`)).rows[0];
+  assert.deepEqual(after, before);
+  const created = await app.inject({ method: "POST", url: "/v1/intelligence/monitors", headers, payload: body });
+  assert.equal(created.statusCode, 200, created.body);
+  const monitorId = created.json().monitor.id;
+  const sources = (await db.pool.query(`SELECT cs.target FROM collection_source cs JOIN intel_monitor_source ms
+    ON ms.collection_source_id=cs.id WHERE ms.monitor_id=$1 ORDER BY cs.target->>'community', cs.target->>'query'`, [monitorId])).rows.map(r => r.target);
+  const previewTargets = plan.sources.map((s: { target: { community: string; query: string } }) => s.target)
+    .sort((a: { community: string; query: string }, b: { community: string; query: string }) =>
+      a.community.localeCompare(b.community) || a.query.localeCompare(b.query));
+  assert.deepEqual(sources, previewTargets);
+  assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM intel_monitor_source WHERE monitor_id=$1", [monitorId])).rows[0].n, 4);
+
+  const ignoredLanguage = { ...body, config: { ...body.config, language: "en" } };
+  for (const path of ["/v1/intelligence/monitors/preview", "/v1/intelligence/monitors"]) {
+    const rejected = await app.inject({ method: "POST", url: path, headers, payload: ignoredLanguage });
+    assert.equal(rejected.statusCode, 422, rejected.body);
+  }
+  const conflict = await app.inject({ method: "POST", url: "/v1/intelligence/monitors", headers,
+    payload: { ...body, name: "Conflict", config: { ...body.config, keywords: [" llama "], competitorKeywords: ["llama"] } } });
+  assert.equal(conflict.statusCode, 422, conflict.body);
+  const fanout = await app.inject({ method: "POST", url: "/v1/intelligence/monitors", headers,
+    payload: { ...body, name: "Too many", config: { ...body.config, keywords: ["a", "b", "c"],
+      subreddits: Array.from({ length: 8 }, (_, i) => `sub${i}`) } } });
+  assert.equal(fanout.statusCode, 422, fanout.body);
+  assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM intel_monitor")).rows[0].n, before.monitors + 1);
+
+  const estimate = await app.inject({ method: "POST", url: `/v1/intelligence/monitors/${monitorId}/estimate`, headers,
+    payload: { limitPerSource: 20, includeComments: true, maxCommentsPerPost: 2 } });
+  assert.equal(estimate.statusCode, 200, estimate.body);
+  assert.equal(estimate.json().estimatedMaxItems, 4 * 80);
+  const collect = await app.inject({ method: "POST", url: `/v1/intelligence/monitors/${monitorId}/collect`,
+    headers: { ...headers, "idempotency-key": randomUUID() }, payload: { limitPerSource: 20, includeComments: true, maxCommentsPerPost: 2 } });
+  assert.equal(collect.statusCode, 200, collect.body);
+  assert.equal(collect.json().estimatedMaxItems, estimate.json().estimatedMaxItems);
+  assert.equal((await db.pool.query("SELECT resources_reserved FROM intel_monitor_usage WHERE monitor_id=$1", [monitorId])).rows[0].resources_reserved, estimate.json().estimatedMaxItems);
+
+  await t.test("editing a legacy configuration preserves its original ordering and source", async () => {
+    const legacyConfig = { platforms: ["reddit"], keywords: ["legacy topic", "legacy other"], sort: "top" };
+    const old = await app.inject({ method: "POST", url: "/v1/intelligence/monitors", headers,
+      payload: { kind: "keyword", name: "Legacy", config: legacyConfig } });
+    assert.equal(old.statusCode, 200, old.body);
+    const legacyId = old.json().monitor.id;
+    const original = (await db.pool.query("SELECT collection_source_id FROM intel_monitor_source WHERE monitor_id=$1 ORDER BY collection_source_id", [legacyId])).rows.map(r => r.collection_source_id);
+    await db.pool.query("UPDATE intel_monitor SET config=config-'sort'-'scheduleMode' WHERE id=$1", [legacyId]);
+    const changed = await app.inject({ method: "PATCH", url: `/v1/intelligence/monitors/${legacyId}`, headers,
+      payload: { revision: 1, config: { platforms: ["reddit"], keywords: ["legacy topic", "legacy other"] } } });
+    assert.equal(changed.statusCode, 200, changed.body);
+    assert.equal(changed.json().monitor.config.sort, "top");
+    assert.equal(changed.json().monitor.config.scheduleMode, undefined);
+    const { rows } = await db.pool.query(`SELECT ms.collection_source_id, cs.target FROM intel_monitor_source ms
+      JOIN collection_source cs ON cs.id=ms.collection_source_id WHERE ms.monitor_id=$1 ORDER BY ms.collection_source_id`, [legacyId]);
+    assert.deepEqual(rows.map(row => row.collection_source_id), original);
+    assert.ok(rows.every(row => row.target.sort === "top"));
+    const dispatch = (sourceId: string) => transaction(db.pool, client => authorizeScheduledSourceDispatch(client,
+      { sourceId, provider: "kaix", resources: 51 }));
+    assert.equal((await dispatch(original[0])).admitted, true);
+    assert.equal((await dispatch(original[1])).admitted, false, "legacy monitors retain the existing per-monitor spending cadence");
+  });
+
+  await t.test("scheduled dispatch admits every due source independently", async () => {
+    const rows = (await db.pool.query(`SELECT collection_source_id FROM intel_monitor_source WHERE monitor_id=$1 ORDER BY collection_source_id`, [monitorId])).rows;
+    for (const row of rows) {
+      const result = await transaction(db.pool, client => authorizeScheduledSourceDispatch(client,
+        { sourceId: row.collection_source_id, provider: "kaix", resources: 51 }));
+      assert.equal(result.admitted, true, JSON.stringify(result));
+    }
+  });
+
+  await t.test("concurrent admission of the same scheduled source charges once", async () => {
+    const { rows: [source] } = await db.pool.query("SELECT collection_source_id FROM intel_monitor_source WHERE monitor_id=$1 LIMIT 1", [monitorId]);
+    await db.pool.query("UPDATE intel_monitor_source SET next_due_at=NOW() WHERE monitor_id=$1 AND collection_source_id=$2", [monitorId, source.collection_source_id]);
+    const first = await db.pool.connect(), second = await db.pool.connect();
+    try {
+      await first.query("BEGIN");
+      await second.query("BEGIN");
+      const { rows: [pid] } = await second.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      const info = { sourceId: source.collection_source_id, provider: "kaix", resources: 51 };
+      assert.equal((await authorizeScheduledSourceDispatch(first, info)).admitted, true);
+      const waiting = authorizeScheduledSourceDispatch(second, info);
+      let locked = false;
+      for (let i = 0; i < 100; i++) {
+        const { rows: [row] } = await db.pool.query<{ locked: boolean }>("SELECT wait_event_type='Lock' AS locked FROM pg_stat_activity WHERE pid=$1", [pid.pid]);
+        if (row?.locked) { locked = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(locked, true, "second admission must wait for the first transaction");
+      await first.query("COMMIT");
+      assert.equal((await waiting).admitted, false);
+      await second.query("COMMIT");
+    } finally {
+      await first.query("ROLLBACK");
+      await second.query("ROLLBACK");
+      first.release(); second.release();
+    }
+  });
+
+  await t.test("keyword counts use discovery evidence, including overlap, rather than text matching", async () => {
+    const rows = (await db.pool.query(`SELECT cs.id, cs.platform_id, cs.target FROM collection_source cs
+      JOIN intel_monitor_source ms ON ms.collection_source_id=cs.id WHERE ms.monitor_id=$1 ORDER BY cs.target->>'community'`, [monitorId])).rows;
+    const llama = rows.filter(r => r.target.query === "llama");
+    const ollama = rows.filter(r => r.target.query === "ollama");
+    const now = new Date().toISOString();
+    for (const [source, ids] of [[llama[0], ["t3_shared"]], [llama[1], ["t3_shared"]],
+      [ollama[0], ["t3_shared", "t3_other"]]] as Array<[typeof rows[number], string[]]>) {
+      const items = ids.map(externalId => {
+        const item = batchItem(source.id, { externalId, title: "An upstream match", text: "No literal query here", publishedAt: now, fetchedAt: now });
+        item.observation = { ...item.observation, sourceId: source.id, fetchedAt: now, sourceObservedAt: now };
+        return item;
+      });
+      await transaction(db.pool, client => commitContentBatch(client,
+        { id: source.id, platformId: source.platform_id, platform: "reddit", provider: "kaix", contentKinds: ["post"] }, prepareContentBatch(items), now));
+    }
+    const response = await app.inject({ url: `/v1/intelligence/monitors/${monitorId}/overview`, headers });
+    assert.equal(response.statusCode, 200, response.body);
+    const voices = response.json().shareOfVoice;
+    assert.equal(voices.find((v: { label: string }) => v.label === "llama").mentions, 1);
+    assert.equal(voices.find((v: { label: string }) => v.label === "ollama").mentions, 2);
+  });
+
+  await t.test("manual historical collection does not advance the scheduled cursor", async () => {
+    const [jobId] = collect.json().jobIds as string[];
+    const { rows: [job] } = await db.pool.query("SELECT collection_source_id, created_at FROM source_collection_job WHERE id=$1", [jobId]);
+    await db.pool.query("UPDATE source_collection_job SET status='cancelled' WHERE id<>$1", [jobId]);
+    await db.pool.query("UPDATE collection_source SET incremental_to='2020-01-01T00:00:00Z' WHERE id=$1", [job.collection_source_id]);
+    await db.pool.query(`UPDATE source_provider_budget SET enabled=true,daily_requests=1000,monthly_requests=10000,
+      daily_resources=100000,monthly_resources=1000000,minimum_interval_ms=0 WHERE provider='kaix'`);
+    const connector = new KaixContentConnector({ networkEnabled: true, apiToken: "fixture" });
+    const times: Record<string, number> = {};
+    const mock: ContentProvider = { capability: connector.capability, normalizeTarget: (target, kind) => connector.normalizeTarget(target, kind),
+      async collectPage(request) {
+        times.remoteStart = performance.now();
+        await request.execution!.saveState({ phase: "running", runId: "fixtureRun", datasetId: "fixtureDataset" });
+        times.remoteRunning = performance.now();
+        await request.execution!.saveState({ phase: "reading", runId: "fixtureRun", datasetId: "fixtureDataset" });
+        times.retrievalStart = performance.now();
+        const now = new Date().toISOString();
+        const item = batchItem(job.collection_source_id, { externalId: "t3_fixturetiming", publishedAt: now, fetchedAt: now });
+        item.observation = { ...item.observation, fetchedAt: now, sourceObservedAt: now };
+        times.datasetRead = performance.now();
+        return { items: [item], nextCheckpoint: null, exhausted: true, coverage: "partial", warning: null };
+      } };
+    const queueMs = Math.max(0, Date.now() - job.created_at.getTime());
+    times.workerStart = performance.now();
+    assert.equal(await workOnce(db.pool, [mock], undefined, undefined, {
+      async onSourceContentCommitted(sourceId) {
+        times.committed = performance.now();
+        await refreshRollupsForSource(db.pool, sourceId);
+        times.refreshed = performance.now();
+      },
+    }), true);
+    const phases = [times.workerStart, times.remoteStart, times.remoteRunning, times.retrievalStart, times.datasetRead, times.committed, times.refreshed];
+    assert.ok(phases.every((at, index) => Number.isFinite(at) && (index === 0 || at >= phases[index - 1])));
+    t.diagnostic(`mock fixture timings (ms): queue=${queueMs}, admission=${Math.round(times.remoteStart-times.workerStart)}, ` +
+      `remote=${Math.round(times.retrievalStart-times.remoteRunning)}, retrieval=${Math.round(times.datasetRead-times.retrievalStart)}, ` +
+      `commit=${Math.round(times.committed-times.datasetRead)}, ` +
+      `refresh=${Math.round(times.refreshed-times.committed)} (mock provider, not real upstream latency)`);
+    assert.equal((await db.pool.query("SELECT incremental_to FROM collection_source WHERE id=$1", [job.collection_source_id])).rows[0].incremental_to.toISOString(), "2020-01-01T00:00:00.000Z");
+  });
+});

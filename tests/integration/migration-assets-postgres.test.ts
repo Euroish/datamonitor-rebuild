@@ -122,7 +122,7 @@ test("PG16 upgrades applied 058 to the immutable batch migrations and safely rer
     "063_social_intelligence_monitors_and_rollups.sql", "064_feed_positive_event_idempotency.sql",
     "065_monitor_managed_sources.sql", "066_p0_p1_remediation.sql",
     "067_stage1_ai_credentials.sql", "068_collection_limits_and_tiers.sql",
-    "069_research_tasks_and_cache.sql",
+    "069_research_tasks_and_cache.sql", "070_monitor_source_cadence.sql",
   ]);
   assert.deepEqual(await runMigrations({ pool: db.pool }), []);
   const after = await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename");
@@ -175,7 +175,7 @@ test("PG16 upgrades from schema 060 without changing historical checksums or bat
     "063_social_intelligence_monitors_and_rollups.sql", "064_feed_positive_event_idempotency.sql",
     "065_monitor_managed_sources.sql", "066_p0_p1_remediation.sql",
     "067_stage1_ai_credentials.sql", "068_collection_limits_and_tiers.sql",
-    "069_research_tasks_and_cache.sql",
+    "069_research_tasks_and_cache.sql", "070_monitor_source_cadence.sql",
   ]);
   const planLimits = (await db.pool.query("SELECT plan_tier, max_batch_limit FROM plan_collection_policy ORDER BY plan_tier")).rows;
   assert.deepEqual(planLimits, [
@@ -196,5 +196,30 @@ test("PG16 upgrades from schema 060 without changing historical checksums or bat
   assert.deepEqual(await readSource(officialId), { state: "active", feed_lane: "release", scheduled: true, due: true });
   assert.deepEqual((await db.pool.query("SELECT enabled,daily_resources FROM source_provider_budget WHERE provider='kaix'")).rows,
     [{ enabled: false, daily_resources: 10000 }]);
+  assert.deepEqual(await runMigrations({ pool: db.pool }), []);
+});
+
+test("PG16 upgrades existing monitor cadence without advancing a paid schedule", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "monitor-schema069-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const schema = join(process.cwd(), "src/storage/schema");
+  const files = (await readdir(schema)).filter(file => /^\d{3}_.+\.sql$/.test(file) && Number(file.slice(0, 3)) <= 69);
+  await Promise.all(files.map(file => copyFile(join(schema, file), join(directory, file))));
+  const db = await testDatabase(directory);
+  t.after(db.close);
+  await bootstrapOwner(db.pool, "fixture-password-123", "cadence@example.test");
+  const { rows: [owner] } = await db.pool.query("SELECT id FROM app_user WHERE email='cadence@example.test'");
+  const monitorId = randomUUID(), sourceId = randomUUID();
+  await db.pool.query(`INSERT INTO collection_source(id, platform_id, primary_provider, label, target, content_kind, delivery_mode, created_at, updated_at)
+    SELECT $1,id,'kaix','Existing','{"type":"search","query":"kept","sort":"top"}','post','pull',NOW(),NOW() FROM source WHERE code='reddit'`, [sourceId]);
+  await db.pool.query(`INSERT INTO intel_monitor(id,owner_user_id,kind,name,config,next_due_at)
+    VALUES($1,$2,'keyword','Existing','{"platforms":["reddit"],"keywords":["kept"]}','2035-02-03T12:00:00Z')`, [monitorId, owner.id]);
+  await db.pool.query("INSERT INTO intel_monitor_source(monitor_id,collection_source_id) VALUES($1,$2)", [monitorId, sourceId]);
+  assert.deepEqual(await runMigrations({ pool: db.pool }), ["070_monitor_source_cadence.sql"]);
+  const { rows: [row] } = await db.pool.query(`SELECT ms.next_due_at, cs.target, m.config FROM intel_monitor_source ms
+    JOIN intel_monitor m ON m.id=ms.monitor_id JOIN collection_source cs ON cs.id=ms.collection_source_id WHERE ms.monitor_id=$1`, [monitorId]);
+  assert.equal(row.next_due_at.toISOString(), "2035-02-03T12:00:00.000Z");
+  assert.equal(row.target.sort, "top");
+  assert.equal(row.config.sort, undefined);
   assert.deepEqual(await runMigrations({ pool: db.pool }), []);
 });

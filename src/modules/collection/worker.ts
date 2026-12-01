@@ -387,7 +387,8 @@ async function commitCollectedPage(
     [job.id, token, page.nextCheckpoint, page.items.length, counts.added, counts.updated, page.exhausted, summary, nextPage, elapsedMs],
   );
   const interval = computeNextScheduleInterval(job, finishingSource.schedule, page, counts.added);
-  const advanceCursor = (page.exhausted || (job.provider === "feed" && page.items.length > 0)) && job.operation !== "hydrate";
+  const advanceCursor = scheduled && job.operation !== "hydrate" &&
+    (page.exhausted || (job.provider === "feed" && page.items.length > 0));
   const updateSchedule = scheduled && !nextPage && finishingSource.schedule.enabled && finishingSource.state === "active";
   await client.query(
     `UPDATE collection_source SET last_checked_at=now(),coverage='partial',

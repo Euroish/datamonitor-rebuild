@@ -1,7 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool, QueryResultRow } from "pg";
-import { kaixCollectionBudget, providerResourceReservation } from "../../../packages/contracts/src/collection-budget";
 import type { Actor } from "../../../packages/contracts/src/access";
 import {
   ResearchPlanCollectInput,
@@ -15,7 +14,8 @@ import { countSourceSamples } from "../content/index";
 import { fail } from "../../shared/errors";
 import { notifyChannel } from "../../platform/pg-notify";
 import { transaction } from "../../storage/db";
-import { loadEffectivePolicyForUser, viewerCollectionDemand, type EffectivePolicy } from "./policy";
+import { loadEffectivePolicyForUser, type EffectivePolicy } from "./policy";
+import { collectionDemand } from "./demand";
 import { batchMembership, type RequireWritableProject } from "./batches";
 import { enqueueOnDemandCollection } from "./managed";
 import { sourceSelect } from "./sql";
@@ -44,6 +44,8 @@ function normalizeTargetValue(targetType: string, raw: string): string {
 
 function sourceTargetMatches(target: Record<string, unknown>, targetType: string, normalized: string): boolean {
   if (target.type !== targetType) return false;
+  // A community search is a different intent from the unfiltered community feed.
+  if (targetType === "community" && typeof target.query === "string" && target.query.trim()) return false;
   const field =
     targetType === "community" ? target.community : targetType === "account" ? target.account : target.query;
   return typeof field === "string" && normalizeTargetValue(targetType, field) === normalized;
@@ -190,39 +192,6 @@ async function previewQuotaBlockers(pool: Pool, userId: string | undefined, effe
   return blockers;
 }
 
-function estimateResources(
-  providerName: string,
-  provider: ContentProvider | undefined,
-  targetType: string,
-  body: ResearchPlanPreviewRequest,
-) {
-  if (providerName === "kaix") {
-    const { requests, systemResources, personalResources } = kaixCollectionBudget(targetType, body.limit, body);
-    if (requests > 1) return { requests, systemResources, personalResources };
-  }
-  const pageSize = providerName === "twitterapis" ? Math.min(body.limit, 20)
-    : providerName === "scrapebadger" ? Math.min(body.limit, 100)
-    : body.limit;
-  const maxPages = providerName === "twitterapis" ? Math.min(500, Math.ceil(body.limit / 20))
-    : providerName === "scrapebadger" ? Math.min(500, Math.ceil(body.limit / 100))
-    : 1;
-  const perPageSystem = provider
-    ? providerResourceReservation({
-        provider: providerName,
-        targetType,
-        pageSize,
-        includeComments: body.includeComments,
-        maxCommentsPerPost: body.maxCommentsPerPost,
-        requestResourceUpperBound: provider.capability.requestResourceUpperBound,
-      })
-    : pageSize;
-  const systemResources = perPageSystem * maxPages;
-  const personalResources = viewerCollectionDemand(providerName, targetType, body.limit, {
-    includeComments: body.includeComments,
-    maxCommentsPerPost: body.maxCommentsPerPost,
-  }).resources;
-  return { requests: maxPages, systemResources, personalResources };
-}
 
 async function previewMatchedSource(
   pool: Pool,
@@ -255,7 +224,8 @@ async function previewMatchedSource(
     collectionRequestRestriction(providerName, matched.platform, matched.target.type, body)
     ?? queryHintsRestriction(providerName, matched.target.type, body.queryHints);
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
-  const estimate = estimateResources(providerName, provider, matched.target.type, body);
+  const { requests, systemResources, personalResources } = collectionDemand(providerName, provider, matched.target.type, body);
+  const estimate = { requests, systemResources, personalResources };
   if (isViewer) blockers.push(...await previewQuotaBlockers(pool, actor.userId, effective, estimate.personalResources));
 
   const existingItemCount = await countSourceSamples(pool, matched.id, body.from, body.to,
@@ -370,7 +340,8 @@ async function previewUnmatchedTarget(
     collectionRequestRestriction(providerName!, body.platform, body.targetType, body)
     ?? queryHintsRestriction(providerName!, body.targetType, body.queryHints);
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
-  const estimate = estimateResources(providerName!, provider, body.targetType, body);
+  const { requests, systemResources, personalResources } = collectionDemand(providerName!, provider, body.targetType, body);
+  const estimate = { requests, systemResources, personalResources };
   if (isViewer) blockers.push(...await previewQuotaBlockers(pool, actor.userId, effective, estimate.personalResources));
 
   return {

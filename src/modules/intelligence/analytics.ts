@@ -106,6 +106,7 @@ async function computeMonitorSoV(
   targets: ReadonlyArray<{ targetKind: string; targetValue: string }>,
   from: Date,
   to: Date,
+  monitorId?: string,
 ) {
   const kwTargets = targets.filter((t) => t.targetKind === "keyword" || t.targetKind === "competitor_keyword");
   const seen = new Map<string, string>();
@@ -114,15 +115,27 @@ async function computeMonitorSoV(
   }
   if (!seen.size) return [];
   const visibility = contentVisibility(actor);
+  const sourcesByLabel = new Map<string, string[]>();
+  if (monitorId) {
+    const { rows } = await pool.query<{ target_label: string; collection_source_id: string }>(
+      `SELECT target_label, collection_source_id FROM intel_monitor_source
+       WHERE monitor_id=$1 AND collection_source_id=ANY($2::uuid[])`, [monitorId, sourceIds],
+    );
+    for (const row of rows) {
+      const ids = sourcesByLabel.get(row.target_label) ?? [];
+      ids.push(row.collection_source_id);
+      sourcesByLabel.set(row.target_label, ids);
+    }
+  }
   const entries = await Promise.all(
-    [...seen.entries()].slice(0, 10).map(async ([label, role]) => {
+    [...seen.entries()].slice(0, monitorId ? 20 : 10).map(async ([label, role]) => {
       const stats = await queryScopedBucketStats(pool, {
-        sourceIds,
+        sourceIds: monitorId ? sourcesByLabel.get(label) ?? [] : sourceIds,
         allowedSourceIds: actor.allowedSourceIds,
         from,
         to,
         bucketSize: "1d",
-        keywordFilter: label,
+        keywordFilter: monitorId ? undefined : label,
         visibility,
       });
       const mentions = stats.reduce((s, b) => s + b.postCount, 0);
@@ -165,7 +178,8 @@ export async function getMonitorOverview(
       [monitorId, prevFrom.toISOString(), from.toISOString()],
     ),
     listSourcesByIds(pool, sourceIds),
-    monitor.kind === "keyword" ? computeMonitorSoV(pool, actor, sourceIds, targets, from, to) : Promise.resolve([]),
+    monitor.kind === "keyword" ? computeMonitorSoV(pool, actor, sourceIds, targets, from, to,
+      monitor.config.redditKeywordScope === "subreddits" ? monitorId : undefined) : Promise.resolve([]),
     queryAuthorDirectory(pool, actor, { sourceIds, sort: "engagement", limit: 10, visibility }),
     monitor.kind === "community_bundle" ? queryCommunityMatrix(pool, actor, { sourceIds, from, to, limit: 20, visibility }) : Promise.resolve([]),
   ]);
@@ -189,6 +203,10 @@ export async function getMonitorOverview(
     },
     timeline: cur.timeline,
     shareOfVoice: sov,
+    shareOfVoiceMethod: monitor.config.redditKeywordScope === "subreddits" ? "upstream_query_discoveries" : "stored_text_match",
+    shareOfVoiceNote: monitor.config.redditKeywordScope === "subreddits"
+      ? "Shares use query-attributed sample mentions; a post may appear under multiple queries and the sample is not platform-wide coverage."
+      : "Shares use stored text matches within the monitored sample.",
     intentDistribution: Object.entries(cur.intentCounts).map(([intent, count]) => ({ intent, count })),
     geoCitedDomains: cur.topDomains,
     cooccurringTerms: cur.topTerms,

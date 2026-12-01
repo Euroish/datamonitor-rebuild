@@ -7,7 +7,7 @@ import type { ContentProvider } from "../../connectors/shared/content-provider.i
 import { fail } from "../../shared/errors";
 import { canonical } from "../content/index";
 import { collectionRequestRestriction, isCollectionBudgetDisabled, queryHintsRestriction, validateSource } from "./config";
-import { kaixCollectionBudget } from "../../../packages/contracts/src/collection-budget";
+import { collectionDemand } from "./demand";
 import { admitViewerCollection, loadEffectivePolicyForUser, viewerCollectionDemand } from "./policy";
 import { audit, insertSource, lockSource, sourceFromRow } from "./sql";
 
@@ -22,7 +22,8 @@ export async function ensureManagedSource(
       `SELECT cs.*, s.code AS platform
        FROM collection_source cs
        JOIN source s ON s.id = cs.platform_id
-       WHERE s.code = $1 AND cs.primary_provider = $2 AND cs.content_kind = $3 AND cs.target = $4::jsonb`,
+       WHERE s.code = $1 AND cs.primary_provider = $2 AND cs.content_kind = $3 AND cs.target = $4::jsonb
+       ORDER BY cs.created_at, cs.id LIMIT 1`,
       [input.platform, input.primaryProvider, input.contentKind, target],
     )
   ).rows[0];
@@ -101,7 +102,7 @@ export async function enqueueCollectionForSource(
     projectVisibility?: "private" | "shared";
     rejectCreate?: { statusCode: number; message: string };
   },
-): Promise<{ jobId: string; created: boolean }> {
+): Promise<{ jobId: string; created: boolean; personalResources: number }> {
   const { sourceId, requestKey, requestHash, rejectCreate, projectVisibility, ...body } = input;
   const source = await lockSource(client, actor, sourceId);
   const previous = (
@@ -118,19 +119,14 @@ export async function enqueueCollectionForSource(
           : canonical(omitProjectVisibility(previous.request_json)) !== canonical(body))) {
       fail(409, "Idempotency key already used with different request");
     }
-    return { jobId: previous.id, created: false };
+    return { jobId: previous.id, created: false, personalResources: 0 };
   }
   if (rejectCreate) fail(rejectCreate.statusCode, rejectCreate.message);
   const providerName = collectionProvider(source, body, providers);
   if (body.projectId && await isCollectionBudgetDisabled(client, providerName))
     fail(409, "System channel budget is disabled or zero");
-  const pageSize = providerName === "twitterapis" ? Math.min(body.limit, 20)
-    : providerName === "scrapebadger" ? Math.min(body.limit, 100)
-    : body.limit;
-  const maxPages = providerName === "twitterapis" ? Math.min(500, Math.ceil(body.limit / 20))
-    : providerName === "scrapebadger" ? Math.min(500, Math.ceil(body.limit / 100))
-    : providerName === "kaix" ? kaixCollectionBudget(source.target.type, body.limit, body).requests
-    : 1;
+  const { pageSize, maxPages, personalResources } = collectionDemand(providerName,
+    providers.find(p => p.capability.provider === providerName && p.capability.platform === source.platform), source.target.type, body);
   await admitViewerCollection(client, actor, {
     sourceId: source.id, from: body.from, to: body.to, useFallback: body.useFallback,
     ...viewerCollectionDemand(providerName, source.target.type, body.limit, body),
@@ -145,7 +141,7 @@ export async function enqueueCollectionForSource(
      VALUES($1,$2,'queued','collect','radar',$3,$4,$5,$6,$7,NOW(),NOW(),$8,$9,$10,$11,$12)`,
     [id, source.id, providerName, body.from, body.to, pageSize, maxPages, requestKey, storedRequest, actor.userId, actor.clientKind, requestHash ?? null],
   );
-  return { jobId: id, created: true };
+  return { jobId: id, created: true, personalResources };
 }
 
 const ON_DEMAND_PROVIDER: Record<"reddit" | "x" | "bluesky", string> = {

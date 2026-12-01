@@ -232,6 +232,7 @@ test("monitor scheduling respects cadence, revocation, daily budget and due-only
   assert.equal(oSharedRes.statusCode, 200, oSharedRes.body);
   const oSharedId = oSharedRes.json().monitor.id as string;
   await db.pool.query("UPDATE intel_monitor SET next_due_at = now() + interval '20 hours' WHERE id=$1", [oSharedId]);
+  await db.pool.query("UPDATE intel_monitor_source SET next_due_at = now() + interval '20 hours' WHERE monitor_id=$1", [oSharedId]);
 
   const sharedSourceId = (await db.pool.query<{ collection_source_id: string }>(
     "SELECT collection_source_id FROM intel_monitor_source WHERE monitor_id=$1", [vMon.id],

@@ -5,7 +5,7 @@ import type { Pool } from "pg";
 import { IdempotencyHeaders, ParamsId } from "../../../packages/contracts/src/common";
 import {
   AuthorListQuery, AuthorProfileParams, AuthorProfileQuery, CommunityDeepDiveQuery, CommunityListQuery, CommunityParams,
-  MonitorCollectBody, MonitorCreateBody, MonitorKind, MonitorOverviewQuery, MonitorPatchBody, MonitorPostsQuery,
+  IntelMonitor, MonitorCollectBody, MonitorCollectResult, MonitorCreateBody, MonitorEstimate, MonitorKind, MonitorOverviewQuery, MonitorPatchBody, MonitorPlanPreview, MonitorPostsQuery,
 } from "../../../packages/contracts/src/intelligence";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import {
@@ -18,7 +18,7 @@ import {
 } from "./admin-ops";
 import {
   createMonitor, deleteMonitor, estimateMonitorRun, listLegacyMonitorSources, listMonitors,
-  loadMonitor, reconcileLegacyMonitorSource, triggerMonitorCollect, updateMonitor, type AssertWritableProjectFn,
+  loadMonitor, previewMonitorPlan, reconcileLegacyMonitorSource, triggerMonitorCollect, updateMonitor, type AssertWritableProjectFn,
 } from "./sql";
 
 export async function intelligenceRoutes(
@@ -33,25 +33,29 @@ export async function intelligenceRoutes(
   const collectAuth = { auth: { access: "viewer_write" as const, machineScope: "collect" as const } };
 
   api.get("/v1/intelligence/monitors",
-    { config: readAuth, schema: { querystring: Type.Object({ kind: Type.Optional(MonitorKind) }, { additionalProperties: false }) } },
+    { config: readAuth, schema: { querystring: Type.Object({ kind: Type.Optional(MonitorKind) }, { additionalProperties: false }),
+      response: { 200: Type.Object({ monitors: Type.Array(IntelMonitor) }) } } },
     async (request) => ({ monitors: await listMonitors(pool, request.actor!, request.query.kind) }));
+  api.post("/v1/intelligence/monitors/preview",
+    { config: { auth: { access: "viewer_write", browserOnly: true } }, schema: { body: MonitorCreateBody, response: { 200: MonitorPlanPreview } } },
+    (request) => previewMonitorPlan(pool, request.actor!, providers, request.body, assertWritableProject));
   api.post("/v1/intelligence/monitors",
-    { config: { auth: { access: "viewer_write", browserOnly: true } }, schema: { body: MonitorCreateBody } },
+    { config: { auth: { access: "viewer_write", browserOnly: true } }, schema: { body: MonitorCreateBody, response: { 200: Type.Object({ monitor: IntelMonitor }) } } },
     async (request) => ({ monitor: await createMonitor(pool, request.actor!, providers, request.body, assertWritableProject) }));
   api.get("/v1/intelligence/monitors/:id",
     { config: readAuth, schema: { params: ParamsId } },
     async (request) => loadMonitor(pool, request.actor!, request.params.id));
   api.patch("/v1/intelligence/monitors/:id",
-    { config: writeAuth, schema: { params: ParamsId, body: MonitorPatchBody } },
+    { config: writeAuth, schema: { params: ParamsId, body: MonitorPatchBody, response: { 200: Type.Object({ monitor: IntelMonitor }) } } },
     async (request) => ({ monitor: await updateMonitor(pool, request.actor!, providers, request.params.id, request.body, assertWritableProject) }));
   api.delete("/v1/intelligence/monitors/:id",
     { config: writeAuth, schema: { params: ParamsId, body: Type.Object({ revision: Type.Integer({ minimum: 1 }) }, { additionalProperties: false }) } },
     (request) => deleteMonitor(pool, request.actor!, request.params.id, request.body.revision));
   api.post("/v1/intelligence/monitors/:id/estimate",
-    { config: writeAuth, schema: { params: ParamsId, body: MonitorCollectBody } },
-    (request) => estimateMonitorRun(pool, request.actor!, request.params.id, request.body));
+    { config: writeAuth, schema: { params: ParamsId, body: MonitorCollectBody, response: { 200: MonitorEstimate } } },
+    (request) => estimateMonitorRun(pool, request.actor!, request.params.id, request.body, providers));
   api.post("/v1/intelligence/monitors/:id/collect",
-    { config: collectAuth, schema: { params: ParamsId, headers: IdempotencyHeaders, body: MonitorCollectBody } },
+    { config: collectAuth, schema: { params: ParamsId, headers: IdempotencyHeaders, body: MonitorCollectBody, response: { 200: MonitorCollectResult } } },
     (request) => triggerMonitorCollect(pool, request.actor!, providers, request.params.id, request.headers["idempotency-key"], request.body));
   api.get("/v1/intelligence/monitors/:id/overview",
     { config: readAuth, schema: { params: ParamsId, querystring: MonitorOverviewQuery } },

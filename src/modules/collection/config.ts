@@ -19,36 +19,29 @@ export interface ProviderFilterSupport {
 
 export function providerFilterCapabilities(provider: string, targetType: string): ProviderFilterSupport {
   if (provider === "kaix" || provider === "red_crawler") {
+    const search = targetType === "search" || targetType === "community";
     return {
-      sortOptions: targetType === "account" ? ["new", "top"] : ["new", "top", "hot", "relevance"],
-      supportsTimeRange: targetType === "search" || targetType === "community",
-      supportsMinLikes: targetType !== "post",
-      supportsMinComments: targetType !== "post",
+      sortOptions: targetType === "account" ? ["new", "top"]
+        : search ? ["new", "top", "hot", "relevance"] : [],
+      supportsTimeRange: search,
+      supportsMinLikes: search,
+      supportsMinComments: search,
       supportsExcludeReposts: false,
       supportsLanguage: false,
-      engagementFilterMode: targetType !== "post" ? "post_filter" : "none",
+      engagementFilterMode: search ? "post_filter" : "none",
     };
   }
-  if (provider === "twitterapis") {
+  if (provider === "twitterapis" || provider === "scrapebadger") {
+    const search = targetType === "search";
+    const supported = search || targetType === "account";
     return {
-      sortOptions: ["new", "top"],
+      sortOptions: supported ? ["new", "top"] : [],
       supportsTimeRange: false,
-      supportsMinLikes: true,
-      supportsMinComments: true,
-      supportsExcludeReposts: true,
-      supportsLanguage: true,
-      engagementFilterMode: "native",
-    };
-  }
-  if (provider === "scrapebadger") {
-    return {
-      sortOptions: targetType === "search" ? ["new", "top"] : [],
-      supportsTimeRange: false,
-      supportsMinLikes: false,
-      supportsMinComments: false,
-      supportsExcludeReposts: false,
-      supportsLanguage: false,
-      engagementFilterMode: "none",
+      supportsMinLikes: search,
+      supportsMinComments: search,
+      supportsExcludeReposts: supported,
+      supportsLanguage: search,
+      engagementFilterMode: search ? "native" : "none",
     };
   }
   return {
@@ -134,6 +127,12 @@ export function validateSource(providers: ContentProvider[], input: Static<typeo
   if (input.schedule?.enabled && input.deliveryMode !== "pull") fail(422, "Automatic scheduling requires a pull source");
   if (input.target.type === "feed" && input.target.list && input.primaryProvider !== "feed")
     fail(422, "List configuration requires the feed provider");
+  if (input.primaryProvider === "kaix" && (input.target.type === "account" || input.target.type === "post") && input.target.query)
+    fail(422, "Kaix does not support query filtering for account or post targets");
+  if (provider && input.target.type !== "feed" && input.target.type !== "post") {
+    const restriction = queryHintsRestriction(input.primaryProvider, input.target.type, input.target);
+    if (restriction) fail(422, restriction);
+  }
   const target = provider ? provider.normalizeTarget(input.target, input.contentKind) : input.target;
   if (input.fallbackProvider) validateFallback(providers, {
     primary: input.primaryProvider, fallback: input.fallbackProvider, delivery: input.deliveryMode, target, kind: input.contentKind,

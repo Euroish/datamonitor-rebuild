@@ -141,11 +141,13 @@ export async function reconcileAdminMonitor(
     if (Number(cur.revision) !== body.revision) fail(409, "Monitor changed; reload before reconciling");
     const updated = await client.query<{ revision: number }>(
       `UPDATE intel_monitor
-       SET enabled=$2, paused_reason=$3, revision=revision+1, updated_at=NOW()
+       SET enabled=$2, paused_reason=$3, next_due_at=CASE WHEN $2 THEN NOW() ELSE NULL END,
+           revision=revision+1, updated_at=NOW()
        WHERE id=$1
        RETURNING revision`,
       [monitorId, enable, enable ? null : "admin_paused"],
     );
+    if (enable) await client.query("UPDATE intel_monitor_source SET next_due_at=NOW() WHERE monitor_id=$1", [monitorId]);
     const sources = (
       await client.query<{ collection_source_id: string }>(
         "SELECT collection_source_id FROM intel_monitor_source WHERE monitor_id=$1",

@@ -5,7 +5,7 @@ import type { SourceInput } from "../../../packages/contracts/src/collection";
 import type { MonitorConfigValue, MonitorKindValue } from "../../../packages/contracts/src/intelligence";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { fail } from "../../shared/errors";
-import { ensureManagedSource, getGlobalSocialBudget, getProviderDailyUsage, syncManagedMonitorSchedules } from "../collection/index";
+import { collectionDemand, collectionRequestRestriction, ensureManagedSource, getGlobalSocialBudget, getProviderDailyUsage, syncManagedMonitorSchedules, validateSource } from "../collection/index";
 import { packXAccountBatches } from "./metrics";
 
 
@@ -27,9 +27,16 @@ function buildKeywordSpecs(
 ): { specs: ProvisionSpec[]; targets: TargetRow[] } {
   const specs: ProvisionSpec[] = [];
   const targets: TargetRow[] = [];
-  const primary = (config.keywords ?? []).map((k) => k.trim()).filter(Boolean);
-  const comp = (config.competitorKeywords ?? []).map((k) => k.trim()).filter(Boolean);
+  const primary = [...new Set((config.keywords ?? []).map((k) => k.trim()).filter(Boolean))];
+  const comp = [...new Set((config.competitorKeywords ?? []).map((k) => k.trim()).filter(Boolean))];
   if (!primary.length) fail(422, "Keyword monitor requires at least one keyword");
+  const scoped = config.redditKeywordScope === "subreddits";
+  const subreddits = [...new Set((config.subreddits ?? []).map(s => s.trim().replace(/^r\//i, "").toLowerCase()).filter(Boolean))];
+  if (scoped && (!config.platforms.includes("reddit") || !subreddits.length))
+    fail(422, "Subreddit keyword scope requires Reddit and at least one subreddit");
+  if (scoped && comp.some(k => primary.includes(k))) fail(422, "A keyword cannot be both primary and competitor");
+  if (scoped && (primary.length + comp.length) * subreddits.length > 20)
+    fail(422, "Subreddit keyword scope supports at most 20 queries");
 
   const entries: Array<{ kw: string; role: "primary" | "competitor"; kind: "keyword" | "competitor_keyword" }> = [
     ...primary.map((kw) => ({ kw, role: "primary" as const, kind: "keyword" as const })),
@@ -39,23 +46,28 @@ function buildKeywordSpecs(
   for (const { kw, role, kind } of entries) {
     for (const platform of config.platforms) {
       targets.push({ targetKind: kind, targetValue: kw, platform });
-      specs.push({
-        role,
-        targetLabel: kw,
-        sourceInput: platform === "reddit"
-          ? {
-              platform: "reddit", primaryProvider: "kaix", fallbackProvider: "red_crawler",
-              deliveryMode: "pull", contentKind: "post", feedLane: "monitor_only",
-              label: `KW Reddit: ${kw}`.slice(0, 100),
-              target: { type: "search", query: kw, sort: config.sort ?? "top", timeRange: "week", minLikes: config.minLikes, minComments: config.minComments },
-            }
-          : {
-              platform: "x", primaryProvider: "twitterapis", fallbackProvider: "scrapebadger",
-              deliveryMode: "pull", contentKind: "post", feedLane: "monitor_only",
-              label: `KW X: ${kw}`.slice(0, 100),
-              target: { type: "search", query: kw, sort: config.sort ?? "top", minLikes: config.minLikes, minComments: config.minComments, excludeReposts: config.excludeReposts ?? true, language: config.language },
-            },
-      });
+      const communities = platform === "reddit" && scoped ? subreddits : [null];
+      for (const community of communities) {
+        specs.push({
+          role,
+          targetLabel: kw,
+          sourceInput: platform === "reddit"
+            ? {
+                platform: "reddit", primaryProvider: "kaix", fallbackProvider: "red_crawler",
+                deliveryMode: "pull", contentKind: "post", feedLane: "monitor_only",
+                label: `KW Reddit: ${community ? `r/${community} ` : ""}${kw}`.slice(0, 100),
+                target: community
+                  ? { type: "community", community, query: kw, sort: config.sort ?? "new", minLikes: config.minLikes, minComments: config.minComments }
+                  : { type: "search", query: kw, sort: config.sort ?? "top", timeRange: "week", minLikes: config.minLikes, minComments: config.minComments },
+              }
+            : {
+                platform: "x", primaryProvider: "twitterapis", fallbackProvider: "scrapebadger",
+                deliveryMode: "pull", contentKind: "post", feedLane: "monitor_only",
+                label: `KW X: ${kw}`.slice(0, 100),
+                target: { type: "search", query: kw, sort: config.sort ?? "top", minLikes: config.minLikes, minComments: config.minComments, excludeReposts: config.excludeReposts ?? true, language: config.language },
+              },
+        });
+      }
     }
   }
   return { specs, targets };
@@ -128,6 +140,30 @@ function buildCommunitySpecs(
   return { specs, targets };
 }
 
+export function compileMonitorPlan(providers: ContentProvider[], kind: MonitorKindValue, config: MonitorConfigValue) {
+  if (config.redditKeywordScope && kind !== "keyword") fail(422, "Subreddit keyword scope requires a keyword monitor");
+  if (kind === "community_bundle" && (config.platforms.length !== 1 || config.platforms[0] !== "reddit"))
+    fail(422, "Community bundle monitors support Reddit only");
+  if (kind === "author_list" && (config.minLikes !== undefined || config.minComments !== undefined))
+    fail(422, "Engagement filters are not supported for author monitors");
+  if (config.language && (kind !== "keyword" || config.platforms.includes("reddit")))
+    fail(422, "Language filtering is supported only for X keyword searches");
+  if (config.excludeReposts && !config.platforms.includes("x"))
+    fail(422, "Repost filtering is supported only for X");
+  if (kind === "author_list" && config.handles?.some(handle => !config.platforms.includes(handle.platform)))
+    fail(422, "Every author must belong to a selected platform");
+  const plan = kind === "keyword" ? buildKeywordSpecs(config)
+    : kind === "author_list" ? buildAuthorSpecs(config) : buildCommunitySpecs(config);
+  const unique = new Map<string, ProvisionSpec>();
+  for (const spec of plan.specs) {
+    const { target } = validateSource(providers, spec.sourceInput);
+    const normalized = { ...spec, sourceInput: { ...spec.sourceInput, target } };
+    const key = JSON.stringify([normalized.sourceInput.platform, normalized.sourceInput.primaryProvider, target]);
+    unique.set(key, normalized);
+  }
+  return { specs: [...unique.values()], targets: plan.targets };
+}
+
 export async function provisionMonitorSources(
   client: PoolClient,
   providers: ContentProvider[],
@@ -135,15 +171,12 @@ export async function provisionMonitorSources(
   kind: MonitorKindValue,
   config: MonitorConfigValue,
 ) {
-  const plan = kind === "keyword"
-    ? buildKeywordSpecs(config)
-    : kind === "author_list"
-      ? buildAuthorSpecs(config)
-      : buildCommunitySpecs(config);
+  const plan = compileMonitorPlan(providers, kind, config);
 
-  const previous = await client.query<{ collection_source_id: string }>(
-    "DELETE FROM intel_monitor_source WHERE monitor_id=$1 RETURNING collection_source_id", [monitorId],
+  const previous = await client.query<{ collection_source_id: string; next_due_at: Date | null }>(
+    "DELETE FROM intel_monitor_source WHERE monitor_id=$1 RETURNING collection_source_id, next_due_at", [monitorId],
   );
+  const previousDue = new Map(previous.rows.map(row => [row.collection_source_id, row.next_due_at]));
   const affectedSourceIds = previous.rows.map(row => row.collection_source_id);
   await client.query("DELETE FROM intel_monitor_target WHERE monitor_id=$1", [monitorId]);
 
@@ -153,10 +186,10 @@ export async function provisionMonitorSources(
     });
     affectedSourceIds.push(cs.id);
     await client.query(
-      `INSERT INTO intel_monitor_source(monitor_id, collection_source_id, role, target_label)
-       VALUES($1, $2, $3, $4)
+      `INSERT INTO intel_monitor_source(monitor_id, collection_source_id, role, target_label, next_due_at)
+       VALUES($1, $2, $3, $4, $5)
        ON CONFLICT (monitor_id, collection_source_id) DO UPDATE SET role=EXCLUDED.role, target_label=EXCLUDED.target_label`,
-      [monitorId, cs.id, spec.role, spec.targetLabel],
+      [monitorId, cs.id, spec.role, spec.targetLabel, previousDue.get(cs.id) ?? null],
     );
   }
 
@@ -201,7 +234,9 @@ export async function reconcileMonitorSources(client: PoolClient, affectedSource
 export async function estimateMonitorCollection(
   pool: Pool,
   input: {
-    sourceCount: number;
+    sources: Array<{ id: string; primaryProvider: string; target: Static<typeof SourceInput>["target"]; platform: string;
+      state: string; automaticCollectionBlocked?: boolean }>;
+    providers: ContentProvider[];
     dailyItemBudget: number;
     monitorUsedToday?: number;
     limitPerSource: number;
@@ -215,13 +250,29 @@ export async function estimateMonitorCollection(
   ]);
   const resourcesToday = usage.reduce((sum, u) => sum + u.resourcesToday, 0);
   const monitorResourcesToday = Math.max(0, input.monitorUsedToday ?? 0);
-  const perSourceMultiplier = input.includeComments ? 1 + input.maxCommentsPerPost : 1;
-  const estimatedRequests = input.sourceCount;
-  const estimatedMaxItems = input.sourceCount * input.limitPerSource * perSourceMultiplier;
+  const sources = input.sources.map(source => {
+    const provider = input.providers.find(p => p.capability.provider === source.primaryProvider && p.capability.platform === source.platform);
+    const options = { limit: input.limitPerSource, includeComments: input.includeComments, maxCommentsPerPost: input.maxCommentsPerPost };
+    const demand = collectionDemand(source.primaryProvider, provider, source.target.type, options);
+    const blockers: string[] = [];
+    const restriction = collectionRequestRestriction(source.primaryProvider, source.platform, source.target.type, options);
+    if (restriction) blockers.push(restriction);
+    if (!provider?.capability.enabled) blockers.push("Provider is disabled or unavailable");
+    if (source.state !== "active") blockers.push("Source is not active");
+    if (source.automaticCollectionBlocked) blockers.push("Source has an unresolved paid request");
+    const budget = usage.find(item => item.provider === source.primaryProvider);
+    if (!budget?.enabled || !budget.dailyRequests || !budget.dailyResources) blockers.push("Provider budget is unavailable");
+    return { sourceId: source.id, platform: source.platform, provider: source.primaryProvider, target: source.target,
+      requests: demand.requests, personalResources: demand.personalResources, systemResources: demand.systemResources, blockers };
+  });
+  const estimatedRequests = sources.reduce((sum, d) => sum + d.requests, 0);
+  const estimatedMaxItems = sources.reduce((sum, d) => sum + d.personalResources, 0);
+  const estimatedSystemResources = sources.reduce((sum, d) => sum + d.systemResources, 0);
   return {
-    sourceCount: input.sourceCount,
+    sourceCount: input.sources.length,
     estimatedRequests,
     estimatedMaxItems,
+    estimatedSystemResources,
     monitorDailyBudget: input.dailyItemBudget,
     monitorResourcesToday,
     remainingMonitorDailyBudget: Math.max(0, input.dailyItemBudget - monitorResourcesToday),
@@ -229,7 +280,8 @@ export async function estimateMonitorCollection(
     systemResourcesToday: resourcesToday,
     remainingSystemDailyBudget: Math.max(0, globalBudget.dailySocialItemCeiling - resourcesToday),
     exceedsMonitorBudget: monitorResourcesToday + estimatedMaxItems > input.dailyItemBudget,
-    exceedsSystemCeiling: resourcesToday + estimatedMaxItems > globalBudget.dailySocialItemCeiling,
+    exceedsSystemCeiling: resourcesToday + estimatedSystemResources > globalBudget.dailySocialItemCeiling,
+    sources,
     providers: usage,
   };
 }

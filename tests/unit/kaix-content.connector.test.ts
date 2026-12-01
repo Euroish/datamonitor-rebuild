@@ -120,6 +120,16 @@ test("account sort survives normalization and reaches the paid Actor input", asy
   assert.equal(f.requests[0].input?.sort, "top");
 });
 
+test("community keyword discovery preserves query, community and sorting in Actor input", async () => {
+  for (const sort of ["new", "top", "hot"] as const) {
+    const f = fixture([receipt("SUCCEEDED"), [root]]);
+    const target = { type: "community" as const, community: "r/Fixture", query: "OpenAI OR Anthropic", sort, minLikes: 5 };
+    await f.connector.collectPage({ ...bounds, source: sourceFixture({ target }), limit: 20, checkpoint: null, execution: f.execution() });
+    assert.deepEqual([f.requests[0].input?.mode, f.requests[0].input?.subreddit, f.requests[0].input?.keyword, f.requests[0].input?.sort],
+      ["search", "fixture", "OpenAI OR Anthropic", sort]);
+  }
+});
+
 test("staged search ranks in-window communities, adds older unique posts, then hydrates only qualified threads", async () => {
   const a = post("alpha", { numComments: 3 });
   const b = post("beta");

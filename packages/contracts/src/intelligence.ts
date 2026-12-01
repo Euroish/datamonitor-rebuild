@@ -1,5 +1,6 @@
 import { Type, type Static } from "@sinclair/typebox";
 import { DateTime, Id, Platform } from "./common";
+import { Target } from "./collection";
 
 export const MonitorKind = Type.Union([
   Type.Literal("keyword"),
@@ -21,6 +22,8 @@ export const MonitorConfig = Type.Object({
     handle: Type.String({ minLength: 1, maxLength: 64 }),
   }, { additionalProperties: false }), { maxItems: 60 })),
   subreddits: Type.Optional(Type.Array(Type.String({ minLength: 2, maxLength: 40 }), { maxItems: 30, uniqueItems: true })),
+  redditKeywordScope: Type.Optional(Type.Literal("subreddits")),
+  scheduleMode: Type.Optional(Type.Literal("per_source")),
   sort: Type.Optional(Type.Union([Type.Literal("top"), Type.Literal("hot"), Type.Literal("new")])),
   minLikes: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000000 })),
   minComments: Type.Optional(Type.Integer({ minimum: 0, maximum: 100000 })),
@@ -37,6 +40,26 @@ export const MonitorCreateBody = Type.Object({
   enabled: Type.Optional(Type.Boolean()),
   projectId: Type.Optional(Id),
 }, { additionalProperties: false });
+
+const FilterMode = Type.Union([Type.Literal("native"), Type.Literal("post_filter"), Type.Literal("unsupported")]);
+
+export const MonitorPlanPreview = Type.Object({
+  config: MonitorConfig,
+  scheduleIntervalHours: Type.Integer(),
+  dailyItemBudget: Type.Integer(),
+  sources: Type.Array(Type.Object({
+    role: Type.Union([Type.Literal("primary"), Type.Literal("competitor"), Type.Literal("bundle_member")]),
+    targetLabel: Type.String(), platform: SocialPlatform, provider: Type.String(), target: Target,
+    sampling: Type.Union([Type.Literal("recent_discovery"), Type.Literal("popular_sample")]),
+    filters: Type.Object({ query: FilterMode, community: FilterMode, sort: FilterMode, timeRange: FilterMode, engagement: FilterMode,
+      excludeReposts: FilterMode, language: FilterMode, requestedWindow: FilterMode }),
+    scheduled: Type.Object({ pageSize: Type.Integer(), requests: Type.Integer(), systemResources: Type.Integer(),
+      providerReady: Type.Boolean(), providerReadyAt: Type.Union([DateTime, Type.Null()]) }),
+  })),
+  estimatedDaily: Type.Object({ requests: Type.Number(), systemResources: Type.Number() }),
+  blockers: Type.Array(Type.String()),
+  notes: Type.Array(Type.String()),
+});
 
 export const MonitorPatchBody = Type.Object({
   revision: Type.Integer({ minimum: 1 }),
@@ -74,6 +97,19 @@ export const MonitorCollectBody = Type.Object({
   includeComments: Type.Optional(Type.Boolean()),
   maxCommentsPerPost: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
 }, { additionalProperties: false });
+
+export const MonitorEstimate = Type.Object({
+  sourceCount: Type.Integer(), estimatedRequests: Type.Integer(), estimatedMaxItems: Type.Integer(),
+  estimatedSystemResources: Type.Integer(), monitorDailyBudget: Type.Integer(), monitorResourcesToday: Type.Integer(),
+  remainingMonitorDailyBudget: Type.Integer(), systemDailyCeiling: Type.Integer(), systemResourcesToday: Type.Integer(),
+  remainingSystemDailyBudget: Type.Integer(), exceedsMonitorBudget: Type.Boolean(), exceedsSystemCeiling: Type.Boolean(),
+  sources: Type.Array(Type.Object({ sourceId: Id, platform: Type.String(), provider: Type.String(), target: Target,
+    requests: Type.Integer(), personalResources: Type.Integer(), systemResources: Type.Integer(), blockers: Type.Array(Type.String()) })),
+  providers: Type.Array(Type.Object({ provider: Type.String(), enabled: Type.Boolean(), dailyRequests: Type.Integer(),
+    dailyResources: Type.Integer(), requestsToday: Type.Integer(), resourcesToday: Type.Integer() })),
+});
+
+export const MonitorCollectResult = Type.Object({ monitorId: Id, jobIds: Type.Array(Id), estimatedMaxItems: Type.Integer() });
 
 export const MonitorOverviewQuery = Type.Object({
   days: Type.Optional(Type.Integer({ minimum: 1, maximum: 90 })),

@@ -63,7 +63,10 @@ export function deriveTargetIdentity(source: {
   }
   if (targetType === "community" && typeof t.community === "string" && t.community.trim()) {
     const c = t.community.trim().replace(/^r\//i, "");
-    return { key: `community:${c.toLowerCase()}`, label: `r/${c}`, targetType: "community" };
+    const query = typeof t.query === "string" ? t.query.trim() : "";
+    return query
+      ? { key: `community:${c.toLowerCase()}:query:${encodeURIComponent(query)}`, label: `r/${c} · ${query}`, targetType: "community" }
+      : { key: `community:${c.toLowerCase()}`, label: `r/${c}`, targetType: "community" };
   }
   if (targetType === "account" && typeof t.account === "string" && t.account.trim()) {
     const a = t.account.trim().replace(/^@/, "");

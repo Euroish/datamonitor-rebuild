@@ -566,7 +566,8 @@ test("content enrichment, source removal, feed anti-repeat and monitor rollups p
   });
   assert.equal(est.statusCode, 200, est.body);
   assert.equal(est.json().systemDailyCeiling, 20000);
-  assert.equal(est.json().estimatedRequests, 4);
+  // Two Reddit starts plus three X pages for each of the two X searches.
+  assert.equal(est.json().estimatedRequests, 8);
 
   const monSources = (
     await db.pool.query<{ collection_source_id: string }>(

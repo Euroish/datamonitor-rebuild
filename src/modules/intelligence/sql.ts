@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Static } from "@sinclair/typebox";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
+import { providerResourceReservation } from "../../../packages/contracts/src/collection-budget";
 import type {
   IntelMonitorDto,
   MonitorCollectBody,
@@ -21,9 +22,14 @@ import {
   listLegacySources,
   listSourcesByIds,
   loadEffectivePolicyForUser,
+  providerFilterCapabilities,
+  getProviderDailyUsage,
+  getGlobalSocialBudget,
+  socialResourcesReservedToday,
   reconcileLegacySource,
 } from "../collection/index";
 import {
+  compileMonitorPlan,
   estimateMonitorCollection,
   lockMonitorLifecycle,
   monitorSourceIds,
@@ -142,15 +148,15 @@ export async function loadMonitor(db: Pool | PoolClient, actor: Actor, id: strin
 }
 
 async function assertMonitorSchedulePolicy(
-  client: PoolClient,
+  client: Pool | PoolClient,
   actor: Actor,
-  opts: { platforms: string[]; intervalHours: number; enabling: boolean; excludeMonitorId?: string },
+  opts: { platforms: string[]; intervalHours: number; enabling: boolean; excludeMonitorId?: string; preview?: boolean },
 ) {
   if (isStaffBrowser(actor)) return;
   if (actor.clientKind !== "browser") {
     fail(403, "An authenticated browser session is required to configure monitoring");
   }
-  const policy = await loadEffectivePolicyForUser(client, actor.userId, true);
+  const policy = await loadEffectivePolicyForUser(client, actor.userId, !opts.preview);
   if (!policy.allowAutoSchedule) {
     fail(403, "Continuous auto-schedule monitoring is not enabled for your plan");
   }
@@ -178,6 +184,89 @@ async function assertMonitorSchedulePolicy(
   }
 }
 
+function newMonitorConfig(input: Static<typeof MonitorCreateBody>) {
+  return { ...input.config, sort: input.config.sort ?? "new" as const, scheduleMode: "per_source" as const };
+}
+
+export async function previewMonitorPlan(
+  pool: Pool, actor: Actor, providers: ContentProvider[], input: Static<typeof MonitorCreateBody>,
+  assertWritableProject?: AssertWritableProjectFn,
+) {
+  const config = newMonitorConfig(input);
+  const scheduleIntervalHours = input.scheduleIntervalHours ?? 6;
+  const dailyItemBudget = input.dailyItemBudget ?? 1000;
+  await assertMonitorSchedulePolicy(pool, actor, { platforms: config.platforms, intervalHours: scheduleIntervalHours,
+    enabling: input.enabled ?? true, preview: true });
+  if (input.projectId && assertWritableProject) await assertWritableProject(pool, actor, input.projectId);
+  if (actor.allowedSourceIds !== null) fail(403, "Your scope restricts monitoring to pre-approved sources");
+  const plan = compileMonitorPlan(providers, input.kind, config);
+  const [usage, globalBudget, globalUsed] = await Promise.all([
+    getProviderDailyUsage(pool, [...new Set(plan.specs.map(s => s.sourceInput.primaryProvider))]),
+    getGlobalSocialBudget(pool),
+    socialResourcesReservedToday(pool),
+  ]);
+  const blockers: string[] = [];
+  const sources = plan.specs.map(({ role, targetLabel, sourceInput }) => {
+    const provider = providers.find(p => p.capability.provider === sourceInput.primaryProvider && p.capability.platform === sourceInput.platform);
+    if (!provider?.capability.enabled) blockers.push(`Provider ${sourceInput.primaryProvider} is disabled or unavailable`);
+    const budget = usage.find(u => u.provider === sourceInput.primaryProvider);
+    if (!budget?.enabled || !budget.dailyRequests || !budget.dailyResources) blockers.push(`Provider ${sourceInput.primaryProvider} budget is unavailable`);
+    const limit = Math.min(50, provider?.capability.requestResourceUpperBound ?? 100);
+    const systemResources = providerResourceReservation({ provider: sourceInput.primaryProvider, targetType: sourceInput.target.type,
+      pageSize: limit, requestResourceUpperBound: provider?.capability.requestResourceUpperBound });
+    const capabilities = providerFilterCapabilities(sourceInput.primaryProvider, sourceInput.target.type);
+    const supported = (value: boolean) => value ? "native" as const : "unsupported" as const;
+    const target = sourceInput.target;
+    const sort = "sort" in target ? target.sort : undefined;
+    return { role, targetLabel, platform: sourceInput.platform as "reddit" | "x", provider: sourceInput.primaryProvider,
+      target, sampling: sort === "top" || sort === "hot" ? "popular_sample" as const : "recent_discovery" as const,
+      filters: {
+        query: supported(target.type === "search" || target.type === "community"),
+        community: supported(target.type === "community"), sort: supported(capabilities.sortOptions.length > 0),
+        timeRange: supported(capabilities.supportsTimeRange),
+        engagement: capabilities.engagementFilterMode === "none" ? "unsupported" as const : capabilities.engagementFilterMode,
+        excludeReposts: supported(capabilities.supportsExcludeReposts), language: supported(capabilities.supportsLanguage),
+        requestedWindow: sourceInput.platform === "reddit" ? "post_filter" as const : "native" as const,
+      }, scheduled: { pageSize: limit, requests: 1, systemResources, providerReady: false, providerReadyAt: null as string | null } };
+  });
+  const { rows: readiness } = await pool.query<{
+    ordinal: number; state: string | null; delivery_mode: string | null; automatic_collection_blocked: boolean | null;
+    ready: boolean; ready_at: Date | null;
+  }>(`SELECT input.ordinal, existing.state, existing.delivery_mode, existing.automatic_collection_blocked,
+      at.value <= NOW() AS ready, CASE WHEN isfinite(at.value) THEN at.value ELSE NULL END AS ready_at
+    FROM jsonb_to_recordset($1::jsonb) AS input(ordinal int, platform text, provider text, target jsonb, resources int)
+    CROSS JOIN LATERAL (SELECT provider_ready_at(input.provider, input.resources) AS value) at
+    LEFT JOIN LATERAL (
+      SELECT cs.state, cs.delivery_mode, cs.automatic_collection_blocked
+      FROM collection_source cs JOIN source s ON s.id=cs.platform_id
+      WHERE s.code=input.platform AND cs.primary_provider=input.provider AND cs.content_kind='post' AND cs.target=input.target
+      ORDER BY cs.created_at,cs.id LIMIT 1
+    ) existing ON TRUE`, [JSON.stringify(sources.map((s, ordinal) => ({ ordinal, platform: s.platform, provider: s.provider,
+      target: s.target, resources: s.scheduled.systemResources })))]);
+  for (const row of readiness) {
+    const source = sources[row.ordinal];
+    source.scheduled.providerReady = row.ready;
+    source.scheduled.providerReadyAt = row.ready_at?.toISOString() ?? null;
+    if (row.state && (row.state !== "active" || row.delivery_mode !== "pull")) blockers.push(`Matching ${source.provider} source is unavailable`);
+    if (row.automatic_collection_blocked) blockers.push(`Matching ${source.provider} source has an unresolved paid request`);
+    if (!row.ready) blockers.push(row.ready_at ? `Provider ${source.provider} is waiting for its budget or rate limit` : `Provider ${source.provider} budget cannot admit this run`);
+  }
+  const cycles = 24 / scheduleIntervalHours;
+  const estimatedDaily = { requests: sources.length * cycles,
+    systemResources: sources.reduce((sum, s) => sum + s.scheduled.systemResources, 0) * cycles };
+  if (estimatedDaily.systemResources > dailyItemBudget) blockers.push("The daily monitor budget cannot cover every estimated scheduled run");
+  if (globalUsed + sources.reduce((sum, source) => sum + source.scheduled.systemResources, 0) > globalBudget.dailySocialItemCeiling)
+    blockers.push("The remaining system social budget cannot cover one run of every source");
+  const notes = ["Every source is scheduled independently; each dispatch consumes budget.",
+    "Daily estimates are an average based on cadence; sharing, quotas and delays may change actual runs.",
+    "Personal quotas and concurrent budget use are checked at dispatch, not reserved by this preview.",
+    "Requested windows and upstream samples do not establish complete coverage."];
+  if (input.kind === "keyword" && config.subreddits?.length && !config.redditKeywordScope)
+    notes.push("Subreddits are ignored for keyword monitors unless subreddit scope is selected.");
+  if (config.excludeReposts && config.platforms.includes("reddit")) notes.push("Repost filtering applies only to X.");
+  return { config, scheduleIntervalHours, dailyItemBudget, sources, estimatedDaily, blockers: [...new Set(blockers)], notes };
+}
+
 export async function createMonitor(
   pool: Pool,
   actor: Actor,
@@ -189,10 +278,11 @@ export async function createMonitor(
   const intervalHours = input.scheduleIntervalHours ?? 6;
   const dailyItemBudget = input.dailyItemBudget ?? 1000;
   const enabled = input.enabled ?? true;
+  const config = newMonitorConfig(input);
   await transaction(pool, async (client) => {
     await lockMonitorLifecycle(client);
     await assertMonitorSchedulePolicy(client, actor, {
-      platforms: input.config.platforms,
+      platforms: config.platforms,
       intervalHours,
       enabling: enabled,
     });
@@ -202,9 +292,9 @@ export async function createMonitor(
     await client.query(
       `INSERT INTO intel_monitor(id, owner_user_id, project_id, kind, name, config, schedule_interval_hours, daily_item_budget, enabled, next_due_at, created_at, updated_at)
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $9 THEN NOW() ELSE NULL END,NOW(),NOW())`,
-      [id, actor.userId, input.projectId ?? null, input.kind, input.name.trim(), input.config, intervalHours, dailyItemBudget, enabled],
+      [id, actor.userId, input.projectId ?? null, input.kind, input.name.trim(), config, intervalHours, dailyItemBudget, enabled],
     );
-    await reconcileMonitorSources(client, await provisionMonitorSources(client, providers, id, input.kind, input.config));
+    await reconcileMonitorSources(client, await provisionMonitorSources(client, providers, id, input.kind, config));
     if (actor.allowedSourceIds !== null) await selectMonitor(client, actor, id);
   });
   return (await loadMonitor(pool, actor, id)).monitor;
@@ -254,6 +344,13 @@ export async function updateMonitor(
     const row = await selectMonitor(client, actor, id, true);
     if (row.revision !== patch.revision) fail(409, "Monitor changed; reload before saving");
     const next = resolveMonitorPatchState(row, patch);
+    if (patch.config) {
+      next.nextConfig = { ...patch.config,
+        sort: patch.config.sort ?? row.config.sort ?? (row.kind === "keyword" ? "top" : row.kind === "community_bundle" ? "hot" : "new"),
+        scheduleMode: patch.config.scheduleMode ?? row.config.scheduleMode ??
+          (patch.config.redditKeywordScope === "subreddits" ? "per_source" : undefined),
+      };
+    }
 
     if (next.needsPolicyCheck) {
       await assertMonitorSchedulePolicy(client, actor, {
@@ -276,8 +373,15 @@ export async function updateMonitor(
        WHERE id=$1`,
       [id, next.nextName, next.nextProjectId, next.nextConfig, next.nextInterval, next.nextBudget, next.nextEnabled],
     );
+    if (next.enabledChanged && next.nextEnabled) {
+      await client.query("UPDATE intel_monitor_source SET next_due_at=NOW() WHERE monitor_id=$1", [id]);
+    }
     if (patch.config) {
       const affectedSourceIds = await provisionMonitorSources(client, providers, id, row.kind, next.nextConfig);
+      if (next.nextEnabled && next.nextConfig.scheduleMode === "per_source") {
+        await client.query(`UPDATE intel_monitor SET next_due_at=(SELECT MIN(COALESCE(ms.next_due_at, NOW()))
+          FROM intel_monitor_source ms WHERE ms.monitor_id=$1) WHERE id=$1`, [id]);
+      }
       if (actor.allowedSourceIds !== null) await selectMonitor(client, actor, id);
       await reconcileMonitorSources(client, affectedSourceIds);
     } else if (next.enabledChanged || next.scheduleChanged) {
@@ -334,13 +438,15 @@ export async function estimateMonitorRun(
   actor: Actor,
   id: string,
   body: Static<typeof MonitorCollectBody>,
+  providers: ContentProvider[],
 ) {
   const [{ monitor, sourceIds }, monitorUsedToday] = await Promise.all([
     loadMonitor(pool, actor, id),
     readMonitorResourcesUsedToday(pool, id),
   ]);
   return estimateMonitorCollection(pool, {
-    sourceCount: sourceIds.length,
+    sources: await listSourcesByIds(pool, sourceIds),
+    providers,
     dailyItemBudget: monitor.dailyItemBudget,
     monitorUsedToday,
     limitPerSource: body.limitPerSource ?? 50,
@@ -365,9 +471,9 @@ export async function triggerMonitorCollect(
   const limit = body.limitPerSource ?? 50;
   const includeComments = Boolean(body.includeComments);
   const maxCommentsPerPost = body.maxCommentsPerPost ?? 15;
-  const perSourceMultiplier = includeComments ? 1 + maxCommentsPerPost : 1;
   const estimate = await estimateMonitorCollection(pool, {
-    sourceCount: sourceIds.length,
+    sources: await listSourcesByIds(pool, sourceIds),
+    providers,
     dailyItemBudget: monitor.dailyItemBudget,
     monitorUsedToday: initialUsedToday,
     limitPerSource: limit,
@@ -390,6 +496,7 @@ export async function triggerMonitorCollect(
       : undefined;
     const jobIds: string[] = [];
     let createdCount = 0;
+    let newlyReserved = 0;
     for (const sourceId of sourceIds) {
       const res = await enqueueCollectionForSource(client, actor, providers, {
         sourceId,
@@ -403,10 +510,12 @@ export async function triggerMonitorCollect(
         rejectCreate,
       });
       jobIds.push(res.jobId);
-      if (res.created) createdCount += 1;
+      if (res.created) {
+        createdCount += 1;
+        newlyReserved += res.personalResources;
+      }
     }
     const anyCreated = createdCount > 0;
-    const newlyReserved = createdCount * limit * perSourceMultiplier;
     // Replays must remain retrievable after quotas change. New jobs and their
     // personal/monitor reservations roll back together if the budget rejects.
     const dailyBudget = Number(current.daily_item_budget);
@@ -520,19 +629,22 @@ export async function authorizeScheduledSourceDispatch(
     schedule_interval_hours: number;
     daily_item_budget: number;
     next_due_at: Date | null;
+    per_source: boolean;
   }>(
-    `SELECT m.id, m.owner_user_id, m.schedule_interval_hours, m.daily_item_budget, m.next_due_at
+    `SELECT m.id, m.owner_user_id, m.schedule_interval_hours, m.daily_item_budget,
+       COALESCE(m.config->>'scheduleMode'='per_source', false) AS per_source,
+       CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END AS next_due_at
      FROM intel_monitor_source ms
      JOIN intel_monitor m ON m.id=ms.monitor_id
      WHERE ms.collection_source_id=$1 AND m.enabled=TRUE
-     ORDER BY m.id FOR UPDATE OF m`,
+     ORDER BY m.id FOR UPDATE OF m, ms`,
     [info.sourceId],
   );
   if (!monitors.length) return { admitted: true };
 
   const pausedIds: string[] = [];
   const deferredIds: string[] = [];
-  const duePaying: Array<{ id: string; ownerUserId: string | null; viewerPolicy?: Awaited<ReturnType<typeof loadEffectivePolicyForUser>> }> = [];
+  const duePaying: Array<{ id: string; intervalHours: number; perSource: boolean }> = [];
 
   for (const m of monitors) {
     const ent = await isMonitorOwnerEntitled(client, m.owner_user_id, m.schedule_interval_hours, info.provider);
@@ -554,7 +666,7 @@ export async function authorizeScheduledSourceDispatch(
         continue;
       }
     }
-    duePaying.push({ id: m.id, ownerUserId: m.owner_user_id, viewerPolicy: ent.viewerPolicy });
+    duePaying.push({ id: m.id, intervalHours: m.schedule_interval_hours, perSource: m.per_source });
   }
 
   if (pausedIds.length > 0) {
@@ -570,10 +682,17 @@ export async function authorizeScheduledSourceDispatch(
     for (const m of duePaying) {
       await recordMonitorUsage(client, m.id, 1, info.resources);
       await client.query(
+        `UPDATE intel_monitor_source SET next_due_at=NOW() + make_interval(hours => $3)
+         WHERE monitor_id=$1 AND collection_source_id=$2`,
+        [m.id, info.sourceId, m.intervalHours],
+      );
+      await client.query(
         `UPDATE intel_monitor SET last_dispatched_at=NOW(),
-           next_due_at=NOW() + make_interval(hours => schedule_interval_hours)
+           next_due_at=CASE WHEN $2 THEN
+             (SELECT MIN(COALESCE(ms.next_due_at, NOW())) FROM intel_monitor_source ms WHERE ms.monitor_id=$1)
+             ELSE NOW() + make_interval(hours => $3) END
          WHERE id=$1`,
-        [m.id],
+        [m.id, m.perSource, m.intervalHours],
       );
     }
     return { admitted: true };
