@@ -9,6 +9,7 @@ import { notifyChannel } from "../../platform/pg-notify";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { getUserEmailsByIds } from "../access/index";
+import { tryReserveHydrationPost } from "./hydrate";
 import { admitViewerCollection, viewerCollectionDemand } from "./policy";
 import { assertSource, audit, lockSource } from "./sql";
 
@@ -230,6 +231,10 @@ export async function jobRoutes(app: FastifyInstance, pool: Pool, listProjectBat
               fail(409, "No persisted run to continue");
             if (unresolved)
               fail(409, "Reconcile the unknown paid run before retrying");
+            if (job.operation === "hydrate" && typeof job.request_json?.postId === "string" &&
+                !(await tryReserveHydrationPost(client, job.request_json.postId, { jobId: job.id }))) {
+              fail(409, "A hydration for this post is already active or awaiting recovery");
+            }
             const resume = ["running", "reading"].includes(phase);
             if (!resume && (phase === "resolved" || job.provider_run_id || job.provider_state.runId ||
                 (Array.isArray(job.provider_state.completedRuns) && job.provider_state.completedRuns.length)))

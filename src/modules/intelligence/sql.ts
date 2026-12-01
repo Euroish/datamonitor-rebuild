@@ -400,6 +400,7 @@ export async function deleteMonitor(pool: Pool, actor: Actor, id: string, revisi
     const row = await selectMonitor(client, actor, id, true);
     if (row.revision !== revision) fail(409, "Monitor changed; reload before deleting");
     const affectedSourceIds = await monitorSourceIds(client, id);
+    await client.query("DELETE FROM intel_rollup_bucket WHERE scope_kind='monitor' AND scope_id=$1", [id]);
     await client.query("DELETE FROM intel_monitor WHERE id=$1", [id]);
     await reconcileMonitorSources(client, affectedSourceIds);
     await cancelUnstartedMonitorHydrations(client, id);

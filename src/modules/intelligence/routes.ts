@@ -5,7 +5,7 @@ import type { Pool } from "pg";
 import { IdempotencyHeaders, ParamsId } from "../../../packages/contracts/src/common";
 import {
   AuthorListQuery, AuthorProfileParams, AuthorProfileQuery, CommunityDeepDiveQuery, CommunityListQuery, CommunityParams,
-  IntelMonitor, MonitorCollectBody, MonitorCollectResult, MonitorCreateBody, MonitorEstimate, MonitorKind, MonitorOverviewQuery, MonitorPatchBody, MonitorPlanPreview, MonitorPostsQuery,
+  IntelMonitor, MonitorCollectBody, MonitorCollectResult, MonitorCreateBody, MonitorEstimate, MonitorKind, MonitorOverview, MonitorOverviewQuery, MonitorPatchBody, MonitorPlanPreview, MonitorPostsQuery,
 } from "../../../packages/contracts/src/intelligence";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import {
@@ -58,7 +58,7 @@ export async function intelligenceRoutes(
     { config: collectAuth, schema: { params: ParamsId, headers: IdempotencyHeaders, body: MonitorCollectBody, response: { 200: MonitorCollectResult } } },
     (request) => triggerMonitorCollect(pool, request.actor!, providers, request.params.id, request.headers["idempotency-key"], request.body));
   api.get("/v1/intelligence/monitors/:id/overview",
-    { config: readAuth, schema: { params: ParamsId, querystring: MonitorOverviewQuery } },
+    { config: readAuth, schema: { params: ParamsId, querystring: MonitorOverviewQuery, response: { 200: MonitorOverview } } },
     (request) => getMonitorOverview(pool, request.actor!, request.params.id, request.query));
   api.get("/v1/intelligence/monitors/:id/posts",
     { config: readAuth, schema: { params: ParamsId, querystring: MonitorPostsQuery } },

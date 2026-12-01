@@ -16,25 +16,29 @@ export async function findHydratableRedditPosts(
   actor: Actor,
   scope: { sourceIds: string[]; filter: Filter; batchMembership?: import("./search").BatchMembership },
   contentIds: string[],
-): Promise<Array<{ external_id: string; source_id: string }>> {
-  if (!contentIds.length || !scope.sourceIds.length) return [];
+  availableProviders: string[],
+): Promise<Array<{ external_id: string; source_id: string; provider: string }>> {
+  if (!contentIds.length || !scope.sourceIds.length || !availableProviders.length) return [];
   const compiled = compileContentFilter(actor, {}, scope.sourceIds, scope.filter, false, scope.batchMembership);
   const match = matchedAnchors(compiled, true);
-  compiled.values.push(contentIds, scope.sourceIds);
+  compiled.values.push(contentIds, scope.sourceIds, availableProviders);
   const tables = compiled.needsSearchDocument ? contentTables : contentSourceTables;
   return (
-    await db.query<{ external_id: string; source_id: string }>(
+    await db.query<{ external_id: string; source_id: string; provider: string }>(
       `${match.cte}
-      SELECT c.external_id, target.id AS source_id
+      SELECT c.external_id, target.id AS source_id, target.provider
       FROM ${tables} ${match.joins}
       JOIN LATERAL (
-        SELECT cs.id FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id
-        WHERE d.content_id=c.id AND cs.id=ANY($${compiled.values.length}::uuid[]) AND cs.primary_provider='kaix'
+        SELECT cs.id, CASE WHEN cs.primary_provider=ANY($${compiled.values.length}::text[])
+          THEN cs.primary_provider ELSE cs.fallback_provider END AS provider
+        FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id
+        WHERE d.content_id=c.id AND cs.id=ANY($${compiled.values.length - 1}::uuid[])
+          AND (cs.primary_provider=ANY($${compiled.values.length}::text[]) OR cs.fallback_provider=ANY($${compiled.values.length}::text[]))
           AND cs.delivery_mode='pull' AND cs.state='active' AND NOT cs.automatic_collection_blocked
-        ORDER BY cs.id LIMIT 1
+        ORDER BY (cs.primary_provider=ANY($${compiled.values.length}::text[])) DESC, cs.id LIMIT 1
       ) target ON true
       WHERE p.code='reddit' AND c.kind='post' AND c.external_id ~ '^t3_[a-z0-9]{2,32}$'
-        AND c.id=ANY($${compiled.values.length - 1}::uuid[])
+        AND c.id=ANY($${compiled.values.length - 2}::uuid[])
         ${match.where === "TRUE" ? "" : `AND (${match.where})`}
       ORDER BY target.id,c.id`,
       compiled.values,
@@ -283,8 +287,10 @@ export async function isWebArticlePullSource(db: Pool | PoolClient, id: string) 
 }
 
 export async function findCommunityHydrationCandidates(
-  db: PoolClient, sourceId: string, community: string,
+  db: PoolClient, sourceId: string, community: string, visibility: import("./search").BatchMembership,
 ): Promise<string[]> {
+  const values: unknown[] = [sourceId, community];
+  const visible = visibility.contains((value) => `$${values.push(value)}`, "d.content_id");
   const { rows } = await db.query<{ external_id: string }>(
     `WITH recent_posts AS (
        SELECT c.external_id, c.metric_comments, c.engagement_score
@@ -294,7 +300,7 @@ export async function findCommunityHydrationCandidates(
          AND c.kind='post' AND c.availability='available'
          AND c.external_id ~ '^t3_[a-z0-9]{2,32}$'
          AND COALESCE(c.created_at_source,c.first_seen_at) >= now()-interval '7 days'
-         AND c.metric_comments IS NOT NULL
+         AND c.metric_comments IS NOT NULL AND ${visible}
      ), threshold AS (
        SELECT percentile_cont(0.8) WITHIN GROUP (ORDER BY metric_comments) AS p80
        FROM recent_posts
@@ -302,7 +308,7 @@ export async function findCommunityHydrationCandidates(
      SELECT external_id FROM recent_posts CROSS JOIN threshold
      WHERE metric_comments > p80
      ORDER BY metric_comments DESC, engagement_score DESC, external_id`,
-    [sourceId, community],
+    values,
   );
   return rows.map(({ external_id }) => external_id);
 }

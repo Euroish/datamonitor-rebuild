@@ -14,7 +14,6 @@ import {
 } from "../../../packages/contracts/src/projects";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { notifyChannel } from "../../platform/pg-notify";
-import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { enqueueHydrationForScope, loadAuthorizedBatches } from "../collection/index";
 import {
@@ -70,9 +69,6 @@ export async function projectRoutes(app: FastifyInstance, pool: Pool, providers:
       schema: { params: ParamsId, body: Hydrate, headers: IdempotencyHeaders },
     },
     async (request) => {
-      if (!providers.some(({ capability }) => capability.provider === "kaix" && capability.enabled)) {
-        fail(422, "kaix networking is disabled or credentials are missing");
-      }
       const outcome = await transaction(pool, async (client) => {
         await client.query("SELECT id FROM monitor_project WHERE id=$1 FOR UPDATE", [request.params.id]);
         const actor = request.actor!;
@@ -83,6 +79,7 @@ export async function projectRoutes(app: FastifyInstance, pool: Pool, providers:
         return enqueueHydrationForScope(
           client,
           request.actor!,
+          providers,
           { projectId: project.id, sourceIds, filter: project.filter,
             batchMembership: "batchMembership" in project ? project.batchMembership : undefined },
           request.headers["idempotency-key"],

@@ -27,6 +27,15 @@ export type BatchCommittedHook = (
   info: { batchId: string; projectId: string; userId: string | null },
 ) => Promise<void>;
 
+async function advanceSourceEvidence(client: PoolClient, sourceId: string, discovery: boolean) {
+  await client.query(
+    `UPDATE collection_source SET evidence_revision=evidence_revision+1,
+       discovery_revision=discovery_revision+CASE WHEN $2 THEN 1 ELSE 0 END WHERE id=$1`,
+    [sourceId, discovery],
+  );
+  await client.query("SELECT pg_notify('monitor_evidence_changed', '')");
+}
+
 export async function recordCommittedBatch(
   client: PoolClient,
   input: {
@@ -38,6 +47,16 @@ export async function recordCommittedBatch(
     visibility?: "private" | "shared";
   },
 ): Promise<{ batchId: string; itemCount: number; visibility: "private" | "shared" }> {
+  if (input.contentIds.length) {
+    const { rows: [job] } = await client.query<{ operation: string; staged_hydration: boolean }>(
+      `SELECT operation, (provider='kaix' AND purpose='collect' AND max_pages>1
+         AND request_json->'includeComments'='true'::jsonb) AS staged_hydration
+       FROM source_collection_job WHERE id=$1`, [input.jobId],
+    );
+    // A nonempty commit can change content, discoveries, observations or batch
+    // membership. Conservatively invalidate even if an exact replay changed none.
+    await advanceSourceEvidence(client, input.sourceId, job?.operation !== "hydrate" && !job?.staged_hydration);
+  }
   let visibility: "private" | "shared" = input.visibility ?? "shared";
   if (!input.visibility && input.userId) {
     const userRow = await getUserRoleStatus(client, input.userId);
@@ -149,6 +168,11 @@ export async function batchRoutes(app: FastifyInstance, pool: Pool, project?: {
         fail(403, "Administrator browser session required");
       }
       return transaction(pool, async (client) => {
+        const { rows: [source] } = await client.query<{ collection_source_id: string }>(
+          "SELECT collection_source_id FROM collection_batch WHERE id=$1 AND discarded_at IS NULL", [request.params.id],
+        );
+        if (!source) fail(404, "Batch not found");
+        await advanceSourceEvidence(client, source.collection_source_id, false);
         const res = await client.query<{ id: string; visibility: "private" | "shared" }>(
           "UPDATE collection_batch SET visibility=$2 WHERE id=$1 AND discarded_at IS NULL RETURNING id, visibility",
           [request.params.id, request.body.visibility],
@@ -166,6 +190,11 @@ export async function batchRoutes(app: FastifyInstance, pool: Pool, project?: {
       const actor = request.actor!;
       if (actor.clientKind !== "browser") fail(403, "Browser session required");
       return transaction(pool, async (client) => {
+        const { rows: [source] } = await client.query<{ collection_source_id: string }>(
+          "SELECT collection_source_id FROM collection_batch WHERE id=$1 AND discarded_at IS NULL", [request.params.id],
+        );
+        if (!source) fail(404, "Batch not found");
+        await advanceSourceEvidence(client, source.collection_source_id, false);
         const { rows: [batch] } = await client.query<{
           id: string;
           visibility: "private" | "shared";
@@ -192,6 +221,16 @@ export async function batchRoutes(app: FastifyInstance, pool: Pool, project?: {
   );
 }
 
+export async function tryLockCollectionSource(client: PoolClient, sourceId: string): Promise<boolean> {
+  return Boolean((await client.query("SELECT id FROM collection_source WHERE id=$1 FOR UPDATE SKIP LOCKED", [sourceId])).rowCount);
+}
+
+export async function lockCollectionSources(client: PoolClient, sourceIds: readonly string[]) {
+  if (sourceIds.length) {
+    await client.query("SELECT id FROM collection_source WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE", [sourceIds]);
+  }
+}
+
 export async function createSnapshotBatch(
   client: PoolClient,
   input: {
@@ -204,6 +243,7 @@ export async function createSnapshotBatch(
 ): Promise<{ batchId: string; itemCount: number; visibility: "private" | "shared" }> {
   const batchId = randomUUID();
   const visibility = input.visibility ?? "private";
+  if (input.contentIds.length) await advanceSourceEvidence(client, input.sourceId, false);
   await client.query(
     `INSERT INTO collection_batch(id, job_id, collection_source_id, created_by_user_id, label, item_count, visibility)
      VALUES($1, NULL, $2, $3, $4, 0, $5)`,

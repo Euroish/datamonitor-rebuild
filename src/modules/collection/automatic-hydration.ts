@@ -1,17 +1,22 @@
-import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
+import { providerResourceReservation } from "../../../packages/contracts/src/collection-budget";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { AppError, fail } from "../../shared/errors";
 import { getUserRoleStatus } from "../access/index";
 import { findCommunityHydrationCandidates } from "../content/index";
-import { admitViewerCollection } from "./policy";
+import { contentVisibility } from "./batches";
+import { enqueueHydration, supportsHydration } from "./hydrate";
 import { audit, lockSource } from "./sql";
 
 export const budgetedSocialProviders = ["kaix", "red_crawler", "twitterapis", "scrapebadger"];
 export const DAILY_SOCIAL_ITEM_CEILING = 20_000;
 const commentLimit = 15;
-const reservedItems = commentLimit + 1;
+
+function hydrationResources(provider: string, pageSize: number) {
+  return providerResourceReservation({ provider, targetType: "post", pageSize, hydration: true,
+    includeComments: true, maxCommentsPerPost: pageSize });
+}
 
 export interface GlobalSocialBudget {
   dailySocialItemCeiling: number;
@@ -82,6 +87,11 @@ export async function lockSocialDispatchBudget(client: PoolClient) {
   await client.query("SELECT pg_advisory_xact_lock(728419, 3)");
 }
 
+export async function tryLockSocialDispatchBudget(client: PoolClient): Promise<boolean> {
+  const { rows: [row] } = await client.query<{ acquired: boolean }>("SELECT pg_try_advisory_xact_lock(728419, 3) AS acquired");
+  return row.acquired;
+}
+
 export async function socialResourcesReservedToday(db: Pool | PoolClient): Promise<number> {
   const { rows: [row] } = await db.query<{ reserved: number }>(
     `SELECT COALESCE(SUM(resources_reserved), 0)::float8 AS reserved FROM source_provider_usage
@@ -107,53 +117,49 @@ export async function enqueueAutomaticCommunityHydration(
   client: PoolClient,
   providers: ContentProvider[],
   input: { sourceId: string; monitorId: string; dailyItemBudget: number; ownerUserId: string },
-): Promise<boolean> {
+): Promise<{ status: "enqueued"; resources: number } | { status: "consumed" | "deferred" }> {
   const globalBudget = await getGlobalSocialBudget(client);
-  if (!globalBudget.autoHydrationEnabled) return false;
+  if (!globalBudget.autoHydrationEnabled) return { status: "deferred" };
   const source = await lockSource(client, { allowedSourceIds: null } as Actor, input.sourceId, false);
   if (source.state !== "active" || source.platform !== "reddit" || source.target.type !== "community" ||
-      source.delivery_mode !== "pull" || source.automatic_collection_blocked) return false;
+      source.delivery_mode !== "pull" || source.automatic_collection_blocked) return { status: "deferred" };
 
   const providerNames = [source.primary_provider, source.fallback_provider].filter((name) =>
-    ["kaix", "red_crawler"].includes(name) && providers.some(({ capability }) =>
-      capability.enabled && capability.platform === "reddit" && capability.provider === name),
+    ["kaix", "red_crawler"].includes(name) && providers.some((provider) =>
+      provider.capability.provider === name && supportsHydration(provider, commentLimit)),
   );
-  if (!providerNames.length) return false;
+  if (!providerNames.length) return { status: "deferred" };
 
   const owner = await getUserRoleStatus(client, input.ownerUserId);
-  if (owner?.status !== "active") return false;
+  if (owner?.status !== "active") return { status: "deferred" };
   const actor = {
     userId: input.ownerUserId, role: owner.role, clientKind: "browser", allowedSourceIds: null,
   } as Actor;
-  const candidates = await findCommunityHydrationCandidates(client, source.id, source.target.community);
-  if (!candidates.length) return false;
+  const candidates = await findCommunityHydrationCandidates(client, source.id, source.target.community, contentVisibility(actor));
+  if (!candidates.length) return { status: "consumed" };
 
   await lockSocialDispatchBudget(client);
-  const [{ rows: [budget] }, { rows: [monitorUsage] }] = await Promise.all([
-    client.query<{ monitor_items: number; queued_items: number }>(
-      `SELECT
-         COALESCE(SUM(page_size + 1) FILTER (
-           WHERE request_json->>'autoMonitorId'=$1
-             AND created_at >= date_trunc('day', now(), 'UTC')
-             AND (status<>'cancelled' OR request_count>0)
-         ),0)::int AS monitor_items,
-         COALESCE(SUM(page_size + 1) FILTER (
-           WHERE status IN ('queued','retrying','running') AND request_count=0
-         ),0)::int AS queued_items
-       FROM source_collection_job WHERE operation='hydrate' AND request_json ? 'autoMonitorId'`,
-      [input.monitorId],
-    ),
-    client.query<{ used: number }>(
-      `SELECT COALESCE(resources_reserved, 0)::int AS used FROM intel_monitor_usage
-       WHERE monitor_id=$1 AND day=(NOW() AT TIME ZONE 'UTC')::date`,
-      [input.monitorId],
-    ),
-  ]);
-  const usedMonitorBudget = Math.max(monitorUsage?.used ?? 0, budget.monitor_items);
-  if (usedMonitorBudget + reservedItems > input.dailyItemBudget ||
-      await socialResourcesReservedToday(client) + budget.queued_items + reservedItems > globalBudget.dailySocialItemCeiling) return false;
+  const { rows: reservations } = await client.query<{
+    provider: string; page_size: number; monitor_jobs: number; queued_jobs: number;
+  }>(
+    `SELECT provider, page_size,
+       COUNT(*) FILTER (WHERE request_json->>'autoMonitorId'=$1
+         AND created_at >= date_trunc('day', now(), 'UTC')
+         AND (status<>'cancelled' OR request_count>0))::int AS monitor_jobs,
+       COUNT(*) FILTER (WHERE status IN ('queued','retrying','running') AND request_count=0)::int AS queued_jobs
+     FROM source_collection_job WHERE operation='hydrate' AND request_json ? 'autoMonitorId'
+     GROUP BY provider, page_size`, [input.monitorId],
+  );
+  const { rows: [monitorUsage] } = await client.query<{ used: number }>(
+    `SELECT COALESCE(resources_reserved, 0)::int AS used FROM intel_monitor_usage
+     WHERE monitor_id=$1 AND day=(NOW() AT TIME ZONE 'UTC')::date`, [input.monitorId],
+  );
+  const usedMonitorBudget = Math.max(monitorUsage?.used ?? 0,
+    reservations.reduce((sum, row) => sum + row.monitor_jobs * hydrationResources(row.provider, row.page_size), 0));
+  const queuedResources = reservations.reduce((sum, row) => sum + row.queued_jobs * hydrationResources(row.provider, row.page_size), 0);
+  const usedSocialBudget = await socialResourcesReservedToday(client) + queuedResources;
 
-  const { rows: choices } = await client.query<{ post_id: string; name: string; ready_at: Date }>(
+  const { rows: choices } = await client.query<{ post_id: string; name: string | null; ready_at: Date | null; resources: number | null }>(
     `WITH candidate AS (
        SELECT post_id FROM unnest($2::text[]) WITH ORDINALITY AS items(post_id, priority)
        WHERE NOT EXISTS (
@@ -167,34 +173,39 @@ export async function enqueueAutomaticCommunityHydration(
        )
        ORDER BY priority LIMIT 1
      ), provider AS (
-       SELECT name, ready_at, priority FROM unnest($3::text[]) WITH ORDINALITY AS p(name, priority)
-       CROSS JOIN LATERAL (SELECT provider_ready_at(name, $4 + 1) AS ready_at) ready
+       SELECT name, resources, ready_at, priority
+       FROM unnest($3::text[], $4::int[]) WITH ORDINALITY AS p(name, resources, priority)
+       CROSS JOIN LATERAL (SELECT provider_ready_at(name, resources) AS ready_at) ready
        WHERE ready_at < date_trunc('day', now(), 'UTC') + interval '24 hours'
      )
-     SELECT post_id, name, ready_at FROM candidate CROSS JOIN provider ORDER BY ready_at, priority`,
-    [source.id, candidates, providerNames, commentLimit],
+     SELECT post_id, name, resources, ready_at FROM candidate LEFT JOIN provider ON true ORDER BY ready_at, priority`,
+    [source.id, candidates, providerNames, providerNames.map((name) => hydrationResources(name, commentLimit))],
   );
   for (const choice of choices) {
+    if (!choice.name || !choice.ready_at || choice.resources === null) return { status: "deferred" };
+    if (usedMonitorBudget + choice.resources > input.dailyItemBudget ||
+        usedSocialBudget + choice.resources > globalBudget.dailySocialItemCeiling) continue;
     try {
-      await admitViewerCollection(client, actor, {
-        provider: choice.name, sourceId: source.id, limit: commentLimit, resources: reservedItems,
-        includeComments: true, maxCommentsPerPost: commentLimit,
+      const result = await enqueueHydration(client, providers, actor, {
+        sourceId: source.id, postId: choice.post_id, provider: choice.name, limit: commentLimit,
+        nextRunAt: choice.ready_at, monitorId: input.monitorId,
       });
+      if (result.status === "busy") return { status: "deferred" };
+      return { status: "enqueued", resources: choice.resources };
     } catch (error) {
       if (error instanceof AppError && [403, 422, 429].includes(error.statusCode)) continue;
       throw error;
     }
-    await client.query(
-      `INSERT INTO source_collection_job(id,collection_source_id,status,purpose,operation,provider,from_at,to_at,
-         page_size,max_pages,next_run_at,created_at,request_json,requested_by_user_id,requested_by_client_kind)
-       VALUES($1,$2,'queued','manual','hydrate',$3,now()-interval '1 second',now(),$4,1,$5,now(),
-         jsonb_build_object('postId',$6::text,'includeComments',true,'maxCommentsPerPost',$4::int,'autoMonitorId',$7::text),
-         $8,'browser')`,
-      [randomUUID(), source.id, choice.name, commentLimit, choice.ready_at, choice.post_id, input.monitorId, input.ownerUserId],
-    );
-    return true;
   }
-  return false;
+  if (choices.length) return { status: "deferred" };
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM source_collection_job WHERE operation='hydrate'
+     AND ((collection_source_id=$1 AND request_json ? 'autoMonitorId' AND status IN ('queued','running','retrying'))
+       OR (request_json->>'postId'=ANY($2::text[]) AND
+         (status IN ('queued','running','retrying') OR provider_state->>'phase' IN ('starting','unknown','running','reading')))) LIMIT 1`,
+    [source.id, candidates],
+  );
+  return { status: rowCount ? "deferred" : "consumed" };
 }
 
 export async function cancelUnstartedMonitorHydrations(client: PoolClient, monitorId: string) {

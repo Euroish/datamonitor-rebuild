@@ -15,7 +15,13 @@ export interface RawBucketStats {
   sumLikes: number;
   sumReposts: number;
   sumBookmarks: number;
+  scoreSampleSize: number;
+  commentsSampleSize: number;
+  viewsSampleSize: number;
+  likesSampleSize: number;
+  engagementSampleSize: number;
   avgEngagementRate: number | null;
+  engagementRateSampleSize: number;
   p90Engagement: number | null;
   intentCounts: Record<string, number>;
   topDomains: Array<{ domain: string; count: number; totalEngagement: number }>;
@@ -156,7 +162,13 @@ export async function queryScopedBucketStats(
     sum_likes: string;
     sum_reposts: string;
     sum_bookmarks: string;
+    score_sample_size: number;
+    comments_sample_size: number;
+    views_sample_size: number;
+    likes_sample_size: number;
+    engagement_sample_size: number;
     avg_er: number | null;
+    er_sample_size: number;
     p90_eng: number | null;
     intent_counts: Record<string, number> | null;
     top_domains: Array<{ domain: string; count: number; totalEngagement: number }> | null;
@@ -173,6 +185,11 @@ export async function queryScopedBucketStats(
          c.external_domain,
          CASE WHEN c.kind = 'comment' AND c.metric_score > 0 THEN c.body_text END AS citation_text,
          c.intent_tag,
+         c.metric_score IS NOT NULL AS has_score,
+         c.metric_comments IS NOT NULL AS has_comments,
+         c.metric_views IS NOT NULL AS has_views,
+         c.metric_likes IS NOT NULL AS has_likes,
+         (c.metric_score IS NOT NULL OR c.metric_likes IS NOT NULL OR c.metric_comments IS NOT NULL OR c.metric_reposts IS NOT NULL) AS has_engagement,
          COALESCE(c.metric_score, 0) AS metric_score,
          COALESCE(c.metric_comments, 0) AS metric_comments,
          COALESCE(c.metric_views, 0) AS metric_views,
@@ -245,6 +262,11 @@ export async function queryScopedBucketStats(
        COALESCE(SUM(b.metric_likes) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_likes,
        COALESCE(SUM(b.metric_reposts) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_reposts,
        COALESCE(SUM(b.metric_bookmarks) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_bookmarks,
+       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_score)::int AS score_sample_size,
+       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_comments)::int AS comments_sample_size,
+       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_views)::int AS views_sample_size,
+       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_likes)::int AS likes_sample_size,
+       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_engagement)::int AS engagement_sample_size,
        AVG(
          CASE
            WHEN b.kind <> 'comment' AND COALESCE(NULLIF(b.metric_views, 0), NULLIF(b.followers_count, 0)) > 0
@@ -252,6 +274,7 @@ export async function queryScopedBucketStats(
                 / COALESCE(NULLIF(b.metric_views, 0), NULLIF(b.followers_count, 0))::float8
          END
        )::float8 AS avg_er,
+       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND COALESCE(NULLIF(b.metric_views, 0), NULLIF(b.followers_count, 0)) > 0)::int AS er_sample_size,
        PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY b.engagement_score) FILTER (WHERE b.kind <> 'comment')::float8 AS p90_eng,
        i.intent_counts,
        dm.top_domains
@@ -275,7 +298,13 @@ export async function queryScopedBucketStats(
     sumLikes: Number(r.sum_likes),
     sumReposts: Number(r.sum_reposts),
     sumBookmarks: Number(r.sum_bookmarks),
+    scoreSampleSize: r.score_sample_size,
+    commentsSampleSize: r.comments_sample_size,
+    viewsSampleSize: r.views_sample_size,
+    likesSampleSize: r.likes_sample_size,
+    engagementSampleSize: r.engagement_sample_size,
     avgEngagementRate: r.avg_er,
+    engagementRateSampleSize: r.er_sample_size,
     p90Engagement: r.p90_eng,
     intentCounts: r.intent_counts ?? {},
     topDomains: r.top_domains ?? [],
@@ -461,6 +490,8 @@ export async function queryAuthorDirectory(
     search?: string;
     handle?: string;
     sort?: "followers" | "engagement" | "posts";
+    from?: Date;
+    to?: Date;
     limit: number;
     visibility?: BatchMembership;
   },
@@ -479,6 +510,8 @@ export async function queryAuthorDirectory(
     searchPattern,
     input.limit,
     input.handle ?? null,
+    input.from?.toISOString() ?? null,
+    input.to?.toISOString() ?? null,
   ];
   const visSql = input.visibility
     ? ` AND ${input.visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
@@ -502,6 +535,8 @@ export async function queryAuthorDirectory(
          AND c.kind <> 'comment'
          AND c.author_handle IS NOT NULL
          AND ($6::text IS NULL OR c.author_handle = $6)
+         AND ($7::timestamptz IS NULL OR COALESCE(c.created_at_source, c.first_seen_at) >= $7)
+         AND ($8::timestamptz IS NULL OR COALESCE(c.created_at_source, c.first_seen_at) < $8)
          AND ($1::uuid[] IS NULL OR d.collection_source_id = ANY($1))
          AND ($2::uuid[] IS NULL OR d.collection_source_id = ANY($2))${visSql}
        ORDER BY c.id

@@ -13,6 +13,7 @@ import {
   createSnapshotBatch,
   loadAuthorizedBatches,
   loadEffectivePolicyForUser,
+  lockCollectionSources,
 } from "../collection/index";
 import { compileContentFilter, listScopedContentIds, summarizeScopedContent } from "../content/index";
 
@@ -373,6 +374,9 @@ export async function forkProject(
   return transaction(pool, async (client) => {
     const sourceProj = await projectSources(client, actor, sourceProjectId);
     await assertViewerProjectQuota(client, actor);
+    // Collection commits lock sources before projects; take the same order when
+    // a fork will create source-backed snapshot batches.
+    if (sourceProj.dataset_mode === "source_filter") await lockCollectionSources(client, sourceProj.source_ids);
     const id = randomUUID();
     const forkName = (input.name?.trim() || `${sourceProj.name} (Copy)`).slice(0, 100);
     const forkDesc = input.description !== undefined ? input.description : sourceProj.description;

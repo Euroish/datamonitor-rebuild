@@ -1,0 +1,99 @@
+import type { Pool } from "pg";
+import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
+import { createPgNotifier } from "../../platform/pg-notify";
+import { hydrateHotCommunityPost } from "./community-hydration";
+import { pendingRollupMonitors, refreshMonitorRollups } from "./rollups";
+
+const batchSize = 10;
+const retryDelayMs = 30_000;
+
+async function pendingHydrationSources(pool: Pool, excluded: readonly string[]): Promise<string[]> {
+  const { rows } = await pool.query<{ id: string }>(
+    `SELECT DISTINCT cs.id FROM collection_source cs
+     JOIN intel_monitor_source ms ON ms.collection_source_id=cs.id
+     JOIN intel_monitor m ON m.id=ms.monitor_id
+     WHERE m.kind='community_bundle' AND m.enabled AND ms.hydration_revision < cs.discovery_revision
+       AND NOT (cs.id=ANY($2::uuid[]))
+     ORDER BY cs.id LIMIT $1`, [batchSize, excluded],
+  );
+  return rows.map((row) => row.id);
+}
+
+export function startMonitorRefreshWorker(
+  pool: Pool,
+  providers: ContentProvider[],
+  onError?: (error: unknown) => void,
+) {
+  let stopped = false;
+  let signaled = false;
+  let wakeWaiter: (() => void) | undefined;
+  const rollupFailures = new Map<string, number>();
+  const hydrationFailures = new Map<string, number>();
+  const wake = () => {
+    signaled = true;
+    wakeWaiter?.();
+  };
+  const wait = (ms: number) => new Promise<void>((resolve) => {
+    if (signaled || stopped) return resolve();
+    const timer = setTimeout(done, ms);
+    timer.unref();
+    function done() {
+      clearTimeout(timer);
+      wakeWaiter = undefined;
+      resolve();
+    }
+    wakeWaiter = done;
+  });
+  const connStr = (pool as { options?: { connectionString?: string } }).options?.connectionString ?? process.env.DATABASE_URL;
+  const notifier = createPgNotifier(connStr, "monitor_evidence_changed", wake, onError);
+
+  const run = async () => {
+    while (!stopped) {
+      signaled = false;
+      let full = false;
+      try {
+        const now = Date.now();
+        for (const failures of [rollupFailures, hydrationFailures]) {
+          for (const [id, retryAt] of failures) if (retryAt <= now) failures.delete(id);
+        }
+        const monitors = await pendingRollupMonitors(pool, batchSize, [...rollupFailures.keys()]);
+        full ||= monitors.length === batchSize;
+        for (const id of monitors) {
+          if (stopped) break;
+          try {
+            await refreshMonitorRollups(pool, id);
+          } catch (error) {
+            rollupFailures.set(id, Date.now() + retryDelayMs);
+            onError?.(error);
+          }
+        }
+        const sources = await pendingHydrationSources(pool, [...hydrationFailures.keys()]);
+        full ||= sources.length === batchSize;
+        for (const id of sources) {
+          if (stopped) break;
+          try {
+            if (await hydrateHotCommunityPost(pool, providers, id, true)) {
+              hydrationFailures.set(id, Date.now() + retryDelayMs);
+            }
+          } catch (error) {
+            hydrationFailures.set(id, Date.now() + retryDelayMs);
+            onError?.(error);
+          }
+        }
+      } catch (error) {
+        onError?.(error);
+      }
+      if (!stopped) await wait(full ? 1000 : retryDelayMs);
+    }
+  };
+  const active = run();
+  return {
+    wake,
+    stop: async () => {
+      stopped = true;
+      wake();
+      await notifier.close();
+      await active;
+    },
+  };
+}

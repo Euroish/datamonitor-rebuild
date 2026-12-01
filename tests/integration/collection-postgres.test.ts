@@ -507,7 +507,15 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
       payload: { contentIds: [scoped.json().items[0].id], maxCommentsPerPost: 4 } });
     assert.equal(crossClient.statusCode, 409, crossClient.body);
     const second = await hydrate();
-    assert.equal(second.statusCode, 200, second.body);
+    assert.equal(second.statusCode, 409, second.body);
+    await db.pool.query("UPDATE source_collection_job SET status='failed',finished_at=now() WHERE id=$1", [response.json().jobIds[0]]);
+    const replacement = await hydrate();
+    assert.equal(replacement.statusCode, 200, replacement.body);
+    const retry = () => app.inject({ method: "POST", url: `/v1/source-jobs/${response.json().jobIds[0]}/retry`, headers, payload: {} });
+    assert.equal((await retry()).statusCode, 409);
+    const cancelled = await app.inject({ method: "POST", url: `/v1/source-jobs/${replacement.json().jobIds[0]}/cancel`, headers, payload: {} });
+    assert.equal(cancelled.statusCode, 200, cancelled.body);
+    assert.equal((await retry()).statusCode, 200);
     mode = "success";
     const beforeHydrate = (await db.pool.query("SELECT incremental_to FROM collection_source WHERE id=$1", [first])).rows[0];
     await workOnce(db.pool, [connector]);
@@ -814,6 +822,8 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
     const feedId = await enqueue(await createSource("Independent feed", { isFeed: true }));
     await Promise.all(Array.from({ length: 4 }, tick));
     assert.equal(starts.length, 2);
+    // An initial claimant can lose the slot race; let it take another turn.
+    if ((await job(feedId)).status === "queued") assert.equal(await tick(), true);
     assert.equal(feedChecks, 1);
     assert.equal((await job(feedId)).status, "succeeded");
     const jobs = await Promise.all(kaixIds.map(job));

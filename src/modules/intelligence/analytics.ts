@@ -1,6 +1,7 @@
 import type { Static } from "@sinclair/typebox";
-import type { Pool, QueryResultRow } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
+import type { ContentPlatform } from "../../../packages/contracts/src/common";
 import type {
   AuthorListQuery,
   AuthorProfileQuery,
@@ -11,6 +12,7 @@ import type {
 } from "../../../packages/contracts/src/intelligence";
 import { fail } from "../../shared/errors";
 import { computePeriodDelta } from "../../shared/metrics";
+import { transaction } from "../../storage/db";
 import { contentVisibility, listSourcesByIds } from "../collection/index";
 import {
   queryAuthorDirectory,
@@ -18,13 +20,16 @@ import {
   queryCommunityMatrix,
   queryMonitorPosts,
   queryScopedBucketStats,
+  queryScopedTextSamples,
+  type RawBucketStats,
 } from "./queries";
 import {
   computeEngagementRate,
   computeShareOfVoice,
+  extractCooccurringTerms,
   mergeTopDomains,
 } from "./metrics";
-import { refreshMonitorRollups } from "./rollups";
+import { completedRollupBuckets } from "./rollups";
 import { loadMonitor } from "./sql";
 
 interface AggregatedTotals {
@@ -36,71 +41,96 @@ interface AggregatedTotals {
   sumLikes: number;
   sumReposts: number;
   sumBookmarks: number;
+  scoreSampleSize: number;
+  commentsSampleSize: number;
+  viewsSampleSize: number;
+  likesSampleSize: number;
+  engagementSampleSize: number;
   avgEr: number | null;
+  engagementRateSampleSize: number;
   intentCounts: Record<string, number>;
   topDomains: Array<{ domain: string; count: number; totalEngagement: number }>;
   topTerms: Array<{ term: string; count: number }>;
   timeline: Array<{
     bucketAt: string;
-    platform: string;
+    platform: ContentPlatform;
     postCount: number;
     commentCount: number;
-    sumScore: number;
-    sumComments: number;
-    sumViews: number;
-    sumLikes: number;
+    sumScore: number | null;
+    sumComments: number | null;
+    sumViews: number | null;
+    sumLikes: number | null;
+    scoreSampleSize: number;
+    commentsSampleSize: number;
+    viewsSampleSize: number;
+    likesSampleSize: number;
   }>;
 }
 
-function summarizeBucketRows(rows: readonly QueryResultRow[]): AggregatedTotals {
+function summarizeBucketRows(rows: readonly RawBucketStats[]): AggregatedTotals {
   let postCount = 0, commentCount = 0, sumScore = 0, sumComments = 0, sumViews = 0, sumLikes = 0, sumReposts = 0, sumBookmarks = 0;
   let erWeighted = 0, erPosts = 0;
+  let scoreSampleSize = 0, commentsSampleSize = 0, viewsSampleSize = 0, likesSampleSize = 0, engagementSampleSize = 0;
   const intents: Record<string, number> = {};
   const domainLists: Array<Array<{ domain: string; count: number; totalEngagement: number }>> = [];
-  let topTerms: Array<{ term: string; count: number }> = [];
   const timeline: AggregatedTotals["timeline"] = [];
 
   for (const r of rows) {
-    postCount += r.post_count;
-    commentCount += r.comment_count;
-    sumScore += Number(r.sum_score);
-    sumComments += Number(r.sum_comments);
-    sumViews += Number(r.sum_views);
-    sumLikes += Number(r.sum_likes);
-    sumReposts += Number(r.sum_reposts);
-    sumBookmarks += Number(r.sum_bookmarks);
-    if (r.avg_engagement_rate != null) {
-      erWeighted += Number(r.avg_engagement_rate) * r.post_count;
-      erPosts += r.post_count;
+    postCount += r.postCount;
+    commentCount += r.commentCount;
+    sumScore += r.sumScore;
+    sumComments += r.sumComments;
+    sumViews += r.sumViews;
+    sumLikes += r.sumLikes;
+    sumReposts += r.sumReposts;
+    sumBookmarks += r.sumBookmarks;
+    scoreSampleSize += r.scoreSampleSize;
+    commentsSampleSize += r.commentsSampleSize;
+    viewsSampleSize += r.viewsSampleSize;
+    likesSampleSize += r.likesSampleSize;
+    engagementSampleSize += r.engagementSampleSize;
+    if (r.avgEngagementRate != null) {
+      erWeighted += r.avgEngagementRate * r.engagementRateSampleSize;
+      erPosts += r.engagementRateSampleSize;
     }
-    for (const [k, v] of Object.entries((r.intent_counts ?? {}) as Record<string, number>)) {
+    for (const [k, v] of Object.entries(r.intentCounts)) {
       intents[k] = (intents[k] ?? 0) + Number(v);
     }
-    if (Array.isArray(r.top_domains)) domainLists.push(r.top_domains);
-    if (!topTerms.length && Array.isArray(r.top_terms)) topTerms = r.top_terms;
+    domainLists.push(r.topDomains);
     timeline.push({
-      bucketAt: r.bucket_at.toISOString(),
+      bucketAt: r.bucketAt,
       platform: r.platform,
-      postCount: r.post_count,
-      commentCount: r.comment_count,
-      sumScore: Number(r.sum_score),
-      sumComments: Number(r.sum_comments),
-      sumViews: Number(r.sum_views),
-      sumLikes: Number(r.sum_likes),
+      postCount: r.postCount,
+      commentCount: r.commentCount,
+      sumScore: r.scoreSampleSize ? r.sumScore : null,
+      sumComments: r.commentsSampleSize ? r.sumComments : null,
+      sumViews: r.viewsSampleSize ? r.sumViews : null,
+      sumLikes: r.likesSampleSize ? r.sumLikes : null,
+      scoreSampleSize: r.scoreSampleSize,
+      commentsSampleSize: r.commentsSampleSize,
+      viewsSampleSize: r.viewsSampleSize,
+      likesSampleSize: r.likesSampleSize,
     });
   }
   return {
     postCount, commentCount, sumScore, sumComments, sumViews, sumLikes, sumReposts, sumBookmarks,
+    scoreSampleSize, commentsSampleSize, viewsSampleSize, likesSampleSize, engagementSampleSize,
     avgEr: erPosts > 0 ? Number((erWeighted / erPosts).toFixed(4)) : null,
+    engagementRateSampleSize: erPosts,
     intentCounts: intents,
     topDomains: mergeTopDomains(domainLists, 12),
-    topTerms,
+    topTerms: [],
     timeline,
   };
 }
 
+function sampledPeriod(current: number, sampleSize: number) {
+  return sampleSize > 0 ? computePeriodDelta(current, null)
+    : { current: null, previous: null, delta: null, deltaPct: null, status: "unknown" as const };
+}
+
 async function computeMonitorSoV(
-  pool: Pool,
+  pool: Pool | PoolClient,
   actor: Actor,
   sourceIds: readonly string[],
   targets: ReadonlyArray<{ targetKind: string; targetValue: string }>,
@@ -127,23 +157,44 @@ async function computeMonitorSoV(
       sourcesByLabel.set(row.target_label, ids);
     }
   }
-  const entries = await Promise.all(
-    [...seen.entries()].slice(0, monitorId ? 20 : 10).map(async ([label, role]) => {
-      const stats = await queryScopedBucketStats(pool, {
-        sourceIds: monitorId ? sourcesByLabel.get(label) ?? [] : sourceIds,
-        allowedSourceIds: actor.allowedSourceIds,
-        from,
-        to,
-        bucketSize: "1d",
-        keywordFilter: monitorId ? undefined : label,
-        visibility,
-      });
-      const mentions = stats.reduce((s, b) => s + b.postCount, 0);
-      const engagement = stats.reduce((s, b) => s + b.sumScore + b.sumLikes + 2 * b.sumComments + 2 * b.sumReposts, 0);
-      return { label, role, mentions, engagement };
-    }),
-  );
+  const entries: Array<{ label: string; role: string; mentions: number; engagement: number }> = [];
+  for (const [label, role] of [...seen.entries()].slice(0, monitorId ? 20 : 10)) {
+    const stats = await queryScopedBucketStats(pool, {
+      sourceIds: monitorId ? sourcesByLabel.get(label) ?? [] : sourceIds,
+      allowedSourceIds: actor.allowedSourceIds,
+      from,
+      to,
+      bucketSize: "1d",
+      keywordFilter: monitorId ? undefined : label,
+      visibility,
+    });
+    const mentions = stats.reduce((s, b) => s + b.postCount, 0);
+    const engagement = stats.reduce((s, b) => s + b.sumScore + b.sumLikes + 2 * b.sumComments + 2 * b.sumReposts, 0);
+    entries.push({ label, role, mentions, engagement });
+  }
   return computeShareOfVoice(entries);
+}
+
+function resolveMonitorWindow(
+  query: Pick<Static<typeof MonitorOverviewQuery>, "days" | "from" | "to">,
+  now: Date,
+  defaultDays: number,
+) {
+  const dayMs = 86_400_000;
+  if (query.from === undefined && query.to === undefined) {
+    const days = query.days ?? defaultDays;
+    return { from: new Date(now.getTime() - days * dayMs), to: now, days, duration: days * dayMs };
+  }
+  if (query.from === undefined || query.to === undefined || query.days !== undefined) {
+    fail(422, "Specify either days or both from and to");
+  }
+  const from = new Date(query.from);
+  const to = new Date(query.to);
+  const duration = to.getTime() - from.getTime();
+  if (!Number.isFinite(duration) || duration <= 0 || duration > 90 * dayMs) {
+    fail(422, "Expected from before to and a window no longer than 90 days");
+  }
+  return { from, to, days: Math.ceil(duration / dayMs), duration };
 }
 
 export async function getMonitorOverview(
@@ -152,69 +203,91 @@ export async function getMonitorOverview(
   monitorId: string,
   query: Static<typeof MonitorOverviewQuery>,
 ) {
-  const days = query.days ?? 14;
-  const bucketSize = query.bucket ?? (days <= 3 ? "6h" : "1d");
-  const { monitor, sourceIds, targets } = await loadMonitor(pool, actor, monitorId);
-  const to = new Date();
-  const from = new Date(to.getTime() - days * 86_400_000);
-  const prevFrom = new Date(from.getTime() - days * 86_400_000);
+  return transaction(pool, async (client) => {
+    await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    return getMonitorOverviewSnapshot(client, actor, monitorId, query);
+  });
+}
 
-  const countRes = await pool.query<{ cnt: number }>(
-    "SELECT COUNT(*)::int AS cnt FROM intel_rollup_bucket WHERE scope_kind='monitor' AND scope_id=$1 AND bucket_size=$2 AND bucket_at >= $3",
-    [monitorId, bucketSize, from.toISOString()],
-  );
-  if ((countRes.rows[0]?.cnt ?? 0) === 0 && sourceIds.length) {
-    await refreshMonitorRollups(pool, monitorId, Math.max(days * 2, 14));
-  }
+async function getMonitorOverviewSnapshot(
+  client: PoolClient,
+  actor: Actor,
+  monitorId: string,
+  query: Static<typeof MonitorOverviewQuery>,
+) {
+  const { rows: [clock] } = await client.query<{ as_of: Date }>("SELECT statement_timestamp() AS as_of");
+  const { monitor, sourceIds, targets } = await loadMonitor(client, actor, monitorId);
+  const { from, to, days, duration } = resolveMonitorWindow(query, clock.as_of, 14);
+  const bucketSize = query.bucket ?? (days <= 3 ? "6h" : "1d");
+  const prevFrom = new Date(from.getTime() - duration);
 
   const visibility = contentVisibility(actor);
-  const [curBuckets, prevBuckets, sources, sov, topAuthors, communityMatrix] = await Promise.all([
-    pool.query(
-      "SELECT * FROM intel_rollup_bucket WHERE scope_kind='monitor' AND scope_id=$1 AND bucket_size=$2 AND bucket_at >= $3 AND bucket_at < $4 ORDER BY bucket_at ASC",
-      [monitorId, bucketSize, from.toISOString(), to.toISOString()],
-    ),
-    pool.query(
-      "SELECT * FROM intel_rollup_bucket WHERE scope_kind='monitor' AND scope_id=$1 AND bucket_size='1d' AND bucket_at >= $2 AND bucket_at < $3",
-      [monitorId, prevFrom.toISOString(), from.toISOString()],
-    ),
-    listSourcesByIds(pool, sourceIds),
-    monitor.kind === "keyword" ? computeMonitorSoV(pool, actor, sourceIds, targets, from, to,
-      monitor.config.redditKeywordScope === "subreddits" ? monitorId : undefined) : Promise.resolve([]),
-    queryAuthorDirectory(pool, actor, { sourceIds, sort: "engagement", limit: 10, visibility }),
-    monitor.kind === "community_bundle" ? queryCommunityMatrix(pool, actor, { sourceIds, from, to, limit: 20, visibility }) : Promise.resolve([]),
-  ]);
+  const completed = await completedRollupBuckets(client, actor, monitorId, from, to, bucketSize);
+  let curBuckets: RawBucketStats[];
+  if (completed) {
+    const beginning = from < completed.from
+      ? await queryScopedBucketStats(client, { sourceIds, allowedSourceIds: actor.allowedSourceIds, from, to: completed.from, bucketSize, visibility }) : [];
+    const ending = completed.to < to
+      ? await queryScopedBucketStats(client, { sourceIds, allowedSourceIds: actor.allowedSourceIds, from: completed.to, to, bucketSize, visibility }) : [];
+    curBuckets = [...beginning, ...completed.buckets, ...ending];
+  } else {
+    curBuckets = await queryScopedBucketStats(client, { sourceIds, allowedSourceIds: actor.allowedSourceIds, from, to, bucketSize, visibility });
+  }
+  const prevBuckets = await queryScopedBucketStats(client, { sourceIds, allowedSourceIds: actor.allowedSourceIds, from: prevFrom, to: from, bucketSize: "1d", visibility });
+  const sampleCandidates = await queryScopedTextSamples(client, sourceIds, from, to, 201, visibility);
+  const samples = sampleCandidates.slice(0, 200);
+  const sources = await listSourcesByIds(client, sourceIds);
+  const sov = monitor.kind === "keyword" ? await computeMonitorSoV(client, actor, sourceIds, targets, from, to,
+    monitor.config.redditKeywordScope === "subreddits" ? monitorId : undefined) : [];
+  const topAuthors = await queryAuthorDirectory(client, actor, { sourceIds, from, to, sort: "engagement", limit: 10, visibility });
+  const communityMatrix = monitor.kind === "community_bundle"
+    ? await queryCommunityMatrix(client, actor, { sourceIds, from, to, limit: 20, visibility }) : [];
 
-  const cur = summarizeBucketRows(curBuckets.rows);
-  const prev = summarizeBucketRows(prevBuckets.rows);
-  const hasPriorCoverage = prev.postCount > 0 || sources.some((s) => Date.parse(s.createdAt) < from.getTime());
+  const cur = summarizeBucketRows(curBuckets);
+  const prev = summarizeBucketRows(prevBuckets);
+  cur.topTerms = extractCooccurringTerms(samples, targets.map((target) => target.targetValue), 15);
+  // Existing collection records do not establish complete, untruncated coverage
+  // of an arbitrary previous window. A stored sample is not proof of zero.
   const totalEngCur = cur.sumScore + cur.sumLikes + 2 * cur.sumComments + 2 * cur.sumReposts;
-  const totalEngPrev = hasPriorCoverage ? prev.sumScore + prev.sumLikes + 2 * prev.sumComments + 2 * prev.sumReposts : null;
 
   return {
     monitor,
-    window: { from: from.toISOString(), to: to.toISOString(), days, bucket: bucketSize },
+    freshness: { mode: completed ? "rollup_with_live_boundaries" as const : "live_snapshot" as const,
+      asOf: (completed?.asOf ?? clock.as_of).toISOString() },
+    window: { from: from.toISOString(), to: to.toISOString(), previousFrom: prevFrom.toISOString(), days, bucket: bucketSize,
+      timeBasis: "published_at_or_first_seen" as const },
     kpis: {
-      posts: computePeriodDelta(cur.postCount, hasPriorCoverage ? prev.postCount : null),
-      comments: computePeriodDelta(cur.sumComments, hasPriorCoverage ? prev.sumComments : null),
-      totalEngagement: computePeriodDelta(totalEngCur, totalEngPrev),
-      views: computePeriodDelta(cur.sumViews, hasPriorCoverage ? prev.sumViews : null),
+      posts: computePeriodDelta(cur.postCount, null),
+      comments: sampledPeriod(cur.sumComments, cur.commentsSampleSize),
+      totalEngagement: sampledPeriod(totalEngCur, cur.engagementSampleSize),
+      views: sampledPeriod(cur.sumViews, cur.viewsSampleSize),
       avgEngagementRate: cur.avgEr,
-      discussionDepth: cur.postCount > 0 ? Number((cur.sumComments / cur.postCount).toFixed(2)) : 0,
+      engagementRateMethod: "mean_per_post_views_or_followers" as const,
+      engagementRateSampleSize: cur.engagementRateSampleSize,
+      discussionDepth: cur.commentsSampleSize ? Number((cur.sumComments / cur.commentsSampleSize).toFixed(2)) : null,
+      discussionDepthSampleSize: cur.commentsSampleSize,
     },
     timeline: cur.timeline,
     shareOfVoice: sov,
-    shareOfVoiceMethod: monitor.config.redditKeywordScope === "subreddits" ? "upstream_query_discoveries" : "stored_text_match",
+    shareOfVoiceMethod: monitor.config.redditKeywordScope === "subreddits" ? "upstream_query_discoveries" as const : "stored_text_match" as const,
     shareOfVoiceNote: monitor.config.redditKeywordScope === "subreddits"
       ? "Shares use query-attributed sample mentions; a post may appear under multiple queries and the sample is not platform-wide coverage."
       : "Shares use stored text matches within the monitored sample.",
     intentDistribution: Object.entries(cur.intentCounts).map(([intent, count]) => ({ intent, count })),
     geoCitedDomains: cur.topDomains,
+    geoCitedDomainsMethod: "per_bucket_top_10_then_merge" as const,
     cooccurringTerms: cur.topTerms,
+    cooccurringTermsMethod: { selection: "content_id" as const, sampleSize: samples.length, sampleLimit: 200,
+      truncated: sampleCandidates.length > 200 },
     topAuthors,
     communities: communityMatrix,
     coverage: {
       model: "stored_sample" as const,
       sampleSize: cur.postCount,
+      previousSampleSize: prev.postCount,
+      previousWindowCoverage: "unknown" as const,
+      metricSamples: { score: cur.scoreSampleSize, comments: cur.commentsSampleSize, views: cur.viewsSampleSize,
+        likes: cur.likesSampleSize, engagement: cur.engagementSampleSize },
       activeSources: sources.filter((s) => s.state === "active").length,
       totalSources: sources.length,
       failedSources: sources.filter((s) => s.health.lastStatus === "failed").length,
@@ -230,9 +303,7 @@ export async function listMonitorPosts(
   query: Static<typeof MonitorPostsQuery>,
 ) {
   const { sourceIds } = await loadMonitor(pool, actor, monitorId);
-  const days = query.days ?? 30;
-  const to = new Date();
-  const from = new Date(to.getTime() - days * 86_400_000);
+  const { from, to } = resolveMonitorWindow(query, new Date(), 30);
   const limit = query.limit ?? 30;
   const offset = query.offset ?? 0;
   const result = await queryMonitorPosts(pool, actor, {

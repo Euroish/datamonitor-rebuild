@@ -8,8 +8,7 @@ import { createAiCredentialVault, startAiSyncScheduler } from "../../../src/modu
 import { pruneFeedArtifacts } from "../../../src/modules/feed/index";
 import {
   authorizeScheduledSourceDispatch,
-  hydrateHotCommunityPost,
-  refreshRollupsForSource,
+  startMonitorRefreshWorker,
 } from "../../../src/modules/intelligence/index";
 import { attachBatchToProjectInTx } from "../../../src/modules/projects/index";
 import { createCredentialVault, startWorker } from "../../../src/modules/collection/index";
@@ -102,6 +101,9 @@ export async function main() {
       host: process.env.HOST ?? "127.0.0.1",
       port: Number(process.env.PORT ?? 3000),
     });
+    const monitorWorker = startMonitorRefreshWorker(
+      workerPool, providers, (error) => app.log.error({ err: error }, "Monitor refresh failed"),
+    );
     const worker = startWorker(
       workerPool,
       providers,
@@ -109,14 +111,7 @@ export async function main() {
       {
         onProjectBatchCommitted: attachBatchToProjectInTx,
         authorizeScheduledSourceDispatch,
-        onSourceContentCommitted: async (sourceId, { changed, hydration }) => {
-          await Promise.all([
-            changed && refreshRollupsForSource(workerPool, sourceId).catch((error) =>
-              app.log.error({ err: error, sourceId }, "Intelligence rollup refresh failed")),
-            !hydration && hydrateHotCommunityPost(workerPool, providers, sourceId).catch((error) =>
-              app.log.error({ err: error, sourceId }, "Automatic community hydration failed")),
-          ]);
-        },
+        onSourceContentCommitted: () => monitorWorker.wake(),
       },
     );
     const stopAiScheduler = startAiSyncScheduler(workerPool, aiVault);
@@ -137,7 +132,7 @@ export async function main() {
       deadline.unref();
       stopAiScheduler();
       clearInterval(sessionCleanup);
-      await Promise.all([app.close(), worker.stop()]);
+      await Promise.all([app.close(), worker.stop(), monitorWorker.stop()]);
       await Promise.all([pool.end(), workerPool.end()]);
       clearTimeout(deadline);
     };

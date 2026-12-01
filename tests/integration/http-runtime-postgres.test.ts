@@ -71,6 +71,11 @@ test("HTTP collection validates input, resumes after shutdown, fences replay, an
   assert.equal(stopped.automatic_collection_blocked, false);
   interrupt = false;
   await workOnce(db.pool, [connector]);
+  const recovery = (await db.pool.query("SELECT status,provider_state FROM source_collection_job WHERE id=$1", [jobId])).rows[0];
+  assert.equal(recovery.status, "queued");
+  assert.equal(recovery.provider_state.phase, "reading");
+  await db.pool.query("UPDATE source_collection_job SET next_run_at=NOW() WHERE id=$1", [jobId]);
+  await workOnce(db.pool, [connector]);
   assert.equal(posts, 1, "Shutdown resumes the persisted run without purchasing again");
   const finished = (await db.pool.query("SELECT status,exhausted FROM source_collection_job WHERE id=$1", [jobId])).rows[0];
   assert.equal(finished.status, "succeeded");

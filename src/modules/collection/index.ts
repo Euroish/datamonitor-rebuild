@@ -4,6 +4,7 @@ export {
   enqueueAutomaticCommunityHydration,
   getGlobalSocialBudget,
   socialResourcesReservedToday,
+  tryLockSocialDispatchBudget,
   updateGlobalSocialBudget,
 } from "./automatic-hydration";
 export {
@@ -33,5 +34,5 @@ export { collectionRoutes, collectionRoutes as registerCollectionModule } from "
 export { allSourcesExist, listSourcesByIds } from "./sql";
 export { readCollectionWorkerHealth, startWorker } from "./worker";
 
-export { batchMembership, contentVisibility, createSnapshotBatch, loadAuthorizedBatches } from "./batches";
+export { batchMembership, contentVisibility, createSnapshotBatch, loadAuthorizedBatches, lockCollectionSources, tryLockCollectionSource } from "./batches";
 export { assertBrowserExportAllowed, checkAndDebitViewerQuota, loadEffectivePolicyForUser } from "./policy";

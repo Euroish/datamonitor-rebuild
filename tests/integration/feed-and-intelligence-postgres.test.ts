@@ -16,7 +16,7 @@ import {
 } from "../../src/modules/content/index";
 import type { CollectedContent, ContentProvider } from "../../src/connectors/shared/content-provider.interface";
 import { workOnce } from "../../src/modules/collection/worker";
-import { hydrateHotCommunityPost } from "../../src/modules/intelligence/index";
+import { hydrateHotCommunityPost, refreshMonitorRollups } from "../../src/modules/intelligence/index";
 import { transaction } from "../../src/storage/db";
 import { batchItem } from "../helpers/content-batch-fixtures";
 import { testDatabase } from "../helpers/database";
@@ -709,6 +709,8 @@ test("content enrichment, source removal, feed anti-repeat and monitor rollups p
     domain: "study.example", count: 1, totalEngagement: Number(Math.log1p(42).toFixed(2)),
   });
   assert.ok(!ov.geoCitedDomains.some((d: { domain: string }) => d.domain === "reddit.com"));
+  assert.equal((await db.pool.query("SELECT 1 FROM intel_rollup_bucket WHERE scope_id=$1", [kwMonId])).rowCount, 0);
+  await refreshMonitorRollups(db.pool, kwMonId);
   const rollupCount = (
     await db.pool.query<{ cnt: number }>(
       "SELECT COUNT(*)::int AS cnt FROM intel_rollup_bucket WHERE scope_id=$1",

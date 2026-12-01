@@ -111,10 +111,75 @@ export const MonitorEstimate = Type.Object({
 
 export const MonitorCollectResult = Type.Object({ monitorId: Id, jobIds: Type.Array(Id), estimatedMaxItems: Type.Integer() });
 
-export const MonitorOverviewQuery = Type.Object({
+const MonitorWindowQuery = {
   days: Type.Optional(Type.Integer({ minimum: 1, maximum: 90 })),
+  from: Type.Optional(DateTime),
+  to: Type.Optional(DateTime),
+};
+
+export const MonitorOverviewQuery = Type.Object({
+  ...MonitorWindowQuery,
   bucket: Type.Optional(Type.Union([Type.Literal("6h"), Type.Literal("1d")])),
 }, { additionalProperties: false });
+
+const NullableNumber = Type.Union([Type.Number(), Type.Null()]);
+const NullableString = Type.Union([Type.String(), Type.Null()]);
+const SampleCount = Type.Integer({ minimum: 0 });
+const MonitorPeriodValue = Type.Object({
+  current: NullableNumber,
+  previous: NullableNumber,
+  delta: NullableNumber,
+  deltaPct: NullableNumber,
+  status: Type.Union([Type.Literal("up"), Type.Literal("down"), Type.Literal("flat"), Type.Literal("new"), Type.Literal("unknown")]),
+});
+
+export const MonitorOverview = Type.Object({
+  monitor: IntelMonitor,
+  freshness: Type.Object({
+    mode: Type.Union([Type.Literal("live_snapshot"), Type.Literal("rollup_with_live_boundaries")]),
+    asOf: DateTime,
+  }),
+  window: Type.Object({ from: DateTime, to: DateTime, previousFrom: DateTime, days: Type.Integer(),
+    bucket: Type.Union([Type.Literal("6h"), Type.Literal("1d")]), timeBasis: Type.Literal("published_at_or_first_seen") }),
+  kpis: Type.Object({
+    posts: MonitorPeriodValue, comments: MonitorPeriodValue, totalEngagement: MonitorPeriodValue, views: MonitorPeriodValue,
+    avgEngagementRate: NullableNumber, engagementRateMethod: Type.Literal("mean_per_post_views_or_followers"),
+    engagementRateSampleSize: SampleCount,
+    discussionDepth: NullableNumber, discussionDepthSampleSize: SampleCount,
+  }),
+  timeline: Type.Array(Type.Object({
+    bucketAt: DateTime, platform: Platform, postCount: SampleCount, commentCount: SampleCount,
+    sumScore: NullableNumber, sumComments: NullableNumber, sumViews: NullableNumber, sumLikes: NullableNumber,
+    scoreSampleSize: SampleCount, commentsSampleSize: SampleCount, viewsSampleSize: SampleCount, likesSampleSize: SampleCount,
+  })),
+  shareOfVoice: Type.Array(Type.Object({ label: Type.String(), role: Type.String(), mentions: SampleCount,
+    engagement: Type.Number(), volumeShare: Type.Number(), weightedShare: Type.Number() })),
+  shareOfVoiceMethod: Type.Union([Type.Literal("upstream_query_discoveries"), Type.Literal("stored_text_match")]),
+  shareOfVoiceNote: Type.String(),
+  intentDistribution: Type.Array(Type.Object({ intent: Type.String(), count: SampleCount })),
+  geoCitedDomains: Type.Array(Type.Object({ domain: Type.String(), count: SampleCount, totalEngagement: Type.Number() })),
+  geoCitedDomainsMethod: Type.Literal("per_bucket_top_10_then_merge"),
+  cooccurringTerms: Type.Array(Type.Object({ term: Type.String(), count: SampleCount })),
+  cooccurringTermsMethod: Type.Object({ selection: Type.Literal("content_id"), sampleSize: SampleCount,
+    sampleLimit: Type.Integer(), truncated: Type.Boolean() }),
+  topAuthors: Type.Array(Type.Object({
+    platform: Platform, handle: Type.String(), displayName: NullableString, avatarUrl: NullableString,
+    bio: NullableString, location: NullableString, verified: Type.Boolean(), followersCount: NullableNumber,
+    followingCount: NullableNumber, statusesCount: NullableNumber, postCount: SampleCount,
+    avgEngagement: Type.Number(), avgComments: Type.Number(), totalLikesOrScore: Type.Number(), totalComments: Type.Number(),
+    totalReposts: Type.Number(), totalBookmarks: Type.Number(), totalViews: Type.Number(),
+    topCommunities: Type.Array(Type.String()), lastSeenAt: DateTime,
+  })),
+  communities: Type.Array(Type.Object({ subreddit: Type.String(), subscribers: NullableNumber, postCount: SampleCount,
+    uniqueAuthors: SampleCount, avgScore: Type.Number(), avgComments: Type.Number(), avgDiscussionRatio: Type.Number(),
+    p90Engagement: Type.Number(), totalScore: Type.Number(), totalComments: Type.Number(), latestPostAt: Type.Union([DateTime, Type.Null()]) })),
+  coverage: Type.Object({
+    model: Type.Literal("stored_sample"), sampleSize: SampleCount, previousSampleSize: SampleCount,
+    previousWindowCoverage: Type.Literal("unknown"),
+    metricSamples: Type.Object({ score: SampleCount, comments: SampleCount, views: SampleCount, likes: SampleCount, engagement: SampleCount }),
+    activeSources: SampleCount, totalSources: SampleCount, failedSources: SampleCount, lastSuccessAt: Type.Union([DateTime, Type.Null()]),
+  }),
+});
 
 export const MonitorPostsQuery = Type.Object({
   sort: Type.Optional(Type.Union([
@@ -126,7 +191,7 @@ export const MonitorPostsQuery = Type.Object({
   community: Type.Optional(Type.String({ maxLength: 64 })),
   author: Type.Optional(Type.String({ maxLength: 64 })),
   domain: Type.Optional(Type.String({ maxLength: 120 })),
-  days: Type.Optional(Type.Integer({ minimum: 1, maximum: 90 })),
+  ...MonitorWindowQuery,
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
   offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 2000 })),
 }, { additionalProperties: false });

@@ -11,6 +11,7 @@ import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { commitContentBatch, prepareContentBatch } from "../content/index";
 import { budgetedSocialProviders, cancelHydrationOutsideBudget, deferSocialCollectionOutsideBudget, lockSocialDispatchBudget } from "./automatic-hydration";
+import { tryReserveHydrationPost } from "./hydrate";
 import { isViewerJobStillAuthorized, recordUserExecutedRequest, requestedCommentLimit } from "./policy";
 import { scheduleDueSourcesOnce } from "./schedule";
 import { recordCommittedBatch, type BatchCommittedHook } from "./batches";
@@ -39,6 +40,13 @@ const pendingApifyReads = `FROM source_collection_job act
   WHERE act.provider IN ${apifyProviders} AND act.status IN ('queued','retrying','running')
     AND act.provider_state->>'phase'='reading'`;
 const activeApifyReads = `${pendingApifyReads} AND act.status='running' AND act.lease_until>NOW()`;
+
+// A bounded head start for paid recovery and recent scans, not a strict
+// priority: a waiting backfill eventually sorts before newer work.
+const dispatchOrder = (alias: "j" | "head") => `${alias}.next_run_at + CASE
+  WHEN ${alias}.provider_state->>'runId' IS NOT NULL OR ${alias}.provider_state->>'phase' IN ('running','reading') THEN interval '-5 seconds'
+  WHEN ${alias}.purpose='scheduled' THEN interval '0 seconds'
+  ELSE interval '15 seconds' END`;
 
 export function providerMaxConcurrentRuns(provider: string): number | null {
   if (!apifyProviderNames.has(provider)) return null;
@@ -80,11 +88,15 @@ async function claimNextJob(pool: Pool, cooledHosts: string[], hostCooldown?: Ma
       await client.query(
         `SELECT cs.id,head.id AS job_id,head.provider,head.provider_state FROM collection_source cs
         JOIN (
-          SELECT DISTINCT ON (j.collection_source_id) j.collection_source_id,j.id,j.status,j.provider,j.provider_state,j.next_run_at,j.lease_until
+          SELECT DISTINCT ON (j.collection_source_id) j.collection_source_id,j.id,j.status,j.purpose,j.provider,j.provider_state,
+            j.next_run_at,j.lease_until,j.created_at
           FROM source_collection_job j WHERE j.status IN ('queued','retrying','running')
           ORDER BY j.collection_source_id,
+            (j.status='running' AND j.lease_until>NOW()) DESC,
             (j.status='running' OR j.provider_state->>'runId' IS NOT NULL
-              OR COALESCE(j.provider_state->>'phase' IN ('starting','running','reading'),FALSE)) DESC,j.created_at,j.id
+              OR COALESCE(j.provider_state->>'phase' IN ('starting','running','reading'),FALSE)) DESC,
+            (j.next_run_at<=NOW() AND (j.status<>'running' OR j.lease_until<NOW())) DESC,
+            ${dispatchOrder("j")},j.created_at,j.id
         ) head ON head.collection_source_id=cs.id AND head.next_run_at<=NOW() AND (head.status<>'running' OR head.lease_until<NOW())
         WHERE (cs.state='active' OR (cs.state IN ('paused','archived')
             AND COALESCE(head.provider_state->>'phase','') IN ('running','reading')
@@ -108,7 +120,7 @@ async function claimNextJob(pool: Pool, cooledHosts: string[], hostCooldown?: Ma
               OR ((SELECT COUNT(*) ${occupiedApifySlots}) < $2 AND (SELECT COUNT(*) ${pendingApifyReads}) < $2 * 2)
             ))
           )
-        ORDER BY head.next_run_at,cs.id FOR UPDATE OF cs SKIP LOCKED LIMIT 1`,
+        ORDER BY ${dispatchOrder("head")},head.created_at,cs.id FOR UPDATE OF cs SKIP LOCKED LIMIT 1`,
         [cooledHosts, kaixMaxConcurrent],
       )
     ).rows[0];
@@ -172,8 +184,9 @@ async function admitJobDispatch(
   const refresh = Array.isArray(job.request_json.externalIds);
   const hydrate = job.operation === "hydrate";
   const stagedKaix = job.provider === "kaix" && !refresh && !hydrate && job.purpose === "collect" && job.max_pages > 1;
-  const resources = stagedKaix
-    ? 1 + kaixPageScope(source.target.type, job.page_size, job.request_json, job.checkpoint).maxRows
+  const stage = stagedKaix ? kaixPageScope(source.target.type, job.page_size, job.request_json, job.checkpoint) : null;
+  const resources = stage
+    ? 1 + stage.maxRows
     : providerResourceReservation({
         provider: job.provider, targetType: source.target.type, pageSize: job.page_size,
         hydration: hydrate, refresh,
@@ -204,6 +217,16 @@ async function admitJobDispatch(
         [job.id, token],
       );
       return false;
+    }
+    for (const postId of [...(stage?.batchIds ?? [])].sort()) {
+      if (!(await tryReserveHydrationPost(client, postId, { jobId: job.id, stagedCreatedAt: job.created_at }))) {
+        await client.query(
+          `UPDATE source_collection_job SET status='queued',next_run_at=NOW()+interval '5 seconds',
+             lease_token=NULL,lease_until=NULL,attempts=GREATEST(0, attempts-1),error='Waiting for comment hydration'
+           WHERE id=$1 AND lease_token=$2`, [job.id, token],
+        );
+        return false;
+      }
     }
     const socialProvider = budgetedSocialProviders.includes(job.provider);
     if (socialProvider) await lockSocialDispatchBudget(client);
