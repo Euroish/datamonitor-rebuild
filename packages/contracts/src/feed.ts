@@ -2,7 +2,7 @@ import { Type, type Static } from "@sinclair/typebox";
 import {
   ChannelScope, DateTime, Id, NullableText, Platform, SourceGroupPattern, SourceLocalePattern,
 } from "./common";
-import { CardLayout, IntentTag } from "./content";
+import { CardLayout, ContentTranslation, IntentTag } from "./content";
 
 export const FeedMode = Type.Union([
   Type.Literal("foryou"),
@@ -91,6 +91,7 @@ export const FeedCard = Type.Object({
     bookmarked: Type.Boolean(),
     useful: Type.Boolean(),
   }),
+  translation: Type.Optional(Type.Union([ContentTranslation, Type.Null()])),
 });
 
 export const FeedStreamQuery = Type.Object({
@@ -114,6 +115,7 @@ export const FeedStreamResponse = Type.Object({
     unseenRemaining: Type.Integer({ minimum: 0 }),
     exploreRatio: Type.Number({ minimum: 0, maximum: 0.5 }),
     channelMix: Type.Record(Type.String(), Type.Integer({ minimum: 0 })),
+    pendingTranslationIds: Type.Optional(Type.Array(Id)),
   }),
 });
 

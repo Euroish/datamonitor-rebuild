@@ -8,9 +8,15 @@ import type {
   FeedPreferencesPatch,
   FeedStreamQuery,
 } from "../../../packages/contracts/src/feed";
+import type { TextTranslator } from "../../platform/text-translator";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
-import type { ContentVisibilityResolver } from "../content/index";
+import {
+  DEFAULT_TRANSLATION_TARGET_LANG,
+  ensureTranslationsForItems,
+  type ContentVisibilityResolver,
+  type TranslatableContentInput,
+} from "../content/index";
 import {
   loadContentDimensionsByIds,
   loadFeedObservationHistory,
@@ -45,11 +51,11 @@ interface LoadedFeedState {
 async function loadUserFeedState(pool: Pool, actor: Actor): Promise<LoadedFeedState> {
   if (!isAuthenticatedUser(actor)) {
     return {
-      profile: { authenticated: false, exploreRatio: 0.2, followedTopics: [], affinities: [] },
+      profile: { authenticated: false, exploreRatio: 0.2, followedTopics: [], subscribedSourceIds: [], affinities: [] },
       seenIds: [], mutedSources: [], mutedAuthors: [], mutedKeywords: [], includeNewsLane: false,
     };
   }
-  const [prefRes, seenRes, affRes] = await Promise.all([
+  const [prefRes, seenRes, affRes, subRes] = await Promise.all([
     pool.query("SELECT * FROM feed_user_preference WHERE user_id=$1", [actor.userId]),
     pool.query<{ content_id: string }>(
       "SELECT content_id FROM feed_user_seen WHERE user_id=$1 ORDER BY seen_at DESC LIMIT 2000",
@@ -65,13 +71,19 @@ async function loadUserFeedState(pool: Pool, actor: Actor): Promise<LoadedFeedSt
        LIMIT 150`,
       [actor.userId],
     ),
+    pool.query<{ collection_source_id: string }>(
+      "SELECT collection_source_id FROM user_source_subscription WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100",
+      [actor.userId],
+    ),
   ]);
   const pref = prefRes.rows[0];
+  const subscribedSourceIds = subRes.rows.map((r) => r.collection_source_id);
   return {
     profile: {
       authenticated: true,
       exploreRatio: pref?.explore_ratio ?? 0.2,
       followedTopics: pref?.followed_topics ?? [],
+      subscribedSourceIds,
       affinities: affRes.rows.map((r) => ({
         dimType: r.dim_type, dimKey: r.dim_key,
         weight: Number(r.decayed_weight ?? 0), exposureCount: r.exposure_count,
@@ -81,7 +93,7 @@ async function loadUserFeedState(pool: Pool, actor: Actor): Promise<LoadedFeedSt
     mutedSources: pref?.muted_sources ?? [],
     mutedAuthors: pref?.muted_authors ?? [],
     mutedKeywords: pref?.muted_keywords ?? [],
-    includeNewsLane: Boolean(pref?.include_news_lane),
+    includeNewsLane: Boolean(pref?.include_news_lane) || subscribedSourceIds.length > 0,
   };
 }
 
@@ -99,12 +111,32 @@ async function loadViewerBookmarkState(pool: Pool, actor: Actor, contentIds: rea
   return out;
 }
 
+async function loadSummarySourcesForIds(
+  pool: Pool,
+  pickedRows: ReadonlyArray<{ id: string; title: string | null; cleanExcerpt: string | null; language: string | null }>,
+): Promise<TranslatableContentInput[]> {
+  if (!pickedRows.length) return [];
+  const ids = pickedRows.map((r) => r.id);
+  const { rows } = await pool.query<{ id: string; body_text: string | null }>(
+    "SELECT id, LEFT(body_text, 4000) AS body_text FROM content WHERE id = ANY($1::uuid[])",
+    [ids],
+  );
+  const bodyById = new Map(rows.map((r) => [r.id, r.body_text]));
+  return pickedRows.map((r) => ({
+    id: r.id,
+    title: r.title,
+    text: bodyById.get(r.id) ?? r.cleanExcerpt,
+    language: r.language,
+  }));
+}
+
 export async function readFeedStream(
   pool: Pool,
   actor: Actor,
   query: Static<typeof FeedStreamQuery>,
   excludeIds: readonly string[],
   resolveContentVisibility?: ContentVisibilityResolver,
+  translator?: TextTranslator,
 ) {
   const state = await loadUserFeedState(pool, actor);
   const mode = query.mode ?? "foryou";
@@ -125,7 +157,7 @@ export async function readFeedStream(
   ]);
   const { picks, channelMix } = mixFeedStream(candidates, baselines, state.profile, { mode, limit, seed: query.seed });
   const pickedRows = picks.map((p) => p.row);
-  const [commentsMap, viewerStateMap] = await Promise.all([
+  const [commentsMap, viewerStateMap, summarySources] = await Promise.all([
     loadTopCommentsForPosts(
       pool,
       actor,
@@ -134,16 +166,33 @@ export async function readFeedStream(
       publicVisibility,
     ),
     loadViewerBookmarkState(pool, actor, pickedRows.map((r) => r.id)),
+    loadSummarySourcesForIds(pool, pickedRows),
   ]);
+  const { translations, pendingIds } = await ensureTranslationsForItems(pool, translator, summarySources, {
+    targetLang: DEFAULT_TRANSLATION_TARGET_LANG,
+    variant: "card",
+    maxInlineCount: 6,
+    maxBackgroundCount: 20,
+    maxWaitMs: 300,
+    fillMissing: Boolean(translator?.enabled),
+  });
   return {
     mode,
     personalized: state.profile.authenticated,
-    items: picks.map((p) => formatFeedCard(p, commentsMap.get(p.row.id) ?? [], viewerStateMap.get(p.row.id) ?? { bookmarked: false, useful: false })),
+    items: picks.map((p) =>
+      formatFeedCard(
+        p,
+        commentsMap.get(p.row.id) ?? [],
+        viewerStateMap.get(p.row.id) ?? { bookmarked: false, useful: false },
+        translations.get(p.row.id) ?? null,
+      ),
+    ),
     meta: {
       candidateCount: candidates.length,
       unseenRemaining: Math.max(0, candidates.length - picks.length),
       exploreRatio: state.profile.exploreRatio,
       channelMix,
+      pendingTranslationIds: pendingIds,
     },
   };
 }
@@ -153,6 +202,7 @@ export async function readFeedHotBoard(
   actor: Actor,
   query: Static<typeof FeedHotQuery>,
   resolveContentVisibility?: ContentVisibilityResolver,
+  translator?: TextTranslator,
 ) {
   const windowName = query.window ?? "24h";
   const hours = windowName === "6h" ? 6 : windowName === "48h" ? 48 : windowName === "7d" ? 168 : 24;
@@ -176,7 +226,7 @@ export async function readFeedHotBoard(
     .map((row) => ({ row, ...computeUnifiedHeat(row, baselines, nowMs) }))
     .sort((a, b) => b.unifiedHeat - a.unifiedHeat || a.row.id.localeCompare(b.row.id));
   const slice = ranked.slice(offset, offset + limit);
-  const [commentsMap, viewerMap, histories] = await Promise.all([
+  const [commentsMap, viewerMap, histories, summarySources] = await Promise.all([
     loadTopCommentsForPosts(
       pool,
       actor,
@@ -186,7 +236,16 @@ export async function readFeedHotBoard(
     ),
     loadViewerBookmarkState(pool, actor, slice.map((s) => s.row.id)),
     loadFeedObservationHistory(pool, actor, slice.map((s) => s.row.id), new Date(nowMs), publicVisibility),
+    loadSummarySourcesForIds(pool, slice.map((s) => s.row)),
   ]);
+  const { translations } = await ensureTranslationsForItems(pool, translator, summarySources, {
+    targetLang: DEFAULT_TRANSLATION_TARGET_LANG,
+    variant: "card",
+    maxInlineCount: 6,
+    maxBackgroundCount: 24,
+    maxWaitMs: 300,
+    fillMissing: Boolean(translator?.enabled),
+  });
   return {
     window: windowName,
     from: new Date(nowMs - hours * 3_600_000).toISOString(),
@@ -195,7 +254,12 @@ export async function readFeedHotBoard(
     nextOffset: offset + slice.length < ranked.length ? offset + slice.length : null,
     items: slice.map((entry, idx) => ({
       rank: offset + idx + 1,
-      card: formatFeedCard({ ...entry, channel: "hot" }, commentsMap.get(entry.row.id) ?? [], viewerMap.get(entry.row.id) ?? { bookmarked: false, useful: false }),
+      card: formatFeedCard(
+        { ...entry, channel: "hot" },
+        commentsMap.get(entry.row.id) ?? [],
+        viewerMap.get(entry.row.id) ?? { bookmarked: false, useful: false },
+        translations.get(entry.row.id) ?? null,
+      ),
       sparkline: histories.get(entry.row.id) ?? [],
       corroborationCount: entry.row.corroborationCount,
     })),

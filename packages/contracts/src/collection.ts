@@ -383,8 +383,78 @@ export const BatchVisibilityInput = Type.Object(
   { additionalProperties: false },
 );
 
+export const UserRssPreviewInput = Type.Object(
+  {
+    url: Type.String({ minLength: 8, maxLength: 2048 }),
+  },
+  { additionalProperties: false },
+);
+
+export const UserRssSubscribeInput = Type.Object(
+  {
+    url: Type.String({ minLength: 8, maxLength: 2048 }),
+    label: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
+    sourceGroup: Type.Optional(SourceGroup),
+    locale: Type.Optional(SourceLocale),
+  },
+  { additionalProperties: false },
+);
+
+export const UserRssSubscriptionPatch = Type.Object(
+  {
+    customLabel: Type.Union([Type.String({ minLength: 1, maxLength: 100 }), Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+
+export const UserRssSubscription = Type.Object(
+  {
+    id: Id,
+    sourceId: Id,
+    url: Type.String(),
+    label: Type.String(),
+    customLabel: NullableText,
+    sourceGroup: SourceGroup,
+    locale: SourceLocale,
+    state: Type.Union([Type.Literal("active"), Type.Literal("paused"), Type.Literal("archived")]),
+    lastSuccessAt: Type.Union([DateTime, Type.Null()]),
+    subscriberManaged: Type.Boolean(),
+    createdAt: DateTime,
+    updatedAt: DateTime,
+  },
+  { additionalProperties: false },
+);
+
+export const UserRssSubscriptionQuota = Type.Object(
+  {
+    used: Type.Integer({ minimum: 0 }),
+    limit: Type.Integer({ minimum: 1 }),
+    remaining: Type.Integer({ minimum: 0 }),
+  },
+  { additionalProperties: false },
+);
+
+export const UserRssSubscriptionList = Type.Object(
+  {
+    items: Type.Array(UserRssSubscription),
+    quota: UserRssSubscriptionQuota,
+  },
+  { additionalProperties: false },
+);
+
+export const UserRssSubscribeResponse = Type.Object(
+  {
+    subscription: UserRssSubscription,
+    sharedSourceReused: Type.Boolean(),
+    alreadySubscribed: Type.Boolean(),
+    quota: UserRssSubscriptionQuota,
+  },
+  { additionalProperties: false },
+);
+
 export const REDDIT_ARCHIVE_SOURCE_TAG = "reddit-archive";
 export type CollectionSourceInput = Static<typeof SourceInput>;
 export type CollectionSourceUpdate = Static<typeof SourceUpdate>;
 export type CollectionSourcePreview = Static<typeof SourcePreview>;
 export type CollectionSourceImport = Static<typeof SourceImportInput>;
+export type UserRssSubscriptionDto = Static<typeof UserRssSubscription>;

@@ -220,41 +220,99 @@ export function validateSource(providers: ContentProvider[], input: Static<typeo
   return { target, provider };
 }
 
+const MAX_CONCURRENT_SOURCE_PREVIEWS = Math.max(
+  1,
+  Math.min(8, Number(process.env.SOURCE_PREVIEW_MAX_CONCURRENT) || 3),
+);
+
+let activeSourcePreviews = 0;
+const activePreviewUsers = new Set<string>();
+
+export function acquirePreviewSlot(userId?: string | null): (() => void) | null {
+  if (activeSourcePreviews >= MAX_CONCURRENT_SOURCE_PREVIEWS) return null;
+  if (userId && activePreviewUsers.has(userId)) return null;
+  activeSourcePreviews++;
+  if (userId) activePreviewUsers.add(userId);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeSourcePreviews = Math.max(0, activeSourcePreviews - 1);
+    if (userId) activePreviewUsers.delete(userId);
+  };
+}
+
+export async function runBoundedSourcePreview(
+  providers: ContentProvider[],
+  input: Static<typeof SourceInput>,
+  userId?: string | null,
+): Promise<Static<typeof SourcePreview> | { busy: true }> {
+  const { target, provider } = validateSource(providers, input);
+  const providerEnabled = provider?.capability.enabled ?? input.primaryProvider === "external_ingest";
+  if (!provider || !providerEnabled || !["feed", "newsnow"].includes(provider.capability.provider)) {
+    return { mode: "validated" as const, target, providerEnabled, items: [], feeds: [] };
+  }
+  const release = acquirePreviewSlot(userId);
+  if (!release) return { busy: true };
+  try {
+    const now = new Date().toISOString();
+    const page = await provider.collectPage({
+      source: {
+        ...input,
+        target,
+        id: "00000000-0000-4000-8000-000000000000",
+        state: "active",
+        createdAt: now,
+        updatedAt: now,
+        revision: 1,
+        fallbackProvider: input.fallbackProvider ?? null,
+        tier: input.tier ?? "T2",
+        ownerEntityId: input.ownerEntityId ?? null,
+        sourceGroup: input.sourceGroup ?? null,
+        tags: input.tags ?? [],
+        locale: input.locale ?? null,
+        fetchPolicy: input.fetchPolicy ?? {},
+        health: {},
+        coverage: "unknown",
+      },
+      from: "1970-01-01T00:00:00.000Z",
+      to: now,
+      limit: 20,
+      checkpoint: null,
+      preview: true,
+    });
+    return {
+      mode: "fetched" as const,
+      target,
+      providerEnabled,
+      feeds: page.discoveredFeeds ?? [],
+      items: page.items.map(({ url, title, publishedAt, text }) => ({
+        url,
+        title,
+        publishedAt,
+        summary: text?.slice(0, 280) ?? null,
+      })),
+    };
+  } catch (error) {
+    if (error instanceof ContentProviderError) fail(error.retryable ? 503 : 422, error.message);
+    throw error;
+  } finally {
+    release();
+  }
+}
+
 export function sourcePreviewRoute(app: FastifyInstance, providers: ContentProvider[]) {
-  let fetching = false;
   app.withTypeProvider<TypeBoxTypeProvider>().post("/v1/sources/preview", {
     schema: { body: SourceInput, response: { 200: SourcePreview } },
     config: { rateLimit: { max: 12, timeWindow: "1 minute" }, auth: { access: "admin", machineScope: "sources:write" } },
   }, async (request, reply) => {
     if (request.actor!.clientKind !== "browser" || request.actor!.role === "viewer")
       fail(403, "Administrator browser session required");
-    const input = request.body;
-    const { target, provider } = validateSource(providers, input);
-    const providerEnabled = provider?.capability.enabled ?? input.primaryProvider === "external_ingest";
-    if (!provider || !providerEnabled || !["feed", "newsnow"].includes(provider.capability.provider))
-      return { mode: "validated" as const, target, providerEnabled, items: [], feeds: [] };
-    if (fetching) {
+    const result = await runBoundedSourcePreview(providers, request.body, request.actor!.userId);
+    if ("busy" in result) {
       reply.header("Retry-After", "3");
       fail(429, "Another source preview is in progress");
     }
-    fetching = true;
-    try {
-      const now = new Date().toISOString();
-      const page = await provider.collectPage({
-        source: { ...input, target, id: "00000000-0000-4000-8000-000000000000", state: "active",
-          createdAt: now, updatedAt: now, revision: 1, fallbackProvider: input.fallbackProvider ?? null,
-          tier: input.tier ?? "T2", ownerEntityId: input.ownerEntityId ?? null,
-          sourceGroup: input.sourceGroup ?? null, tags: input.tags ?? [], locale: input.locale ?? null,
-          fetchPolicy: input.fetchPolicy ?? {}, health: {}, coverage: "unknown" },
-        from: "1970-01-01T00:00:00.000Z", to: now, limit: 20, checkpoint: null, preview: true,
-      });
-      return { mode: "fetched" as const, target, providerEnabled, feeds: page.discoveredFeeds ?? [],
-        items: page.items.map(({ url, title, publishedAt, text }) => ({ url, title, publishedAt, summary: text?.slice(0, 280) ?? null })) };
-    } catch (error) {
-      if (error instanceof ContentProviderError) fail(error.retryable ? 503 : 422, error.message);
-      throw error;
-    } finally {
-      fetching = false;
-    }
+    return result;
   });
 }

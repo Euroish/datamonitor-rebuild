@@ -5,7 +5,7 @@ import {
   pruneAccessArtifacts,
 } from "../../../src/modules/access/index";
 import { createAiCredentialVault, startAiSyncScheduler } from "../../../src/modules/ai/index";
-import { pruneFeedArtifacts } from "../../../src/modules/feed/index";
+import { pruneFeedArtifacts, startFeedTranslationPrewarmer } from "../../../src/modules/feed/index";
 import {
   authorizeScheduledSourceDispatch,
   startMonitorRefreshWorker,
@@ -20,6 +20,7 @@ import { redCrawler } from "../../../src/connectors/reddit/red-crawler";
 import { webSource } from "../../../src/connectors/web/sources";
 import { scrapeBadger } from "../../../src/connectors/x/scrapebadger";
 import { twitterApis } from "../../../src/connectors/x/twitterapis";
+import { createTranslatorFromEnv } from "../../../src/platform/text-translator";
 import { createPool } from "../../../src/storage/db";
 import { buildApp } from "./app";
 
@@ -73,9 +74,11 @@ export async function main() {
         strongerPasswords,
       );
     }
+    const translator = createTranslatorFromEnv(process.env);
     const app = await buildApp({
       pool,
       providers,
+      translator,
       credentialVault: vault,
       aiCredentialVault: aiVault,
       sessionSecret,
@@ -104,6 +107,11 @@ export async function main() {
     const monitorWorker = startMonitorRefreshWorker(
       workerPool, providers, (error) => app.log.error({ err: error }, "Monitor refresh failed"),
     );
+    const translationPrewarmer = startFeedTranslationPrewarmer(
+      workerPool,
+      translator,
+      (error) => app.log.error({ err: error }, "Feed translation prewarm failed"),
+    );
     const worker = startWorker(
       workerPool,
       providers,
@@ -111,7 +119,10 @@ export async function main() {
       {
         onProjectBatchCommitted: attachBatchToProjectInTx,
         authorizeScheduledSourceDispatch,
-        onSourceContentCommitted: () => monitorWorker.wake(),
+        onSourceContentCommitted: () => {
+          monitorWorker.wake();
+          translationPrewarmer.wake();
+        },
       },
     );
     const stopAiScheduler = startAiSyncScheduler(workerPool, aiVault);
@@ -132,7 +143,7 @@ export async function main() {
       deadline.unref();
       stopAiScheduler();
       clearInterval(sessionCleanup);
-      await Promise.all([app.close(), worker.stop(), monitorWorker.stop()]);
+      await Promise.all([app.close(), worker.stop(), monitorWorker.stop(), translationPrewarmer.stop()]);
       await Promise.all([pool.end(), workerPool.end()]);
       clearTimeout(deadline);
     };

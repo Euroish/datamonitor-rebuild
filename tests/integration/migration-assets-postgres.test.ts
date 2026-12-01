@@ -214,6 +214,8 @@ test("PG16 upgrades the committed 073 migration before adding monitor evidence",
   assert.deepEqual(await runMigrations({ pool: db.pool }), [
     "074_monitor_evidence_refresh.sql",
     "075_collection_raw_retention.sql",
+    "076_user_custom_rss_subscriptions.sql",
+    "077_content_translations.sql",
   ]);
   assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, before.length), before);
   assert.deepEqual(await runMigrations({ pool: db.pool }), []);

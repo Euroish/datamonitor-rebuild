@@ -82,6 +82,12 @@ services:
       AI_AUTO_PUBLISH_SHADOW: ${AI_AUTO_PUBLISH_SHADOW:-true}
       ARTIFICIAL_ANALYSIS_API_KEY: ${ARTIFICIAL_ANALYSIS_API_KEY:-}
       ARTIFICIAL_ANALYSIS_PUBLIC_REDISTRIBUTION: ${ARTIFICIAL_ANALYSIS_PUBLIC_REDISTRIBUTION:-false}
+      USER_CUSTOM_RSS_LIMIT: ${USER_CUSTOM_RSS_LIMIT:-30}
+      TRANSLATOR_PROVIDER: ${TRANSLATOR_PROVIDER:-}
+      MTRAN_API_URL: ${MTRAN_API_URL:-}
+      MTRAN_API_TOKEN: ${MTRAN_API_TOKEN:-}
+      MTRAN_TIMEOUT_MS: ${MTRAN_TIMEOUT_MS:-2000}
+      MTRAN_MAX_CONCURRENCY: ${MTRAN_MAX_CONCURRENCY:-2}
     networks:
       default: {}
       proxy_transport:
@@ -120,6 +126,22 @@ services:
       app:
         condition: service_healthy
     restart: unless-stopped
+  mtranserver:
+    profiles: [translation]
+    image: ${MTRAN_IMAGE:-xxnuo/mtranserver:latest}
+    mem_limit: 512m
+    cpus: 1.5
+    logging: *log-policy
+    environment:
+      MT_HOST: 0.0.0.0
+      MT_PORT: 8989
+      MT_OFFLINE: ${MT_OFFLINE:-false}
+      MT_API_TOKEN: ${MTRAN_API_TOKEN:-}
+    volumes:
+      - mtran_models:/app/models
+    networks:
+      default: {}
+    restart: unless-stopped
 networks:
   edge: {}
   proxy_transport:
@@ -131,3 +153,4 @@ volumes:
   database:
   caddy_data:
   caddy_config:
+  mtran_models:

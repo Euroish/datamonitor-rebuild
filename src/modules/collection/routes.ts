@@ -31,6 +31,7 @@ import { sourcePreviewRoute, validateDomainLane, validateFallback, validateSourc
 import { batchRoutes, recordCommittedBatch, type RequireWritableProject } from "./batches";
 import { planRoutes } from "./plans";
 import { sourceImportRoute } from "./import";
+import { subscriptionRoutes } from "./subscriptions";
 import { enqueueCollectionForSource } from "./managed";
 import { assertSource, audit, insertSource, listPublicSources, listSources, lockSource, removeOrArchiveSource, sourceSelect } from "./sql";
 
@@ -128,6 +129,7 @@ export async function collectionRoutes(
 ) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
   sourcePreviewRoute(app, providers);
+  subscriptionRoutes(app, pool, providers);
   await sourceImportRoute(app, pool, providers);
   await batchRoutes(app, pool, requireWritableProject && listProjectBatchIds
     ? {

@@ -7,6 +7,7 @@ import {
 } from "../../../packages/contracts/src/feed";
 import type { ContentVisibilityResolver } from "../content/index";
 import type { CpuExecutor } from "../../platform/cpu-executor";
+import type { TextTranslator } from "../../platform/text-translator";
 import { storyRoutes } from "./story-routes";
 import { fail } from "../../shared/errors";
 import {
@@ -31,6 +32,7 @@ export async function feedRoutes(
   cpuExecutor: CpuExecutor,
   shutdown: AbortSignal,
   resolveContentVisibility?: ContentVisibilityResolver,
+  translator?: TextTranslator,
 ) {
   await storyRoutes(app, pool, cpuExecutor, shutdown, resolveContentVisibility);
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
@@ -39,9 +41,9 @@ export async function feedRoutes(
   const viewerWrite = { auth: { access: "viewer_write" as const } };
 
   api.get("/v1/feed/stream", { config: publicReadAuth, schema: { querystring: FeedStreamQuery, response: { 200: FeedStreamResponse } } },
-    (request) => readFeedStream(pool, request.actor!, request.query, parseExcludeIds(request.query.excludeIds), resolveContentVisibility));
+    (request) => readFeedStream(pool, request.actor!, request.query, parseExcludeIds(request.query.excludeIds), resolveContentVisibility, translator));
   api.get("/v1/feed/hot", { config: publicReadAuth, schema: { querystring: FeedHotQuery, response: { 200: FeedHotResponse } } },
-    (request) => readFeedHotBoard(pool, request.actor!, request.query, resolveContentVisibility));
+    (request) => readFeedHotBoard(pool, request.actor!, request.query, resolveContentVisibility, translator));
   api.post("/v1/feed/events", { config: viewerWrite, schema: { body: FeedEventBatchBody } }, (request) => {
     if (!isAuthenticatedUser(request.actor!)) fail(401, "Sign in to record feed feedback");
     return recordFeedEvents(pool, request.actor!, request.body, resolveContentVisibility);

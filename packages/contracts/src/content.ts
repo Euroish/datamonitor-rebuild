@@ -219,6 +219,60 @@ export const ContentFacets = strictMerge([
   }),
 ]);
 
+export const ContentTranslationVariant = Type.Union([
+  Type.Literal("card"),
+  Type.Literal("detail"),
+]);
+
+export const ContentTranslationStatus = Type.Union([
+  Type.Literal("ready"),
+  Type.Literal("pending"),
+  Type.Literal("not_needed"),
+  Type.Literal("unavailable"),
+]);
+
+export const ContentTranslation = Type.Object(
+  {
+    contentId: Id,
+    targetLang: Type.String({ minLength: 2, maxLength: 16 }),
+    variant: ContentTranslationVariant,
+    status: ContentTranslationStatus,
+    sourceLang: NullableText,
+    provider: NullableText,
+    title: NullableText,
+    summary: NullableText,
+    keyPoints: Type.Array(Type.String()),
+    translatedAt: Type.Union([DateTime, Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+
+export const ContentTranslationQuery = Type.Object(
+  {
+    variant: Type.Optional(ContentTranslationVariant),
+    targetLang: Type.Optional(Type.Literal("zh-CN")),
+  },
+  { additionalProperties: false },
+);
+
+export const ContentTranslationBatchQuery = Type.Object(
+  {
+    ids: Type.String({ minLength: 36, maxLength: 1600 }),
+    variant: Type.Optional(ContentTranslationVariant),
+    targetLang: Type.Optional(Type.Literal("zh-CN")),
+    fillMissing: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+);
+
+export const ContentTranslationBatchResponse = Type.Object(
+  {
+    items: Type.Array(ContentTranslation),
+    pendingIds: Type.Array(Id),
+  },
+  { additionalProperties: false },
+);
+
 export type ContentReference = Static<typeof Reference>;
 export type ContentAuthor = Static<typeof Author>;
 export type ContentMedia = Static<typeof Media>;
@@ -228,3 +282,5 @@ export type PublicContent = Static<typeof Content>;
 export type Filter = Static<typeof ContentFilter>;
 export type ContentCardLayout = Static<typeof CardLayout>;
 export type ContentIntentTag = Static<typeof IntentTag>;
+export type ContentTranslationDto = Static<typeof ContentTranslation>;
+export type ContentTranslationVariantValue = Static<typeof ContentTranslationVariant>;

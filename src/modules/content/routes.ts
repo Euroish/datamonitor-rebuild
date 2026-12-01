@@ -8,9 +8,14 @@ import {
   Content,
   ContentFacets,
   ContentFacetsQuery,
+  ContentTranslation,
+  ContentTranslationBatchQuery,
+  ContentTranslationBatchResponse,
+  ContentTranslationQuery,
   ListQuery,
   ResearchFilter,
 } from "../../../packages/contracts/src/content";
+import type { TextTranslator } from "../../platform/text-translator";
 import { fail } from "../../shared/errors";
 import { exportRoutes, type ExportAdmission } from "./export";
 import { contentFacets } from "./facets";
@@ -29,6 +34,12 @@ import {
 } from "./search";
 import { contentFromRow } from "./sql";
 import { readThread } from "./thread";
+import {
+  DEFAULT_TRANSLATION_TARGET_LANG,
+  loadCachedTranslationsByContentIds,
+  translateVisibleContentBatch,
+  translateVisibleContentById,
+} from "./translations";
 
 export { csvCell } from "./export";
 
@@ -41,6 +52,17 @@ const ListResponse = {
     coverage: Type.Literal("stored_sample"),
   }),
 };
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function parseTranslationIds(raw: string): string[] {
+  const unique = [...new Set(raw.split(",").map((s) => s.trim()).filter(Boolean))];
+  if (!unique.length || unique.length > 40) fail(422, "ids must contain between 1 and 40 UUIDs");
+  for (const id of unique) {
+    if (!UUID_RE.test(id)) fail(422, "Invalid UUID in ids");
+  }
+  return unique;
+}
 
 const RECENT_ORDER_BY = "c.created_at_source DESC NULLS LAST,c.id DESC";
 const ENGAGEMENT_COMMENTS_SQL = "COALESCE(c.metric_comments,0)";
@@ -152,6 +174,7 @@ export async function contentRoutes(
   assertExportAllowed: ExportAdmission,
   resolveProjectScope?: ContentScopeResolver,
   resolveContentVisibility?: ContentVisibilityResolver,
+  translator?: TextTranslator,
 ) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
   const publicReadAuth = { auth: { access: "public_read" as const, machineScope: "read" as const } };
@@ -184,6 +207,33 @@ export async function contentRoutes(
     (request) => listContent(pool, request.actor!, request.query, request.params.id, false, resolveProjectScope, resolveContentVisibility),
   );
   api.get(
+    "/v1/content/translations",
+    {
+      config: {
+        rateLimit: { max: 40, timeWindow: "1 minute" },
+        auth: { access: "public_read" },
+      },
+      schema: {
+        querystring: ContentTranslationBatchQuery,
+        response: { 200: ContentTranslationBatchResponse },
+      },
+    },
+    (request) =>
+      translateVisibleContentBatch(
+        pool,
+        translator,
+        request.actor!,
+        parseTranslationIds(request.query.ids),
+        {
+          variant: request.query.variant ?? "card",
+          targetLang: request.query.targetLang ?? DEFAULT_TRANSLATION_TARGET_LANG,
+          fillMissing: request.query.fillMissing,
+          signal: shutdown,
+        },
+        resolveContentVisibility,
+      ),
+  );
+  api.get(
     "/v1/content/:id",
     { config: publicReadAuth, schema: { params: ParamsId } },
     async (request) => {
@@ -203,8 +253,51 @@ export async function contentRoutes(
         )
       ).rows[0];
       if (!row) fail(404, "Content not found");
-      return { content: contentFromRow(row) };
+      let translation = null;
+      if (row.availability !== "deleted") {
+        const cachedDetail = await loadCachedTranslationsByContentIds(
+          pool,
+          [row.id],
+          DEFAULT_TRANSLATION_TARGET_LANG,
+          "detail",
+        );
+        const cachedCard = cachedDetail.size
+          ? cachedDetail
+          : await loadCachedTranslationsByContentIds(pool, [row.id], DEFAULT_TRANSLATION_TARGET_LANG, "card");
+        translation = cachedCard.get(row.id) ?? null;
+      }
+      return {
+        content: contentFromRow(row),
+        translation,
+      };
     },
+  );
+  api.get(
+    "/v1/content/:id/translation",
+    {
+      config: {
+        rateLimit: { max: 40, timeWindow: "1 minute" },
+        auth: { access: "public_read" },
+      },
+      schema: {
+        params: ParamsId,
+        querystring: ContentTranslationQuery,
+        response: { 200: ContentTranslation },
+      },
+    },
+    (request) =>
+      translateVisibleContentById(
+        pool,
+        translator,
+        request.actor!,
+        request.params.id,
+        {
+          variant: request.query.variant ?? "detail",
+          targetLang: request.query.targetLang ?? DEFAULT_TRANSLATION_TARGET_LANG,
+          signal: shutdown,
+        },
+        resolveContentVisibility,
+      ),
   );
   api.get(
     "/v1/content/:id/thread",

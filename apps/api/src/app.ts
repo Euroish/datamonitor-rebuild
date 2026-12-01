@@ -52,6 +52,7 @@ import {
 import { registerWorkspaceModule } from "../../../src/modules/workspace/index";
 import { createCpuExecutor } from "../../../src/platform/cpu-executor";
 import type { DeclarativeRouteAuth } from "../../../src/platform/route-auth";
+import { createTranslatorFromEnv, type TextTranslator } from "../../../src/platform/text-translator";
 import { fail } from "../../../src/shared/errors";
 import { resolveRoutePolicy } from "./route-policy";
 
@@ -123,6 +124,7 @@ export async function buildApp(options: {
   origin: string;
   secureCookies?: boolean;
   providers?: ContentProvider[];
+  translator?: TextTranslator;
   credentialVault?: CredentialVault;
   aiCredentialVault?: AiCredentialVault;
   logger?: boolean;
@@ -306,6 +308,7 @@ export async function buildApp(options: {
   await jobRoutes(app, options.pool, listProjectBatchIds, providers);
 
   const shutdown = new AbortController();
+  const translator = options.translator ?? createTranslatorFromEnv();
   const cpuExecutor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
   const researchRuntime = createResearchTaskRuntime();
   app.addHook("preClose", async () => {
@@ -314,13 +317,13 @@ export async function buildApp(options: {
     await cpuExecutor.stop();
   });
   await registerContentModule(app, options.pool, shutdown.signal,
-    actor => assertBrowserExportAllowed(options.pool, actor), resolveProjectScope, contentVisibility);
+    actor => assertBrowserExportAllowed(options.pool, actor), resolveProjectScope, contentVisibility, translator);
   await registerDocsModule(app, options.pool);
   const aiVault = options.aiCredentialVault ?? createAiCredentialVault(options.pool, options.sessionSecret);
   await registerAiModule(app, options.pool, readCollectionWorkerHealth, aiVault);
   await registerProjectsModule(app, options.pool, providers);
   await registerWorkspaceModule(app, options.pool, contentVisibility);
-  await registerFeedModule(app, options.pool, cpuExecutor, shutdown.signal, contentVisibility);
+  await registerFeedModule(app, options.pool, cpuExecutor, shutdown.signal, contentVisibility, translator);
   await registerIntelligenceModule(app, options.pool, providers, assertProjectWritable);
   await registerResearchModule(app, options.pool, cpuExecutor, researchRuntime);
 
@@ -338,7 +341,8 @@ export async function buildApp(options: {
         "ingest", "radar", "hydrate", "refresh_by_ids", "source_preview",
         "thread", "search", "content_facets", "stories", "story_heat",
         "daily_digest", "stream_export", "saved_queries", "annotations",
-        "feed_stream", "feed_hot", "feed_events", "intel_monitors", "intel_authors", "intel_communities",
+        "feed_stream", "feed_hot", "feed_events", "custom_rss_subscriptions", "content_translation",
+        "intel_monitors", "intel_authors", "intel_communities",
       ],
       maxIngestItems: 100,
       maxIngestBytes: 1048576,

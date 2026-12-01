@@ -58,3 +58,11 @@ export { readCollectionWorkerHealth, startWorker } from "./worker";
 
 export { batchMembership, contentVisibility, createSnapshotBatch, loadAuthorizedBatches, lockCollectionSources, tryLockCollectionSource } from "./batches";
 export { assertBrowserExportAllowed, checkAndDebitViewerQuota, loadEffectivePolicyForUser } from "./policy";
+export {
+  listUserRssSubscriptions,
+  normalizeRssFeedUrl,
+  subscribeUserRss,
+  unsubscribeUserRss,
+  updateUserRssSubscription,
+  userCustomRssLimit,
+} from "./subscriptions";

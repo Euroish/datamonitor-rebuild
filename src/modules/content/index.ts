@@ -40,4 +40,12 @@ export {
 export { commitContentBatch, prepareContentBatch } from "./sql";
 
 export { countSourceSamples, isWebArticlePullSource, listScopedContentIds } from "./queries";
+export {
+  DEFAULT_TRANSLATION_TARGET_LANG,
+  ensureTranslationsForItems,
+  loadCachedTranslationsByContentIds,
+  translateVisibleContentBatch,
+  translateVisibleContentById,
+  type TranslatableContentInput,
+} from "./translations";
 export type { BatchMembership, ContentVisibilityResolver } from "./search";

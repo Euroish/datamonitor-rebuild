@@ -1,4 +1,5 @@
 import type { ContentPlatform } from "../../../packages/contracts/src/common";
+import type { ContentTranslationDto } from "../../../packages/contracts/src/content";
 import type { FeedCardDto, FeedModeValue } from "../../../packages/contracts/src/feed";
 import type {
   FeedCandidateRow,
@@ -19,6 +20,7 @@ export interface UserFeedProfile {
   authenticated: boolean;
   exploreRatio: number;
   followedTopics: string[];
+  subscribedSourceIds?: string[];
   affinities: AffinityRecord[];
 }
 
@@ -105,6 +107,7 @@ function lookupAffinityAndUcb(row: FeedCandidateRow, profile: UserFeedProfile) {
     if ((t === "topic" || t === "community") && hit) topicExp += hit.exposureCount;
   }
   if (row.sourceGroup && profile.followedTopics.includes(row.sourceGroup)) affinity += 0.6;
+  if (profile.subscribedSourceIds?.includes(row.sourceId)) affinity += 0.85;
   const affinityScore = clamp(affinity, -1.5, 2.0);
   const ucbBonus = Math.sqrt(Math.log(totalExp + 2) / (topicExp + 1));
   return { affinityScore, ucbBonus, topicExp };
@@ -277,6 +280,7 @@ export function formatFeedCard(
   scored: Pick<ScoredCandidate, "row" | "unifiedHeat" | "heatVelocity"> & { channel: PoolChannel },
   comments: readonly TopCommentPreview[],
   viewerState: { bookmarked: boolean; useful: boolean },
+  translation?: ContentTranslationDto | null,
 ): FeedCardDto {
   const { row } = scored;
   return {
@@ -312,5 +316,6 @@ export function formatFeedCard(
     fetchedAt: row.firstFetchedAt,
     reason: { channel: scored.channel, label: reasonLabel(scored.channel, row) },
     viewerState,
+    ...(translation !== undefined ? { translation } : {}),
   };
 }
