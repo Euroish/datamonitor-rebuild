@@ -39,7 +39,6 @@ test("INV-001: unauthenticated requests to protected routes are rejected before 
     ["POST", "/v1/projects/99999999-9999-9999-9999-999999999902/research/tasks"],
     ["GET", "/v1/workspace/queries"],
     ["GET", "/v1/access/users"],
-    ["GET", "/v1/admin/ai/queue"],
     ["GET", "/v1/quotas/summary"],
     ["GET", "/v1/sources/credentials"],
   ] as const) {

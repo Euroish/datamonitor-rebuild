@@ -32,10 +32,10 @@
 
 ## 3. 公开运行前收口（原 R5.D）
 
-- **生命周期：** [`server.ts`](../../apps/api/src/server.ts) 已等待 collection/monitor worker；[`ai-scheduler.ts`](../../src/modules/ai/ai-scheduler.ts) 的 stop 仍只清 timer，定时 access/feed 清理也未等待当前执行，启动中途失败未完整释放已启动句柄。补实际等待/失败回收后再关 PG，验证 SIGTERM/启动失败/编译 Worker；只做冻结域必要兼容，不扩 AI 功能。
-- **启动职责：** [`Dockerfile`](../../Dockerfile) 常规启动仍串行迁移与 AI history apply；拆成显式一次性操作并验同一产物，不能在文档清理时偷偷改运行开关或删除导入能力。
+- **生命周期：** [`server.ts`](../../apps/api/src/server.ts) 已等待 collection/monitor worker；定时 access/feed 清理仍未等待当前执行，启动中途失败未完整释放已启动句柄。补实际等待/失败回收后再关 PG，验证 SIGTERM/启动失败/编译 Worker。
+- **启动职责：** [`Dockerfile`](../../Dockerfile) 仅启动 API，迁移为显式一次性操作；部署时核对同一产物的迁移链后再启动。AI 历史导入已随专属模块移除。
 - **审计与恢复：** Machine Key 签发/撤销缺显式审计；按[运行手册](production-readiness.md)核对高风险写的现有记录、账号/MFA/密钥轮换、实际代理/镜像、隔离备份恢复及恢复后 unknown/Run 对账。不是再造 IAM/审计平台，也不等于每次 PR 都演练全套。
-- **模型费用：** 现有 `ai-llm` 结果缓存兼任额度台账。改缓存键/清缓存或接付费分析摘要前隔开费用预留/回执，保留未知状态；冻结的行业情报不扩建。新分析模型的供给和费用设计由 R6 拥有。
+- **模型费用：** 已移除行业情报的模型调用；原费用记录随专属数据仓外归档。新分析模型的供给、费用预留与未知状态设计由 R6 拥有。
 
 ## 4. 已退出待办，禁止重复施工
 

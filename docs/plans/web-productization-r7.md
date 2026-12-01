@@ -1,6 +1,6 @@
 # R7 · Web 前端产品化完整开发计划
 
-> **状态：R7.0 工程底座与视觉原型已在独立分支，真实 API 联调待完成。** [当前状态](../status.md)区分原型、已合入代码与部署；不等 R6 全部完成。AI 行业情报维持[冻结](v2-reconstruction.md#ai-行业情报开发冻结)。产品与视觉见[产品设计](client-product-design.md)，技术与字段消费见[技术架构](web-desktop-architecture.md)，参考取舍见[前端参考](frontend-reference-research.md)。
+> **状态：R7.0 工程底座与视觉原型已在独立分支，真实 API 联调待完成。** [当前状态](../status.md)区分原型、已合入代码与部署；不等 R6 全部完成。AI 行业情报已[移出主线](v2-reconstruction.md#ai-行业情报已移出)。产品与视觉见[产品设计](client-product-design.md)，技术与字段消费见[技术架构](web-desktop-architecture.md)，参考取舍见[前端参考](frontend-reference-research.md)。
 
 ---
 

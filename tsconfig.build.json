@@ -10,8 +10,7 @@
   "include": [
     "src/**/*.ts",
     "apps/api/src/**/*.ts",
-    "packages/**/*.ts",
-    "scripts/export-legacy-assets.ts"
+    "packages/**/*.ts"
   ],
   "exclude": [
     "tests/**/*.ts",

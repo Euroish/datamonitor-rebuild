@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { copyFile, mkdtemp, readFile, readdir, writeFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { testDatabase } from "../helpers/database";
 import { runMigrations } from "../../src/storage/schema/run-migrations";
 import { bootstrapOwner } from "../../src/modules/access/sql";
-import { exportLegacyAssets } from "../../scripts/export-legacy-assets";
 
-test("PG16 forward migration failure rolls back DDL/ledger, 050 drops legacy schema, and asset export works post-050", async (t) => {
+test("PG16 forward migration failure rolls back DDL/ledger and retired schema stays removed", async (t) => {
   const db = await testDatabase();
   t.after(db.close);
   const directory = await mkdtemp(join(tmpdir(), "monitor-migration-"));
@@ -69,8 +68,11 @@ test("PG16 forward migration failure rolls back DDL/ledger, 050 drops legacy sch
     "ai_llm_extraction_cache",
     "ai_auto_publish_audit",
     "ai_ops_alert",
+    "ai_history_import_run",
+    "ai_history_backfill_run",
+    "ai_provider_credential",
   ]) {
-    assert.ok(tables.includes(aiTable), `${aiTable} should exist after 054/055`);
+    assert.equal(tables.includes(aiTable), false, `${aiTable} should be retired`);
   }
   for (const dropped of ["research_export", "research_export_member", "saved_workbench_view", "collection_job", "monitor_target"]) {
     assert.equal(tables.includes(dropped), false, `${dropped} should be dropped`);
@@ -84,24 +86,7 @@ test("PG16 forward migration failure rolls back DDL/ledger, 050 drops legacy sch
     )`);
   assert.equal(deadCols.rowCount, 0);
 
-  await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
-  const user = (await db.pool.query("SELECT id FROM app_user")).rows[0].id;
-  await db.pool.query(
-    "INSERT INTO content_saved_query(id,user_id,name,query,created_at,updated_at) VALUES($1,$2,'Private query','{\"query\":\"ai\"}',NOW(),NOW())",
-    [randomUUID(), user],
-  );
-  const destination = join(directory, "assets");
-  const manifest = await exportLegacyAssets(db.url, destination);
-  const entry = manifest.files.find(
-    (file) => file.file === `${user}-content_saved_query.json`,
-  )!;
-  assert.equal(entry.rows, 1);
-  assert.equal(entry.ownerId, user);
-  const bytes = await readFile(join(destination, entry.file));
-  assert.equal(createHash("sha256").update(bytes).digest("hex"), entry.sha256);
-  assert.equal(JSON.parse(bytes.toString())[0].name, "Private query");
-  assert.equal(manifest.databaseChanged, false);
-  await assert.rejects(exportLegacyAssets(db.url, destination), /EEXIST/);
+
 });
 
 
@@ -217,6 +202,7 @@ test("PG16 upgrades the committed 073 migration before adding monitor evidence",
     "076_user_custom_rss_subscriptions.sql",
     "077_content_translations.sql",
     "078_open_topics.sql",
+    "079_retire_ai_industry.sql",
   ]);
   assert.equal((await db.pool.query("SELECT count(*)::int AS count FROM intel_open_topic")).rows[0].count, 0);
   assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, before.length), before);

@@ -29,12 +29,12 @@ test("auth validates browser identity, origin, payload size and cookie format be
   assert.equal(queries, 0);
 });
 
-test("proxy trust is tied to the direct Caddy address and AI authorization responses are private", async (t) => {
+test("proxy trust is tied to the direct Caddy address and authorization responses are private", async (t) => {
   const pool = { async query() { return { rows: [] }; } } as unknown as Pool;
   const app = await buildApp({ pool, origin, sessionSecret, publicRead: true, trustedProxyAddress: "10.0.0.2", rateLimitMax: 1 });
   t.after(() => app.close());
   const get = (ip: string, forwarded: string) => app.inject({
-    method: "GET", url: "/v1/ai/events", remoteAddress: ip, headers: { "x-forwarded-for": forwarded },
+    method: "GET", url: "/v1/docs", remoteAddress: ip, headers: { "x-forwarded-for": forwarded },
   });
   const publicRead = await get("10.0.0.2", "198.51.100.1");
   assert.equal(publicRead.statusCode, 200);
@@ -43,7 +43,7 @@ test("proxy trust is tied to the direct Caddy address and AI authorization respo
   assert.equal((await get("10.0.0.2", "203.0.113.9, 198.51.100.1")).statusCode, 429);
   assert.equal((await get("10.0.0.3", "198.51.100.3")).statusCode, 200);
   assert.equal((await get("10.0.0.3", "198.51.100.4")).statusCode, 429);
-  const admin = await app.inject({ method: "GET", url: "/v1/admin/ai/history/status", remoteAddress: "10.0.0.5" });
+  const admin = await app.inject({ method: "GET", url: "/v1/access/audit", remoteAddress: "10.0.0.5" });
   assert.equal(admin.statusCode, 401);
   assert.equal(admin.headers["cache-control"], "no-store");
 });

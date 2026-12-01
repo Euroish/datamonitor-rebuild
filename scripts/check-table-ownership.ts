@@ -20,7 +20,6 @@ const SENSITIVE_READ_OWNERS: Record<string, string> = {
   app_auth_mfa: "access",
   app_auth_mfa_login: "access",
   source_provider_credential: "collection",
-  ai_provider_credential: "ai",
 };
 
 const EXPLICIT_OWNERS: Array<{ match: RegExp; owner: string }> = [
@@ -33,7 +32,6 @@ const EXPLICIT_OWNERS: Array<{ match: RegExp; owner: string }> = [
   { match: /^feed_user_.+$/, owner: "feed" },
   { match: /^intel_research_.+$/, owner: "research" },
   { match: /^intel_.+$/, owner: "intelligence" },
-  { match: /^ai_.+$/, owner: "ai" },
 ];
 
 const SINGLE_WORD_TABLES = new Set(["content", "source"]);

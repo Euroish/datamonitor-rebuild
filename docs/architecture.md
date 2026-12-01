@@ -4,7 +4,7 @@
 
 ## 1. 拓扑与资源
 
-Fastify 5、TypeBox、PG16。一个 Node 进程接受 HTTP，同时装配采集 Worker、监测刷新、研究运行句柄、AI 同步和清理；HTTP / 后台 PG 池上限分别 8 / 4。两池隔离的是连接数量，**不是** SQL、磁盘或 CPU。CPU 执行器当前 1 槽/2 等待，是已具备的隔离能力，不是整条采集/入库链已经有界。Compose 将应用与 Caddy 放在内网代理链路，外部 Tunnel、Apify relay 和受限网关是独立组件，不是作业或权限真源。参见[生产采集出口](plans/production-readiness.md#4-采集出口迁移apify--twitterapis)：只有 App 接入 relay 的 client 私网，原始 Apify 令牌不进入 App。4 GB 是单机设计预算，不是已测 SLA。
+Fastify 5、TypeBox、PG16。一个 Node 进程接受 HTTP，同时装配采集 Worker、监测刷新、研究运行句柄和清理；HTTP / 后台 PG 池上限分别 8 / 4。两池隔离的是连接数量，**不是** SQL、磁盘或 CPU。CPU 执行器当前 1 槽/2 等待，是已具备的隔离能力，不是整条采集/入库链已经有界。Compose 将应用与 Caddy 放在内网代理链路，外部 Tunnel、Apify relay 和受限网关是独立组件，不是作业或权限真源。参见[生产采集出口](plans/production-readiness.md#4-采集出口迁移apify--twitterapis)：只有 App 接入 relay 的 client 私网，原始 Apify 令牌不进入 App。4 GB 是单机设计预算，不是已测 SLA。
 
 ```text
 受授权客户端 → Fastify → 已授权 SQL 读 / 显式提交任务 → PG16
@@ -28,10 +28,10 @@ Fastify 5、TypeBox、PG16。一个 Node 进程接受 HTTP，同时装配采集 
 | `research` | 当前授权范围、L1 概览、L2 比较、L3 算法、任务/结果/证据；名称不是产品导航。纯算法直接依赖 shared，不经 intelligence 取工具函数。 |
 | `intelligence` | 监测、目标、用量、聚合与自动选帖；委托 `collection` 建源与调度，不直接写其表。 |
 | `feed` / `workspace` | Feed 拥有 Stories/Stream/Hot 专用读模型、洞察与曝光偏好；workspace 拥有个人查询/标注；不复制内容归属。 |
-| `ai` / `docs` | AI 发布证据、目录、候选、审核、同步与模型凭证；产品文档的正文、版本与附件元数据由 `docs` 单独拥有。 |
+| `docs` | 产品文档的正文、版本与附件元数据。AI 行业情报已移出主线，不再装配专属模块。 |
 | `apps/api` / `platform` | 组合业务入口和平台原语，不拥有业务表。 |
 
-跨域经公开 `index.ts`；`access`、`content` 是叶子域。普通业务表可在权限受控的 SQL 中跨域读取；业务写由所有者执行，敏感凭证和会话表不供跨域读取。[依赖规则](../.dependency-cruiser.cjs)和[表所有权检查](../scripts/check-table-ownership.ts)是机械校验，不替代数据流评审。`contracts` 不依赖业务实现；连接器只处理上游协议、传输和正常化。重型或离线采集（如 [ZST 插件](../plugins/zst-archive/)）始终走受限摄入，不接数据库。
+跨域经公开 `index.ts`；`access`、`content` 是叶子域。普通业务表可在权限受控的 SQL 中跨域读取；业务写由所有者执行，敏感凭证和会话表不供跨域读取。[依赖规则](../.dependency-cruiser.cjs)和[表所有权检查](../scripts/check-table-ownership.ts)是机械校验，不替代数据流评审。`contracts` 不依赖业务实现；连接器只处理上游协议、传输和正常化。外置采集始终走受限摄入，不接数据库；ZST 离线历史导入插件与旧资产导出已移出仓库。
 
 ## 3. 关键路径与事务
 

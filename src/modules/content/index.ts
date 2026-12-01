@@ -20,11 +20,7 @@ export {
   findRefreshablePostsForSource,
   hasSourceDiscoveries,
   isContentVisibleToActor,
-  listAiFirsthandArticles,
-  listAiOfficialFeedUpdates,
   loadAnnotatedContentByIds,
-  searchAiOfficialArticlesByTerm,
-  type AiFirsthandArticleRow,
 } from "./queries";
 export { contentRoutes, contentRoutes as registerContentModule } from "./routes";
 export {

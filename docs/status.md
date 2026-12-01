@@ -12,7 +12,7 @@
 | R Open · [开放数据](plans/r-open.md) | 后端已实现主题目录、趋势与同范围证据、标题搜索及主题查询保存，并收紧旧匿名内容路径；默认无上架主题。首个主题和来源的展示授权、真实供给与 R7 页面联验尚待确定，尚未上线或验收。 |
 | R7 · [Web](plans/web-productization-r7.md) | `feat/r7-web` 独立 worktree 有 R7.0 工程基座（`a8e67cb`）和温润编辑态原型；尚未成为 `main` 的生产 Web。原型绿灯只覆盖其测试路径，不能代替真实 API、真实代理和权限联验。 |
 
-[后端收尾](plans/backend-followups-r1-r5.md)继续维护持久长任务、结果撤权和运行缺口。AI 行业情报仍[开发冻结](plans/v2-reconstruction.md#ai-行业情报开发冻结)。
+[后端收尾](plans/backend-followups-r1-r5.md)继续维护持久长任务、结果撤权和运行缺口。AI 行业情报已[移出主线](plans/v2-reconstruction.md#ai-行业情报已移出)。
 
 ## 运行与验证
 

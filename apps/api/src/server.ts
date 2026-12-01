@@ -4,7 +4,6 @@ import {
   mfaConfig,
   pruneAccessArtifacts,
 } from "../../../src/modules/access/index";
-import { createAiCredentialVault, startAiSyncScheduler } from "../../../src/modules/ai/index";
 import { pruneFeedArtifacts, startFeedTranslationPrewarmer } from "../../../src/modules/feed/index";
 import {
   authorizeScheduledSourceDispatch,
@@ -45,8 +44,6 @@ export async function main() {
     }
     const vault = createCredentialVault(pool, sessionSecret);
     await vault.reload();
-    const aiVault = createAiCredentialVault(pool, sessionSecret);
-    await aiVault.reload();
     const apifyFetch = createApifyFetch(process.env);
     const providers = [
       twitterApis(process.env, fetch, () => vault.getSecret("twitterapis")),
@@ -80,7 +77,6 @@ export async function main() {
       providers,
       translator,
       credentialVault: vault,
-      aiCredentialVault: aiVault,
       sessionSecret,
       strongerPasswords,
       authThrottleKey,
@@ -125,7 +121,6 @@ export async function main() {
         },
       },
     );
-    const stopAiScheduler = startAiSyncScheduler(workerPool, aiVault);
     const sessionCleanup = setInterval(() => {
       void pruneAccessArtifacts(workerPool).catch(() =>
         app.log.error("Access challenge and session cleanup failed"),
@@ -141,7 +136,6 @@ export async function main() {
       stopping = true;
       const deadline = setTimeout(() => process.exit(1), 15000);
       deadline.unref();
-      stopAiScheduler();
       clearInterval(sessionCleanup);
       await Promise.all([app.close(), worker.stop(), monitorWorker.stop(), translationPrewarmer.stop()]);
       await Promise.all([pool.end(), workerPool.end()]);

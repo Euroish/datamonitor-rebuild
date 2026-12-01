@@ -18,11 +18,6 @@ import {
   type AccountEmailProvider,
 } from "../../../src/modules/access/index";
 import {
-  createAiCredentialVault,
-  registerAiModule,
-  type AiCredentialVault,
-} from "../../../src/modules/ai/index";
-import {
   allSourcesExist,
   assertBrowserExportAllowed,
   contentVisibility,
@@ -33,7 +28,6 @@ import {
   policyRoutes,
   refreshRoutes,
   registerCollectionModule,
-  readCollectionWorkerHealth,
   type CredentialLookupName,
   type CredentialVault,
 } from "../../../src/modules/collection/index";
@@ -126,7 +120,6 @@ export async function buildApp(options: {
   providers?: ContentProvider[];
   translator?: TextTranslator;
   credentialVault?: CredentialVault;
-  aiCredentialVault?: AiCredentialVault;
   logger?: boolean;
   rateLimitMax?: number;
   trustedProxyAddress?: string;
@@ -319,8 +312,6 @@ export async function buildApp(options: {
   await registerContentModule(app, options.pool, shutdown.signal,
     actor => assertBrowserExportAllowed(options.pool, actor), resolveProjectScope, contentVisibility, translator);
   await registerDocsModule(app, options.pool);
-  const aiVault = options.aiCredentialVault ?? createAiCredentialVault(options.pool, options.sessionSecret);
-  await registerAiModule(app, options.pool, readCollectionWorkerHealth, aiVault);
   await registerProjectsModule(app, options.pool, providers);
   await registerWorkspaceModule(app, options.pool, contentVisibility);
   await registerFeedModule(app, options.pool, cpuExecutor, shutdown.signal, contentVisibility, translator);

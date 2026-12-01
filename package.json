@@ -1,5 +1,5 @@
 {
-  "name": "reddit-monitoring-mvp",
+  "name": "siftline",
   "version": "1.0.0-dev",
   "private": true,
   "description": "Multi-platform information aggregation and visualization, evolving from a Reddit workbench",
@@ -23,12 +23,7 @@
     "db:backup": "node scripts/database-backup.mjs backup",
     "db:restore": "node scripts/database-backup.mjs restore",
     "collect:batch": "node scripts/collect-batch.mjs",
-    "assets:export": "tsx scripts/export-legacy-assets.ts",
-    "smoke:compiled": "tsx scripts/smoke-compiled.ts",
-    "ai:history:validate": "tsx src/modules/ai/ai-history-cli.ts validate --dataset v1",
-    "ai:history:plan": "tsx src/modules/ai/ai-history-cli.ts plan --dataset v1",
-    "ai:history:apply": "tsx src/modules/ai/ai-history-cli.ts apply --dataset v1",
-    "ai:history:backfill": "tsx src/modules/ai/ai-history-cli.ts backfill"
+    "smoke:compiled": "tsx scripts/smoke-compiled.ts"
   },
   "dependencies": {
     "@fastify/rate-limit": "^11.2.2",

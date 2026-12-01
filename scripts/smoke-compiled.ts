@@ -19,7 +19,6 @@ async function main() {
       DATABASE_URL: db.url,
       NODE_ENV: "production",
       SOURCE_NETWORK_ENABLED: "false",
-      AI_SYNC_ENABLED: "false",
     };
     const migrate = spawn(process.execPath, ["dist/src/storage/schema/run-migrations.js"], { env, stdio: "inherit" });
     assert.equal((await once(migrate, "close"))[0], 0, "Compiled migration failed");

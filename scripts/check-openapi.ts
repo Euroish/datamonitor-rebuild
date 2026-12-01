@@ -59,7 +59,6 @@ async function main(): Promise<void> {
       "/v1/sources",
       "/v1/sources/{id}/ingest",
       "/v1/projects",
-      "/v1/ai/events",
       "/v1/feed/stream",
       "/v1/feed/hot",
       "/v1/open/topics",
@@ -70,6 +69,8 @@ async function main(): Promise<void> {
     ]) {
       assert.ok(routeKeys.includes(requiredRoute), `Missing expected route in OpenAPI spec: ${requiredRoute}`);
     }
+
+    assert.equal(routeKeys.some(route => /^\/v1\/(?:admin\/)?ai(?:\/|$)/.test(route)), false, "Retired industry routes must not be registered");
 
     const summaryCounts = new Map<string, number>();
     let operationCount = 0;
