@@ -19,7 +19,7 @@ SIFTLINE 是以采集与持续监控为核心的公开数据分析产品：用�
 | [R med · 供给解耦与数据贯通](plans/research-readiness-rmed.md) | 已交付的供给收敛、有限期 raw、L2 口径、RSS 与翻译，以及剩余覆盖/执行验收 |
 | [R6 · 深度分析与证据决策](plans/deep-analysis-r6.md) | 共现候选矩阵、需求与竞品闭环、关系/变化、引用简报；实现与验收分列 |
 | [R7 · Web 产品化](plans/web-productization-r7.md) | 独立 worktree、已具备原型、真实阅读/RSS/监测/分析切片与联验门禁；不等 R6 全部完成 |
-| [R Open · 兴趣驱动的开放数据产品](plans/r-open.md) | 匿名探索、运营预设的公开监测池、图表下钻与证据、按需注册、发布与撤权门禁 |
+| [R Open · 兴趣驱动的开放数据产品](plans/r-open.md) | 预设主题的匿名阅读、趋势到证据、主题内搜索与按需保存；复用采集，只补必要公开读边界 |
 | [产品事实](../PRODUCT.md) | 公开数据分析定位、采集/监控核心、平衡审美基线、服务端优先、2–5 秒端到端期望与桌面暂缓 |
 | [Web 产品与可视化设计](plans/client-product-design.md) | 锁定的四家融合视觉基线（排除过软与过硬极端）、三大核心屏、字段展示、证据焦点与动效规范 |
 | [Web 技术设计](plans/web-desktop-architecture.md) | 前端基线栈、RSS/信息流与分析全字段矩阵、高并发同步/异步调用、可扩展图表架构与 AI 防腐硬门禁 |
