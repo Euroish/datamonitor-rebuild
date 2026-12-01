@@ -365,11 +365,7 @@ export const ResearchPlanPreviewInput = Type.Object(
 
 export type ResearchPlanPreviewRequest = Static<typeof ResearchPlanPreviewInput>;
 
-export const ResearchPlanCollectInput = strictMerge([
-  ResearchPlanPreviewInput,
-  Type.Object({ projectId: Id }),
-]);
-
+export const ResearchPlanCollectInput = ResearchPlanPreviewInput;
 export type ResearchPlanCollectRequest = Static<typeof ResearchPlanCollectInput>;
 
 export type ResearchCollectionRestriction =

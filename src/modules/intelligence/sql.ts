@@ -73,10 +73,12 @@ function mapMonitorRow(
 }
 
 const monitorAccess = `($2::uuid IS NULL OR m.owner_user_id=$2)
-  AND ($3::uuid[] IS NULL OR NOT EXISTS (
+  AND ($3::uuid[] IS NULL OR (m.enabled AND EXISTS (
+    SELECT 1 FROM intel_monitor_source ms WHERE ms.monitor_id=m.id
+  ) AND NOT EXISTS (
     SELECT 1 FROM intel_monitor_source ms
     WHERE ms.monitor_id=m.id AND NOT (ms.collection_source_id=ANY($3))
-  ))`;
+  )))`;
 
 function isStaffBrowser(actor: Actor) {
   return actor.clientKind === "browser" && (actor.role === "owner" || actor.role === "admin");
@@ -150,13 +152,15 @@ export async function loadMonitor(db: Pool | PoolClient, actor: Actor, id: strin
 async function assertMonitorSchedulePolicy(
   client: Pool | PoolClient,
   actor: Actor,
-  opts: { platforms: string[]; intervalHours: number; enabling: boolean; excludeMonitorId?: string; preview?: boolean },
+  opts: { platforms: string[]; intervalHours?: number; enabled: boolean; enabling: boolean; excludeMonitorId?: string; preview?: boolean },
 ) {
-  if (isStaffBrowser(actor)) return;
+  if (isStaffBrowser(actor)) return opts.intervalHours ?? 6;
   if (actor.clientKind !== "browser") {
     fail(403, "An authenticated browser session is required to configure monitoring");
   }
-  const policy = await loadEffectivePolicyForUser(client, actor.userId, !opts.preview);
+  const policy = await loadEffectivePolicyForUser(client, actor.userId, opts.enabled && !opts.preview);
+  const intervalHours = opts.intervalHours ?? Math.max(6, policy.minScheduleIntervalHours);
+  if (!opts.enabled) return intervalHours;
   if (!policy.allowAutoSchedule) {
     fail(403, "Continuous auto-schedule monitoring is not enabled for your plan");
   }
@@ -169,8 +173,8 @@ async function assertMonitorSchedulePolicy(
       fail(403, `Provider ${prov} is not enabled for your plan`);
     }
   }
-  if (opts.intervalHours < policy.minScheduleIntervalHours) {
-    fail(422, `Schedule interval (${opts.intervalHours}h) is shorter than your plan minimum (${policy.minScheduleIntervalHours}h)`);
+  if (intervalHours < policy.minScheduleIntervalHours) {
+    fail(422, `Schedule interval (${intervalHours}h) is shorter than your plan minimum (${policy.minScheduleIntervalHours}h)`);
   }
   if (opts.enabling) {
     const { rows: [cnt] } = await client.query<{ active_count: number }>(
@@ -182,6 +186,7 @@ async function assertMonitorSchedulePolicy(
       fail(403, `Scheduled monitor task limit reached (${policy.maxScheduledTasks})`);
     }
   }
+  return intervalHours;
 }
 
 function newMonitorConfig(input: Static<typeof MonitorCreateBody>) {
@@ -193,10 +198,11 @@ export async function previewMonitorPlan(
   assertWritableProject?: AssertWritableProjectFn,
 ) {
   const config = newMonitorConfig(input);
-  const scheduleIntervalHours = input.scheduleIntervalHours ?? 6;
   const dailyItemBudget = input.dailyItemBudget ?? 1000;
-  await assertMonitorSchedulePolicy(pool, actor, { platforms: config.platforms, intervalHours: scheduleIntervalHours,
-    enabling: input.enabled ?? true, preview: true });
+  const enabled = input.enabled ?? true;
+  const scheduleIntervalHours = await assertMonitorSchedulePolicy(pool, actor, {
+    platforms: config.platforms, intervalHours: input.scheduleIntervalHours, enabled, enabling: enabled, preview: true,
+  });
   if (input.projectId && assertWritableProject) await assertWritableProject(pool, actor, input.projectId);
   if (actor.allowedSourceIds !== null) fail(403, "Your scope restricts monitoring to pre-approved sources");
   const plan = compileMonitorPlan(providers, input.kind, config);
@@ -251,20 +257,21 @@ export async function previewMonitorPlan(
     if (row.automatic_collection_blocked) blockers.push(`Matching ${source.provider} source has an unresolved paid request`);
     if (!row.ready) blockers.push(row.ready_at ? `Provider ${source.provider} is waiting for its budget or rate limit` : `Provider ${source.provider} budget cannot admit this run`);
   }
-  const cycles = 24 / scheduleIntervalHours;
+  const cycles = enabled ? 24 / scheduleIntervalHours : 0;
   const estimatedDaily = { requests: sources.length * cycles,
     systemResources: sources.reduce((sum, s) => sum + s.scheduled.systemResources, 0) * cycles };
   if (estimatedDaily.systemResources > dailyItemBudget) blockers.push("The daily monitor budget cannot cover every estimated scheduled run");
   if (globalUsed + sources.reduce((sum, source) => sum + source.scheduled.systemResources, 0) > globalBudget.dailySocialItemCeiling)
     blockers.push("The remaining system social budget cannot cover one run of every source");
-  const notes = ["Every source is scheduled independently; each dispatch consumes budget.",
+  const notes = [enabled ? "Every source is scheduled independently; each dispatch consumes budget."
+    : "Saving without a schedule links only existing sources; it does not create sources or start collection.",
     "Daily estimates are an average based on cadence; sharing, quotas and delays may change actual runs.",
     "Personal quotas and concurrent budget use are checked at dispatch, not reserved by this preview.",
     "Requested windows and upstream samples do not establish complete coverage."];
   if (input.kind === "keyword" && config.subreddits?.length && !config.redditKeywordScope)
     notes.push("Subreddits are ignored for keyword monitors unless subreddit scope is selected.");
   if (config.excludeReposts && config.platforms.includes("reddit")) notes.push("Repost filtering applies only to X.");
-  return { config, scheduleIntervalHours, dailyItemBudget, sources, estimatedDaily, blockers: [...new Set(blockers)], notes };
+  return { config, scheduleIntervalHours, dailyItemBudget, sources, estimatedDaily, blockers: enabled ? [...new Set(blockers)] : [], notes };
 }
 
 export async function createMonitor(
@@ -275,17 +282,18 @@ export async function createMonitor(
   assertWritableProject?: AssertWritableProjectFn,
 ): Promise<IntelMonitorDto> {
   const id = randomUUID();
-  const intervalHours = input.scheduleIntervalHours ?? 6;
   const dailyItemBudget = input.dailyItemBudget ?? 1000;
   const enabled = input.enabled ?? true;
   const config = newMonitorConfig(input);
   await transaction(pool, async (client) => {
     await lockMonitorLifecycle(client);
-    await assertMonitorSchedulePolicy(client, actor, {
+    const intervalHours = await assertMonitorSchedulePolicy(client, actor, {
       platforms: config.platforms,
-      intervalHours,
+      intervalHours: input.scheduleIntervalHours,
+      enabled,
       enabling: enabled,
     });
+    if (actor.allowedSourceIds !== null) fail(403, "Your scope restricts monitoring to pre-approved sources");
     if (input.projectId && assertWritableProject) {
       await assertWritableProject(client, actor, input.projectId);
     }
@@ -294,8 +302,8 @@ export async function createMonitor(
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $9 THEN NOW() ELSE NULL END,NOW(),NOW())`,
       [id, actor.userId, input.projectId ?? null, input.kind, input.name.trim(), config, intervalHours, dailyItemBudget, enabled],
     );
-    await reconcileMonitorSources(client, await provisionMonitorSources(client, providers, id, input.kind, config));
-    if (actor.allowedSourceIds !== null) await selectMonitor(client, actor, id);
+    const sourceIds = await provisionMonitorSources(client, providers, id, input.kind, config, enabled);
+    if (enabled) await reconcileMonitorSources(client, sourceIds);
   });
   return (await loadMonitor(pool, actor, id)).monitor;
 }
@@ -356,6 +364,7 @@ export async function updateMonitor(
       await assertMonitorSchedulePolicy(client, actor, {
         platforms: (next.nextConfig as Static<typeof MonitorCreateBody>["config"]).platforms,
         intervalHours: next.nextInterval,
+        enabled: next.nextEnabled,
         enabling: next.enabling,
         excludeMonitorId: id,
       });
@@ -373,11 +382,11 @@ export async function updateMonitor(
        WHERE id=$1`,
       [id, next.nextName, next.nextProjectId, next.nextConfig, next.nextInterval, next.nextBudget, next.nextEnabled],
     );
-    if (next.enabledChanged && next.nextEnabled) {
-      await client.query("UPDATE intel_monitor_source SET next_due_at=NOW() WHERE monitor_id=$1", [id]);
-    }
-    if (patch.config) {
-      const affectedSourceIds = await provisionMonitorSources(client, providers, id, row.kind, next.nextConfig);
+    if (patch.config || next.enabling) {
+      const affectedSourceIds = await provisionMonitorSources(client, providers, id, row.kind, next.nextConfig, next.nextEnabled);
+      if (next.enabling) {
+        await client.query("UPDATE intel_monitor_source SET next_due_at=NOW() WHERE monitor_id=$1", [id]);
+      }
       if (next.nextEnabled && next.nextConfig.scheduleMode === "per_source") {
         await client.query(`UPDATE intel_monitor SET next_due_at=(SELECT MIN(COALESCE(ms.next_due_at, NOW()))
           FROM intel_monitor_source ms WHERE ms.monitor_id=$1) WHERE id=$1`, [id]);

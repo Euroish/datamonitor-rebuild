@@ -104,5 +104,5 @@ export async function intelligenceRoutes(
         }, { additionalProperties: false }),
       },
     },
-    (request) => reconcileAdminMonitor(pool, request.actor!, request.params.id, request.body));
+    (request) => reconcileAdminMonitor(pool, request.actor!, providers, request.params.id, request.body));
 }

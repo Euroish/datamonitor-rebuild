@@ -69,6 +69,12 @@ test("PG16 collection entry parity: constraints, atomic rejection, and relative-
       payload: { label: "Scoped monitor reader", scopes: ["read"], allowedSourceIds: [sourceId], expiresInDays: 7 } });
     assert.equal(key.statusCode, 200, key.body);
     const machine = { authorization: `Bearer ${key.json().token}` };
+    const draft = await app.inject({ method: "POST", url: "/v1/intelligence/monitors", headers: owner,
+      payload: { kind: "keyword", name: "No linked sources", enabled: false,
+        config: { platforms: ["reddit"], keywords: ["private monitoring intent"] } } });
+    assert.equal(draft.statusCode, 200, draft.body);
+    assert.equal(draft.json().monitor.sourceCount, 0);
+    assert.equal((await app.inject({ url: `/v1/intelligence/monitors/${draft.json().monitor.id}`, headers: machine })).statusCode, 404);
     const machineList = await app.inject({ url: "/v1/intelligence/monitors", headers: machine });
     assert.equal(machineList.statusCode, 200, machineList.body);
     assert.deepEqual(machineList.json().monitors, []);
@@ -195,12 +201,11 @@ test("PG16 collection entry parity: constraints, atomic rejection, and relative-
       return result.json().monitor.id as string;
     }
     const slower = await create("Initially disabled", 8, false);
-    const sharedSourceId = (await db.pool.query("SELECT collection_source_id FROM intel_monitor_source WHERE monitor_id=$1", [slower])).rows[0].collection_source_id;
+    assert.equal((await db.pool.query("SELECT 1 FROM intel_monitor_source WHERE monitor_id=$1", [slower])).rowCount, 0);
+    const faster = await create("Faster", 4, true);
+    const sharedSourceId = (await db.pool.query("SELECT collection_source_id FROM intel_monitor_source WHERE monitor_id=$1", [faster])).rows[0].collection_source_id;
     const sourceState = async () => (await db.pool.query(
       "SELECT monitor_managed,schedule,next_due_at FROM collection_source WHERE id=$1", [sharedSourceId])).rows[0];
-    assert.equal((await sourceState()).schedule.enabled, false);
-    assert.equal((await sourceState()).next_due_at, null);
-    const faster = await create("Faster", 4, true);
     assert.equal((await sourceState()).schedule.cadenceSeconds, 4 * 3600);
     const enable = await app.inject({ method: "PATCH", url: `${path}/${slower}`, headers: owner,
       payload: { revision: 1, enabled: true } });

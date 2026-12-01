@@ -161,6 +161,28 @@ test("monitor scheduling respects cadence, revocation, daily budget and due-only
   const viewerId = (await db.pool.query<{ id: string }>("SELECT id FROM app_user WHERE email='viewer@stage3.test'")).rows[0].id;
   await db.pool.query("UPDATE app_user SET plan_tier='pro' WHERE id=$1", [viewerId]);
 
+  const path = "/v1/intelligence/monitors";
+  const follow = { kind: "keyword", name: "Follow only", config: { platforms: ["reddit"], keywords: ["no source yet"] }, enabled: false };
+  const sourceCount = async () => (await db.pool.query("SELECT count(*)::int AS n FROM collection_source")).rows[0].n;
+  const beforeFollow = await sourceCount();
+  const preview = await app.inject({ method: "POST", url: `${path}/preview`, headers: vHeaders, payload: follow });
+  assert.equal(preview.statusCode, 200, preview.body);
+  assert.deepEqual(preview.json().estimatedDaily, { requests: 0, systemResources: 0 });
+  assert.deepEqual(preview.json().blockers, []);
+  const saved = await app.inject({ method: "POST", url: path, headers: vHeaders, payload: follow });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const followed = saved.json().monitor;
+  assert.equal(followed.enabled, false);
+  assert.equal(followed.projectId, null);
+  assert.equal(followed.scheduleIntervalHours, 24);
+  assert.equal(followed.sourceCount, 0);
+  assert.equal(followed.targetCount, 1);
+  assert.equal(await sourceCount(), beforeFollow);
+  const activation = await app.inject({ method: "PATCH", url: `${path}/${followed.id}`, headers: vHeaders,
+    payload: { revision: followed.revision, enabled: true } });
+  assert.equal(activation.statusCode, 403, activation.body);
+  assert.equal(await sourceCount(), beforeFollow);
+
   const vProj = (await app.inject({
     method: "POST", url: "/v1/projects", headers: vHeaders,
     payload: { name: "Viewer Auto Project", datasetMode: "batch", sourceIds: [] },
@@ -201,7 +223,6 @@ test("monitor scheduling respects cadence, revocation, daily budget and due-only
       kind: "keyword",
       name: "Viewer 24h Schedule",
       config: { platforms: ["reddit"], keywords: ["shared topic stage3"] },
-      scheduleIntervalHours: 24,
       dailyItemBudget: 500,
       projectId: vProj.id,
     },
@@ -209,6 +230,7 @@ test("monitor scheduling respects cadence, revocation, daily budget and due-only
   assert.equal(vMonRes.statusCode, 200, vMonRes.body);
   const vMon = vMonRes.json().monitor;
   assert.equal(vMon.projectId, vProj.id);
+  assert.equal(vMon.scheduleIntervalHours, 24);
 
   // Second enabled monitor exceeds maxScheduledTasks=1 -> 403
   const secondRes = await app.inject({

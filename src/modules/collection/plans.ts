@@ -338,6 +338,9 @@ async function previewUnmatchedTarget(
     ...policyBlockers,
     ...(await collectProviderRunBlockers(pool, isViewer, effective, providerName!, provider, getCredentialState)),
   ];
+  if (body.useFallback && fieldPolicy.canUseFallback) {
+    blockers.push({ code: "provider_choice", message: "No fallback provider configured for this source" });
+  }
   const rawTarget =
     body.targetType === "community"
       ? { type: "community" as const, community: body.targetValue }
@@ -458,13 +461,17 @@ export async function planRoutes(
       const actor = request.actor!;
       if (actor.clientKind !== "browser") fail(403, "Browser session required");
       const outcome = await transaction(pool, async (client) => {
-        if (!requireWritableProject) fail(500, "Project scope resolver is unavailable");
-        const proj = await requireWritableProject(client, actor, request.body.projectId) as
-          | { visibility?: "private" | "shared" }
-          | undefined;
+        let projectVisibility: "private" | "shared" = "private";
+        if (request.body.projectId) {
+          if (!requireWritableProject) fail(500, "Project scope resolver is unavailable");
+          const project = await requireWritableProject(client, actor, request.body.projectId) as
+            | { visibility?: "private" | "shared" }
+            | undefined;
+          projectVisibility = project?.visibility ?? "private";
+        }
         return enqueueOnDemandCollection(client, actor, providers, {
           ...request.body,
-          projectVisibility: proj?.visibility ?? (actor.role === "viewer" ? "private" : undefined),
+          projectVisibility,
           requestKey: request.headers["idempotency-key"],
         });
       });

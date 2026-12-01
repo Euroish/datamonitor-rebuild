@@ -5,7 +5,7 @@ import type { SourceInput } from "../../../packages/contracts/src/collection";
 import type { MonitorConfigValue, MonitorKindValue } from "../../../packages/contracts/src/intelligence";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { fail } from "../../shared/errors";
-import { collectionDemand, collectionRequestRestriction, ensureManagedSource, getGlobalSocialBudget, getProviderDailyUsage, syncManagedMonitorSchedules, validateSource } from "../collection/index";
+import { collectionDemand, collectionRequestRestriction, ensureManagedSource, findManagedSource, getGlobalSocialBudget, getProviderDailyUsage, syncManagedMonitorSchedules, validateSource } from "../collection/index";
 import { packXAccountBatches } from "./metrics";
 
 
@@ -170,6 +170,7 @@ export async function provisionMonitorSources(
   monitorId: string,
   kind: MonitorKindValue,
   config: MonitorConfigValue,
+  createMissingSources: boolean,
 ) {
   const plan = compileMonitorPlan(providers, kind, config);
 
@@ -181,9 +182,11 @@ export async function provisionMonitorSources(
   await client.query("DELETE FROM intel_monitor_target WHERE monitor_id=$1", [monitorId]);
 
   for (const spec of plan.specs) {
-    const cs = await ensureManagedSource(client, providers, {
-      ...spec.sourceInput, schedule: { enabled: false, pageSize: 50, maxPages: 1 },
-    });
+    const input = { ...spec.sourceInput, schedule: { enabled: false, pageSize: 50, maxPages: 1 } };
+    const cs = createMissingSources
+      ? await ensureManagedSource(client, providers, input)
+      : await findManagedSource(client, input, input.target);
+    if (!cs) continue;
     affectedSourceIds.push(cs.id);
     await client.query(
       `INSERT INTO intel_monitor_source(monitor_id, collection_source_id, role, target_label, next_due_at)

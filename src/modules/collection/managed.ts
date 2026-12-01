@@ -17,13 +17,12 @@ import { collectionDemand } from "./demand";
 import { admitViewerCollection, loadEffectivePolicyForUser, viewerCollectionDemand } from "./policy";
 import { audit, insertSource, lockSource, sourceFromRow } from "./sql";
 
-export async function ensureManagedSource(
+export async function findManagedSource(
   client: PoolClient,
-  providers: ContentProvider[],
   input: Static<typeof SourceInput>,
-): Promise<CollectionSource> {
-  const { target } = validateSource(providers, input);
-  const existing = (
+  target: Static<typeof SourceInput>["target"],
+) {
+  return (
     await client.query(
       `SELECT cs.*, s.code AS platform
        FROM collection_source cs
@@ -33,6 +32,15 @@ export async function ensureManagedSource(
       [input.platform, input.primaryProvider, input.contentKind, target],
     )
   ).rows[0];
+}
+
+export async function ensureManagedSource(
+  client: PoolClient,
+  providers: ContentProvider[],
+  input: Static<typeof SourceInput>,
+): Promise<CollectionSource> {
+  const { target } = validateSource(providers, input);
+  const existing = await findManagedSource(client, input, target);
   if (existing) {
     if (existing.state !== "active" || existing.delivery_mode !== "pull") {
       fail(409, "Matching source is unavailable; review its state and delivery mode in source management");
@@ -130,7 +138,7 @@ export async function enqueueCollectionForSource(
   }
   if (rejectCreate) fail(rejectCreate.statusCode, rejectCreate.message);
   const providerName = collectionProvider(source, body, providers);
-  if (body.projectId && await isCollectionBudgetDisabled(client, providerName))
+  if ((body.projectId || projectVisibility) && await isCollectionBudgetDisabled(client, providerName))
     fail(409, "System channel budget is disabled or zero");
   const { pageSize, maxPages, personalResources } = collectionDemand(providerName,
     providers.find(p => p.capability.provider === providerName && p.capability.platform === source.platform), source.target.type, body);

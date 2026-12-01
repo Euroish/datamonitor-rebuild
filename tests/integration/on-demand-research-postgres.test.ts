@@ -383,6 +383,71 @@ test("on-demand collection preserves project and batch visibility through publis
   });
   assert.equal(ownerQuota.json().bypassPlanLimits, true);
 
+  await t.test("keyword analysis and confirmed collection need no project; samples stay private", async () => {
+    const registration = await app.inject({ method: "POST", url: "/v1/auth/register", headers: { origin: ORIGIN },
+      payload: { email: "viewerb@stage2.test", password } });
+    assert.equal(registration.statusCode, 200, registration.body);
+    const headers = { origin: ORIGIN, cookie: registration.headers["set-cookie"]!.toString().split(";")[0] };
+    const keyword = "projectlesskeyword";
+    const payload = { platform: "reddit", targetType: "search", targetValue: keyword, from: fromIso, to: toIso, limit: 10 };
+    const endpoint = "/v1/research/collection-plans";
+    const preview = () => app.inject({ method: "POST", url: `${endpoint}/preview`, headers, payload });
+    const confirm = () => app.inject({ method: "POST", url: `${endpoint}/collect`,
+      headers: { ...headers, "idempotency-key": "projectless-confirm" }, payload });
+    const read = (route: string, cookies = headers) => app.inject({ url: `${route}?${new URLSearchParams({
+      query: keyword, from: fromIso, to: new Date().toISOString(),
+    })}`, headers: cookies });
+    const facets = "/v1/content/facets";
+    const before = (await db.pool.query("SELECT count(*)::int AS n FROM source_collection_job")).rows[0].n;
+    const observedBefore = observedTargets.length;
+    const empty = await read(facets);
+    assert.equal(empty.statusCode, 200, empty.body);
+    assert.equal(empty.json().count, 0);
+    assert.ok((await preview()).json().restrictions.includes("manual_disabled"));
+    const denied = await confirm();
+    assert.equal(denied.statusCode, 403, denied.body);
+    assert.match(denied.json().error.message, /Manual collection is disabled/);
+    assert.equal((await db.pool.query("SELECT 1 FROM collection_source WHERE target->>'query'=$1", [keyword])).rowCount, 0);
+    assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM source_collection_job")).rows[0].n, before);
+
+    await db.pool.query(`UPDATE plan_collection_policy SET manual_collect_enabled=true, allowed_providers='{kaix}',
+      max_lookback_days=3, max_batch_limit=10, daily_requests=1, daily_resources=20 WHERE plan_tier='free'`);
+    await db.pool.query("UPDATE source_provider_budget SET enabled=false WHERE provider='kaix'");
+    try {
+      const blocked = await preview();
+      assert.ok(blocked.json().restrictions.includes("budget_unavailable"), blocked.body);
+      const rejected = await confirm();
+      assert.equal(rejected.statusCode, 409, rejected.body);
+      assert.equal((await db.pool.query("SELECT 1 FROM collection_source WHERE target->>'query'=$1", [keyword])).rowCount, 0);
+    } finally {
+      await db.pool.query("UPDATE source_provider_budget SET enabled=true WHERE provider='kaix'");
+    }
+    const ready = await preview();
+    assert.equal(ready.statusCode, 200, ready.body);
+    assert.equal(ready.json().executable, true, ready.body);
+    assert.equal(observedTargets.length, observedBefore);
+    assert.equal((await db.pool.query("SELECT 1 FROM collection_source WHERE target->>'query'=$1", [keyword])).rowCount, 0);
+    const [first, replay] = await Promise.all([confirm(), confirm()]);
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(replay.statusCode, 200, replay.body);
+    assert.deepEqual(first.json(), replay.json());
+    assert.equal(observedTargets.length, observedBefore);
+    assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM source_collection_job")).rows[0].n, before + 1);
+    const usage = await db.pool.query(`SELECT q.requests_reserved, q.resources_reserved FROM user_provider_usage q
+      JOIN app_user u ON u.id=q.user_id WHERE u.email='viewerb@stage2.test'`);
+    assert.deepEqual(usage.rows, [{ requests_reserved: 1, resources_reserved: 10 }]);
+    assert.equal(await workOnce(db.pool, [kaixActive]), true);
+    assert.equal(observedTargets.length, observedBefore + 1);
+    const { rows } = await db.pool.query(`SELECT b.visibility, b.item_count, u.email,
+      EXISTS(SELECT 1 FROM monitor_project p WHERE p.owner_user_id=u.id) AS has_project
+      FROM collection_batch b JOIN app_user u ON u.id=b.created_by_user_id WHERE b.job_id=$1`, [first.json().jobId]);
+    assert.deepEqual(rows, [{ visibility: "private", item_count: 1, email: "viewerb@stage2.test", has_project: false }]);
+    assert.equal((await read("/v1/content")).json().items.length, 1);
+    assert.equal((await read(facets)).json().count, 1);
+    assert.equal((await read("/v1/content", viewerAHeaders)).json().items.length, 0);
+    assert.equal((await read(facets, viewerAHeaders)).json().count, 0);
+  });
+
   // 7. Granular diagnostic: offline app reports network_disabled (or credential_missing when network is enabled)
   const kaixOffline = makeMockKaix(false);
   const appOffline = await buildApp({

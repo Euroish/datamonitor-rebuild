@@ -23,6 +23,7 @@ export {
   enqueueCollectionForSource,
   enqueueOnDemandCollection,
   ensureManagedSource,
+  findManagedSource,
   getProviderDailyUsage,
   listLegacySources,
   reconcileLegacySource,

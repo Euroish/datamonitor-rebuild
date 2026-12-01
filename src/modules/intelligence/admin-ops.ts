@@ -1,9 +1,11 @@
 import type { Pool } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
+import type { IntelMonitorDto } from "../../../packages/contracts/src/intelligence";
+import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { cancelUnstartedMonitorHydrations, getGlobalSocialBudget, socialResourcesReservedToday } from "../collection/index";
-import { reconcileMonitorSources } from "./provisioning";
+import { lockMonitorLifecycle, monitorSourceIds, provisionMonitorSources, reconcileMonitorSources } from "./provisioning";
 import { refreshMonitorRollups } from "./rollups";
 
 export async function getIntelligenceOpsSummary(pool: Pool) {
@@ -115,6 +117,7 @@ export async function getIntelligenceOpsSummary(pool: Pool) {
 export async function reconcileAdminMonitor(
   pool: Pool,
   actor: Actor,
+  providers: ContentProvider[],
   monitorId: string,
   body: { action: "pause" | "resume" | "refresh_rollups"; revision: number },
 ) {
@@ -132,8 +135,9 @@ export async function reconcileAdminMonitor(
   }
   const enable = body.action === "resume";
   return transaction(pool, async (client) => {
-    const res = await client.query<{ id: string; revision: number }>(
-      `SELECT id, revision FROM intel_monitor WHERE id=$1 FOR UPDATE`,
+    await lockMonitorLifecycle(client);
+    const res = await client.query<{ revision: number; enabled: boolean; kind: IntelMonitorDto["kind"]; config: IntelMonitorDto["config"] }>(
+      `SELECT revision, enabled, kind, config FROM intel_monitor WHERE id=$1 FOR UPDATE`,
       [monitorId],
     );
     const cur = res.rows[0];
@@ -147,16 +151,11 @@ export async function reconcileAdminMonitor(
        RETURNING revision`,
       [monitorId, enable, enable ? null : "admin_paused"],
     );
+    const sources = enable && !cur.enabled
+      ? await provisionMonitorSources(client, providers, monitorId, cur.kind, cur.config, true)
+      : await monitorSourceIds(client, monitorId);
     if (enable) await client.query("UPDATE intel_monitor_source SET next_due_at=NOW() WHERE monitor_id=$1", [monitorId]);
-    const sources = (
-      await client.query<{ collection_source_id: string }>(
-        "SELECT collection_source_id FROM intel_monitor_source WHERE monitor_id=$1",
-        [monitorId],
-      )
-    ).rows.map((r) => r.collection_source_id);
-    if (sources.length) {
-      await reconcileMonitorSources(client, sources);
-    }
+    await reconcileMonitorSources(client, sources);
     if (!enable) {
       await cancelUnstartedMonitorHydrations(client, monitorId);
     }
