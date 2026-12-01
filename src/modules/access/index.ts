@@ -18,6 +18,7 @@ export {
   getUserRoleStatus,
   listUsersForQuotaSummary,
   pruneExpiredBrowserSessions,
+  refreshBrowserActor,
   updateUserQuotaOverride,
   writeAuditLog,
 } from "./sql";

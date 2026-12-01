@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import test from "node:test";
+import { analyzeMentionMatrix, normalizeMentionDefinitions, summarizeMentionComparisons, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
+import type { ResearchTextDocument } from "../../src/modules/research/text-sample";
+import { createCpuExecutor } from "../../src/platform/cpu-executor";
+
+const object = { label: "Model A", aliases: ["Model A"] };
+const attribute = { label: "sealing", aliases: ["leak", "leaks"] };
+const document = (n: number, body: string, overrides: Partial<ResearchTextDocument> = {}): ResearchTextDocument => ({
+  id: `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`,
+  platform: "reddit", title: null, body_text: body, title_truncated: false, body_truncated: false,
+  author_handle: null, thread_kind: null, thread_external_id: null, fingerprint: "fixture", ...overrides,
+});
+
+test("literal co-mentions retain negation and opposing evidence without assigning sentiment", () => {
+  const docs = [
+    document(1, "😀 I found Model A does not leak on my desk. It is fine."),
+    document(2, "Model A leaks when carried. The replacement seal fixed it.", { author_handle: "alice", thread_kind: "post", thread_external_id: "root" }),
+    document(3, "Model A does not leak either.", { author_handle: "alice", thread_kind: "post", thread_external_id: "root" }),
+    document(4, "Model A is here. It can leak."),
+    document(5, "Model A is leaking.", { title: "leak" }),
+  ];
+  const [cell] = analyzeMentionMatrix({ objects: [object], attributes: [attribute], documents: docs });
+  assert.equal(cell.contentCount, 3);
+  assert.equal(cell.sampleSharePct, 60);
+  assert.equal(cell.distinctPlatformHandles, 1);
+  assert.equal(cell.unknownAuthorCount, 1);
+  assert.equal(cell.largestAuthorContentCount, 2);
+  assert.equal(cell.distinctExplicitThreads, 1);
+  assert.equal(cell.unknownThreadCount, 1);
+  assert.equal(cell.largestThreadContentCount, 2);
+  assert.match(cell.evidence[0].excerpt, /does not leak/);
+  assert.match(cell.evidence[1].excerpt, /leaks when carried/);
+  assert.ok(!("sentiment" in cell));
+  for (const evidence of cell.evidence) {
+    const text = docs.find((doc) => doc.id === evidence.contentId)!.body_text!;
+    assert.equal(evidence.excerpt, text.slice(evidence.excerptStart, evidence.excerptEnd));
+    for (const match of [evidence.objectMatch, evidence.attributeMatch]) {
+      assert.equal(text.slice(match.start, match.end), match.text);
+    }
+    assert.equal(evidence.projectionSha256, createHash("sha256").update(text).digest("hex"));
+  }
+});
+
+test("CJK, overlapping aliases, ambiguous entities, long sentences and UTF-16 excerpt boundaries", () => {
+  const job: MentionAnalysisJob = {
+    objects: [{ label: "first", aliases: ["超级杯", "杯"] }, { label: "second", aliases: ["杯"] }],
+    attributes: [{ label: "leak", aliases: ["漏水"] }],
+    documents: [
+      document(1, `😀${"x".repeat(60)}超级杯漏水，后来更换垫圈。`),
+      document(2, `杯${"很".repeat(401)}漏水。`),
+      document(3, "杯漏水。", { body_truncated: true }),
+    ],
+  };
+  const [first, second] = analyzeMentionMatrix(job);
+  assert.equal(first.contentCount, 2);
+  assert.equal(second.contentCount, 2);
+  assert.equal(first.objectMentionCount, 3);
+  assert.equal(first.objectAmbiguousAliasCount, 3);
+  assert.equal(first.ambiguousEvidenceCount, 2);
+  const [comparison] = summarizeMentionComparisons(job.attributes, [first, second]);
+  assert.equal(comparison.status, "ambiguous_aliases");
+  assert.deepEqual(comparison.ambiguousObjectLabels, ["first", "second"]);
+  assert.deepEqual(comparison.leadingObjectLabels, []);
+  assert.equal(first.evidence[0].objectMatch.text, "杯", "a nested shorter alias may be the nearest valid match");
+  assert.equal(first.evidence[0].objectMatch.ambiguous, true);
+  assert.equal(second.evidence[0].objectMatch.ambiguous, true);
+  assert.equal(first.evidence[1].fieldTruncated, true);
+  assert.ok(!first.evidence[0].excerpt.includes("\ufffd"));
+  for (const evidence of first.evidence) {
+    const source = job.documents.find((doc) => doc.id === evidence.contentId)!.body_text!;
+    assert.equal(source.slice(evidence.excerptStart, evidence.excerptEnd), evidence.excerpt);
+    assert.equal(source.slice(evidence.objectMatch.start, evidence.objectMatch.end), evidence.objectMatch.text);
+  }
+});
+
+test("multiple occurrences count once per document and evidence limits are explicit", () => {
+  const documents = Array.from({ length: 6 }, (_, i) => document(i + 1, "Model A leak and Model A leak."));
+  const job = { objects: [object], attributes: [attribute], documents };
+  const [cell] = analyzeMentionMatrix(job);
+  assert.equal(cell.contentCount, 6);
+  assert.equal(cell.evidence.length, 4);
+  assert.equal(cell.evidenceTruncated, true);
+  assert.deepEqual(analyzeMentionMatrix(job), analyzeMentionMatrix(job));
+  const [page] = analyzeMentionMatrix({ ...job, evidencePage: { objectIndex: 0, attributeIndex: 0, offset: 4, limit: 2 } });
+  assert.equal(page.contentCount, 6);
+  assert.deepEqual(page.evidence.map((item) => item.contentId), documents.slice(4).map((item) => item.id));
+  assert.equal(page.evidenceTruncated, true);
+});
+
+test("shares exclude missing text and an empty text denominator is unknown", () => {
+  const missing = document(1, "", { title: null, body_text: null });
+  const whitespace = document(2, "   ");
+  const base = { objects: [object], attributes: [attribute] };
+  const [empty] = analyzeMentionMatrix({ ...base, documents: [missing, whitespace] });
+  assert.equal(empty.contentCount, 0);
+  assert.equal(empty.sampleSharePct, null);
+  const [withText] = analyzeMentionMatrix({ ...base, documents: [missing, whitespace, document(3, "Model A leak.")] });
+  assert.equal(withText.contentCount, 1);
+  assert.equal(withText.sampleSharePct, 100);
+});
+
+test("object-normalized comparisons and concentration checks use the same sampled records", () => {
+  const definitions = [object, { label: "Model B", aliases: ["Model B"] }];
+  const docs = [
+    document(1, "Model A leak.", { author_handle: "alice", thread_kind: "post", thread_external_id: "one" }),
+    document(2, "Model A is portable.", { author_handle: "alice", thread_kind: "post", thread_external_id: "one" }),
+    document(3, "Model B leak.", { author_handle: "bob", thread_kind: "post", thread_external_id: "two" }),
+    document(4, "Model A and Model B leak.", { author_handle: "carol" }),
+    document(5, "Model A is small."),
+  ];
+  const cells = analyzeMentionMatrix({ objects: definitions, attributes: [attribute], documents: docs });
+  const a = cells[0];
+  const b = cells[1];
+  assert.equal(a.objectMentionCount, 4);
+  assert.equal(a.contentCount, 2);
+  assert.equal(a.shareOfObjectMentionsPct, 50);
+  assert.equal(a.objectUnknownAuthorCount, 1);
+  assert.equal(a.objectUnknownThreadCount, 2);
+  assert.equal(a.objectMultiMentionCount, 1);
+  assert.deepEqual(a.sensitivity.withoutLargestKnownAuthor, {
+    excludedObjectCount: 2, excludedCoMentionCountMin: 1, excludedCoMentionCountMax: 1,
+    remainingObjectCount: 2, remainingCoMentionCountMin: 1, remainingCoMentionCountMax: 1,
+    remainingSharePctMin: 50, remainingSharePctMax: 50, tiedLargestGroups: 1,
+  });
+  assert.deepEqual(a.sensitivity.withoutLargestExplicitThread, a.sensitivity.withoutLargestKnownAuthor);
+  assert.equal(b.objectMentionCount, 2);
+  assert.equal(b.objectMultiMentionCount, 1);
+  assert.equal(b.shareOfObjectMentionsPct, 100);
+  assert.deepEqual(summarizeMentionComparisons([attribute], cells)[0].overlappingObjectLabels, ["Model A", "Model B"]);
+  assert.equal(b.sensitivity.withoutLargestKnownAuthor?.tiedLargestGroups, 2);
+});
+
+test("tied largest groups return the full sensitivity range and unknown groups stay unknown", () => {
+  const docs = [
+    document(1, "Model A leak.", { author_handle: "alice" }),
+    document(2, "Model A is portable.", { author_handle: "alice" }),
+    document(3, "Model A leak.", { author_handle: "bob" }),
+    document(4, "Model A leak.", { author_handle: "bob" }),
+    document(5, "Model A is small."),
+  ];
+  const [cell] = analyzeMentionMatrix({ objects: [object], attributes: [attribute], documents: docs });
+  assert.equal(cell.objectMentionCount, 5);
+  assert.equal(cell.contentCount, 3);
+  assert.equal(cell.objectUnknownAuthorCount, 1);
+  assert.deepEqual(cell.sensitivity.withoutLargestKnownAuthor, {
+    excludedObjectCount: 2, excludedCoMentionCountMin: 1, excludedCoMentionCountMax: 2,
+    remainingObjectCount: 3, remainingCoMentionCountMin: 1, remainingCoMentionCountMax: 2,
+    remainingSharePctMin: 33.33, remainingSharePctMax: 66.67, tiedLargestGroups: 2,
+  });
+  assert.equal(cell.sensitivity.withoutLargestExplicitThread, null);
+  const [onlyUnknown] = analyzeMentionMatrix({ objects: [object], attributes: [attribute], documents: [docs[4]] });
+  assert.equal(onlyUnknown.sensitivity.withoutLargestKnownAuthor, null);
+  const [oneAuthor] = analyzeMentionMatrix({ objects: [object], attributes: [attribute], documents: docs.slice(0, 2) });
+  assert.equal(oneAuthor.sensitivity.withoutLargestKnownAuthor?.remainingObjectCount, 0);
+  assert.equal(oneAuthor.sensitivity.withoutLargestKnownAuthor?.remainingSharePctMin, null);
+  assert.equal(oneAuthor.sensitivity.withoutLargestKnownAuthor?.remainingSharePctMax, null);
+});
+
+test("comparison leaders use exact fractions, expose ties, and do not infer a winner without co-mentions", () => {
+  const objects = [object, { label: "Model B", aliases: ["Model B"] }];
+  const docs = [
+    ...Array.from({ length: 201 }, (_, i) => document(i + 1, i < 100 ? "Model A leak." : "Model A is portable.")),
+    ...Array.from({ length: 199 }, (_, i) => document(i + 202, i < 99 ? "Model B leak." : "Model B is portable.")),
+  ];
+  const cells = analyzeMentionMatrix({ objects, attributes: [attribute], documents: docs });
+  assert.equal(cells[0].shareOfObjectMentionsPct, 49.75);
+  assert.equal(cells[1].shareOfObjectMentionsPct, 49.75);
+  const [comparison] = summarizeMentionComparisons([attribute], cells);
+  assert.deepEqual(comparison, { attributeLabel: "sealing", status: "compared", eligibleObjectCount: 2,
+    minimumObjectMentionCount: 199, ambiguousObjectLabels: [], overlappingObjectLabels: [],
+    leadingObjectLabels: ["Model A"], highestSharePct: 49.75 });
+
+  const tied = analyzeMentionMatrix({ objects, attributes: [attribute], documents: [
+    document(1, "Model A leak."), document(2, "Model B leak."),
+  ] });
+  assert.deepEqual(summarizeMentionComparisons([attribute], tied)[0].leadingObjectLabels, ["Model A", "Model B"]);
+  const noHits = analyzeMentionMatrix({ objects, attributes: [attribute], documents: [
+    document(1, "Model A is portable."), document(2, "Model B is portable."),
+  ] });
+  assert.equal(summarizeMentionComparisons([attribute], noHits)[0].status, "no_co_mentions");
+  assert.equal(summarizeMentionComparisons([attribute], noHits)[0].highestSharePct, null);
+  const oneObject = analyzeMentionMatrix({ objects, attributes: [attribute], documents: [document(1, "Model A leak.")] });
+  assert.equal(summarizeMentionComparisons([attribute], oneObject)[0].status, "insufficient_objects");
+  assert.deepEqual(summarizeMentionComparisons([attribute], oneObject)[0].leadingObjectLabels, []);
+});
+
+test("user assessments bind to actual candidate evidence even outside the current evidence page", () => {
+  const documents = Array.from({ length: 6 }, (_, i) => document(i + 1,
+    i === 4 ? "Model A does not leak." : "Model A leak."));
+  const base: MentionAnalysisJob = { objects: [object], attributes: [attribute], documents };
+  const [lastPage] = analyzeMentionMatrix({ ...base, evidencePage: { objectIndex: 0, attributeIndex: 0, offset: 4, limit: 2 } });
+  const reference = (evidence: typeof lastPage.evidence[number]) => ({
+    contentId: evidence.contentId, field: evidence.field, projectionSha256: evidence.projectionSha256,
+    objectStart: evidence.objectMatch.start, objectEnd: evidence.objectMatch.end,
+    attributeStart: evidence.attributeMatch.start, attributeEnd: evidence.attributeMatch.end,
+  });
+  const reviewEntries: NonNullable<MentionAnalysisJob["reviewEntries"]> = [
+    { objectIndex: 0, attributeIndex: 0, verdict: "contradicts", reference: reference(lastPage.evidence[0]) },
+    { objectIndex: 0, attributeIndex: 0, verdict: "supports", reference: reference(lastPage.evidence[1]) },
+  ];
+  const [reviewed] = analyzeMentionMatrix({ ...base, reviewEntries,
+    evidencePage: { objectIndex: 0, attributeIndex: 0, offset: 0, limit: 1 } });
+  assert.equal(reviewed.evidence.length, 1);
+  assert.equal(reviewed.review?.supports, 1);
+  assert.equal(reviewed.review?.contradicts, 1);
+  assert.equal(reviewed.review?.unreviewed, 4);
+  assert.match(reviewed.review!.evidence[0].evidence.excerpt, /does not leak/);
+  const [tampered] = analyzeMentionMatrix({ ...base, reviewEntries: [
+    { ...reviewEntries[0], reference: { ...reviewEntries[0].reference, objectStart: 1 } },
+    reviewEntries[1],
+  ] });
+  assert.equal(tampered.review?.evidence.length, 1);
+  assert.equal(tampered.review?.unreviewed, 5);
+});
+
+test("definitions reject empty or duplicate labels and deduplicate aliases", () => {
+  assert.deepEqual(normalizeMentionDefinitions([{ label: " A ", aliases: ["Cup", "cup", " 杯 "] }]), [
+    { label: "A", aliases: ["Cup", "杯"] },
+  ]);
+  assert.throws(() => normalizeMentionDefinitions([{ label: "  ", aliases: ["cup"] }]), /Invalid mention label/);
+  assert.throws(() => normalizeMentionDefinitions([{ label: "A", aliases: [" "] }]), /Invalid mention alias/);
+  assert.throws(() => normalizeMentionDefinitions([{ label: "A", aliases: ["x"] }, { label: "a", aliases: ["y"] }]), /unique/);
+});
+
+test("mention analysis also runs through the shared CPU worker", async (t) => {
+  const cpu = createCpuExecutor();
+  t.after(() => cpu.stop());
+  const job: MentionAnalysisJob = { objects: [object], attributes: [attribute], documents: [document(1, "Model A leak.")] };
+  const result = await cpu.run({
+    sourceEntry: "src/modules/research/mention-analysis.ts",
+    compiledEntry: "dist/src/modules/research/mention-analysis.js",
+    workerData: job, timeoutMs: 10_000,
+  });
+  assert.deepEqual(result, analyzeMentionMatrix(job));
+});

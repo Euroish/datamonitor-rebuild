@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { buildApp } from "../../apps/api/src/app";
-import { bootstrapOwner } from "../../src/modules/access/sql";
+import { bootstrapOwner, createSession } from "../../src/modules/access/sql";
+import { analyzeMentionMatrix, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
+import { runMentionMatrix } from "../../src/modules/research/mention-matrix";
+import { analyzeResearchDiscovery, type DiscoveryAnalysisJob } from "../../src/modules/research/discovery-analysis";
+import { runResearchDiscovery } from "../../src/modules/research/discovery";
 import { runL2ResearchComparison } from "../../src/modules/research/comparison";
 import { analyzeL2, type L2AnalysisJob } from "../../src/modules/research/comparison-analysis";
 import { cancelResearchTask, createResearchTask, createResearchTaskRuntime } from "../../src/modules/research/tasks";
 import { CpuExecutorBusyError, createCpuExecutor, type CpuExecutor, type CpuJob } from "../../src/platform/cpu-executor";
-import type { L2ComparisonResponse } from "../../packages/contracts/src/research";
+import type { Actor } from "../../packages/contracts/src/access";
+import type { L2ComparisonResponse, MentionMatrixRequest } from "../../packages/contracts/src/research";
 import { testDatabase } from "../helpers/database";
 
 async function loginAs(
@@ -229,6 +234,344 @@ test("project analysis scopes and deduplicates batches, caches comparisons, and 
   const batchCells = (byBatch.json() as typeof l2FirstJson).analyses.overlapMatrix.data.cells;
   assert.equal(batchCells.length, 9);
   assert.ok(batchCells.some((cell) => cell.rowLabel !== cell.colLabel && cell.jaccardPct === 25));
+
+  await t.test("R6 automatic discovery needs no definitions and pages evidence on the same authorized sample", async () => {
+    const url = `/v1/projects/${projectId}/research/discovery`;
+    assert.equal((await app.inject({ method: "POST", url, headers: { origin }, payload: {} })).statusCode, 401);
+    const response = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: {} });
+    assert.equal(response.statusCode, 200, response.body);
+    const discovery = response.json();
+    assert.equal(discovery.status, "ready");
+    assert.equal(discovery.sampling.totalInScope, 5);
+    assert.equal(discovery.sampling.sampledWithTextCount, 5);
+    assert.equal(discovery.recognizedTextCount, 5);
+    const cursor = discovery.keywords.find((row: { term: string }) => row.term === "cursor");
+    assert.deepEqual([cursor.contentCount, cursor.occurrences, cursor.sampleSharePct], [2, 3, 40]);
+    assert.deepEqual(cursor.byPlatform, [{ platform: "reddit", sampleTextCount: 5, contentCount: 2, sharePct: 40 }]);
+    assert.equal(cursor.distinctPlatformHandles, 2);
+    assert.equal(cursor.unknownThreadCount, 2);
+    assert.equal(discovery.phrases.find((row: { phrase: string }) => row.phrase === "cursor agent").contentCount, 1);
+    const repeated = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: {} });
+    assert.equal(repeated.json().analysisFingerprint, discovery.analysisFingerprint);
+    const pageRequest = { evidence: { kind: "keyword", key: "cursor", offset: 1, limit: 1,
+      expectedFingerprint: discovery.analysisFingerprint } };
+    const page = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: pageRequest });
+    assert.equal(page.statusCode, 200, page.body);
+    assert.equal(page.json().evidencePage.hasMore, false);
+    assert.equal(page.json().keywords.find((row: { term: string }) => row.term === "cursor").evidence[0].contentId,
+      cursor.evidence[1].contentId);
+    const phrasePage = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: { evidence: {
+      kind: "phrase", key: "cursor agent", offset: 0, limit: 1, expectedFingerprint: discovery.analysisFingerprint,
+    } } });
+    assert.equal(phrasePage.statusCode, 200, phrasePage.body);
+    assert.equal(phrasePage.json().evidencePage.hasMore, false);
+    assert.equal(phrasePage.json().phrases.find((row: { phrase: string }) => row.phrase === "cursor agent").evidence.length, 1);
+    const invalidKey = await app.inject({ method: "POST", url, headers: ownerHeaders,
+      payload: { evidence: { ...pageRequest.evidence, key: "not-a-discovered-key" } } });
+    assert.equal(invalidKey.statusCode, 422, invalidKey.body);
+    const empty = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: { scope: { batchIds: [] } } });
+    assert.equal(empty.statusCode, 200, empty.body);
+    assert.equal(empty.json().status, "empty_scope");
+    assert.deepEqual(empty.json().keywords, []);
+    const { rows: [item] } = await db.pool.query<{ id: string; title: string | null; body_text: string | null }>(
+      "SELECT id, title, body_text FROM content WHERE external_id='t3_res4'");
+    try {
+      await db.pool.query("UPDATE content SET title=NULL, body_text=NULL WHERE id=$1", [item.id]);
+      const noText = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: { scope: { batchIds: [bA2] } } });
+      assert.equal(noText.statusCode, 200, noText.body);
+      assert.equal(noText.json().status, "no_text");
+      await db.pool.query("UPDATE content SET body_text='الطاقة الشمسية ممتازة' WHERE id=$1", [item.id]);
+      const unsupported = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: { scope: { batchIds: [bA2] } } });
+      assert.equal(unsupported.statusCode, 200, unsupported.body);
+      assert.equal(unsupported.json().status, "no_recognized_tokens");
+      const stale = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: pageRequest });
+      assert.equal(stale.statusCode, 409, stale.body);
+    } finally {
+      await db.pool.query("UPDATE content SET title=$2, body_text=$3 WHERE id=$1", [item.id, item.title, item.body_text]);
+    }
+  });
+
+  await t.test("R6 candidate matrix uses the authorized sample and locates the exact input", async () => {
+    const url = `/v1/projects/${projectId}/research/mention-matrix`;
+    const payload: MentionMatrixRequest = {
+      scope: {}, objects: [{ label: "Cursor", aliases: ["Cursor"] }],
+      attributes: [{ label: "pricing", aliases: ["billing", "price"] }],
+    };
+    assert.equal((await app.inject({ method: "POST", url, headers: { origin }, payload })).statusCode, 401);
+    const res = await app.inject({ method: "POST", url, headers: ownerHeaders, payload });
+    assert.equal(res.statusCode, 200, res.body);
+    const matrix = res.json();
+    assert.equal(matrix.sampling.totalInScope, 5);
+    assert.equal(matrix.sampling.sampledCount, 5);
+    assert.equal(matrix.sampling.sampledWithTextCount, 5);
+    assert.equal(matrix.sampling.sampledWithoutTextCount, 0);
+    assert.equal(matrix.sampling.includesAllScopeRecords, true);
+    assert.equal(new Set(matrix.sampling.sampledContentIds).size, 5);
+    assert.equal(matrix.cells[0].contentCount, 1);
+    assert.equal(matrix.cells[0].sampleSharePct, 20);
+    const evidence = matrix.cells[0].evidence[0];
+    assert.equal(evidence.field, "title");
+    assert.equal(evidence.excerpt.slice(evidence.objectMatch.start - evidence.excerptStart, evidence.objectMatch.end - evidence.excerptStart), "Cursor");
+    assert.equal(matrix.method.offsetUnit, "utf16_code_units_half_open");
+    assert.equal(matrix.method.version, "literal-sentence-cooccurrence-v2");
+    const comparisonResult = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: {
+      ...payload,
+      objects: [{ label: "Cursor", aliases: ["Cursor"] }, { label: "Release", aliases: ["Release"] }],
+      attributes: [{ label: "pricing", aliases: ["price"] }],
+    } });
+    assert.equal(comparisonResult.statusCode, 200, comparisonResult.body);
+    const compared = comparisonResult.json();
+    const cursor = compared.cells.find((cell: { objectLabel: string }) => cell.objectLabel === "Cursor");
+    const release = compared.cells.find((cell: { objectLabel: string }) => cell.objectLabel === "Release");
+    assert.deepEqual([cursor.objectMentionCount, cursor.contentCount, cursor.shareOfObjectMentionsPct], [2, 1, 50]);
+    assert.deepEqual([release.objectMentionCount, release.contentCount, release.shareOfObjectMentionsPct], [1, 0, 0]);
+    assert.deepEqual(compared.comparisons[0].leadingObjectLabels, ["Cursor"]);
+    assert.equal(compared.comparisons[0].minimumObjectMentionCount, 1);
+    assert.equal(cursor.sensitivity.withoutLargestKnownAuthor.tiedLargestGroups, 2);
+    assert.equal(cursor.sensitivity.withoutLargestKnownAuthor.remainingSharePctMin, 0);
+    assert.equal(cursor.sensitivity.withoutLargestKnownAuthor.remainingSharePctMax, 100);
+    assert.equal(cursor.sensitivity.withoutLargestExplicitThread, null);
+    const ambiguous = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: {
+      ...payload, objects: [{ label: "one", aliases: ["Cursor"] }, { label: "two", aliases: ["Cursor"] }],
+    } });
+    assert.equal(ambiguous.statusCode, 200, ambiguous.body);
+    assert.equal(ambiguous.json().comparisons[0].status, "ambiguous_aliases");
+    assert.deepEqual(ambiguous.json().comparisons[0].leadingObjectLabels, []);
+
+    const reviewBase: MentionMatrixRequest = { ...payload, attributes: [{ label: "feedback", aliases: ["agent", "price"] }] };
+    const reviewSample = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: reviewBase });
+    assert.equal(reviewSample.statusCode, 200, reviewSample.body);
+    const reviewMatrix = reviewSample.json();
+    assert.equal(reviewMatrix.cells[0].contentCount, 2);
+    const entries: NonNullable<MentionMatrixRequest["review"]>["entries"] = reviewMatrix.cells[0].evidence.map(
+      (item: typeof evidence, index: number) => ({
+        objectLabel: "Cursor", attributeLabel: "feedback", verdict: index === 0 ? "supports" : "contradicts",
+        reference: { contentId: item.contentId, field: item.field, projectionSha256: item.projectionSha256,
+          objectStart: item.objectMatch.start, objectEnd: item.objectMatch.end,
+          attributeStart: item.attributeMatch.start, attributeEnd: item.attributeMatch.end },
+      }));
+    const reviewRequest: MentionMatrixRequest = { ...reviewBase, review: {
+      claim: "A user-provided research hypothesis", expectedFingerprint: reviewMatrix.analysisFingerprint, entries,
+    } };
+    const reviewedResponse = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: reviewRequest });
+    assert.equal(reviewedResponse.statusCode, 200, reviewedResponse.body);
+    const reviewed = reviewedResponse.json();
+    assert.equal(reviewed.review.method, "user_provided_assessments");
+    assert.equal(reviewed.review.reviewedCount, 2);
+    assert.equal(reviewed.review.unreviewedCandidateCount, 0);
+    assert.deepEqual([reviewed.cells[0].review.supports, reviewed.cells[0].review.contradicts,
+      reviewed.cells[0].review.unreviewed], [1, 1, 0]);
+    assert.equal(reviewed.cells[0].review.evidence.length, 2);
+    assert.equal(reviewed.analysisFingerprint, reviewMatrix.analysisFingerprint);
+    const reordered = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: {
+      ...reviewRequest, review: { ...reviewRequest.review!, entries: [...entries].reverse() },
+    } });
+    assert.equal(reordered.statusCode, 200, reordered.body);
+    assert.equal(reordered.json().review.reviewFingerprint, reviewed.review.reviewFingerprint);
+    const partialReview = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: {
+      ...reviewRequest, review: { ...reviewRequest.review!, entries: [entries[0]] },
+    } });
+    assert.equal(partialReview.statusCode, 200, partialReview.body);
+    assert.equal(partialReview.json().review.unreviewedCandidateCount, 1);
+    assert.equal(partialReview.json().cells[0].review.unreviewed, 1);
+    assert.notEqual(partialReview.json().review.reviewFingerprint, reviewed.review.reviewFingerprint);
+    const tampered = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: {
+      ...reviewRequest, review: { ...reviewRequest.review!, entries: [
+        { ...entries[0], reference: { ...entries[0].reference, objectStart: entries[0].reference.objectStart + 1 } }, entries[1],
+      ] },
+    } });
+    assert.equal(tampered.statusCode, 422, tampered.body);
+    const wrongContent = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: {
+      ...reviewRequest, review: { ...reviewRequest.review!, entries: [
+        { ...entries[0], reference: { ...entries[0].reference, contentId: randomUUID() } }, entries[1],
+      ] },
+    } });
+    assert.equal(wrongContent.statusCode, 422, wrongContent.body);
+    const duplicateReview = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: {
+      ...reviewRequest, review: { ...reviewRequest.review!, entries: [entries[0], entries[0]] },
+    } });
+    assert.equal(duplicateReview.statusCode, 422, duplicateReview.body);
+    const staleReview = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: {
+      ...reviewRequest, review: { ...reviewRequest.review!, expectedFingerprint: "0".repeat(64) },
+    } });
+    assert.equal(staleReview.statusCode, 409, staleReview.body);
+
+    const again = await app.inject({ method: "POST", url, headers: ownerHeaders, payload });
+    assert.deepEqual(again.json().sampling.sampledContentIds, matrix.sampling.sampledContentIds);
+    assert.equal(again.json().analysisFingerprint, matrix.analysisFingerprint);
+    const pageRequest = { ...payload, evidence: { objectLabel: "Cursor", attributeLabel: "pricing",
+      offset: 0, limit: 1, expectedFingerprint: matrix.analysisFingerprint } };
+    const page = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: pageRequest });
+    assert.equal(page.statusCode, 200, page.body);
+    assert.equal(page.json().cells[0].evidence[0].contentId, evidence.contentId);
+    assert.equal(page.json().evidencePage.hasMore, false);
+    const { rows: [original] } = await db.pool.query<{ title: string }>("SELECT title FROM content WHERE id=$1", [evidence.contentId]);
+    try {
+      await db.pool.query("UPDATE content SET title='Cursor billing price revised' WHERE id=$1", [evidence.contentId]);
+      const stalePage = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: pageRequest });
+      assert.equal(stalePage.statusCode, 409, stalePage.body);
+    } finally {
+      await db.pool.query("UPDATE content SET title=$2 WHERE id=$1", [evidence.contentId, original.title]);
+    }
+    const changed = await app.inject({ method: "POST", url, headers: ownerHeaders,
+      payload: { ...pageRequest, attributes: [{ label: "pricing", aliases: ["cost"] }] } });
+    assert.equal(changed.statusCode, 409, changed.body);
+    const unknownLabel = await app.inject({ method: "POST", url, headers: ownerHeaders,
+      payload: { ...pageRequest, evidence: { ...pageRequest.evidence, attributeLabel: "unknown" } } });
+    assert.equal(unknownLabel.statusCode, 422, unknownLabel.body);
+    const empty = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: { ...payload, scope: { batchIds: [] } } });
+    assert.equal(empty.statusCode, 200, empty.body);
+    assert.equal(empty.json().sampling.totalInScope, 0);
+    assert.equal(empty.json().cells[0].contentCount, 0);
+    assert.equal(empty.json().cells[0].sampleSharePct, null);
+    const noImages = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: { ...payload, scope: { kinds: ["image"] } } });
+    assert.equal(noImages.statusCode, 200, noImages.body);
+    assert.deepEqual(noImages.json().scope.kinds, ["image"]);
+    assert.equal(noImages.json().sampling.sampledCount, 0);
+    const invalid = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: { ...payload, objects: [{ label: " ", aliases: ["x"] }] } });
+    assert.equal(invalid.statusCode, 422);
+    const { rows: [missingText] } = await db.pool.query<{ id: string; title: string; body_text: string }>(
+      "SELECT id,title,body_text FROM content WHERE external_id='t3_res4'");
+    try {
+      await db.pool.query("UPDATE content SET title=NULL,body_text=NULL WHERE id=$1", [missingText.id]);
+      const missing = await app.inject({ method: "POST", url, headers: ownerHeaders, payload });
+      assert.equal(missing.statusCode, 200, missing.body);
+      assert.equal(missing.json().sampling.sampledWithTextCount, 4);
+      assert.equal(missing.json().sampling.sampledWithoutTextCount, 1);
+      assert.equal(missing.json().cells[0].sampleSharePct, 25);
+    } finally {
+      await db.pool.query("UPDATE content SET title=$2,body_text=$3 WHERE id=$1", [missingText.id, missingText.title, missingText.body_text]);
+    }
+
+    const register = await app.inject({ method: "POST", url: "/v1/auth/register", headers: { origin },
+      payload: { email: "viewer@research.test", password: "viewer-password-123" } });
+    assert.equal(register.statusCode, 200, register.body);
+    const viewerHeaders = await loginAs(app, origin, "viewer@research.test", "viewer-password-123");
+    const { rows: [batch] } = await db.pool.query<{ visibility: string; created_by_user_id: string | null }>(
+      "SELECT visibility, created_by_user_id FROM collection_batch WHERE id=$1", [bA1]);
+    const { rows: [owner] } = await db.pool.query<{ id: string }>("SELECT id FROM app_user WHERE email='owner@research.test'");
+    await db.pool.query("UPDATE collection_batch SET visibility='private', created_by_user_id=$2 WHERE id=$1", [bA1, owner.id]);
+    try {
+      const restricted = await app.inject({ method: "POST", url, headers: viewerHeaders, payload: { ...payload, scope: { batchIds: [bA1] } } });
+      assert.equal(restricted.statusCode, 200, restricted.body);
+      assert.equal(restricted.json().sampling.totalInScope, 0);
+      assert.equal(restricted.json().cells[0].evidence.length, 0);
+      const shared = await app.inject({ method: "POST", url, headers: viewerHeaders, payload });
+      assert.equal(shared.statusCode, 200, shared.body);
+      assert.equal(shared.json().cells[0].contentCount, 0);
+      assert.ok(!JSON.stringify(shared.json()).includes("Cursor billing price"));
+      const privateReview = await app.inject({ method: "POST", url, headers: viewerHeaders, payload: reviewRequest });
+      assert.equal(privateReview.statusCode, 409, privateReview.body);
+      assert.ok(!privateReview.body.includes("Cursor billing price"));
+      const discoveryUrl = `/v1/projects/${projectId}/research/discovery`;
+      const privateDiscovery = await app.inject({ method: "POST", url: discoveryUrl, headers: viewerHeaders,
+        payload: { scope: { batchIds: [bA1] } } });
+      assert.equal(privateDiscovery.statusCode, 200, privateDiscovery.body);
+      assert.equal(privateDiscovery.json().status, "empty_scope");
+      assert.deepEqual(privateDiscovery.json().keywords, []);
+      const ownerDiscovery = await app.inject({ method: "POST", url: discoveryUrl, headers: ownerHeaders, payload: {} });
+      assert.equal(ownerDiscovery.statusCode, 200, ownerDiscovery.body);
+      const otherUserPage = await app.inject({ method: "POST", url: discoveryUrl, headers: viewerHeaders, payload: {
+        evidence: { kind: "keyword", key: "cursor", offset: 0, limit: 1, expectedFingerprint: ownerDiscovery.json().analysisFingerprint },
+      } });
+      assert.equal(otherUserPage.statusCode, 409, otherUserPage.body);
+      assert.ok(!otherUserPage.body.includes("Cursor billing price"));
+      const filteredProject = randomUUID();
+      await db.pool.query(
+        `INSERT INTO monitor_project(id,name,owner_user_id,visibility,dataset_mode,include_push_in_trends)
+         VALUES($1,'Shared source filter',$2,'shared','source_filter',true)`, [filteredProject, owner.id]);
+      await db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2)", [filteredProject, srcA]);
+      const filtered = await app.inject({ method: "POST", url: `/v1/projects/${filteredProject}/research/mention-matrix`, headers: viewerHeaders, payload });
+      assert.equal(filtered.statusCode, 200, filtered.body);
+      assert.equal(filtered.json().cells[0].contentCount, 0);
+      assert.ok(!JSON.stringify(filtered.json()).includes("Cursor billing price"));
+    } finally {
+      await db.pool.query("UPDATE collection_batch SET visibility=$2, created_by_user_id=$3 WHERE id=$1", [bA1, batch.visibility, batch.created_by_user_id]);
+    }
+  });
+
+  await t.test("R6 refuses publication after input, batch, or session revocation during calculation", async () => {
+    const { rows: [owner] } = await db.pool.query<{ id: string }>("SELECT id FROM app_user WHERE email='owner@research.test'");
+    const session = await createSession(db.pool, owner.id, "browser", [], null, 1);
+    const actor: Actor = { userId: owner.id, email: "owner@research.test", role: "owner", clientKind: "browser",
+      sessionId: session.id, scopes: [], allowedSourceIds: null };
+    const payload: MentionMatrixRequest = {
+      scope: {}, objects: [{ label: "Cursor", aliases: ["Cursor"] }],
+      attributes: [{ label: "pricing", aliases: ["price"] }],
+    };
+    const executor = (change: () => Promise<unknown>): CpuExecutor => ({
+      async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
+        const ready = typeof job === "function" ? await job() : job;
+        const result = analyzeMentionMatrix(ready.workerData as MentionAnalysisJob);
+        await change();
+        return result as T;
+      },
+      async stop() {},
+    });
+    const { rows: [item] } = await db.pool.query<{ id: string; body_text: string }>(
+      "SELECT id, body_text FROM content WHERE external_id='t3_res2'");
+    const discoveryExecutor = (change: () => Promise<unknown>): CpuExecutor => ({
+      async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
+        const ready = typeof job === "function" ? await job() : job;
+        const result = analyzeResearchDiscovery(ready.workerData as DiscoveryAnalysisJob);
+        await change();
+        return result as T;
+      },
+      async stop() {},
+    });
+    try {
+      await assert.rejects(runResearchDiscovery(db.pool, actor, projectId, {}, discoveryExecutor(() =>
+        db.pool.query("UPDATE content SET body_text='Changed during discovery' WHERE id=$1", [item.id]))), { statusCode: 409 });
+    } finally {
+      await db.pool.query("UPDATE content SET body_text=$2 WHERE id=$1", [item.id, item.body_text]);
+    }
+    const discoverySession = await createSession(db.pool, owner.id, "browser", [], null, 1);
+    await assert.rejects(runResearchDiscovery(db.pool, { ...actor, sessionId: discoverySession.id }, projectId, {}, discoveryExecutor(() =>
+      db.pool.query("DELETE FROM app_session WHERE id=$1", [discoverySession.id]))), { statusCode: 401 });
+    const initial = await runMentionMatrix(db.pool, actor, projectId, payload, executor(async () => {}));
+    const initialEvidence = initial.cells[0].evidence[0];
+    const reviewPayload: MentionMatrixRequest = { ...payload, review: {
+      claim: "A user-provided hypothesis", expectedFingerprint: initial.analysisFingerprint, entries: [{
+        objectLabel: "Cursor", attributeLabel: "pricing", verdict: "supports", reference: {
+          contentId: initialEvidence.contentId, field: initialEvidence.field, projectionSha256: initialEvidence.projectionSha256,
+          objectStart: initialEvidence.objectMatch.start, objectEnd: initialEvidence.objectMatch.end,
+          attributeStart: initialEvidence.attributeMatch.start, attributeEnd: initialEvidence.attributeMatch.end,
+        },
+      }],
+    } };
+    try {
+      await assert.rejects(runMentionMatrix(db.pool, actor, projectId, reviewPayload, executor(() =>
+        db.pool.query("UPDATE monitor_project_batch SET status='disabled' WHERE project_id=$1 AND batch_id=$2", [projectId, bA1]))), { statusCode: 409 });
+    } finally {
+      await db.pool.query("UPDATE monitor_project_batch SET status='enabled' WHERE project_id=$1 AND batch_id=$2", [projectId, bA1]);
+    }
+    try {
+      await assert.rejects(runMentionMatrix(db.pool, actor, projectId, payload, executor(() =>
+        db.pool.query("UPDATE content SET body_text='Changed during analysis' WHERE id=$1", [item.id]))), { statusCode: 409 });
+    } finally {
+      await db.pool.query("UPDATE content SET body_text=$2 WHERE id=$1", [item.id, item.body_text]);
+    }
+    try {
+      await assert.rejects(runMentionMatrix(db.pool, actor, projectId, payload, executor(() =>
+        db.pool.query("UPDATE content SET availability='deleted' WHERE id=$1", [item.id]))), { statusCode: 409 });
+    } finally {
+      await db.pool.query("UPDATE content SET availability='available' WHERE id=$1", [item.id]);
+    }
+    try {
+      await assert.rejects(runMentionMatrix(db.pool, actor, projectId, payload, executor(() =>
+        db.pool.query("UPDATE monitor_project_batch SET status='disabled' WHERE project_id=$1 AND batch_id=$2", [projectId, bA1]))), { statusCode: 409 });
+    } finally {
+      await db.pool.query("UPDATE monitor_project_batch SET status='enabled' WHERE project_id=$1 AND batch_id=$2", [projectId, bA1]);
+    }
+    try {
+      await assert.rejects(runMentionMatrix(db.pool, actor, projectId, payload, executor(() =>
+        db.pool.query("UPDATE app_session SET allowed_source_ids='{}'::uuid[] WHERE id=$1", [session.id]))), { statusCode: 404 });
+    } finally {
+      await db.pool.query("UPDATE app_session SET allowed_source_ids=NULL WHERE id=$1", [session.id]);
+    }
+    await assert.rejects(runMentionMatrix(db.pool, actor, projectId, payload, executor(() =>
+      db.pool.query("DELETE FROM app_session WHERE id=$1", [session.id]))), { statusCode: 401 });
+  });
 
   // L3 Sentiment task queue -> poll to completion -> inspect evidence -> delete
   const taskCreate = await app.inject({

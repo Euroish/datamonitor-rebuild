@@ -5,7 +5,9 @@ import type { ContentPlatform } from "../../../packages/contracts/src/common";
 import type { Filter } from "../../../packages/contracts/src/content";
 import type {
   AnalysisScopeRequest,
+  MonitorResearchScopeRequest,
   NormalizedAnalysisScope,
+  NormalizedMonitorResearchScope,
   ResearchBatchNode,
   ResearchScopeTreeResponse,
   ResearchTargetGroup,
@@ -17,6 +19,7 @@ import {
   loadAuthorizedBatches,
 } from "../collection/index";
 import { compileContentFilter, contentSourceTables, contentTables } from "../content/index";
+import { loadMonitor } from "../intelligence/index";
 import { loadProjectAccess, type Project } from "../projects/index";
 
 export interface AuthorizedTargetMember {
@@ -28,11 +31,12 @@ export interface AuthorizedTargetMember {
   batches: ResearchBatchNode[];
 }
 
-export interface ResolvedResearchContext {
-  project: Project;
+export interface ScopedResearchContext {
+  dataset: { mode: Project["dataset_mode"]; filter: Filter; includePushInTrends: boolean };
+  revision: number;
   dataVersion: string;
   targetGroups: ResearchTargetGroup[];
-  scope: NormalizedAnalysisScope;
+  scope: NormalizedMonitorResearchScope;
   /** Non-empty only when emptySelection is false */
   effectiveBatchMappings: Array<{
     batchId: string;
@@ -48,6 +52,11 @@ export interface ResolvedResearchContext {
     targetType: string;
   }>;
   useBatchMappings: boolean;
+}
+
+export interface ResolvedResearchContext extends ScopedResearchContext {
+  project: Project;
+  scope: NormalizedAnalysisScope;
 }
 
 export function deriveTargetIdentity(source: {
@@ -278,9 +287,7 @@ export async function resolveResearchContext(
   input: AnalysisScopeRequest = {},
 ): Promise<ResolvedResearchContext> {
   const project = await loadProjectAccess(db, actor, projectId);
-  if (input.from && input.to && Date.parse(input.from) >= Date.parse(input.to)) {
-    fail(422, "from must precede to");
-  }
+  validateResearchWindow(input);
   const batches = await loadAuthorizedProjectBatches(db, actor, project, input.batchIds);
   const allSourceIds = [...new Set([...project.source_ids, ...batches.map((b) => b.sourceId)])];
   const sources = await listSourcesByIds(db, allSourceIds);
@@ -302,7 +309,64 @@ export async function resolveResearchContext(
     latestDiscoveryIso = rows[0]?.latest ? rows[0].latest.toISOString() : null;
   }
   const dataVersion = computeDataVersion(project, targetGroups, latestDiscoveryIso);
+  return {
+    project,
+    dataset: { mode: project.dataset_mode, filter: project.filter, includePushInTrends: project.include_push_in_trends },
+    revision: project.revision,
+    dataVersion,
+    targetGroups,
+    ...selectResearchScope<NormalizedAnalysisScope["timeBasis"]>(targetGroups, project.dataset_mode, project.thread_aware, input, "published"),
+  };
+}
 
+export async function resolveMonitorResearchContext(
+  db: Pool | PoolClient,
+  actor: Actor,
+  monitorId: string,
+  input: MonitorResearchScopeRequest = {},
+): Promise<ScopedResearchContext> {
+  if ("batchIds" in input) fail(422, "Monitor discovery does not support batch selection");
+  if (input.sourceIds !== undefined && input.targetKeys !== undefined) {
+    fail(422, "Select either sourceIds or targetKeys, not both");
+  }
+  const { monitor, sourceIds } = await loadMonitor(db, actor, monitorId);
+  validateResearchWindow(input);
+  const sources = await listSourcesByIds(db, sourceIds);
+  const targetGroups = buildTargetGroups(sources, []);
+  let latestDiscoveryIso: string | null = null;
+  if (sourceIds.length) {
+    const { rows: [row] } = await db.query<{ latest: Date | null }>(
+      "SELECT MAX(last_fetched_at) AS latest FROM content_discovery WHERE collection_source_id = ANY($1::uuid[])",
+      [sourceIds],
+    );
+    latestDiscoveryIso = row.latest?.toISOString() ?? null;
+  }
+  const dataVersion = createHash("sha256").update(JSON.stringify({
+    monitorId, revision: monitor.revision, sourceIds: [...sourceIds].sort(), latestDiscoveryIso,
+  })).digest("hex").slice(0, 16);
+  return {
+    dataset: { mode: "source_filter", filter: {}, includePushInTrends: true },
+    revision: monitor.revision,
+    dataVersion,
+    targetGroups,
+    ...selectResearchScope(targetGroups, "source_filter", false, input, "published_at_or_first_seen"),
+  };
+}
+
+function validateResearchWindow(input: Pick<AnalysisScopeRequest, "from" | "to">) {
+  if (input.from && input.to && Date.parse(input.from) >= Date.parse(input.to)) {
+    fail(422, "from must precede to");
+  }
+}
+
+function selectResearchScope<T extends NormalizedMonitorResearchScope["timeBasis"]>(
+  targetGroups: ResearchTargetGroup[],
+  datasetMode: Project["dataset_mode"],
+  threadAware: boolean,
+  input: Omit<AnalysisScopeRequest, "timeBasis"> & { timeBasis?: T },
+  defaultTimeBasis: T,
+): Pick<ScopedResearchContext, "effectiveBatchMappings" | "effectiveSourceMappings" | "useBatchMappings"> &
+  { scope: Omit<NormalizedAnalysisScope, "timeBasis"> & { timeBasis: T } } {
   const batchLookup = new Map<string, { batchId: string; sourceId: string; targetKey: string; targetLabel: string; targetType: string }>();
   const sourceLookup = new Map<string, { sourceId: string; targetKey: string; targetLabel: string; targetType: string }>();
   for (const grp of targetGroups) {
@@ -328,7 +392,7 @@ export async function resolveResearchContext(
   let emptySelection = false;
   let effectiveBatchMappings: ResolvedResearchContext["effectiveBatchMappings"] = [];
   let effectiveSourceMappings: ResolvedResearchContext["effectiveSourceMappings"] = [];
-  let useBatchMappings = project.dataset_mode === "batch";
+  let useBatchMappings = datasetMode === "batch";
 
   if (input.batchIds !== undefined) {
     useBatchMappings = true;
@@ -371,48 +435,41 @@ export async function resolveResearchContext(
     ? [...new Set(effectiveBatchMappings.map((m) => m.targetKey))]
     : [...new Set(effectiveSourceMappings.map((m) => m.targetKey))];
 
-  const scope: NormalizedAnalysisScope = {
+  const scope: Omit<NormalizedAnalysisScope, "timeBasis"> & { timeBasis: T } = {
     emptySelection,
     selectedTargetKeys: selectedTargetKeys.sort(),
     selectedSourceIds: selectedSourceIds.sort(),
     selectedBatchIds: selectedBatchIds.sort(),
     from: input.from ?? null,
     to: input.to ?? null,
-    timeBasis: input.timeBasis ?? "published",
+    timeBasis: input.timeBasis ?? defaultTimeBasis,
     platforms: [...(input.platforms ?? [])].sort() as ContentPlatform[],
     kinds: [...(input.kinds ?? [])].sort() as Array<"post" | "comment" | "article">,
     communities: [...(input.communities ?? [])].map((c) => c.trim().replace(/^r\//i, "").toLowerCase()).filter(Boolean).sort(),
     languages: [...(input.languages ?? [])].sort(),
     signal: input.signal ?? null,
-    threadAware: input.threadAware ?? project.thread_aware,
+    threadAware: input.threadAware ?? threadAware,
     bucket: input.bucket ?? "day",
     includeUndated: input.includeUndated ?? true,
   };
 
-  return {
-    project,
-    dataVersion,
-    targetGroups,
-    scope,
-    effectiveBatchMappings,
-    effectiveSourceMappings,
-    useBatchMappings,
-  };
+  return { scope, effectiveBatchMappings, effectiveSourceMappings, useBatchMappings };
 }
 
 export function buildScopedSql(
   actor: Actor,
-  ctx: ResolvedResearchContext,
+  ctx: ScopedResearchContext,
 ): {
   cteSql: string;
   membershipSql: string;
   values: unknown[];
 } {
-  const { project, scope, effectiveBatchMappings, effectiveSourceMappings, useBatchMappings } = ctx;
+  const { dataset, scope, effectiveBatchMappings, effectiveSourceMappings, useBatchMappings } = ctx;
+  const monitorTime = scope.timeBasis === "published_at_or_first_seen";
   const requestFilter: Filter = {
-    ...(scope.from ? { from: scope.from } : {}),
-    ...(scope.to ? { to: scope.to } : {}),
-    timeBasis: scope.timeBasis,
+    ...(!monitorTime && scope.from ? { from: scope.from } : {}),
+    ...(!monitorTime && scope.to ? { to: scope.to } : {}),
+    timeBasis: scope.timeBasis === "published_at_or_first_seen" ? "published" : scope.timeBasis,
     ...(scope.platforms.length ? { platforms: scope.platforms } : {}),
     ...(scope.kinds.length ? { kinds: scope.kinds } : {}),
     ...(scope.communities.length ? { communities: scope.communities } : {}),
@@ -421,15 +478,15 @@ export function buildScopedSql(
   };
 
   const pullOnly =
-    project.dataset_mode === "source_filter" &&
-    !project.include_push_in_trends &&
-    !project.filter.deliveryMode;
+    dataset.mode === "source_filter" &&
+    !dataset.includePushInTrends &&
+    !dataset.filter.deliveryMode;
   const vis = useBatchMappings ? undefined : contentVisibility(actor);
   const compiled = compileContentFilter(
     actor,
     requestFilter,
     scope.selectedSourceIds,
-    project.filter,
+    dataset.filter,
     pullOnly,
     vis,
   );
@@ -438,6 +495,11 @@ export function buildScopedSql(
     values.push(val);
     return `$${values.length}`;
   };
+  const timeColumn = monitorTime ? "COALESCE(c.created_at_source,c.first_seen_at)"
+    : scope.timeBasis === "collected" ? "c.first_seen_at" : "c.created_at_source";
+  const monitorTimeClause = monitorTime
+    ? `${scope.from ? ` AND ${timeColumn} >= ${bind(scope.from)}::timestamptz` : ""}${scope.to ? ` AND ${timeColumn} < ${bind(scope.to)}::timestamptz` : ""}`
+    : "";
 
   let membershipCte: string;
   if (useBatchMappings) {
@@ -485,13 +547,13 @@ export function buildScopedSql(
   }
 
   const tables = compiled.needsSearchDocument ? contentTables : contentSourceTables;
-  const includeUndatedClause = scope.includeUndated ? "" : ` AND ${scope.timeBasis === "collected" ? "c.first_seen_at" : "c.created_at_source"} IS NOT NULL`;
+  const includeUndatedClause = scope.includeUndated ? "" : ` AND ${timeColumn} IS NOT NULL`;
 
   const membershipSql = `WITH ${membershipCte}
     SELECT rm.content_id, rm.target_key, rm.target_label, rm.target_type, rm.source_id
     FROM ${tables}
     JOIN raw_memberships rm ON rm.content_id = c.id
-    WHERE c.availability = 'available' AND (${compiled.text})${includeUndatedClause}`;
+    WHERE c.availability = 'available' AND (${compiled.text})${monitorTimeClause}${includeUndatedClause}`;
   const cteSql = `WITH ${membershipCte},
     dedup_content AS MATERIALIZED (
       SELECT DISTINCT ON (c.id)
@@ -517,7 +579,7 @@ export function buildScopedSql(
         p.code AS platform
       FROM ${tables}
       JOIN raw_memberships rm ON rm.content_id = c.id
-      WHERE c.availability = 'available' AND (${compiled.text})${includeUndatedClause}
+      WHERE c.availability = 'available' AND (${compiled.text})${monitorTimeClause}${includeUndatedClause}
       ORDER BY c.id
     ),
     scoped_memberships AS MATERIALIZED (

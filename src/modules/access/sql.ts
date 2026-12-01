@@ -59,6 +59,29 @@ export async function findActor(
       }
     : null;
 }
+// Revalidate the authenticated browser principal before returning work computed outside the request's initial auth check.
+export async function refreshBrowserActor(db: Pool | PoolClient, actor: Actor): Promise<Actor> {
+  if (actor.clientKind !== "browser") fail(401, "Browser session required");
+  const { rows: [row] } = await db.query<{
+    id: string; user_id: string; email: string; role: Actor["role"]; plan_tier: Actor["planTier"];
+    scopes: string[]; allowed_source_ids: string[] | null;
+  }>(
+    `SELECT s.id, u.id AS user_id, u.email, u.role, u.plan_tier, s.scopes, s.allowed_source_ids
+     FROM app_session s JOIN app_user u ON u.id=s.user_id
+     WHERE s.id=$1 AND u.id=$2 AND u.role=$3 AND s.client_kind='browser'
+       AND s.expires_at>NOW() AND u.status='active' AND s.credential_version=u.credential_version
+       AND (${browserIdlePolicy})
+       AND (s.mfa_verified_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM app_auth_mfa WHERE user_id=u.id))`,
+    [actor.sessionId, actor.userId, actor.role],
+  );
+  if (!row) fail(401, "Session no longer valid");
+  return {
+    sessionId: row.id, userId: row.user_id, email: row.email, role: row.role,
+    planTier: row.plan_tier ?? "free", clientKind: "browser", scopes: row.scopes,
+    allowedSourceIds: row.allowed_source_ids,
+  };
+}
+
 export async function createSession(
   client: Pool | PoolClient,
   userId: string,

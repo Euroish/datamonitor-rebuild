@@ -34,6 +34,13 @@ export const AnalysisScopeInput = Type.Object(
 
 export type AnalysisScopeRequest = Static<typeof AnalysisScopeInput>;
 
+const MonitorResearchTimeBasis = Type.Union([ResearchTimeBasis, Type.Literal("published_at_or_first_seen")]);
+const MonitorResearchScopeInput = Type.Object({
+  ...Type.Omit(AnalysisScopeInput, ["batchIds", "timeBasis", "threadAware", "bucket", "lang"]).properties,
+  timeBasis: Type.Optional(MonitorResearchTimeBasis),
+}, { additionalProperties: false });
+export type MonitorResearchScopeRequest = Static<typeof MonitorResearchScopeInput>;
+
 export interface ResearchBatchNode {
   batchId: string;
   jobId: string | null;
@@ -105,6 +112,10 @@ export interface NormalizedAnalysisScope {
   bucket: "6h" | "day";
   includeUndated: boolean;
 }
+
+export type NormalizedMonitorResearchScope = Omit<NormalizedAnalysisScope, "timeBasis"> & {
+  timeBasis: Static<typeof MonitorResearchTimeBasis>;
+};
 
 export interface AnalysisMethodology {
   dedupBasis: "canonical_content_id" | "thread_root_anchor";
@@ -304,6 +315,289 @@ export const L2ComparisonInput = Type.Object(
   { additionalProperties: false },
 );
 export type L2ComparisonRequest = Static<typeof L2ComparisonInput>;
+
+const MentionDefinition = Type.Object({
+  label: Type.String({ minLength: 1, maxLength: 80 }),
+  aliases: Type.Array(Type.String({ minLength: 1, maxLength: 80 }), { minItems: 1, maxItems: 5 }),
+}, { additionalProperties: false });
+
+const MentionReviewVerdict = Type.Union([
+  Type.Literal("supports"), Type.Literal("contradicts"), Type.Literal("uncertain"), Type.Literal("irrelevant"),
+]);
+const MentionReviewReference = Type.Object({
+  contentId: Id,
+  field: Type.Union([Type.Literal("title"), Type.Literal("body_text")]),
+  projectionSha256: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  objectStart: Type.Integer({ minimum: 0 }),
+  objectEnd: Type.Integer({ minimum: 0 }),
+  attributeStart: Type.Integer({ minimum: 0 }),
+  attributeEnd: Type.Integer({ minimum: 0 }),
+}, { additionalProperties: false });
+
+export const MentionMatrixInput = Type.Object({
+  scope: AnalysisScopeInput,
+  objects: Type.Array(MentionDefinition, { minItems: 1, maxItems: 6 }),
+  attributes: Type.Array(MentionDefinition, { minItems: 1, maxItems: 8 }),
+  evidence: Type.Optional(Type.Object({
+    objectLabel: Type.String({ minLength: 1, maxLength: 80 }),
+    attributeLabel: Type.String({ minLength: 1, maxLength: 80 }),
+    offset: Type.Integer({ minimum: 0, maximum: 600 }),
+    limit: Type.Integer({ minimum: 1, maximum: 100 }),
+    expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  }, { additionalProperties: false })),
+  review: Type.Optional(Type.Object({
+    claim: Type.String({ minLength: 1, maxLength: 500 }),
+    expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+    entries: Type.Array(Type.Object({
+      objectLabel: Type.String({ minLength: 1, maxLength: 80 }),
+      attributeLabel: Type.String({ minLength: 1, maxLength: 80 }),
+      verdict: MentionReviewVerdict,
+      reference: MentionReviewReference,
+    }, { additionalProperties: false }), { minItems: 1, maxItems: 100 }),
+  }, { additionalProperties: false })),
+}, { additionalProperties: false });
+export type MentionMatrixRequest = Static<typeof MentionMatrixInput>;
+
+const MentionMatch = Type.Object({
+  text: Type.String(),
+  start: Type.Integer({ minimum: 0 }),
+  end: Type.Integer({ minimum: 0 }),
+  ambiguous: Type.Boolean(),
+});
+
+const MentionSensitivity = Type.Union([Type.Null(), Type.Object({
+  excludedObjectCount: Type.Integer({ minimum: 1 }),
+  excludedCoMentionCountMin: Type.Integer({ minimum: 0 }),
+  excludedCoMentionCountMax: Type.Integer({ minimum: 0 }),
+  remainingObjectCount: Type.Integer({ minimum: 0 }),
+  remainingCoMentionCountMin: Type.Integer({ minimum: 0 }),
+  remainingCoMentionCountMax: Type.Integer({ minimum: 0 }),
+  remainingSharePctMin: Type.Union([Type.Number(), Type.Null()]),
+  remainingSharePctMax: Type.Union([Type.Number(), Type.Null()]),
+  tiedLargestGroups: Type.Integer({ minimum: 1 }),
+})]);
+
+const MentionEvidence = Type.Object({
+  contentId: Id,
+  platform: Platform,
+  field: Type.Union([Type.Literal("title"), Type.Literal("body_text")]),
+  projectionSha256: Type.String(),
+  fieldTruncated: Type.Boolean(),
+  excerpt: Type.String(),
+  excerptStart: Type.Integer({ minimum: 0 }),
+  excerptEnd: Type.Integer({ minimum: 0 }),
+  excerptTruncated: Type.Boolean(),
+  objectMatch: MentionMatch,
+  attributeMatch: MentionMatch,
+});
+
+export const MentionMatrixResponse = Type.Object({
+  projectId: Id,
+  dataVersion: Type.String(),
+  analysisFingerprint: Type.String(),
+  snapshotAt: DateTime,
+  generatedAt: DateTime,
+  scope: Type.Object({
+    emptySelection: Type.Boolean(),
+    selectedTargetKeys: Type.Array(Type.String()),
+    selectedSourceIds: Type.Array(Id),
+    selectedBatchIds: Type.Array(Id),
+    from: Type.Union([DateTime, Type.Null()]),
+    to: Type.Union([DateTime, Type.Null()]),
+    timeBasis: ResearchTimeBasis,
+    platforms: Type.Array(Platform),
+    kinds: Type.Array(Kind),
+    communities: Type.Array(Type.String()),
+    languages: Type.Array(Type.String()),
+    signal: Type.Union([Type.Literal("discussion"), Type.Literal("pain"), Type.Null()]),
+    threadAware: Type.Boolean(),
+    bucket: ResearchBucket,
+    includeUndated: Type.Boolean(),
+  }),
+  method: Type.Object({
+    version: Type.Literal("literal-sentence-cooccurrence-v2"),
+    offsetUnit: Type.Literal("utf16_code_units_half_open"),
+    projection: Type.Literal("postgres_left_title_512_body_4000_codepoints_v1"),
+    segmentationEngine: Type.String(),
+    notes: Type.Array(Type.String()),
+  }),
+  objects: Type.Array(MentionDefinition),
+  attributes: Type.Array(MentionDefinition),
+  review: Type.Union([Type.Null(), Type.Object({
+    claim: Type.String(),
+    method: Type.Literal("user_provided_assessments"),
+    reviewFingerprint: Type.String(),
+    reviewedCount: Type.Integer({ minimum: 0 }),
+    unreviewedCandidateCount: Type.Integer({ minimum: 0 }),
+  })]),
+  evidencePage: Type.Union([Type.Null(), Type.Object({
+    objectLabel: Type.String(),
+    attributeLabel: Type.String(),
+    offset: Type.Integer({ minimum: 0 }),
+    limit: Type.Integer({ minimum: 1 }),
+    hasMore: Type.Boolean(),
+  })]),
+  sampling: Type.Object({
+    strategy: Type.Literal("platform_time_engagement_stratified"),
+    seed: Type.String(),
+    totalInScope: Type.Integer({ minimum: 0 }),
+    scopeLimit: Type.Integer({ minimum: 0 }),
+    sampleLimit: Type.Integer({ minimum: 0 }),
+    candidateCount: Type.Integer({ minimum: 0 }),
+    sampledCount: Type.Integer({ minimum: 0 }),
+    sampledWithTextCount: Type.Integer({ minimum: 0 }),
+    sampledWithoutTextCount: Type.Integer({ minimum: 0 }),
+    includesAllScopeRecords: Type.Boolean(),
+    sampledContentIds: Type.Array(Id),
+    earliestSampleAt: Type.Union([DateTime, Type.Null()]),
+    latestSampleAt: Type.Union([DateTime, Type.Null()]),
+    undatedSampleCount: Type.Integer({ minimum: 0 }),
+    estimatedInputBytes: Type.Integer({ minimum: 0 }),
+    byteBudget: Type.Integer({ minimum: 0 }),
+    truncatedByByteBudget: Type.Boolean(),
+    titleTruncatedCount: Type.Integer({ minimum: 0 }),
+    bodyTruncatedCount: Type.Integer({ minimum: 0 }),
+    strata: Type.Array(Type.Object({
+      platform: Platform,
+      timeTier: Type.Integer({ minimum: 0, maximum: 3 }),
+      engagementTier: Type.Integer({ minimum: 1, maximum: 3 }),
+      scopeCount: Type.Integer({ minimum: 0 }),
+      sampledCount: Type.Integer({ minimum: 0 }),
+    })),
+  }),
+  comparisons: Type.Array(Type.Object({
+    attributeLabel: Type.String(),
+    status: Type.Union([Type.Literal("compared"), Type.Literal("insufficient_objects"),
+      Type.Literal("no_co_mentions"), Type.Literal("ambiguous_aliases")]),
+    eligibleObjectCount: Type.Integer({ minimum: 0 }),
+    minimumObjectMentionCount: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
+    ambiguousObjectLabels: Type.Array(Type.String()),
+    overlappingObjectLabels: Type.Array(Type.String()),
+    leadingObjectLabels: Type.Array(Type.String()),
+    highestSharePct: Type.Union([Type.Number(), Type.Null()]),
+  })),
+  cells: Type.Array(Type.Object({
+    objectLabel: Type.String(),
+    attributeLabel: Type.String(),
+    objectMentionCount: Type.Integer({ minimum: 0 }),
+    objectUnknownAuthorCount: Type.Integer({ minimum: 0 }),
+    objectUnknownThreadCount: Type.Integer({ minimum: 0 }),
+    objectAmbiguousAliasCount: Type.Integer({ minimum: 0 }),
+    objectMultiMentionCount: Type.Integer({ minimum: 0 }),
+    contentCount: Type.Integer({ minimum: 0 }),
+    ambiguousEvidenceCount: Type.Integer({ minimum: 0 }),
+    sampleSharePct: Type.Union([Type.Number(), Type.Null()]),
+    shareOfObjectMentionsPct: Type.Union([Type.Number(), Type.Null()]),
+    sensitivity: Type.Object({
+      withoutLargestKnownAuthor: MentionSensitivity,
+      withoutLargestExplicitThread: MentionSensitivity,
+    }),
+    review: Type.Union([Type.Null(), Type.Object({
+      supports: Type.Integer({ minimum: 0 }),
+      contradicts: Type.Integer({ minimum: 0 }),
+      uncertain: Type.Integer({ minimum: 0 }),
+      irrelevant: Type.Integer({ minimum: 0 }),
+      unreviewed: Type.Integer({ minimum: 0 }),
+      evidence: Type.Array(Type.Object({ verdict: MentionReviewVerdict, evidence: MentionEvidence })),
+    })]),
+    distinctPlatformHandles: Type.Integer({ minimum: 0 }),
+    unknownAuthorCount: Type.Integer({ minimum: 0 }),
+    largestAuthorContentCount: Type.Integer({ minimum: 0 }),
+    distinctExplicitThreads: Type.Integer({ minimum: 0 }),
+    unknownThreadCount: Type.Integer({ minimum: 0 }),
+    largestThreadContentCount: Type.Integer({ minimum: 0 }),
+    evidence: Type.Array(MentionEvidence),
+    evidenceTruncated: Type.Boolean(),
+  })),
+}, { additionalProperties: false });
+export type MentionMatrixResponse = Static<typeof MentionMatrixResponse>;
+
+const DiscoveryEvidenceKind = Type.Union([Type.Literal("keyword"), Type.Literal("phrase")]);
+export const ResearchDiscoveryInput = Type.Object({
+  scope: Type.Optional(AnalysisScopeInput),
+  evidence: Type.Optional(Type.Object({
+    kind: DiscoveryEvidenceKind,
+    key: Type.String({ minLength: 1, maxLength: 200 }),
+    offset: Type.Integer({ minimum: 0, maximum: 600 }),
+    limit: Type.Integer({ minimum: 1, maximum: 20 }),
+    expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  }, { additionalProperties: false })),
+}, { additionalProperties: false });
+export type ResearchDiscoveryRequest = Static<typeof ResearchDiscoveryInput>;
+
+export const MonitorResearchDiscoveryInput = Type.Object({
+  scope: Type.Optional(MonitorResearchScopeInput),
+  evidence: ResearchDiscoveryInput.properties.evidence,
+}, { additionalProperties: false });
+export type MonitorResearchDiscoveryRequest = Static<typeof MonitorResearchDiscoveryInput>;
+
+const DiscoveryEvidence = Type.Object({
+  contentId: Id,
+  platform: Platform,
+  field: Type.Union([Type.Literal("title"), Type.Literal("body_text")]),
+  projectionSha256: Type.String(),
+  fieldTruncated: Type.Boolean(),
+  excerpt: Type.String(),
+  excerptStart: Type.Integer({ minimum: 0 }),
+  excerptEnd: Type.Integer({ minimum: 0 }),
+});
+const DiscoveryCounts = {
+  contentCount: Type.Integer({ minimum: 0 }),
+  occurrences: Type.Integer({ minimum: 0 }),
+  sampleSharePct: Type.Union([Type.Number(), Type.Null()]),
+  byPlatform: Type.Array(Type.Object({
+    platform: Platform,
+    sampleTextCount: Type.Integer({ minimum: 1 }),
+    contentCount: Type.Integer({ minimum: 0 }),
+    sharePct: Type.Number(),
+  })),
+  distinctPlatformHandles: Type.Integer({ minimum: 0 }),
+  unknownAuthorCount: Type.Integer({ minimum: 0 }),
+  largestAuthorContentCount: Type.Integer({ minimum: 0 }),
+  distinctExplicitThreads: Type.Integer({ minimum: 0 }),
+  unknownThreadCount: Type.Integer({ minimum: 0 }),
+  largestThreadContentCount: Type.Integer({ minimum: 0 }),
+  evidence: Type.Array(DiscoveryEvidence),
+  evidenceTruncated: Type.Boolean(),
+};
+const DiscoveryResponseFields = {
+  dataVersion: Type.String(),
+  analysisFingerprint: Type.String(),
+  snapshotAt: DateTime,
+  generatedAt: DateTime,
+  scope: MentionMatrixResponse.properties.scope,
+  sampling: MentionMatrixResponse.properties.sampling,
+  status: Type.Union([Type.Literal("ready"), Type.Literal("empty_scope"),
+    Type.Literal("no_text"), Type.Literal("no_recognized_tokens")]),
+  method: Type.Object({
+    version: Type.Literal("en-zh-keyword-discovery-v1"),
+    offsetUnit: Type.Literal("utf16_code_units_half_open"),
+    projection: Type.Literal("postgres_left_title_512_body_4000_codepoints_v1"),
+    segmentationEngine: Type.String(),
+    tokenLimitPerContent: Type.Integer({ minimum: 1 }),
+    notes: Type.Array(Type.String()),
+  }),
+  recognizedTextCount: Type.Integer({ minimum: 0 }),
+  unrecognizedTextCount: Type.Integer({ minimum: 0 }),
+  tokenLimitReachedCount: Type.Integer({ minimum: 0 }),
+  evidencePage: Type.Union([Type.Null(), Type.Object({
+    kind: DiscoveryEvidenceKind,
+    key: Type.String(),
+    offset: Type.Integer({ minimum: 0 }),
+    limit: Type.Integer({ minimum: 1 }),
+    hasMore: Type.Boolean(),
+  })]),
+  keywords: Type.Array(Type.Object({ term: Type.String(), ...DiscoveryCounts })),
+  phrases: Type.Array(Type.Object({ phrase: Type.String(), ...DiscoveryCounts })),
+};
+export const ResearchDiscoveryResponse = Type.Object({ projectId: Id, ...DiscoveryResponseFields }, { additionalProperties: false });
+export type ResearchDiscoveryResponse = Static<typeof ResearchDiscoveryResponse>;
+export const MonitorResearchDiscoveryResponse = Type.Object({
+  monitorId: Id,
+  ...DiscoveryResponseFields,
+  scope: Type.Object({ ...MentionMatrixResponse.properties.scope.properties, timeBasis: MonitorResearchTimeBasis }),
+}, { additionalProperties: false });
+export type MonitorResearchDiscoveryResponse = Static<typeof MonitorResearchDiscoveryResponse>;
 
 export interface L2TermItem {
   term: string;
