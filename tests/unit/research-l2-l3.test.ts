@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Pool, PoolClient } from "pg";
-import type { Actor } from "../../packages/contracts/src/access";
-import { buildApp } from "../../apps/api/src/app";
-import { createCpuExecutor } from "../../src/platform/cpu-executor";
+import { CpuExecutorBusyError, createCpuExecutor } from "../../src/platform/cpu-executor";
 import {
   cleanTextForAnalysis,
   computeDistinctiveTermsForGroups,
@@ -15,21 +12,9 @@ import {
   tokenizeText,
 } from "../../src/shared/text/analysis";
 import {
-  clearL2ResearchCacheForTests,
-  runL2ResearchComparison,
   runSentimentAnalysisTask,
   runTopicDiscoveryTask,
 } from "../../src/modules/research/index";
-
-const adminActor: Actor = {
-  sessionId: "00000000-0000-0000-0000-000000000001",
-  userId: "00000000-0000-0000-0000-000000000010",
-  email: "admin@siftline.test",
-  role: "admin",
-  clientKind: "browser",
-  scopes: [],
-  allowedSourceIds: null,
-};
 
 test("bilingual text cleaning & tokenization handles empty, URLs, short codes, and EN+ZH mixed phrases", () => {
   assert.equal(cleanTextForAnalysis(null), "");
@@ -152,213 +137,26 @@ test("deterministic NMF topic discovery clusters separable themes reproducibly",
   assert.notEqual(map1.get("p1"), map1.get("l1"));
 });
 
-test("research comparison shares cold work, bounds overload and invalidates results when scope changes", async (t) => {
-  clearL2ResearchCacheForTests();
-  const projectId = "99999999-9999-9999-9999-999999999902";
-  const srcA = "11111111-1111-1111-1111-111111111101";
-  const srcB = "11111111-1111-1111-1111-111111111102";
-  const batchA1 = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa01";
-  const batchA2 = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaa02";
-  const batchB1 = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbb01";
-
-  let projectRevision = 1;
-  const mockProject = () => ({
-    id: projectId,
-    name: "Dataset B L2 Project",
-    description: null,
-    revision: projectRevision,
-    dataset_mode: "batch",
-    owner_user_id: adminActor.userId,
-    visibility: "private",
-    thread_aware: true,
-    created_at: new Date("2026-11-20T00:00:00.000Z"),
-    updated_at: new Date("2026-11-24T00:00:00.000Z"),
-    source_ids: [srcA, srcB],
-    can_edit: true,
-    enabled_batch_count: 3,
-    total_batch_count: 3,
-    batch_ids: [batchA1, batchA2, batchB1],
-    enabled_batch_ids: [batchA1, batchA2, batchB1],
+test("CPU admission holds bounded waiting work until a slot frees up", async () => {
+  const executor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const finished = new Error("fixture work finished before starting a worker");
+  const entered: number[] = [];
+  const submit = (id: number) => executor.run(async () => {
+    entered.push(id);
+    await gate;
+    throw finished;
   });
-
-  let l2ScopeQueryCount = 0;
-  let l2AggQueryCount = 0;
-  let failNextComparison = false;
-  const handleQuery = async (sqlText: string, _params: unknown[] = []) => {
-    const sql = sqlText.replace(/\s+/g, " ").trim();
-    if (sql.startsWith("BEGIN") || sql.startsWith("COMMIT") || sql.startsWith("ROLLBACK") || sql.startsWith("SET ")) {
-      return { rows: [], rowCount: 0 };
-    }
-    if (sql.includes("FROM intel_research_cache") || sql.includes("INSERT INTO intel_research_cache")) {
-      return { rows: [], rowCount: 0 };
-    }
-    if (sql.includes("FROM monitor_project p")) {
-      return { rows: [mockProject()], rowCount: 1 };
-    }
-    if (sql.includes("FROM monitor_project_batch WHERE project_id=$1")) {
-      return {
-        rows: [
-          { batch_id: batchA1, status: "enabled" },
-          { batch_id: batchA2, status: "enabled" },
-          { batch_id: batchB1, status: "enabled" },
-        ],
-        rowCount: 3,
-      };
-    }
-    if (sql.includes("FROM collection_batch b JOIN collection_source cs")) {
-      return {
-        rows: [
-          { batchId: batchA1, jobId: null, sourceId: srcA, sourceLabel: "Keyword A", platform: "reddit", provider: "official", deliveryMode: "direct", label: "Batch A1", itemCount: 3, visibility: "shared", createdAt: "2026-11-20T00:00:00.000Z" },
-          { batchId: batchA2, jobId: null, sourceId: srcA, sourceLabel: "Keyword A", platform: "reddit", provider: "official", deliveryMode: "direct", label: "Batch A2", itemCount: 1, visibility: "shared", createdAt: "2026-11-21T00:00:00.000Z" },
-          { batchId: batchB1, jobId: null, sourceId: srcB, sourceLabel: "Keyword B", platform: "x", provider: "official", deliveryMode: "direct", label: "Batch B1", itemCount: 2, visibility: "shared", createdAt: "2026-11-22T00:00:00.000Z" },
-        ],
-        rowCount: 3,
-      };
-    }
-    if (sql.includes("FROM collection_source cs")) {
-      const mkDate = new Date("2026-11-20T00:00:00.000Z");
-      return {
-        rows: [
-          { id: srcA, label: "Keyword A", platform: "reddit", primary_provider: "official", fallback_provider: null, delivery_mode: "direct", target: { type: "search", query: "Keyword A" }, content_kind: "post", state: "enabled", created_at: mkDate, updated_at: mkDate, revision: 1, schedule: {}, tier: "tier1", owner_entity_id: adminActor.userId, source_group: null, tags: [], locale: null, fetch_policy: {}, feed_lane: "discussion", quality_grade: null, health: {}, automatic_collection_blocked: false, coverage: "full", usage_domain: "research" },
-          { id: srcB, label: "Keyword B", platform: "x", primary_provider: "official", fallback_provider: null, delivery_mode: "direct", target: { type: "search", query: "Keyword B" }, content_kind: "post", state: "enabled", created_at: mkDate, updated_at: mkDate, revision: 1, schedule: {}, tier: "tier1", owner_entity_id: adminActor.userId, source_group: null, tags: [], locale: null, fetch_policy: {}, feed_lane: "discussion", quality_grade: null, health: {}, automatic_collection_blocked: false, coverage: "full", usage_domain: "research" },
-        ],
-        rowCount: 2,
-      };
-    }
-    if (sql.includes("MAX(GREATEST") || sql.includes("latest_discovery_at")) {
-      return { rows: [{ latest_at: "2026-11-23T08:05:00.000Z" }], rowCount: 1 };
-    }
-    if (sql.includes("SELECT rm.content_id, rm.target_key")) {
-      l2ScopeQueryCount++;
-      return { rows: [], rowCount: 0 };
-    }
-    if (sql.includes("AS text_docs")) {
-      l2AggQueryCount++;
-      if (failNextComparison) {
-        failNextComparison = false;
-        throw Object.assign(new Error("statement timeout"), { code: "57014" });
-      }
-      return { rows: [{
-        total: [{ total_count: 5, undated_count: 0 }],
-        object_stats: [
-          { obj_key: "search:keyword a", obj_label: "Keyword A", obj_type: "search", content_count: 4, posts_count: 3, comments_count: 1, exclusive_count: 3, avg_eng: 30, reported_comments_sum: "18" },
-          { obj_key: "search:keyword b", obj_label: "Keyword B", obj_type: "search", content_count: 2, posts_count: 1, comments_count: 1, exclusive_count: 1, avg_eng: 27, reported_comments_sum: "12" },
-        ],
-        object_trends: [],
-        object_platforms: [],
-        object_communities: [],
-        overlaps: [
-          { row_key: "search:keyword a", col_key: "search:keyword a", inter_cnt: 4 },
-          { row_key: "search:keyword a", col_key: "search:keyword b", inter_cnt: 1 },
-          { row_key: "search:keyword b", col_key: "search:keyword a", inter_cnt: 1 },
-          { row_key: "search:keyword b", col_key: "search:keyword b", inter_cnt: 2 },
-        ],
-        text_docs: JSON.stringify([
-          { id: "c1", title: "Cursor agent comparison", body_text: "fast workflow reliability", clean_excerpt: "fast workflow", ts_utc: new Date("2026-11-20T10:00:00Z"), engagement_score: 52, obj_keys: ["search:keyword a", "search:keyword b"] },
-          { id: "c2", title: "Cursor pricing feedback", body_text: "expensive plan", clean_excerpt: "expensive", ts_utc: new Date("2026-11-21T10:00:00Z"), engagement_score: 24, obj_keys: ["search:keyword a"] },
-          { id: "c5", title: "Windsurf comment", body_text: "cascade speed", clean_excerpt: "cascade speed", ts_utc: new Date("2026-11-23T08:00:00Z"), engagement_score: 2, obj_keys: ["search:keyword b"] },
-        ]),
-      }], rowCount: 1 };
-    }
-    return { rows: [], rowCount: 0 };
-  };
-
-  const client = { query: handleQuery, release: () => undefined } as unknown as PoolClient;
-  const pool = { query: handleQuery, connect: async () => client } as unknown as Pool;
-
-  const cpuExecutor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
-  t.after(() => cpuExecutor.stop());
-  const run = () => runL2ResearchComparison(pool, adminActor, projectId, {
-    batchIds: [batchA1, batchA2, batchB1],
-    lang: "zh",
-  }, cpuExecutor);
-  failNextComparison = true;
-  await assert.rejects(run(), { code: "57014" });
-  const [first, shared] = await Promise.all([run(), run()]);
-  assert.strictEqual(first, shared);
-  assert.equal(first.cacheStatus, "miss");
-  assert.equal(first.sampledCount, 3);
-  assert.deepEqual([l2ScopeQueryCount, l2AggQueryCount], [2, 2]);
-
-  const cellAB = first.analyses.overlapMatrix.data.cells.find(
-    (c) => c.rowKey === "search:keyword a" && c.colKey === "search:keyword b",
-  );
-  assert.equal(cellAB?.intersectionCount, 1);
-  assert.equal(cellAB?.unionCount, 5);
-  assert.equal(cellAB?.jaccardPct, 20);
-
-  // Second identical request hits cache
-  const second = await runL2ResearchComparison(pool, adminActor, projectId, {
-    batchIds: [batchA1, batchA2, batchB1],
-    lang: "zh",
-  }, cpuExecutor);
-  assert.equal(second.cacheStatus, "hit");
-
-  // Version change invalidates cache
-  projectRevision = 2;
-  const third = await runL2ResearchComparison(pool, adminActor, projectId, {
-    batchIds: [batchA1, batchA2, batchB1],
-    lang: "zh",
-  }, cpuExecutor);
-  assert.equal(third.cacheStatus, "miss");
-
-  // Distinct cold comparisons queue cleanly up to the bounded limit instead of failing immediately with 503
-  clearL2ResearchCacheForTests();
-  let releaseFirst!: () => void;
-  let blockFirstL2Query = true;
-  let notifyFirstEntered!: () => void;
-  const firstEntered = new Promise<void>((resolve) => { notifyFirstEntered = resolve; });
-  const baseQuery = handleQuery;
-  const originalClientQuery = client.query;
-  client.query = (async (text: string, params?: unknown[]) => {
-    if (typeof text === "string" && text.includes("AS text_docs") && blockFirstL2Query) {
-      blockFirstL2Query = false;
-      notifyFirstEntered();
-      await new Promise<void>((done) => { releaseFirst = done; });
-    }
-    return baseQuery(text, params);
-  }) as unknown as PoolClient["query"];
-  const q1 = runL2ResearchComparison(pool, adminActor, projectId, { batchIds: [batchA1, batchA2, batchB1], lang: "zh", compareMode: "target" }, cpuExecutor);
-  await firstEntered;
-  const q2 = runL2ResearchComparison(pool, adminActor, projectId, { batchIds: [batchA1, batchA2, batchB1], lang: "zh", compareMode: "batch" }, cpuExecutor);
-  const q3 = runL2ResearchComparison(pool, adminActor, projectId, { batchIds: [batchA1, batchA2, batchB1], lang: "en", compareMode: "target" }, cpuExecutor);
-  // Mocked database calls settle as microtasks; drain them before testing overflow.
-  await new Promise<void>(resolve => setImmediate(resolve));
+  const drained = Promise.allSettled([1, 2, 3].map(submit));
   try {
-    await assert.rejects(
-      runL2ResearchComparison(pool, adminActor, projectId, { batchIds: [batchA1, batchA2, batchB1], lang: "en", compareMode: "batch" }, cpuExecutor),
-      (err: unknown) => (err as { statusCode?: number }).statusCode === 503,
-    );
+    await assert.rejects(submit(4), CpuExecutorBusyError);
+    assert.deepEqual(entered, [1]);
   } finally {
-    releaseFirst();
+    release();
+    await drained;
+    await executor.stop();
   }
-  const [r1, r2, r3] = await Promise.all([q1, q2, q3]);
-  assert.equal(r1.cacheStatus, "miss");
-  assert.equal(r2.cacheStatus, "miss");
-  assert.equal(r3.cacheStatus, "miss");
-  client.query = originalClientQuery;
-
-  // Route authentication guard checks
-  const app = await buildApp({
-    pool,
-    origin: "https://research.example.test",
-    sessionSecret: "research-l2-l3-test-session-secret-01",
-    publicRead: true,
-    mfa: { key: Buffer.alloc(32, 8), required: true },
-  });
-  t.after(() => app.close());
-
-  for (const [method, url] of [
-    ["POST", `/v1/projects/${projectId}/research/l2`],
-    ["GET", `/v1/projects/${projectId}/research/tasks`],
-    ["POST", `/v1/projects/${projectId}/research/tasks`],
-  ] as const) {
-    const res = await app.inject({
-      method,
-      url,
-      headers: method === "POST" ? { origin: "https://research.example.test" } : undefined,
-      payload: method === "POST" ? {} : undefined,
-    });
-    assert.equal(res.statusCode, 401, `${method} ${url} must require authentication`);
-  }
+  assert.deepEqual(await drained, [1, 2, 3].map(() => ({ status: "rejected", reason: finished })));
+  assert.deepEqual(entered, [1, 2, 3]);
 });

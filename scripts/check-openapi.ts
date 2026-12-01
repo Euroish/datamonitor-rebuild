@@ -57,6 +57,7 @@ async function main(): Promise<void> {
       "/v1/content",
       "/v1/content/stories",
       "/v1/sources",
+      "/v1/sources/{id}/ingest",
       "/v1/projects",
       "/v1/ai/events",
       "/v1/feed/stream",
@@ -73,8 +74,10 @@ async function main(): Promise<void> {
 
     for (const [openApiPath, ops] of Object.entries(paths)) {
       const fastifyRoute = openApiToFastifyRoute(openApiPath);
-      for (const methodKey of Object.keys(ops)) {
+      for (const [methodKey, operation] of Object.entries(ops)) {
         const method = methodKey.toUpperCase();
+        if (!["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(method)) continue;
+        assert.ok((operation as { operationId?: string }).operationId, `Missing operationId for ${method} ${openApiPath}`);
         if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) continue;
         operationCount++;
 

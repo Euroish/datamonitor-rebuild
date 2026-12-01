@@ -3,8 +3,11 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { buildApp } from "../../apps/api/src/app";
 import { bootstrapOwner } from "../../src/modules/access/sql";
+import { runL2ResearchComparison } from "../../src/modules/research/comparison";
+import { analyzeL2, type L2AnalysisJob } from "../../src/modules/research/comparison-analysis";
 import { cancelResearchTask, createResearchTask, createResearchTaskRuntime } from "../../src/modules/research/tasks";
-import { createCpuExecutor } from "../../src/platform/cpu-executor";
+import { CpuExecutorBusyError, createCpuExecutor, type CpuExecutor, type CpuJob } from "../../src/platform/cpu-executor";
+import type { L2ComparisonResponse } from "../../packages/contracts/src/research";
 import { testDatabase } from "../helpers/database";
 
 async function loginAs(
@@ -189,8 +192,7 @@ test("project analysis scopes and deduplicates batches, caches comparisons, and 
   assert.equal((await overview([bA1, bB1])).scale.data.deduplicatedContentCount, 4);
   assert.equal((await overview([])).scale.data.deduplicatedContentCount, 0);
 
-  // L2 comparison + PG16 cache hit check + Jaccard 20%
-  const l2Payload = { lang: "zh", windowSplitAt: "2026-11-22T00:00:00.000Z" };
+  const l2Payload = { lang: "zh", windowSplitAt: "2026-11-22T00:00:00.000Z" } as const;
   const l2First = await app.inject({
     method: "POST",
     url: `/v1/projects/${projectId}/research/l2`,
@@ -198,15 +200,12 @@ test("project analysis scopes and deduplicates batches, caches comparisons, and 
     payload: l2Payload,
   });
   assert.equal(l2First.statusCode, 200, l2First.body);
-  const l2FirstJson = l2First.json() as {
-    cacheStatus: string;
-    analyses: { overlapMatrix: { data: { cells: Array<{ rowLabel: string; colLabel: string; jaccardPct: number }> } } };
-  };
+  const l2FirstJson = l2First.json<L2ComparisonResponse>();
   assert.equal(l2FirstJson.cacheStatus, "miss");
   const ab = l2FirstJson.analyses.overlapMatrix.data.cells.find(
     (c) => c.rowLabel === "Keyword A" && c.colLabel === "Keyword B",
   );
-  assert.equal(ab?.jaccardPct, 20);
+  assert.deepEqual([ab?.intersectionCount, ab?.unionCount, ab?.jaccardPct], [1, 5, 20]);
   const { beforeSampleCount, afterSampleCount, rising } = l2First.json().analyses.windowTermShifts.data;
   assert.deepEqual([beforeSampleCount, afterSampleCount], [3, 2]);
   assert.ok(rising.some((row: { afterEvidenceIds: string[] }) => row.afterEvidenceIds.length > 0));
@@ -279,23 +278,18 @@ test("project analysis scopes and deduplicates batches, caches comparisons, and 
   });
   assert.equal(delRes.statusCode, 200);
 
+  const { rows: [owner] } = await db.pool.query<{ id: string }>("SELECT id FROM app_user WHERE email='owner@research.test'");
+  const actor = { userId: owner.id, email: "owner@research.test", role: "owner" as const,
+    clientKind: "browser" as const, sessionId: randomUUID(), scopes: [], allowedSourceIds: null };
   await t.test("accepted tasks wait for shared CPU capacity and can be cancelled while waiting", async () => {
-    const { rows: [owner] } = await db.pool.query<{ id: string }>("SELECT id FROM app_user WHERE email='owner@research.test'");
-    const actor = { userId: owner.id, email: "owner@research.test", role: "owner" as const,
-      clientKind: "browser" as const, sessionId: randomUUID(), scopes: [], allowedSourceIds: null };
     const executor = createCpuExecutor({ concurrency: 1, maxQueued: 0 });
     const runtime = createResearchTaskRuntime();
     let release!: () => void;
-    let markStarted!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    const started = new Promise<void>((resolve) => { markStarted = resolve; });
     const occupant = executor.run(async () => {
-      markStarted();
       await gate;
-      return { sourceEntry: "src/modules/research/worker.ts", compiledEntry: "dist/src/modules/research/worker.js",
-        workerData: { taskType: "sentiment", docs: [], lang: "en" }, timeoutMs: 10_000 };
-    });
-    await started;
+      throw new Error("fixture released the CPU slot without running a worker");
+    }).catch(() => {});
     const create = () => createResearchTask(db.pool, actor, projectId,
       { taskType: "sentiment", scope: { lang: "en" }, config: { sampleLimit: 500 } }, executor, runtime);
     const readTask = async (id: string) => (await db.pool.query<{ status: string; progress_stage: string; sample_count: number }>(
@@ -315,7 +309,7 @@ test("project analysis scopes and deduplicates batches, caches comparisons, and 
       await cancelResearchTask(db.pool, actor, projectId, second.id, runtime);
       release();
       await occupant;
-      for (let i = 0; i < 100; i++) {
+      for (let i = 0; i < 300; i++) {
         const task = await readTask(first.id);
         if (task.status === "succeeded" || task.status === "failed") break;
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -326,9 +320,33 @@ test("project analysis scopes and deduplicates batches, caches comparisons, and 
       assert.equal((await readTask(second.id)).status, "cancelled");
     } finally {
       release();
-      await occupant.catch(() => {});
+      await occupant;
       await runtime.stop();
       await executor.stop();
     }
+  });
+
+  await t.test("L2 drops a stale scope, recovers from rejected admission, and shares cold work", async () => {
+    const disabled = await app.inject({ method: "PATCH", url: `/v1/projects/${projectId}/batches/${bA2}`,
+      headers: ownerHeaders, payload: { status: "disabled" } });
+    assert.equal(disabled.statusCode, 200, disabled.body);
+    let admissions = 0;
+    const executor: CpuExecutor = {
+      async run<T>(job: CpuJob<T> | (() => Promise<CpuJob<T>>)): Promise<T> {
+        if (++admissions === 1) throw new CpuExecutorBusyError();
+        const { workerData } = typeof job === "function" ? await job() : job;
+        return analyzeL2(workerData as L2AnalysisJob) as T;
+      },
+      async stop() {},
+    };
+    const compare = () => runL2ResearchComparison(db.pool, actor, projectId, l2Payload, executor);
+    // A warm result from the old membership must not bypass admission for the new one.
+    await assert.rejects(compare(), CpuExecutorBusyError);
+    const [changed, peer] = await Promise.all([compare(), compare()]);
+    assert.equal(admissions, 2, "the two cold requests should share one admission");
+    assert.notEqual(changed.dataVersion, l2FirstJson.dataVersion);
+    assert.equal(changed.cacheStatus, "miss");
+    assert.equal(changed.sampledCount, 4);
+    assert.deepEqual(peer.analyses.overlapMatrix.data, changed.analyses.overlapMatrix.data);
   });
 });

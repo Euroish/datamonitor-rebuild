@@ -25,11 +25,9 @@ test("collection dispatch balances due discovery, paid recovery and queue age", 
   }
   async function selected() {
     assert.equal(await workOnce(db.pool, []), true);
-    const rows = (await db.pool.query<{ id: string; wait_seconds: number }>(
-      "SELECT id,EXTRACT(EPOCH FROM (now()-next_run_at))::float8 AS wait_seconds FROM source_collection_job WHERE status='failed'",
-    )).rows;
+    const { rows } = await db.pool.query<{ id: string }>("SELECT id FROM source_collection_job WHERE status='failed'");
     assert.equal(rows.length, 1);
-    return rows[0];
+    return rows[0].id;
   }
   async function clear() { await db.pool.query("DELETE FROM source_collection_job"); }
 
@@ -39,10 +37,7 @@ test("collection dispatch balances due discovery, paid recovery and queue age", 
     const backfillSource = await source();
     const scheduled = await job(scheduledSource, { purpose: "scheduled", age: 1 });
     await job(backfillSource, { purpose: "collect", age: 2 });
-    const actual = await selected();
-    assert.equal(actual.id, scheduled);
-    t.diagnostic(`mock scheduled queue wait: ${actual.wait_seconds.toFixed(2)}s`);
-    await clear();
+    assert.equal(await selected(), scheduled);
   });
   await t.test("an aged backfill is not starved by a newly due scan", async () => {
     await clear();
@@ -50,10 +45,7 @@ test("collection dispatch balances due discovery, paid recovery and queue age", 
     const backfillSource = await source();
     await job(scheduledSource, { purpose: "scheduled", age: 1 });
     const backfill = await job(backfillSource, { purpose: "collect", age: 60 });
-    const actual = await selected();
-    assert.equal(actual.id, backfill);
-    t.diagnostic(`mock aged backfill queue wait: ${actual.wait_seconds.toFixed(2)}s`);
-    await clear();
+    assert.equal(await selected(), backfill);
   });
   await t.test("a known paid recovery is prioritized without taking a new Run slot", async () => {
     await clear();
@@ -61,17 +53,14 @@ test("collection dispatch balances due discovery, paid recovery and queue age", 
     const recoverySource = await source();
     await job(scheduledSource, { purpose: "scheduled", age: 3 });
     const recovery = await job(recoverySource, { purpose: "collect", age: 1, state: { phase: "reading", runId: "fixture-run" } });
-    const actual = await selected();
-    assert.equal(actual.id, recovery);
-    t.diagnostic(`mock recovery queue wait: ${actual.wait_seconds.toFixed(2)}s`);
-    await clear();
+    assert.equal(await selected(), recovery);
   });
   await t.test("a future unstarted task does not block a due task on the same source", async () => {
     await clear();
     const sourceId = await source();
     await job(sourceId, { purpose: "scheduled", age: -120, createdAge: 120 });
     const due = await job(sourceId, { purpose: "manual", operation: "hydrate", age: 1, createdAge: 30 });
-    assert.equal((await selected()).id, due);
+    assert.equal(await selected(), due);
   });
   await t.test("an in-flight source remains serialized even if another job is due", async () => {
     await clear();

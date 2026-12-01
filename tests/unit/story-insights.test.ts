@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import Fastify from "fastify";
 import type { Pool } from "pg";
-import { buildApp } from "../../apps/api/src/app";
 import type { Actor } from "../../packages/contracts/src/access";
-import type { StoryFeed, StoryInsights } from "../../packages/contracts/src/content-stories";
+import type { StoryFeed } from "../../packages/contracts/src/content-stories";
 import { CpuExecutorBusyError, type CpuExecutor, type CpuJob } from "../../src/platform/cpu-executor";
 import { storyRoutes } from "../../src/modules/feed/story-routes";
 import type { StoryInsightsJob } from "../../src/modules/feed/story-insights-worker";
@@ -272,145 +271,6 @@ test("story insights remain pending when the shared CPU queue is temporarily ful
     assert.equal((await app.inject({ url: "/v1/content/stories" })).statusCode, 200);
     assert.equal((await app.inject({ url: "/v1/content/stories/insights" })).statusCode, 200);
     assert.equal(calls, 2);
-  } finally {
-    await app.close();
-  }
-});
-
-test("Channel Insights HTTP routes enforce visibility, preserve base insights and isolate channel scopes", async (t) => {
-  const storyWhereClauses: string[] = [];
-  const now = Date.now();
-  t.mock.method(Date, "now", () => now);
-  const baseTime = new Date(now - 2 * 3_600_000);
-  const sampleRows = Array.from({ length: 8 }, (_, idx) => ({
-    id: `00000000-0000-0000-0000-00000000010${idx}`,
-    platform: "web",
-    title: idx < 4 ? `AI Agent workflow benchmark ${idx}` : `Kubernetes compiler latency fix ${idx}`,
-    url: `https://example.com/post/${idx}`,
-    author: { displayName: "Author" },
-    thumbnail: null,
-    excerpt: "Engineering evaluation notes with real observations.",
-    language: idx % 2 === 0 ? "en" : "zh",
-    links: [],
-    source_id: `11111111-1111-1111-1111-11111111110${idx % 2}`,
-    label: idx % 2 === 0 ? "AI Lab Blog" : "Systems Journal",
-    source_group: idx % 2 === 0 ? "ai-firsthand" : "dev-infra",
-    tier: idx % 2 === 0 ? "T1" : "T1_5",
-    participant: `p-${idx % 2}`,
-    comparable: true,
-    published_at: baseTime,
-    first_fetched_at: baseTime,
-    event_at: new Date(baseTime.getTime() - idx * 300_000),
-  }));
-
-  sampleRows.push(
-    { ...sampleRows[0], id: "00000000-0000-0000-0000-000000000108", platform: "reddit", title: "Telescope mirror calibration", url: "https://www.reddit.com/r/astronomy/comments/123/", source_id: "11111111-1111-1111-1111-111111111102", source_group: "astronomy" },
-    { ...sampleRows[0], id: "00000000-0000-0000-0000-000000000109", platform: "x", title: "Coastal flood warning", url: "https://x.com/i/status/456", source_id: "11111111-1111-1111-1111-111111111103", source_group: "social-trends" },
-  );
-  const infoPredicate = "AND p.code='web'";
-  const socialPredicate = "AND p.code=ANY(ARRAY['reddit','x','bluesky']::text[])";
-  const excludeTrendsPredicate = "AND COALESCE(cs.source_group, '') <> 'social-trends'";
-  const pool = {
-    async query(sql: string) {
-      const normalized = sql.replace(/\s+/g, " ").trim();
-      // Start at the discovery join to avoid matching the SELECT CASE or CTE predicates.
-      const where = normalized.match(/JOIN collection_source cs ON cs.id=d.collection_source_id WHERE (.*?) ORDER BY event_at/)?.[1];
-      if (!where) return { rows: [], rowCount: 0 };
-      storyWhereClauses.push(where);
-      const rows = sampleRows.filter(row =>
-        (!where.includes(infoPredicate) || row.platform === "web") &&
-        (!where.includes(socialPredicate) || ["reddit", "x", "bluesky"].includes(row.platform)) &&
-        (!where.includes(excludeTrendsPredicate) || row.source_group !== "social-trends"),
-      );
-      return { rows, rowCount: rows.length };
-    },
-    async connect() {
-      return {
-        query: async () => ({ rows: [], rowCount: 0 }),
-        release: () => undefined,
-      };
-    },
-  } as unknown as Pool;
-
-  const app = await buildApp({
-    pool,
-    sessionSecret: "story-insights-test-session-secret-32chars!",
-    origin: "https://insights.example.test",
-    publicRead: true,
-  });
-
-  try {
-    const readInsights = async (query: string) => {
-      for (let attempt = 0; attempt < 100; attempt++) {
-        const res = await app.inject({ url: `/v1/content/stories/insights?${query}` });
-        if (res.statusCode === 200) return res.json<StoryInsights>();
-        assert.equal(res.statusCode, 202, res.body);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      throw new Error("Story insights did not finish");
-    };
-    const insightsRes = await app.inject({ url: "/v1/content/stories/insights?view=latest&lang=zh" });
-    assert.equal(insightsRes.statusCode, 202);
-    assert.deepEqual(insightsRes.json(), { status: "pending", retryAfterMs: 1000 });
-    const basicRead = await app.inject({ url: "/v1/content/stories?view=latest" });
-    assert.equal(basicRead.statusCode, 200, "basic reading must not wait for insights");
-    const body = await readInsights("view=latest&lang=zh");
-    assert.equal(body.sample.analyzedCount, 9);
-    assert.equal(body.sample.coverage, "stored_sample");
-    assert.ok(
-      storyWhereClauses.some((where) => where.includes("cbi.content_id=d.content_id") && where.includes("cb.visibility='private'")),
-      "Public route strictly enforces contentVisibility scope filter",
-    );
-
-    // Drilldown on /v1/content/stories filters matching subset without altering /insights
-    const drillRes = await app.inject({
-      method: "GET",
-      url: "/v1/content/stories?view=latest&term=ai%20agent",
-    });
-    assert.equal(drillRes.statusCode, 200);
-    const drillFeed = drillRes.json();
-    assert.equal(drillFeed.totalCount, 4);
-
-    const insightsAfter = await app.inject({
-      method: "GET",
-      url: "/v1/content/stories/insights?view=latest&lang=zh",
-    });
-    assert.equal(insightsAfter.json().sample.analyzedCount, 9);
-
-    const readFeed = async (query: string) => {
-      const res = await app.inject({ url: `/v1/content/stories?${query}` });
-      assert.equal(res.statusCode, 200, res.body);
-      return res.json<StoryFeed>();
-    };
-    const platforms = (feed: StoryFeed) => feed.items.map(item => item.representative.platform).sort();
-    const channels = (insights: StoryInsights) => insights.composition.byChannel.map(channel => channel.key).sort();
-
-    const info = await readInsights("channelScope=info");
-    assert.ok(storyWhereClauses.at(-1)?.includes(infoPredicate), "info must filter in WHERE");
-    assert.equal(info.sample.analyzedCount, 8);
-    assert.deepEqual(channels(info), ["ai-firsthand", "dev-infra"]);
-
-    const social = await readFeed("channelScope=social");
-    assert.ok(storyWhereClauses.at(-1)?.includes(socialPredicate), "social must filter in WHERE");
-    assert.ok(!storyWhereClauses.at(-1)?.includes(excludeTrendsPredicate));
-    assert.deepEqual(platforms(social), ["reddit", "x"]);
-    assert.deepEqual(platforms(await readFeed("channelScope=info")), Array(8).fill("web"));
-    const socialInsights = await readInsights("channelScope=social");
-    assert.equal(socialInsights.sample.analyzedCount, 2);
-    assert.deepEqual(channels(socialInsights), ["astronomy", "social-trends"]);
-    assert.deepEqual(await readInsights("channelScope=info"), info);
-
-    const uncached = await readStoryWindow(pool, { allowedSourceIds: null } as Parameters<typeof readStoryWindow>[1], {
-      channelScope: "social", includeTrends: false,
-    }, now);
-    assert.ok(storyWhereClauses.at(-1)?.includes(excludeTrendsPredicate));
-    assert.deepEqual(uncached.latest.map(item => item.representative.platform), ["reddit"]);
-
-    // The default social window is already warm; false must not reuse it.
-    const withoutTrends = await readFeed("channelScope=social&includeTrends=false");
-    assert.deepEqual(platforms(withoutTrends), ["reddit"], "Explicit false must not reuse the default social cache entry");
-    assert.deepEqual(channels(await readInsights("channelScope=social&includeTrends=false")), ["astronomy"]);
-    assert.deepEqual(await readFeed("channelScope=social"), social);
   } finally {
     await app.close();
   }

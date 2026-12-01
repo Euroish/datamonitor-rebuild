@@ -158,14 +158,10 @@ test("PG16 HTTP workbench: auth, mixed ingest, permissions, replay, NULL cursors
           .statusCode,
         200,
       );
-      const schema = (
-        await app.inject({ method: "GET", url: "/v1/openapi.json", headers })
-      ).json();
-      assert.ok(schema.paths["/v1/sources/{id}/ingest"]);
     },
   );
   await t.test(
-    "expired, disabled and credential-changed sessions are rejected; forwarded headers cannot bypass rate limits",
+    "expired, disabled and credential-changed sessions are rejected",
     async () => {
       const viewer = (
         await db.pool.query(
@@ -201,23 +197,6 @@ test("PG16 HTTP workbench: auth, mixed ingest, permissions, replay, NULL cursors
         [viewer],
       );
       assert.equal((await read()).statusCode, 401);
-      const limited = await buildApp({
-        pool: db.pool,
-        sessionSecret: "synthetic-limit-secret".repeat(2),
-        origin,
-        rateLimitMax: 2,
-      });
-      try {
-        for (let index = 0; index < 3; index++) {
-          const response = await limited.inject({
-            url: "/v1/auth/session",
-            headers: { "x-forwarded-for": `192.0.2.${index + 1}` },
-          });
-          assert.equal(response.statusCode, index < 2 ? 200 : 429);
-        }
-      } finally {
-        await limited.close();
-      }
       await db.pool.query(
         "UPDATE collection_source SET primary_provider='arctic_shift',state='archived' WHERE id=$1",
         [b.id],

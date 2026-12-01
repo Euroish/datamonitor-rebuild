@@ -9,7 +9,7 @@ import { twitterApis } from "../../src/connectors/x/twitterapis";
 import type { ContentProvider } from "../../src/connectors/shared/content-provider.interface";
 import { workOnce } from "../../src/modules/collection/worker";
 import { commitContentBatch, prepareContentBatch } from "../../src/modules/content/index";
-import { authorizeScheduledSourceDispatch, refreshRollupsForSource } from "../../src/modules/intelligence/index";
+import { authorizeScheduledSourceDispatch } from "../../src/modules/intelligence/index";
 import { transaction } from "../../src/storage/db";
 import { batchItem } from "../helpers/content-batch-fixtures";
 import { testDatabase } from "../helpers/database";
@@ -175,41 +175,23 @@ test("monitor plan preview and creation use the same normalized sources without 
 
   await t.test("manual historical collection does not advance the scheduled cursor", async () => {
     const [jobId] = collect.json().jobIds as string[];
-    const { rows: [job] } = await db.pool.query("SELECT collection_source_id, created_at FROM source_collection_job WHERE id=$1", [jobId]);
+    const { rows: [job] } = await db.pool.query("SELECT collection_source_id FROM source_collection_job WHERE id=$1", [jobId]);
     await db.pool.query("UPDATE source_collection_job SET status='cancelled' WHERE id<>$1", [jobId]);
     await db.pool.query("UPDATE collection_source SET incremental_to='2020-01-01T00:00:00Z' WHERE id=$1", [job.collection_source_id]);
     await db.pool.query(`UPDATE source_provider_budget SET enabled=true,daily_requests=1000,monthly_requests=10000,
       daily_resources=100000,monthly_resources=1000000,minimum_interval_ms=0 WHERE provider='kaix'`);
     const connector = new KaixContentConnector({ networkEnabled: true, apiToken: "fixture" });
-    const times: Record<string, number> = {};
     const mock: ContentProvider = { capability: connector.capability, normalizeTarget: (target, kind) => connector.normalizeTarget(target, kind),
       async collectPage(request) {
-        times.remoteStart = performance.now();
         await request.execution!.saveState({ phase: "running", runId: "fixtureRun", datasetId: "fixtureDataset" });
-        times.remoteRunning = performance.now();
         await request.execution!.saveState({ phase: "reading", runId: "fixtureRun", datasetId: "fixtureDataset" });
-        times.retrievalStart = performance.now();
         const now = new Date().toISOString();
-        const item = batchItem(job.collection_source_id, { externalId: "t3_fixturetiming", publishedAt: now, fetchedAt: now });
+        const item = batchItem(job.collection_source_id, { externalId: "t3_history", publishedAt: now, fetchedAt: now });
         item.observation = { ...item.observation, fetchedAt: now, sourceObservedAt: now };
-        times.datasetRead = performance.now();
         return { items: [item], nextCheckpoint: null, exhausted: true, coverage: "partial", warning: null };
       } };
-    const queueMs = Math.max(0, Date.now() - job.created_at.getTime());
-    times.workerStart = performance.now();
-    assert.equal(await workOnce(db.pool, [mock], undefined, undefined, {
-      async onSourceContentCommitted(sourceId) {
-        times.committed = performance.now();
-        await refreshRollupsForSource(db.pool, sourceId);
-        times.refreshed = performance.now();
-      },
-    }), true);
-    const phases = [times.workerStart, times.remoteStart, times.remoteRunning, times.retrievalStart, times.datasetRead, times.committed, times.refreshed];
-    assert.ok(phases.every((at, index) => Number.isFinite(at) && (index === 0 || at >= phases[index - 1])));
-    t.diagnostic(`mock fixture timings (ms): queue=${queueMs}, admission=${Math.round(times.remoteStart-times.workerStart)}, ` +
-      `remote=${Math.round(times.retrievalStart-times.remoteRunning)}, retrieval=${Math.round(times.datasetRead-times.retrievalStart)}, ` +
-      `commit=${Math.round(times.committed-times.datasetRead)}, ` +
-      `refresh=${Math.round(times.refreshed-times.committed)} (mock provider, not real upstream latency)`);
+    assert.equal(await workOnce(db.pool, [mock]), true);
+    assert.equal((await db.pool.query("SELECT status FROM source_collection_job WHERE id=$1", [jobId])).rows[0].status, "succeeded");
     assert.equal((await db.pool.query("SELECT incremental_to FROM collection_source WHERE id=$1", [job.collection_source_id])).rows[0].incremental_to.toISOString(), "2020-01-01T00:00:00.000Z");
   });
 });

@@ -87,8 +87,10 @@ test("tier limits (free=2000, pro=5000, admin=10000/500 comments), X multi-page 
   assert.equal(projectRes.statusCode, 200);
   const projectId = projectRes.json().id as string;
 
-  const from = new Date(nowMs - 7 * 86_400_000).toISOString();
-  const to = new Date(nowMs + 60_000).toISOString();
+  // Exactly one provider window: the extra minute at the end must not create a second slice.
+  const toMs = nowMs + 60_000;
+  const from = new Date(toMs - 7 * 86_400_000).toISOString();
+  const to = new Date(toMs).toISOString();
 
   // 1. Admin preview exposes 10000 posts & 500 comments for Reddit, 10000 posts for X
   const redditPreview = await app.inject({

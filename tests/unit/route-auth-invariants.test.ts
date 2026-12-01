@@ -32,13 +32,16 @@ test("INV-001: unauthenticated requests to protected routes are rejected before 
   for (const [method, url] of [
     ["GET", "/v1/sources"],
     ["GET", "/v1/projects"],
+    ["POST", "/v1/projects/99999999-9999-9999-9999-999999999902/research/l2"],
+    ["GET", "/v1/projects/99999999-9999-9999-9999-999999999902/research/tasks"],
+    ["POST", "/v1/projects/99999999-9999-9999-9999-999999999902/research/tasks"],
     ["GET", "/v1/workspace/queries"],
     ["GET", "/v1/access/users"],
     ["GET", "/v1/admin/ai/queue"],
     ["GET", "/v1/quotas/summary"],
     ["GET", "/v1/sources/credentials"],
   ] as const) {
-    const res = await app.inject({ method, url });
+    const res = await app.inject({ method, url, headers: { origin }, payload: method === "POST" ? {} : undefined });
     assert.equal(res.statusCode, 401, `${method} ${url} must return 401 without credentials`);
   }
   assert.equal(dbCalls, 0, "Unauthenticated rejection must occur before querying PostgreSQL");

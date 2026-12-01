@@ -20,11 +20,13 @@ npm run check
 
 [Verify backend](../.github/workflows/verify.yml) 对 `main` 推送、目标为 `main` 的 PR 和手动派发执行同一条流水线：快速检查 → PG16 全量 → 编译冒烟。没有路径分类、重复流水线、自动发布或定时付费探测。远端分支保护由托管平台设置；仓内文件不修改它。
 
-**写测试的默认做法：** 先找最近的行为用例扩充。纯规则用固定输入输出；HTTP 用 Fastify `inject`；权限、去重、事务和并发以真实 PG16 为准，供应商固定 fixture。不要在 mock 中重算同一份 SQL 结果，再断言 SQL 使用某个 CTE、JOIN 或行数。保留队列上限、取消、未知付费、私有数据这类失败断言；不锁定机器耗时、整个响应 JSON 或无契约价值的内部调用次数。性能比较用同输入对照，不做 CI 纳秒竞赛。
+**写测试的默认做法：** 一个行为选一个能暴露回归的层，优先扩充已有的领域用例。纯规则用固定输入输出；无数据库依赖的 HTTP 行为用 Fastify `inject`；涉及权限交集、去重、事务与并发的行为用真实 PG16，供应商仅用固定 fixture。新增分析重点验证授权范围、样本与分母、未知值和证据是否一致；新增采集重点验证重复请求、预算、恢复和事务结果。DB 用例不再在 mock 中重算同一份 SQL；不锁定机器耗时、整个响应 JSON 或无契约价值的内部调用次数。性能比较用同输入对照。
+
+`npm test` 只跑单元测试，不要求数据库；改动中可先跑单文件，如 `node --import tsx --test tests/unit/research-l1.test.ts`。提交前跑 `npm run check`，按风险加相关 PG 文件。
 
 ## 2. 隔离数据库验证
 
-使用**专用 loopback PG16 实例**，角色有建库权。测试与冒烟每个场景使用随机新库，结束即删；URL 仅标识测试实例，不读 `DATABASE_URL`，不改 URL 中命名的库。CI 初始化 ICU，以匹配中文短词检索所需的 Unicode 字符分类；本地不要用 `libc/C` 初始化。以下为 Bash：
+使用**专用 loopback PG16 实例**，角色有建库权。`test:postgres` 每轮在随机模板库上执行一次当前迁移；普通场景从模板复制独立库，最多同时跑两个测试文件。历史迁移场景和编译冒烟仍从空库开始。模板和场景库在结束后清理；URL 仅标识测试实例，不读 `DATABASE_URL`，不改 URL 中命名的库。CI 初始化 ICU，以匹配中文短词检索所需的 Unicode 字符分类；本地不要用 `libc/C` 初始化。以下为 Bash：
 
 ```sh
 docker run -d --rm --name pg16-dev-test -p 127.0.0.1:55432:5432 \
@@ -32,8 +34,8 @@ docker run -d --rm --name pg16-dev-test -p 127.0.0.1:55432:5432 \
   -e 'POSTGRES_INITDB_ARGS=--locale-provider=icu --icu-locale=en-US' postgres:16-alpine
 docker exec pg16-dev-test pg_isready -U postgres -d source_validation_dev
 export TEST_SOURCE_DATABASE_URL=postgres://postgres:ci_fixture_only@127.0.0.1:55432/source_validation_dev
-# 局部回归
-node --import tsx --test tests/integration/project-analysis-postgres.test.ts
+# 局部回归，可指定一个或多个测试文件
+npm run test:postgres -- tests/integration/project-analysis-postgres.test.ts
 # 全量与产物
 npm run test:postgres
 npm run build && npm run smoke:compiled

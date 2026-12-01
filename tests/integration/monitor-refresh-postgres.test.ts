@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type { Actor } from "../../packages/contracts/src/access";
 import { providerResourceReservation } from "../../packages/contracts/src/collection-budget";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import { redCrawler } from "../../src/connectors/reddit/red-crawler";
-import { bootstrapOwner } from "../../src/modules/access/index";
 import { contentVisibility, createSnapshotBatch, recordCommittedBatch } from "../../src/modules/collection/batches";
 import { enqueueHydrationForScope } from "../../src/modules/collection/hydrate";
 import { workOnce } from "../../src/modules/collection/worker";
@@ -19,10 +18,11 @@ import { transaction } from "../../src/storage/db";
 import { batchItem } from "../helpers/content-batch-fixtures";
 import { testDatabase } from "../helpers/database";
 
-async function fixture(withComments = false) {
+async function fixture(t: TestContext, withComments = false) {
   const db = await testDatabase();
-  await bootstrapOwner(db.pool, "fixture-password-123", "monitor-refresh@example.test");
-  const { rows: [owner] } = await db.pool.query<{ id: string }>("SELECT id FROM app_user WHERE role='owner'");
+  t.after(db.close);
+  const ownerId = randomUUID();
+  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'monitor-refresh@example.test','owner','active')", [ownerId]);
   const { rows: [source] } = await db.pool.query<{ id: string; platform_id: string }>(
     `INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,created_at,updated_at)
      SELECT $1,id,'kaix','refresh fixture','{"type":"search","query":"refresh"}','post','pull',now()-interval '10 days',now()
@@ -31,7 +31,7 @@ async function fixture(withComments = false) {
   const monitorId = randomUUID();
   await db.pool.query(
     `INSERT INTO intel_monitor(id,owner_user_id,kind,name,config) VALUES($1,$2,'author_list','refresh','{"platforms":["reddit"]}')`,
-    [monitorId, owner.id],
+    [monitorId, ownerId],
   );
   await db.pool.query("INSERT INTO intel_monitor_source(monitor_id,collection_source_id) VALUES($1,$2)", [monitorId, source.id]);
   const now = Date.now();
@@ -52,14 +52,13 @@ async function fixture(withComments = false) {
   await transaction(db.pool, client => commitContentBatch(client, {
     id: source.id, platformId: source.platform_id, platform: "reddit", provider: "kaix", contentKinds: ["post"],
   }, prepareContentBatch(posts), fetchedAt));
-  const actor: Actor = { userId: owner.id, email: "monitor-refresh@example.test", role: "owner", clientKind: "browser",
+  const actor: Actor = { userId: ownerId, email: "monitor-refresh@example.test", role: "owner", clientKind: "browser",
     sessionId: randomUUID(), scopes: [], allowedSourceIds: null };
   return { db, actor, monitorId, source, posts };
 }
 
 test("monitor overview uses exact windows and does not invent prior coverage", async t => {
-  const { db, actor, monitorId } = await fixture();
-  t.after(db.close);
+  const { db, actor, monitorId } = await fixture(t);
   const result = await getMonitorOverview(db.pool, actor, monitorId, { days: 2, bucket: "1d" });
   assert.equal(result.kpis.posts.current, 4);
   assert.equal(result.kpis.posts.previous, null);
@@ -86,8 +85,7 @@ test("monitor overview uses exact windows and does not invent prior coverage", a
 });
 
 test("monitor evidence reuses the exact half-open overview window", async t => {
-  const { db, actor, monitorId, posts } = await fixture();
-  t.after(db.close);
+  const { db, actor, monitorId, posts } = await fixture(t);
   const from = posts[2].publishedAt!;
   const to = posts[0].publishedAt!;
   const overview = await getMonitorOverview(db.pool, actor, monitorId, { from, to });
@@ -103,8 +101,7 @@ test("monitor evidence reuses the exact half-open overview window", async t => {
 });
 
 test("automatic selection only ranks posts visible to the monitor owner", async t => {
-  const { db, actor, source } = await fixture(true);
-  t.after(db.close);
+  const { db, actor, source } = await fixture(t, true);
   const { rows: [hidden] } = await db.pool.query<{ id: string }>("SELECT id FROM content WHERE external_id='t3_refresh2'");
   await transaction(db.pool, client => createSnapshotBatch(client, {
     sourceId: source.id, userId: actor.userId, label: "private", contentIds: [hidden.id],
@@ -116,8 +113,7 @@ test("automatic selection only ranks posts visible to the monitor owner", async 
 });
 
 test("manual hydration cannot duplicate an active automatic hydration", async t => {
-  const { db, actor, monitorId, source } = await fixture(true);
-  t.after(db.close);
+  const { db, actor, monitorId, source } = await fixture(t, true);
   await db.pool.query("UPDATE intel_monitor SET kind='community_bundle' WHERE id=$1", [monitorId]);
   await db.pool.query(`UPDATE collection_source SET target='{"type":"community","community":"fixture"}' WHERE id=$1`, [source.id]);
   await db.pool.query("UPDATE source_provider_budget SET enabled=true WHERE provider='kaix'");
@@ -133,8 +129,7 @@ test("manual hydration cannot duplicate an active automatic hydration", async t 
 });
 
 test("manual hydration uses an available Reddit comment provider without silently truncating", async t => {
-  const { db, actor, source, posts } = await fixture(true);
-  t.after(db.close);
+  const { db, actor, source, posts } = await fixture(t, true);
   await db.pool.query("UPDATE collection_source SET primary_provider='red_crawler' WHERE id=$1", [source.id]);
   const provider = redCrawler({ SOURCE_NETWORK_ENABLED: "true", APIFY_API_TOKEN: "fixture-only" });
   const ids = (await db.pool.query<{ id: string; external_id: string }>(
@@ -153,8 +148,7 @@ test("manual hydration uses an available Reddit comment provider without silentl
 });
 
 test("concurrent projects cannot buy the same post twice or bypass an unknown paid run", async t => {
-  const { db, actor, source, posts } = await fixture(true);
-  t.after(db.close);
+  const { db, actor, source, posts } = await fixture(t, true);
   const otherSource = randomUUID();
   await db.pool.query(`INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,created_at,updated_at)
     VALUES($1,$2,'kaix','other','{"type":"community","community":"other"}','post','pull',now(),now())`, [otherSource, source.platform_id]);
@@ -184,8 +178,7 @@ test("concurrent projects cannot buy the same post twice or bypass an unknown pa
 });
 
 test("manual hydration respects a staged comment Run on another source", async t => {
-  const { db, actor, source, posts } = await fixture(true);
-  t.after(db.close);
+  const { db, actor, source, posts } = await fixture(t, true);
   const otherSource = randomUUID();
   await db.pool.query(`INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,created_at,updated_at)
     VALUES($1,$2,'kaix','staged','{"type":"community","community":"staged"}','post','pull',now(),now())`, [otherSource, source.platform_id]);
@@ -202,8 +195,7 @@ test("manual hydration respects a staged comment Run on another source", async t
 });
 
 test("staged comment dispatch waits for explicit hydration and another paid stage", async t => {
-  const { db, actor, source, posts } = await fixture(true);
-  t.after(db.close);
+  const { db, actor, source, posts } = await fixture(t, true);
   await db.pool.query("UPDATE source_provider_budget SET enabled=true WHERE provider='kaix'");
   let starts = 0;
   const provider = new KaixContentConnector({ networkEnabled: true, apiToken: "fixture-only" }, async (_url, init) => {
@@ -244,8 +236,7 @@ test("staged comment dispatch waits for explicit hydration and another paid stag
 });
 
 test("automatic hydration yields instead of waiting for a manually locked post", async t => {
-  const { db, actor, monitorId, source } = await fixture(true);
-  t.after(db.close);
+  const { db, actor, monitorId, source } = await fixture(t, true);
   await db.pool.query("UPDATE intel_monitor SET kind='community_bundle' WHERE id=$1", [monitorId]);
   await db.pool.query(`UPDATE collection_source SET target='{"type":"community","community":"fixture"}' WHERE id=$1`, [source.id]);
   await db.pool.query("UPDATE source_provider_budget SET enabled=true WHERE provider='kaix'");
@@ -265,8 +256,7 @@ test("automatic hydration yields instead of waiting for a manually locked post",
 });
 
 test("automatic hydration defers rather than deadlocking lifecycle and scheduled dispatch", async t => {
-  const { db, monitorId, source } = await fixture(true);
-  t.after(db.close);
+  const { db, monitorId, source } = await fixture(t, true);
   await db.pool.query("UPDATE intel_monitor SET kind='community_bundle' WHERE id=$1", [monitorId]);
   const client = await db.pool.connect();
   try {
@@ -294,8 +284,7 @@ test("automatic hydration defers rather than deadlocking lifecycle and scheduled
 });
 
 test("automatic fallback hydration reserves the same resources as dispatch", async t => {
-  const { db, monitorId, source } = await fixture(true);
-  t.after(db.close);
+  const { db, monitorId, source } = await fixture(t, true);
   const reservation = providerResourceReservation({ provider: "red_crawler", targetType: "post", pageSize: 15,
     hydration: true, includeComments: true, maxCommentsPerPost: 15 });
   await db.pool.query("UPDATE intel_monitor SET kind='community_bundle',daily_item_budget=$2 WHERE id=$1",
@@ -330,8 +319,7 @@ test("automatic fallback hydration reserves the same resources as dispatch", asy
 });
 
 test("a failed rollup publication leaves the last complete buckets visible", async t => {
-  const { db, monitorId } = await fixture();
-  t.after(db.close);
+  const { db, monitorId } = await fixture(t);
   await refreshMonitorRollups(db.pool, monitorId, 14);
   const before = await db.pool.query("SELECT bucket_at,platform,post_count FROM intel_rollup_bucket WHERE scope_id=$1 ORDER BY bucket_at,platform", [monitorId]);
   assert.ok(before.rowCount);
@@ -343,8 +331,7 @@ test("a failed rollup publication leaves the last complete buckets visible", asy
 });
 
 test("new attribution is transactional and a restarted refresh worker catches up without a notification", async t => {
-  const { db, actor, monitorId, source, posts } = await fixture();
-  t.after(db.close);
+  const { db, actor, monitorId, source, posts } = await fixture(t);
   const secondId = randomUUID();
   await db.pool.query(
     `INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,created_at,updated_at)
@@ -388,8 +375,7 @@ test("new attribution is transactional and a restarted refresh worker catches up
 });
 
 test("hydration progress is independent when a rollup refresh fails", async t => {
-  const { db, monitorId, source } = await fixture();
-  t.after(db.close);
+  const { db, monitorId, source } = await fixture(t);
   await refreshMonitorRollups(db.pool, monitorId);
   await db.pool.query("UPDATE intel_monitor SET kind='community_bundle' WHERE id=$1", [monitorId]);
   await db.pool.query(
@@ -421,8 +407,7 @@ test("hydration progress is independent when a rollup refresh fails", async t =>
 });
 
 test("deleting a monitor removes its completed rollups", async t => {
-  const { db, actor, monitorId } = await fixture();
-  t.after(db.close);
+  const { db, actor, monitorId } = await fixture(t);
   await refreshMonitorRollups(db.pool, monitorId);
   assert.ok(Number((await db.pool.query("SELECT count(*) FROM intel_rollup_bucket WHERE scope_kind='monitor' AND scope_id=$1", [monitorId])).rows[0].count) > 0);
   const revision = Number((await db.pool.query("SELECT revision FROM intel_monitor WHERE id=$1", [monitorId])).rows[0].revision);
@@ -431,8 +416,7 @@ test("deleting a monitor removes its completed rollups", async t => {
 });
 
 test("project forks take source locks before project locks used by collection commits", async t => {
-  const { db, actor, source } = await fixture();
-  t.after(db.close);
+  const { db, actor, source } = await fixture(t);
   const projectId = randomUUID();
   await db.pool.query("INSERT INTO monitor_project(id,name,dataset_mode,visibility,owner_user_id) VALUES($1,'fork','source_filter','private',$2)",
     [projectId, actor.userId]);
@@ -462,8 +446,7 @@ test("project forks take source locks before project locks used by collection co
 });
 
 test("a changed input cannot publish a previously computed snapshot", async t => {
-  const { db, monitorId, source } = await fixture();
-  t.after(db.close);
+  const { db, monitorId, source } = await fixture(t);
   await refreshMonitorRollups(db.pool, monitorId);
   const before = (await db.pool.query("SELECT rollup_input,rollup_refreshed_at FROM intel_monitor WHERE id=$1", [monitorId])).rows[0];
   const blocker = await db.pool.connect();

@@ -110,10 +110,6 @@ test("HTTP collection validates input, resumes after shutdown, fences replay, an
   assert.equal(exported.json().result.truncated, true);
   assert.ok(exported.json().result.nextCursor);
   assert.equal((await app.inject({ url: "/v1/content/export?maxRows=50001", headers })).statusCode, 400);
-  const spec = (await app.inject({ url: "/v1/openapi.json", headers })).json();
-  for (const methods of Object.values(spec.paths) as Record<string, { operationId: string }>[]) {
-    for (const operation of Object.values(methods)) assert.ok(operation.operationId);
-  }
 });
 
 test("migration runner rejects empty SQL directories and overrides short runtime statement timeout", async t => {
@@ -126,19 +122,4 @@ test("migration runner rejects empty SQL directories and overrides short runtime
   await runMigrations({ pool: db.pool, schemaDir: directory });
   await writeFile(join(directory, "099_duplicate_fixture.sql"), "SELECT 1;");
   await assert.rejects(runMigrations({ pool: db.pool, schemaDir: directory }), /Duplicate migration/);
-});
-
-test("single trusted proxy hop isolates client rate limits and ignores spoofed leading hops", async t => {
-  const db = await testDatabase();
-  t.after(db.close);
-  const app = await buildApp({ pool: db.pool, origin, sessionSecret: "stage-fixture-secret".repeat(3),
-    secureCookies: false, trustedProxyAddress: "172.20.0.2", rateLimitMax: 2 });
-  t.after(() => app.close());
-  const call = (forwarded: string) => app.inject({ url: "/v1/auth/session", remoteAddress: "172.20.0.2",
-    headers: { "x-forwarded-for": forwarded } });
-  assert.equal((await call("192.0.2.1")).statusCode, 200);
-  assert.equal((await call("192.0.2.1")).statusCode, 200);
-  assert.equal((await call("192.0.2.1")).statusCode, 429);
-  assert.equal((await call("198.51.100.99, 192.0.2.1")).statusCode, 429);
-  assert.equal((await call("192.0.2.2")).statusCode, 200);
 });

@@ -437,6 +437,7 @@ test("PG16 stories and insights isolate info/social and preserve the legacy mixe
       const res = await app.inject({ url: `/v1/content/stories/insights${query}` });
       if (res.statusCode === 200) {
         const body = res.json<StoryInsights>();
+        assert.equal(body.sample.coverage, "stored_sample");
         assert.equal(body.sample.analyzedCount, groups.length);
         assert.deepEqual(body.composition.byChannel.map(channel => channel.key).sort(), groups);
         return;
@@ -458,6 +459,8 @@ test("PG16 stories and insights isolate info/social and preserve the legacy mixe
   }
   await assertStories("?channelScope=social&includeTrends=false", ["reddit"]);
   await assertInsights("?channelScope=social&includeTrends=false", ["astronomy"]);
+  await assertStories("?term=telescope", ["reddit"]);
+  await assertInsights("", ["astronomy", "science"]);
 });
 
 test("story ranking rejects an oversized discovery window before grouping", async () => {
