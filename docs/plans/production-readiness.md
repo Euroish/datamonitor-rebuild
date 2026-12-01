@@ -49,14 +49,14 @@
 
 **操作顺序：**
 
-1. 先用仓外权限受限的环境文件检查合成配置，只运行 `config --quiet`，不要打印展开后的环境。保持 `SOURCE_NETWORK_ENABLED=false`；联调仍使用独立 PG16、无生产凭证的离线环境。
+1. 先用仓外权限受限的环境文件检查合成配置，只运行 `config --quiet`，不要打印展开后的环境。离线回归保持 `SOURCE_NETWORK_ENABLED=false`，仅使用跑完即删的隔离 PG16；真实联调使用唯一运行后端，不保留独立开发部署。
 
    ```sh
    docker compose --env-file "$PROTECTED_ENV_FILE" \
      -f docker-compose.yml -f deploy/collection-production.compose.yml config --quiet
    ```
 
-2. 正式切换时才交接私网地址。停止的旧 App 可能仍挂着允许的地址，先确认旧 App 不会再启动，再在维护窗口把该网络端点从旧 App 转给 Rebuild；同一时刻只能有一个 App 使用该地址。若保留旧项目的代理网络，新项目须分配不冲突的 `PROXY_TRANSPORT_SUBNET` 及匹配的 App/Proxy 地址。保留网关、relay、旧容器和卷。回退时先停 Rebuild，归还该地址；不得因回退启动两套付费 Worker。
+2. 生产私网地址已交给唯一 SIFTLINE App；旧 Reddit 容器、卷和备份已按用户要求删除，不再作为回退点。保留现用网关和 relay；后续替换 App 仍在维护窗口交接允许的地址，同一时刻只运行一个付费 Worker，不能启动旧实例或重放旧回执。
 3. 以网络关闭启动，核对 App 是唯一接入方、relay 已可达、无端口对外开放、App 未注入 Apify 令牌。核对 TwitterAPIs 凭证来源和数据库解密配置。接着核对启用的来源、待派发队列、预算、已知 Run 及 `unknown`；恢复库有积压时先处理派发门禁，不直接打开全局网络开关。
 4. 另行批准首次真实供给验收。先核对 relay 鉴权和旧 Run 续读，再用限源、限额的手工样本验证写入与回执；TwitterAPIs 搜索也计费，不拿它做常规探活。已有 Run 只续读，未知扣费只对账，不换源或重放。配置通过、HTTP 健康和付费链通过分别记录。
 

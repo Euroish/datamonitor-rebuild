@@ -92,7 +92,7 @@ module.exports = {
   ],
   options: {
     doNotFollow: {
-      path: ["node_modules", "dist", "output", "plugins"],
+      path: ["node_modules", "dist", "output"],
     },
     tsPreCompilationDeps: true,
     tsConfig: {
