@@ -5,7 +5,6 @@ import {
   compileContentFilter,
   contentSourceTables,
   contentTables,
-  legacyPublicContentBoundary,
   matchedAnchors,
   type ContentVisibilityResolver,
 } from "./search";
@@ -112,7 +111,6 @@ export async function isContentVisibleToActor(
   return Boolean(res.rowCount);
 }
 
-  legacyPublicContentBoundary,
 export async function hasSourceDiscoveries(
   db: Pool | PoolClient,
   sourceId: string,
