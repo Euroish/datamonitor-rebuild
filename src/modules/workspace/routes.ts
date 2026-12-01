@@ -4,7 +4,9 @@ import type { FastifyInstance } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import { ParamsId } from "../../../packages/contracts/src/common";
 import { ResearchFilter } from "../../../packages/contracts/src/content";
-import { compileContentFilter, type ContentVisibilityResolver } from "../content/index";
+import { OpenTopicSavedQuery } from "../../../packages/contracts/src/open-topics";
+import { fail } from "../../shared/errors";
+import { compileContentFilter, normalizePublicSearchText, type ContentVisibilityResolver } from "../content/index";
 import { listAnnotations, listSavedQueries, saveQuery, updateAnnotation } from "./sql";
 
 export async function workspaceRoutes(
@@ -25,19 +27,29 @@ export async function workspaceRoutes(
     {
       config: writeAuth,
       schema: {
-        body: Type.Object(
-          {
-            name: Type.String({ minLength: 1, maxLength: 100 }),
-            filter: ResearchFilter,
-          },
-          { additionalProperties: false },
-        ),
+        body: Type.Union([
+          Type.Object({ name: Type.String({ minLength: 1, maxLength: 100 }), filter: ResearchFilter }, { additionalProperties: false }),
+          Type.Object({ name: Type.String({ minLength: 1, maxLength: 100 }), openTopic: OpenTopicSavedQuery }, { additionalProperties: false }),
+        ]),
       },
     },
     async (request) => {
-      const { name, filter } = request.body;
-      compileContentFilter(request.actor!, filter);
-      return saveQuery(pool, request.actor!, name, filter);
+      const { name } = request.body;
+      if ("filter" in request.body) {
+        compileContentFilter(request.actor!, request.body.filter);
+        return saveQuery(pool, request.actor!, name, request.body.filter);
+      }
+      const topic = request.body.openTopic;
+      const from = Date.parse(topic.from), to = Date.parse(topic.to);
+      if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to || to - from > 90 * 86_400_000) {
+        fail(422, "Expected from before to and a window no longer than 90 days");
+      }
+      const query = topic.query === undefined ? undefined : normalizePublicSearchText(topic.query);
+      const community = topic.community === undefined ? undefined : topic.community.trim().replace(/^r\//i, "").toLowerCase();
+      if (query === "" || community === "") fail(422, "Invalid topic filter");
+      return saveQuery(pool, request.actor!, name, { kind: "open_topic", slug: topic.slug,
+        from: new Date(from).toISOString(), to: new Date(to).toISOString(),
+        ...(query === undefined ? {} : { query }), ...(community === undefined ? {} : { community }) });
     },
   );
 

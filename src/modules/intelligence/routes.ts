@@ -7,6 +7,9 @@ import {
   AuthorListQuery, AuthorProfileParams, AuthorProfileQuery, CommunityDeepDiveQuery, CommunityListQuery, CommunityParams,
   IntelMonitor, MonitorCollectBody, MonitorCollectResult, MonitorCreateBody, MonitorEstimate, MonitorKind, MonitorOverview, MonitorOverviewQuery, MonitorPatchBody, MonitorPlanPreview, MonitorPostsQuery,
 } from "../../../packages/contracts/src/intelligence";
+import {
+  OpenTopicListQuery, OpenTopicListResponse, OpenTopicParams, OpenTopicQuery, OpenTopicResponse,
+} from "../../../packages/contracts/src/open-topics";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import {
   getCommunityDeepDive, getMonitorOverview, getTrackedAuthorProfile,
@@ -16,6 +19,7 @@ import {
   getIntelligenceOpsSummary,
   reconcileAdminMonitor,
 } from "./admin-ops";
+import { listOpenTopics, readOpenTopic } from "./open-topics";
 import {
   createMonitor, deleteMonitor, estimateMonitorRun, listLegacyMonitorSources, listMonitors,
   loadMonitor, previewMonitorPlan, reconcileLegacyMonitorSource, triggerMonitorCollect, updateMonitor, type AssertWritableProjectFn,
@@ -31,6 +35,14 @@ export async function intelligenceRoutes(
   const readAuth = { auth: { access: "authenticated" as const, machineScope: "read" as const } };
   const writeAuth = { auth: { access: "viewer_write" as const, machineScope: "projects:write" as const } };
   const collectAuth = { auth: { access: "viewer_write" as const, machineScope: "collect" as const } };
+  const publicTopicAuth = { auth: { access: "public_read" as const, browserOnly: true } };
+
+  api.get("/v1/open/topics",
+    { config: publicTopicAuth, schema: { querystring: OpenTopicListQuery, response: { 200: OpenTopicListResponse } } },
+    (request) => listOpenTopics(pool, request.query));
+  api.get("/v1/open/topics/:slug",
+    { config: publicTopicAuth, schema: { params: OpenTopicParams, querystring: OpenTopicQuery, response: { 200: OpenTopicResponse } } },
+    (request) => readOpenTopic(pool, request.params.slug, request.query));
 
   api.get("/v1/intelligence/monitors",
     { config: readAuth, schema: { querystring: Type.Object({ kind: Type.Optional(MonitorKind) }, { additionalProperties: false }),

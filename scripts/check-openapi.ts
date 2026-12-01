@@ -62,6 +62,8 @@ async function main(): Promise<void> {
       "/v1/ai/events",
       "/v1/feed/stream",
       "/v1/feed/hot",
+      "/v1/open/topics",
+      "/v1/open/topics/{slug}",
       "/v1/intelligence/monitors",
       "/v1/intelligence/authors",
       "/v1/intelligence/communities",
@@ -89,6 +91,12 @@ async function main(): Promise<void> {
           declarative,
         });
         summaryCounts.set(policy.summaryClass, (summaryCounts.get(policy.summaryClass) ?? 0) + 1);
+
+        if (fastifyRoute.startsWith("/v1/open/topics")) {
+          assert.equal(method, "GET", `Unexpected write method on ${fastifyRoute}`);
+          assert.equal(policy.publicReadRoute, true, `${fastifyRoute} must be publicly readable when publicRead is enabled`);
+          assert.equal(policy.machineAllowed, false, `${fastifyRoute} must not bypass Machine Key source restrictions`);
+        }
 
         if (fastifyRoute.startsWith("/v1/content")) {
           assert.notEqual(method, "DELETE", `Unexpected DELETE method on content route ${fastifyRoute}`);

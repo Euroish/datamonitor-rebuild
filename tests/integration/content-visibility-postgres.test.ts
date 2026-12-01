@@ -402,7 +402,8 @@ test("content, feed and monitor reads isolate private batches; paused monitors r
 
   const listAsGuest = await app.inject({ url: "/v1/content?limit=50" });
   assert.equal(listAsGuest.statusCode, 200, listAsGuest.body);
-  assert.deepEqual(extIdsOf(listAsGuest.json().items), ["t3_crossdiff", "t3_crosssame", "t3_mononly", "t3_shared"]);
+  assert.deepEqual(extIdsOf(listAsGuest.json().items), ["t3_crossdiff", "t3_crosssame", "t3_shared"]);
+  assert.equal((await app.inject({ url: `/v1/content/${contentIdOf("t3_mononly")}` })).statusCode, 404);
 
   const listAsSharedKey = await app.inject({ url: "/v1/content?limit=50", headers: sharedKeyHeaders });
   assert.equal(listAsSharedKey.statusCode, 200, listAsSharedKey.body);

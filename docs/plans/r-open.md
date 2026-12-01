@@ -1,6 +1,6 @@
 # R Open · 兴趣驱动的开放数据产品
 
-> **实施设计，非上线声明。** 本文定义开放入口与必要后端增量；[R7](web-productization-r7.md)负责 Web，[R6](deep-analysis-r6.md)负责深入分析。已实现能力见[现行契约](../contracts.md)。不改生产开关，不解冻 AI 行业情报。
+> **后端已实现，非上线声明。** 主题读接口与受控配置已实现，首题和来源授权、真实供给及 [R7](web-productization-r7.md) 页面联验仍待完成；[R6](deep-analysis-r6.md)负责深入分析。具体接口见[现行契约](../contracts.md)。不改生产开关，不解冻 AI 行业情报。
 
 ## 1. 方向：先探索已有数据，再决定是否留下
 
@@ -42,6 +42,21 @@ SIFTLINE 要让人**打开即读、看到变化、点图核对出处，再搜索
 **现有能力不等于公开发布能力：** `content`、Feed 已有 `public_read`，监测 `overview/posts` 和研究探索仍需登录并检查对象权限。不能放宽这些路由、借管理员身份查询，或把所有者的 rollup 当公开统计；只复用公开范围内适用的查询。
 
 首版沿用 API 的 `no-store`、有界查询和现有限流，不新增公共结果缓存、持久快照或预聚合流水线。实测有瓶颈再优化具体查询，不先建发布框架或版本链。
+
+### 3.1 受控配置与撤权
+
+迁移 `078` 不创建主题、不改变现有开关。先在隔离环境确定合法展示依据、采集成本及稳定性，再由获授权的运营者以受控数据库操作配置；不能把下例或 fixture 当成首个获准主题：
+
+```sql
+-- 以下参数均由运营者提供；默认不上架、不启用来源、字段全部不开放。
+INSERT INTO intel_open_topic(slug, question, monitor_id) VALUES (:slug, :question, :monitor_id);
+INSERT INTO intel_open_topic_source(topic_slug, collection_source_id, authorization_basis)
+VALUES (:slug, :source_id, :authorization_basis);
+```
+
+来源须仍关联该监测且当前为 `monitor_only`。确认授权后，将 `allowed_providers` 明确设为获准 API 的 provider 名称数组，并分别更新 `allow_title`、`allow_excerpt`、`allow_url`、`allow_community`；默认空数组不开放任何数据。主 provider 的授权不自动包括备用 provider、按 ID 刷新或其他采集 API；逐一核对其数据展示授权后才能添加。启用来源设 `enabled=true`，确认整题可发布再设 `published=true`。这些字段不接受访客写入；授权依据是内部运营记录，不进入公开响应。暂停监测不撤销存量展示；删除监测则主题不可见且保留来源墓碑。撤销来源设 `enabled=false`，撤下主题设 `published=false`。旧接口需保留来源限制墓碑，数据库拒绝删除或改写主题来源关联的键；不要用删行、切换 feed lane 或停采代替撤权。重新启用前必须重新核对权限。
+
+未记录字段级溯源，因此若任一 canonical 的发现来源不在当前主题获准范围、某来源缺少 provider 观测或包含未授权 provider、存在当前或已丢弃的私有批次，或有来源批次但没有有效共享批次，该内容整体排除。字段只在所有发现来源均允许时展示；这会保守少算，不用其他来源补齐。旧匿名内容及公开 Feed、Stories、AI 公告更新路径对监测或已登记开放来源发现过的 canonical 整体排除，避免其他来源补全的字段绕过撤权。完整语义和客户端翻页见[契约](../contracts.md#4-信息流与长期监测)。
 
 ## 4. 三条不能省的边界
 

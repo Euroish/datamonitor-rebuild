@@ -6,6 +6,7 @@ import {
   contentSourceTables,
   contentTables,
   escapeLike,
+  legacyPublicContentBoundary,
   matchedAnchors,
   normalizePublicSearchText,
   type ContentVisibilityResolver,
@@ -255,7 +256,7 @@ export async function listAiOfficialFeedUpdates(
          FROM content c
          JOIN content_discovery d ON d.content_id = c.id
          JOIN collection_source cs ON cs.id = d.collection_source_id
-         WHERE ${scopeFilter} AND c.title IS NOT NULL
+         WHERE ${scopeFilter} AND c.title IS NOT NULL AND ${legacyPublicContentBoundary("c.id")}
          ORDER BY c.id, (cs.id = ANY($1::uuid[])) DESC, COALESCE(c.created_at_source, d.first_fetched_at) DESC NULLS LAST, cs.id ASC
        ) ranked
        ORDER BY "publishedAt" DESC NULLS LAST, "contentId" DESC

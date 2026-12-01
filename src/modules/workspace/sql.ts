@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { Filter } from "../../../packages/contracts/src/content";
+import type { OpenTopicSavedQueryValue } from "../../../packages/contracts/src/open-topics";
 import { fail } from "../../shared/errors";
 import {
   isContentVisibleToActor,
@@ -18,7 +19,7 @@ export async function listSavedQueries(pool: Pool, actor: Actor) {
   ).rows;
 }
 
-export async function saveQuery(pool: Pool, actor: Actor, name: string, filter: Filter) {
+export async function saveQuery(pool: Pool, actor: Actor, name: string, filter: Filter | ({ kind: "open_topic" } & OpenTopicSavedQueryValue)) {
   return (
     await pool.query(
       "INSERT INTO content_saved_query(id,user_id,name,query,created_at,updated_at) VALUES($1,$2,$3,$4,NOW(),NOW()) RETURNING id",

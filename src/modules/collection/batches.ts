@@ -9,6 +9,7 @@ import { Id, ParamsId } from "../../../packages/contracts/src/common";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { getUserRoleStatus } from "../access/index";
+import { legacyPublicContentBoundary } from "../content/index";
 
 const BatchesQuery = Type.Object(
   {
@@ -293,14 +294,20 @@ export function contentVisibility(
           : column === "o.content_id"
             ? " AND cb.collection_source_id=o.collection_source_id"
             : "";
+      // Canonical fields can have been enriched by any discovery, not just the
+      // discovery selected by the caller. Legacy public readers must not expose
+      // fields belonging to a monitor or a withdrawn open-topic source.
+      const publicBoundary = options?.publicOnly || !actor || actor.userId === "00000000-0000-0000-0000-000000000000"
+        ? ` AND ${legacyPublicContentBoundary(column)}`
+        : "";
       // Discard removes an asset, not its privacy provenance. Only an active
       // shared/owned membership may override another private membership.
       if (options?.publicOnly) {
-        return `(NOT EXISTS (SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id WHERE cbi.content_id=${column}${sourceMatch} AND cb.visibility='private') OR EXISTS (SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id WHERE cbi.content_id=${column}${sourceMatch} AND cb.discarded_at IS NULL AND cb.visibility='shared'))`;
+        return `((NOT EXISTS (SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id WHERE cbi.content_id=${column}${sourceMatch} AND cb.visibility='private') OR EXISTS (SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id WHERE cbi.content_id=${column}${sourceMatch} AND cb.discarded_at IS NULL AND cb.visibility='shared'))${publicBoundary})`;
       }
       if (actor && actor.role !== "viewer") return "TRUE";
       const userId = bind(actor?.userId ?? null);
-      return `(NOT EXISTS (SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id WHERE cbi.content_id=${column}${sourceMatch} AND cb.visibility='private' AND cb.created_by_user_id IS DISTINCT FROM ${userId}::uuid) OR EXISTS (SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id WHERE cbi.content_id=${column}${sourceMatch} AND cb.discarded_at IS NULL AND (cb.visibility='shared' OR cb.created_by_user_id=${userId}::uuid)))`;
+      return `((NOT EXISTS (SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id WHERE cbi.content_id=${column}${sourceMatch} AND cb.visibility='private' AND cb.created_by_user_id IS DISTINCT FROM ${userId}::uuid) OR EXISTS (SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id WHERE cbi.content_id=${column}${sourceMatch} AND cb.discarded_at IS NULL AND (cb.visibility='shared' OR cb.created_by_user_id=${userId}::uuid)))${publicBoundary})`;
     },
   };
 }

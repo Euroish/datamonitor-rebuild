@@ -5,6 +5,12 @@ import type { Filter } from "../../../packages/contracts/src/content";
 import { fail } from "../../shared/errors";
 import { stripHtmlToPlainText } from "../../shared/text/html";
 
+// Public legacy projections contain canonical fields, so any monitor or open
+// discovery must embargo the entire canonical item, not just that discovery.
+export function legacyPublicContentBoundary(column: "c.id" | "d.content_id" | "o.content_id") {
+  return `NOT EXISTS (SELECT 1 FROM content_discovery public_d JOIN collection_source public_cs ON public_cs.id=public_d.collection_source_id WHERE public_d.content_id=${column} AND (public_cs.feed_lane='monitor_only' OR EXISTS (SELECT 1 FROM intel_open_topic_source ots WHERE ots.collection_source_id=public_cs.id)))`;
+}
+
 export interface BatchMembership {
   contains: (bind: (value: unknown) => string, column: "c.id" | "d.content_id" | "o.content_id") => string;
 }

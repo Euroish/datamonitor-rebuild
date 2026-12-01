@@ -216,7 +216,9 @@ test("PG16 upgrades the committed 073 migration before adding monitor evidence",
     "075_collection_raw_retention.sql",
     "076_user_custom_rss_subscriptions.sql",
     "077_content_translations.sql",
+    "078_open_topics.sql",
   ]);
+  assert.equal((await db.pool.query("SELECT count(*)::int AS count FROM intel_open_topic")).rows[0].count, 0);
   assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, before.length), before);
   assert.deepEqual(await runMigrations({ pool: db.pool }), []);
 });

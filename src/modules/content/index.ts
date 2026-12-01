@@ -31,6 +31,7 @@ export {
   compileContentFilter,
   contentSourceTables,
   contentTables,
+  legacyPublicContentBoundary,
   matchedAnchors,
   matchingNodes,
   normalizePublicSearchText,
