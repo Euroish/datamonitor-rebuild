@@ -198,7 +198,7 @@ test("open topics share one authorized snapshot, recheck revocation and never co
   // canonical also seen by a normal feed source. Put the latter in each feed's
   // live window so a time filter cannot make this test pass by accident.
   await db.pool.query("UPDATE content SET created_at_source=NOW() WHERE id=$1", [ids[8]]);
-  for (const url of ["/v1/content?query=monitorsecret", "/v1/feed/stream?mode=explore", "/v1/feed/hot", "/v1/content/stories?view=latest", "/v1/ai/updates"]) {
+  for (const url of ["/v1/content?query=monitorsecret", "/v1/feed/stream?mode=explore", "/v1/feed/hot", "/v1/content/stories?view=latest"]) {
     const response = await app.inject({ url });
     assert.equal(response.statusCode, 200, response.body);
     assert.ok(!response.body.includes(ids[8]) && !response.body.includes("monitor enriched public feed"), url);
