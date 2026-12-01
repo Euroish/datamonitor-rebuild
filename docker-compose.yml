@@ -44,7 +44,7 @@ services:
   app:
     mem_limit: 1536m
     logging: *log-policy
-    image: ${APP_IMAGE:-monitoring-local-app}
+    image: ${APP_IMAGE:-siftline-local-app}
     build:
       context: .
       target: runtime
@@ -76,8 +76,6 @@ services:
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
       AUTH_MFA_ENCRYPTION_KEY: ${AUTH_MFA_ENCRYPTION_KEY:-}
       AUTH_MFA_REQUIRED: ${AUTH_MFA_REQUIRED:-false}
-      ARTIFICIAL_ANALYSIS_API_KEY: ${ARTIFICIAL_ANALYSIS_API_KEY:-}
-      ARTIFICIAL_ANALYSIS_PUBLIC_REDISTRIBUTION: ${ARTIFICIAL_ANALYSIS_PUBLIC_REDISTRIBUTION:-false}
       USER_CUSTOM_RSS_LIMIT: ${USER_CUSTOM_RSS_LIMIT:-30}
       TRANSLATOR_PROVIDER: ${TRANSLATOR_PROVIDER:-}
       MTRAN_API_URL: ${MTRAN_API_URL:-}
@@ -101,7 +99,7 @@ services:
   proxy:
     mem_limit: 128m
     logging: *log-policy
-    image: ${PROXY_IMAGE:-monitoring-local-proxy}
+    image: ${PROXY_IMAGE:-siftline-local-proxy}
     build:
       context: .
       target: proxy
