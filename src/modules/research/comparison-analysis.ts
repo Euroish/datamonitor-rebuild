@@ -188,7 +188,7 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
           anomalyCount: 0,
           points: [],
         }),
-        windowTermShifts: mk("L2-15", "time_bucket", { splitAt: generatedAt, rising: [], falling: [] }),
+        windowTermShifts: mk("L2-15", "time_bucket", { splitAt: generatedAt, beforeSampleCount: 0, afterSampleCount: 0, rising: [], falling: [] }),
       },
     };
   }
@@ -453,17 +453,19 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
   for (const term of allShiftTerms) {
     const bc = beforeDf.get(term) ?? 0;
     const ac = afterDf.get(term) ?? 0;
-    if (bc + ac < (tokenizedDocs.length >= 15 ? 3 : 1)) continue;
-    const bPct = beforeDocs.length > 0 ? Number(((bc / beforeDocs.length) * 100).toFixed(1)) : 0;
-    const aPct = afterDocs.length > 0 ? Number(((ac / afterDocs.length) * 100).toFixed(1)) : 0;
+    if (!beforeDocs.length || !afterDocs.length || bc + ac < (tokenizedDocs.length >= 15 ? 3 : 1)) continue;
+    const bPct = bc / beforeDocs.length * 100;
+    const aPct = ac / afterDocs.length * 100;
     const diff = Number((aPct - bPct).toFixed(1));
     if (Math.abs(diff) < 0.2) continue;
     shiftList.push({
       term,
       beforeCount: bc,
       afterCount: ac,
-      beforeSharePct: bPct,
-      afterSharePct: aPct,
+      beforeSharePct: Number(bPct.toFixed(1)),
+      afterSharePct: Number(aPct.toFixed(1)),
+      beforeEvidenceIds: [],
+      afterEvidenceIds: [],
       deltaPctPoints: diff,
       direction: diff > 0 ? "rising" : "falling",
     });
@@ -471,13 +473,29 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
   const rising = shiftList.filter((s) => s.direction === "rising").sort((a, b) => b.deltaPctPoints - a.deltaPctPoints).slice(0, 12);
   const falling = shiftList.filter((s) => s.direction === "falling").sort((a, b) => a.deltaPctPoints - b.deltaPctPoints).slice(0, 12);
 
-  // L2-13 Hot Term Trends & L2-14 Anomaly Detection
-  const dayBuckets = [...new Set(tokenizedDocs.map((d) => d.bucket).filter((b): b is string => Boolean(b)))].sort();
+  for (const row of [...rising, ...falling]) {
+    for (const [docs, ids] of [[beforeDocs, row.beforeEvidenceIds], [afterDocs, row.afterEvidenceIds]] as const) {
+      for (const doc of docs) {
+        if (doc.tokenSet.has(row.term)) ids.push(doc.id);
+        if (ids.length === 3) break;
+      }
+    }
+  }
+
+  // Group once; trends and anomaly summaries reuse the same buckets.
+  const docsByDay = new Map<string, typeof tokenizedDocs>();
+  for (const doc of tokenizedDocs) {
+    if (!doc.bucket) continue;
+    const group = docsByDay.get(doc.bucket);
+    if (group) group.push(doc);
+    else docsByDay.set(doc.bucket, [doc]);
+  }
+  const dayBuckets = [...docsByDay.keys()].sort();
   const topTrackTerms = unigrams.slice(0, 6).map((t) => t.term);
   const hotTermSeries: L2HotTermSeries[] = topTrackTerms.map((term) => {
     const points = dayBuckets.map((b) => ({
       bucket: b,
-      count: tokenizedDocs.filter((d) => d.bucket === b && d.tokenSet.has(term)).length,
+      count: docsByDay.get(b)!.filter((d) => d.tokenSet.has(term)).length,
     }));
     const first = points[0]?.count ?? 0;
     const last = points[points.length - 1]?.count ?? 0;
@@ -491,7 +509,7 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
   });
 
   const bucketSummaries = dayBuckets.map((b) => {
-    const docsInBucket = tokenizedDocs.filter((d) => d.bucket === b);
+    const docsInBucket = docsByDay.get(b)!;
     const termCnt = new Map<string, number>();
     for (const d of docsInBucket) for (const t of d.tokenSet) termCnt.set(t, (termCnt.get(t) ?? 0) + 1);
     const topTerms = [...termCnt.entries()].sort((a, b2) => b2[1] - a[1]).slice(0, 3).map(([t]) => t);
@@ -605,7 +623,7 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
       windowComparison: mkBlock(
         "L2-12",
         "time_bucket",
-        datedCount,
+        beforeDocs.length + afterDocs.length,
         {
           splitAt: splitAtIso,
           beforeLabel: lang === "zh" ? "前半段" : "Earlier",
@@ -616,15 +634,15 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
         },
         {
           summaryText: lang === "zh"
-            ? `以 ${splitAtIso.slice(0, 10)} 为界：前半段 ${beforeDocs.length} 条，后半段 ${afterDocs.length} 条。`
-            : `Split at ${splitAtIso.slice(0, 10)}: ${beforeDocs.length} before vs ${afterDocs.length} after.`,
+            ? `以 ${splitAtIso.slice(0, 10)} 为界：前一窗口 ${beforeDocs.length} 条样本，后一窗口 ${afterDocs.length} 条样本。`
+            : `Split at ${splitAtIso.slice(0, 10)}: ${beforeDocs.length} sampled before vs ${afterDocs.length} sampled after.`,
           summaryBullets: [],
         },
       ),
       hotTermTrends: mkBlock(
         "L2-13",
         "time_bucket",
-        datedCount,
+        beforeDocs.length + afterDocs.length,
         { buckets: dayBuckets, series: hotTermSeries },
         {
           summaryText: hotTermSeries.length > 0
@@ -636,17 +654,19 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
       anomalyDetection: mkBlock(
         "L2-14",
         "time_bucket",
-        datedCount,
+        beforeDocs.length + afterDocs.length,
         { sensitivity, thresholdZ: anomalyRes.thresholdZ, anomalyCount, points: anomalyRes.points },
         { summaryText: anomalySummary, summaryBullets: [anomalySummary] },
       ),
       windowTermShifts: mkBlock(
         "L2-15",
         "time_bucket",
-        datedCount,
-        { splitAt: splitAtIso, rising, falling },
+        beforeDocs.length + afterDocs.length,
+        { splitAt: splitAtIso, beforeSampleCount: beforeDocs.length, afterSampleCount: afterDocs.length, rising, falling },
         {
-          summaryText: rising.length > 0
+          summaryText: !beforeDocs.length || !afterDocs.length
+            ? (lang === "zh" ? "至少一个窗口无有效样本，不能判断词项变化。" : "At least one window lacks samples; term shifts cannot be assessed.")
+            : rising.length > 0
             ? (lang === "zh" ? `后半段升温最显著的词为「${rising[0].term}」（占比上升 +${rising[0].deltaPctPoints} 个百分点）。` : `Fastest rising term: "${rising[0].term}" (+${rising[0].deltaPctPoints} pp).`)
             : (lang === "zh" ? "前后窗口间词频结构较平稳。" : "Term shares remained stable across windows."),
           summaryBullets: [],

@@ -27,7 +27,7 @@ function cacheKeyForL2(
     .digest("hex")
     .slice(0, 24);
   const scopeHash = createHash("sha256").update(JSON.stringify(input)).digest("hex").slice(0, 32);
-  const cacheKey = `l2:${projectId}:${dataVersion}:${actorScopeHash}:${scopeHash}`;
+  const cacheKey = `l2:v2:${projectId}:${dataVersion}:${actorScopeHash}:${scopeHash}`;
   return { cacheKey, actorScopeHash, scopeHash };
 }
 
@@ -127,7 +127,9 @@ async function loadL2Inputs(
      object_overlap AS (
        SELECT a.obj_key AS row_key, b.obj_key AS col_key, COUNT(DISTINCT a.content_id)::int AS inter_cnt
        FROM object_memberships a
+       JOIN object_stats selected_a ON selected_a.obj_key = a.obj_key
        JOIN object_memberships b ON a.content_id = b.content_id
+       JOIN object_stats selected_b ON selected_b.obj_key = b.obj_key
        GROUP BY a.obj_key, b.obj_key
      ),
      text_docs AS (
@@ -204,7 +206,6 @@ export async function runL2ResearchComparison(
       );
       if (rows[0]?.payload_json) {
         const hitPayload: L2ComparisonResponse = { ...rows[0].payload_json, cacheStatus: "hit" };
-        l2MemCache.set(cacheKey, { expiresAt: Date.now() + L2_CACHE_TTL_MS, value: hitPayload });
         return hitPayload;
       }
     } catch {

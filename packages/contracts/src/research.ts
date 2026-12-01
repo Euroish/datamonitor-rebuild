@@ -266,7 +266,7 @@ export interface L1OverviewResponse {
   scope: NormalizedAnalysisScope;
   analyses: {
     scale: AnalysisBlock<L1ScaleData>;
-    trend: AnalysisBlock<{ points: L1TrendPoint[]; bucket: "6h" | "day"; undatedCount: number }>;
+    trend: AnalysisBlock<{ points: L1TrendPoint[]; bucket: "6h" | "day"; undatedCount: number; population: "authorized_stored_records"; missingBuckets: "unknown_coverage" }>;
     keywords: AnalysisBlock<{ rows: L1KeywordRow[]; deduplicatedTotal: number; overlapTotal: number }>;
     platforms: AnalysisBlock<{ rows: L1PlatformRow[]; deduplicatedTotal: number }>;
     sources: AnalysisBlock<{
@@ -396,6 +396,8 @@ export interface L2WindowTermShift {
   term: string;
   beforeCount: number;
   afterCount: number;
+  beforeEvidenceIds: string[];
+  afterEvidenceIds: string[];
   beforeSharePct: number;
   afterSharePct: number;
   deltaPctPoints: number;
@@ -442,6 +444,8 @@ export interface L2ComparisonResponse {
     }>;
     windowTermShifts: AnalysisBlock<{
       splitAt: string;
+      beforeSampleCount: number;
+      afterSampleCount: number;
       rising: L2WindowTermShift[];
       falling: L2WindowTermShift[];
     }>;
@@ -470,7 +474,7 @@ export const CreateResearchTaskInput = Type.Object(
     config: Type.Optional(
       Type.Object(
         {
-          sampleLimit: Type.Optional(Type.Integer({ minimum: 20, maximum: 20000 })),
+          sampleLimit: Type.Optional(Type.Integer({ minimum: 20, maximum: 50_000 })),
           numTopics: Type.Optional(Type.Integer({ minimum: 2, maximum: 12 })),
           maxVocab: Type.Optional(Type.Integer({ minimum: 50, maximum: 1500 })),
           languageMode: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("zh"), Type.Literal("en")])),
@@ -584,7 +588,9 @@ export interface ResearchTaskResultRecord {
   task: ResearchTaskStatusRecord;
   scope: NormalizedAnalysisScope;
   config: Record<string, unknown>;
-  summary: L3SentimentSummary | L3TopicSummary;
+  summary: (L3SentimentSummary | L3TopicSummary) & {
+    inputLimits?: { byteBudgetReached: boolean; maxTitleChars: number; maxBodyChars: number };
+  };
 }
 
 export const ResearchTaskParams = Type.Object(

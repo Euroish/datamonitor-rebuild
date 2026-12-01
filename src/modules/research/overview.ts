@@ -134,7 +134,7 @@ function buildEmptyL1Response(
     scope,
     analyses: {
       scale: mkBlock("L1-01", "none", zeroScale, interpretScale(zeroScale, scope.emptySelection, lang)),
-      trend: mkBlock("L1-02", "time_bucket", { points: [], bucket: scope.bucket, undatedCount: 0 }, interpretTrend([], 0, scope.emptySelection, lang)),
+      trend: mkBlock("L1-02", "time_bucket", { points: [], bucket: scope.bucket, undatedCount: 0, population: "authorized_stored_records", missingBuckets: "unknown_coverage" }, interpretTrend([], 0, scope.emptySelection, lang)),
       keywords: mkBlock("L1-03", "collection_target", { rows: [], deduplicatedTotal: 0, overlapTotal: 0 }, interpretKeywords([], 0, 0, lang)),
       platforms: mkBlock("L1-04", "platform", { rows: [], deduplicatedTotal: 0 }, interpretPlatforms([], 0, lang)),
       sources: mkBlock("L1-05", "community", { communities: [], collectionSources: [], deduplicatedTotal: 0 }, interpretSources([], [], 0, lang)),
@@ -669,7 +669,7 @@ async function queryL1OverviewData(
       trend: mkBlock(
         "L1-02",
         "time_bucket",
-        { points: trendPoints, bucket: scope.bucket, undatedCount },
+        { points: trendPoints, bucket: scope.bucket, undatedCount, population: "authorized_stored_records", missingBuckets: "unknown_coverage" },
         interpretTrend(trendPoints, undatedCount, false, lang),
         false,
         [

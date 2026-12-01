@@ -177,6 +177,7 @@ async function loadAuthorizedProjectBatches(
   db: Pool | PoolClient,
   actor: Actor,
   project: Project,
+  requestedBatchIds?: string[],
 ) {
   if (project.dataset_mode === "batch") {
     const { rows } = await db.query<{ batch_id: string; status: "enabled" | "disabled" }>(
@@ -204,9 +205,10 @@ async function loadAuthorizedProjectBatches(
        AND cb.discarded_at IS NULL
        AND ($2::uuid[] IS NULL OR cb.collection_source_id = ANY($2::uuid[]))
        AND (NOT $3::boolean OR cb.visibility = 'shared' OR cb.created_by_user_id = $4::uuid)
+       AND ($5::uuid[] IS NULL OR cb.id = ANY($5::uuid[]))
      ORDER BY cb.created_at DESC, cb.id DESC
-     LIMIT 200`,
-    [project.source_ids, actor.allowedSourceIds, actor.role === "viewer", actor.userId ?? null],
+     LIMIT CASE WHEN $5::uuid[] IS NULL THEN 200 END`,
+    [project.source_ids, actor.allowedSourceIds, actor.role === "viewer", actor.userId ?? null, requestedBatchIds ?? null],
   );
   const authorized = await loadAuthorizedBatches(
     db,
@@ -279,7 +281,7 @@ export async function resolveResearchContext(
   if (input.from && input.to && Date.parse(input.from) >= Date.parse(input.to)) {
     fail(422, "from must precede to");
   }
-  const batches = await loadAuthorizedProjectBatches(db, actor, project);
+  const batches = await loadAuthorizedProjectBatches(db, actor, project, input.batchIds);
   const allSourceIds = [...new Set([...project.source_ids, ...batches.map((b) => b.sourceId)])];
   const sources = await listSourcesByIds(db, allSourceIds);
   const targetGroups = buildTargetGroups(sources, batches);

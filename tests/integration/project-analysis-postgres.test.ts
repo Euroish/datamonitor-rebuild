@@ -190,11 +190,12 @@ test("project analysis scopes and deduplicates batches, caches comparisons, and 
   assert.equal((await overview([])).scale.data.deduplicatedContentCount, 0);
 
   // L2 comparison + PG16 cache hit check + Jaccard 20%
+  const l2Payload = { lang: "zh", windowSplitAt: "2026-11-22T00:00:00.000Z" };
   const l2First = await app.inject({
     method: "POST",
     url: `/v1/projects/${projectId}/research/l2`,
     headers: ownerHeaders,
-    payload: { lang: "zh" },
+    payload: l2Payload,
   });
   assert.equal(l2First.statusCode, 200, l2First.body);
   const l2FirstJson = l2First.json() as {
@@ -206,12 +207,15 @@ test("project analysis scopes and deduplicates batches, caches comparisons, and 
     (c) => c.rowLabel === "Keyword A" && c.colLabel === "Keyword B",
   );
   assert.equal(ab?.jaccardPct, 20);
+  const { beforeSampleCount, afterSampleCount, rising } = l2First.json().analyses.windowTermShifts.data;
+  assert.deepEqual([beforeSampleCount, afterSampleCount], [3, 2]);
+  assert.ok(rising.some((row: { afterEvidenceIds: string[] }) => row.afterEvidenceIds.length > 0));
 
   const l2Second = await app.inject({
     method: "POST",
     url: `/v1/projects/${projectId}/research/l2`,
     headers: ownerHeaders,
-    payload: { lang: "zh" },
+    payload: l2Payload,
   });
   assert.equal(l2Second.statusCode, 200);
   assert.equal((l2Second.json() as { cacheStatus: string }).cacheStatus, "hit");
@@ -232,7 +236,7 @@ test("project analysis scopes and deduplicates batches, caches comparisons, and 
     method: "POST",
     url: `/v1/projects/${projectId}/research/tasks`,
     headers: ownerHeaders,
-    payload: { taskType: "sentiment", scope: { lang: "zh" }, config: { sampleLimit: 500 } },
+    payload: { taskType: "sentiment", scope: { lang: "zh" }, config: { sampleLimit: 50_000 } },
   });
   assert.equal(taskCreate.statusCode, 202, taskCreate.body);
   const createdId = (taskCreate.json() as { task: { id: string } }).task.id;
@@ -250,6 +254,14 @@ test("project analysis scopes and deduplicates batches, caches comparisons, and 
     if (finalStatus === "succeeded" || finalStatus === "failed") break;
   }
   assert.equal(finalStatus, "succeeded");
+  const resultRes = await app.inject({
+    url: `/v1/projects/${projectId}/research/tasks/${createdId}/result`, headers: ownerHeaders,
+  });
+  assert.equal(resultRes.statusCode, 200, resultRes.body);
+  const { result } = resultRes.json();
+  assert.equal(result.task.sampleLimit, 50_000);
+  assert.equal(result.task.sampleCount, 5);
+  assert.equal(result.summary.inputLimits.byteBudgetReached, false);
 
   const evRes = await app.inject({
     method: "GET",

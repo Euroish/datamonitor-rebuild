@@ -203,76 +203,89 @@ async function executeQueuedTask(
     const { cteSql, values } = buildScopedSql(actor, ctx);
     const tsExpr = ctx.scope.timeBasis === "collected" ? "dc.first_seen_at" : "dc.created_at_source";
 
-    const docsRes = await pool.query<{
-      id: string;
-      platform: "reddit" | "x" | "bluesky" | "web";
-      title: string | null;
-      body_text: string | null;
-      clean_excerpt: string | null;
-      ts_utc: Date | null;
-      engagement_score: number;
-      target_pairs: Array<{ key: string; label: string }>;
-    }>(
-      `${cteSql},
-       doc_targets AS (
-         SELECT
-           content_id,
-           JSONB_AGG(DISTINCT JSONB_BUILD_OBJECT('key', target_key, 'label', target_label)) AS target_pairs
-         FROM scoped_memberships
-         GROUP BY content_id
-       )
-       SELECT
-         dc.id, dc.platform, c.title, c.body_text, c.clean_excerpt,
-         ${tsExpr} AS ts_utc,
-         dc.engagement_score,
-         COALESCE(dt.target_pairs, '[]'::jsonb) AS target_pairs
-       FROM dedup_content dc
-       JOIN content c ON c.id = dc.id
-       LEFT JOIN doc_targets dt ON dt.content_id = dc.id
-       ORDER BY dc.engagement_score DESC, COALESCE(dc.created_at_source, dc.first_seen_at) DESC
-       LIMIT $${values.length + 1}`,
-      [...values, claimed.sample_limit],
-    );
+    let sampleCount = 0;
+    let byteBudgetReached = false;
+    const loadJob = async () => {
+      const docsRes = await pool.query<{
+        id: string;
+        platform: "reddit" | "x" | "bluesky" | "web";
+        title: string | null;
+        body_text: string | null;
+        ts_utc: Date | null;
+        engagement_score: number;
+        target_pairs: Array<{ key: string; label: string }>;
+        byte_budget_reached: boolean;
+      }>(
+        `${cteSql},
+         ranked AS MATERIALIZED (
+           SELECT dc.id, dc.platform, ${tsExpr} AS ts_utc, dc.engagement_score,
+                  COALESCE(dc.created_at_source, dc.first_seen_at) AS rank_time
+           FROM dedup_content dc
+           ORDER BY dc.engagement_score DESC, rank_time DESC, dc.id
+           LIMIT $${values.length + 1}
+         ), doc_targets AS (
+           SELECT m.content_id,
+                  JSONB_AGG(DISTINCT JSONB_BUILD_OBJECT('key', m.target_key, 'label', m.target_label)) AS target_pairs
+           FROM ranked r JOIN scoped_memberships m ON m.content_id = r.id
+           GROUP BY m.content_id
+         ), projected AS (
+           SELECT r.*, LEFT(c.title, 512) AS title, LEFT(COALESCE(NULLIF(c.body_text, ''), c.clean_excerpt), 4000) AS body_text,
+                  COALESCE(dt.target_pairs, '[]'::jsonb) AS target_pairs
+           FROM ranked r JOIN content c ON c.id = r.id
+           LEFT JOIN doc_targets dt ON dt.content_id = r.id
+         ), budgeted AS MATERIALIZED (
+           SELECT p.*, SUM(COALESCE(octet_length(title), 0) + COALESCE(octet_length(body_text), 0)
+                    + octet_length(target_pairs::text) + 128) OVER (ORDER BY engagement_score DESC, rank_time DESC, id) AS input_bytes
+           FROM projected p
+         )
+         SELECT *, EXISTS (SELECT 1 FROM budgeted WHERE input_bytes > 8388608) AS byte_budget_reached
+         FROM budgeted WHERE input_bytes <= 8388608
+         ORDER BY engagement_score DESC, rank_time DESC, id`,
+        [...values, claimed.sample_limit],
+      );
 
-    if (controller.signal.aborted) {
-      throw new Error("Task cancelled");
-    }
+      if (controller.signal.aborted) {
+        throw new Error("Task cancelled");
+      }
 
-    const docs: L3SourceDocument[] = docsRes.rows.map((r) => ({
-      id: r.id,
-      platform: r.platform,
-      title: r.title,
-      text: r.body_text || r.clean_excerpt || "",
-      bucket: r.ts_utc ? r.ts_utc.toISOString().slice(0, 10) : null,
-      targetKeys: Array.isArray(r.target_pairs) ? r.target_pairs : [],
-      engagementScore: Number(r.engagement_score ?? 0),
-    }));
+      const docs: L3SourceDocument[] = docsRes.rows.map((r) => ({
+        id: r.id,
+        platform: r.platform,
+        title: r.title,
+        text: r.body_text ?? "",
+        bucket: r.ts_utc ? r.ts_utc.toISOString().slice(0, 10) : null,
+        targetKeys: Array.isArray(r.target_pairs) ? r.target_pairs : [],
+        engagementScore: Number(r.engagement_score ?? 0),
+      }));
 
-    const lang = (claimed.config_json?.lang as "zh" | "en") ?? "zh";
-    await pool.query(
-      `UPDATE intel_research_task
-       SET progress_pct = 20, progress_stage = 'analyzing', updated_at = NOW()
-       WHERE id = $1 AND status = 'running'`,
-      [taskId],
-    );
-    const job = {
-      sourceEntry: "src/modules/research/worker.ts",
-      compiledEntry: "dist/src/modules/research/worker.js",
-      workerData: {
-        taskType: claimed.task_type,
-        docs,
-        lang,
-        numTopics: Number(claimed.config_json?.numTopics ?? 5) || 5,
-        maxVocab: Number(claimed.config_json?.maxVocab ?? 400) || 400,
-      },
-      timeoutMs: 120_000,
-      memoryMb: 384,
-      signal: controller.signal,
+      const lang = (claimed.config_json?.lang as "zh" | "en") ?? "zh";
+      await pool.query(
+        `UPDATE intel_research_task
+         SET progress_pct = 20, progress_stage = 'analyzing', updated_at = NOW()
+         WHERE id = $1 AND status = 'running'`,
+        [taskId],
+      );
+      sampleCount = docs.length;
+      byteBudgetReached = docsRes.rows[0]?.byte_budget_reached ?? false;
+      return {
+        sourceEntry: "src/modules/research/worker.ts",
+        compiledEntry: "dist/src/modules/research/worker.js",
+        workerData: {
+          taskType: claimed.task_type,
+          docs,
+          lang,
+          numTopics: Number(claimed.config_json?.numTopics ?? 5) || 5,
+          maxVocab: Number(claimed.config_json?.maxVocab ?? 400) || 400,
+        },
+        timeoutMs: 120_000,
+        memoryMb: 384,
+        signal: controller.signal,
+      };
     };
     let result: { summary: L3SentimentSummary | L3TopicSummary; items: L3ItemAssignment[] };
     for (;;) {
       try {
-        result = await cpuExecutor.run(job);
+        result = await cpuExecutor.run(loadJob);
         break;
       } catch (error) {
         // This task already has a bounded runtime slot; a full shared CPU queue
@@ -330,7 +343,7 @@ async function executeQueuedTask(
              finished_at = NOW(),
              updated_at = NOW()
          WHERE id = $1 AND status = 'running'`,
-        [taskId, docs.length, JSON.stringify(result.summary)],
+        [taskId, sampleCount, JSON.stringify({ ...result.summary, inputLimits: { byteBudgetReached, maxTitleChars: 512, maxBodyChars: 4000 } })],
       );
     });
   } catch (err) {
@@ -436,7 +449,7 @@ export async function createResearchTask(
   }
 
   const taskId = randomUUID();
-  const sampleLimit = Math.max(20, Math.min(20000, input.config?.sampleLimit ?? 3000));
+  const sampleLimit = Math.max(20, Math.min(50_000, input.config?.sampleLimit ?? 3000));
   const algorithmVersion = input.taskType === "sentiment" ? SENTIMENT_ALGO_VERSION : TOPIC_ALGO_VERSION;
   const configJson = {
     ...(input.config ?? {}),
