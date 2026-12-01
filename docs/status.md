@@ -1,28 +1,42 @@
-# 独立支线 · 证据与未决项
+# 当前状态 · R1–R5 交接
 
-只记录本仓后端的验证结果和未决项。实现看[契约](contracts.md)，下一步按[二开重构主计划](plans/v2-reconstruction.md#7-开发顺序每轮同时交付能力与减法)。表中数字是当次本地结果，不是门禁阈值。
+**代码基线：`main` / `05b237e`（`feat: refresh monitoring evidence and coordinate hydration`）。** 本页以源码、提交和本次实际运行核对，替代旧 R4 状态；不是生产放量或全部轮次完成证明。开发顺序看[主计划](plans/v2-reconstruction.md)，未完成项只在[后端收尾](plans/backend-followups-r1-r5.md)维护。
 
-88/74 项验证覆盖采集/依赖清理与 R4 的组合实现。`6da2ee8` 先单独提交文档及清理，并有下述隔离验证；R4 随后按用户确认一并提交到 main。各组数字对应当次验证范围，不是不同完成度或门禁阈值。
+## 阶段结论
 
-| 实际证据 | 适用边界 |
+后端已具备阅读、监测计划、可恢复付费回收、精确监测窗口及已有分析/证据链，**可以进入 R6 深度分析与 R7 Web 的联合开发**。不再重做 R1/R4 或从 R5.A 开始排队。
+
+- **仍有硬缺口：** research 长任务运行队列未持久化，完整结果授权生命周期未补齐，raw 长期保真及 R5.D 运行收口尚未完成。不能把“有任务表”宣传为重启可恢复，不能把“已知 Dataset 可续读”宣传为完整长期存档。
+- **并行设计：** [R6](plans/deep-analysis-r6.md)、[R7](plans/web-productization-r7.md)及产品/分析契约由各自线程继续维护；新增 task type、范围准备、Web UI 等均未因有规格而实现。当前没有 `apps/web` 可发布产品。
+- **同步基线：** R5.C 已提交到 `05b237e`，不再等待合入；已同步产品/Web/分析文档中的后端事实，保留并行线程的设计、选型与新功能裁决。
+- **冻结不变：** AI 行业情报仅维护安全、数据正确性和主链兼容，不新增功能/专属前端或改变运行开关。
+
+## 已实现能力
+
+| 轮次 / 提交 | 当前事实 | 直接证据 |
+|---|---|---|
+| R1 · `cf74d61`，后续持续收敛 | research 拥有范围/L1/L2/L3、任务/结果/证据；L2/L3 与 Feed 共用应用装配的 CPU 执行器；状态与结果分开读取。 | [research](../src/modules/research/)、[CPU executor](../src/platform/cpu-executor.ts)、[应用装配](../apps/api/src/app.ts) |
+| R4 · `4e4afc4` | Feed/Stories 及监测专用读模型归消费者；Stories 重洞察在共享 Worker，基础阅读不等待；受限来源不复用公域结果。 | [feed](../src/modules/feed/)、[现行契约](contracts.md#4-信息流与长期监测) |
+| R3 的监测/评论目标 → R5.A · `71c0495` | 同一计划编译用于预览/保存；新监测默认 new，显式板块×词（最多 20）、按来源调度/估算和共享源周期协调；预览不建源、不排队、不扣费。 | [provisioning](../src/modules/intelligence/provisioning.ts)、[monitor-plans 测试](../tests/integration/monitor-plans-postgres.test.ts) |
+| R5.B · `5b9db06` | 共用有界 Apify 传输（16 MiB）；执行规格摘要/实际 build/终态回执；Kaix 每块最多 500 raw 行，offset 与内容/批次同事务推进；Run/回收拆槽与积压反压、锁外准备、部分失败回收及已知 Run 续读。 | [Apify client](../src/connectors/reddit/apify-client.ts)、[worker](../src/modules/collection/worker.ts)、[collection 测试](../tests/integration/collection-postgres.test.ts) |
+| 分析增强 · `211a045` | L1/L2 补方法/证据与词项等结果，L3 请求样本上限 50,000、8 MiB 有界投影及截断说明；source_filter 显式旧 batch 绕开最近 200 展示上限，社区 query 进入 identity。 | [scope](../src/modules/research/scope.ts)、[tasks](../src/modules/research/tasks.ts)、[project-analysis 测试](../tests/integration/project-analysis-postgres.test.ts) |
+| R5.C · `05b237e` | 非空块同事务保守推进来源 evidence/discovery 版本；独立刷新循环/丢通知补扫，原子 rollup 发布并核验实际输入；overview/posts 同一精确 from/to、freshness/指标分母及上期 unknown；人工/自动 hydration 共用授权/去重/预算，队龄调度保障回填机会。 | [refresh worker](../src/modules/intelligence/refresh-worker.ts)、[rollups](../src/modules/intelligence/rollups.ts)、[hydrate](../src/modules/collection/hydrate.ts)、[刷新测试](../tests/integration/monitor-refresh-postgres.test.ts)、[公平性测试](../tests/integration/collection-fairness-postgres.test.ts) |
+| R2 / R5.D | **仅部分具备，不标整轮完成。** R2 运行记录/Worker/取消已有，持久认领/原子准入/完整授权仍缺；R5.D collection/monitor 停止等待已有，其余生命周期/常规启动职责与公开演练仍待补。 | [收尾清单](plans/backend-followups-r1-r5.md) |
+
+迁移当前最大号 **074**、共 **74 个 SQL 文件**（历史号段不连续）；不改已应用路径/内容，不补编号空洞，新增迁移按实际最大号顺延。
+
+## 本次实际验证
+
+| 执行 | 实际结果与边界 |
 |---|---|
-| 当前工作树 / Node 24.22.3：快速检查 88 项通过；OpenAPI 150 条路径、174 个操作；依赖无环，62 张写表单写入口、7 张敏感凭证表隔离检查通过。 | 本地装配、规则与确定性行为，不代替容量/端到端或逐行安全审计。 |
-| 本轮隔离 PostgreSQL 16.16 / ICU：全量 74 项集成通过、0 跳过；编译产物从空库应用 71 个 SQL 文件，通过 readyz、登录、受保护读取、洞察 Worker 与 Linux 优雅关闭。 | 不使用本机应用库，不访问付费供应商；临时库验证后清理。未实跑 GitHub 托管 CI、浏览器或 Caddy/镜像整栈。 |
-| PG16 对照：`libc/C` 下两个中文短词检索场景失败；同代码在 ICU 初始化的库通过。另修复一处 AI 发现测试的固定日期超出 lookback。 | 不削弱中文搜索或 AI 发布时间断言。运行前在目标数据库检查中文两字查询，不能假定旧数据库 locale 与 CI 相同。 |
-| 上轮本机 Relay 实跑 12 个轻量 Reddit Actor Run；L3 合成主题模型出现秒级主线程间隔。 | 条件和数据见[决策证据](plans/backend-monitoring-and-compute-refactor.md#2-决策证据)。没有应用级 2/4 槽基线、评论重负载或线上 p95。 |
+| `npm run check`（本机 Node 22.23.3） | 通过：policy/ESLint/架构/类型/OpenAPI 与 **96 个单元测试**，0 失败/跳过；OpenAPI **152 路径 / 176 操作**，声明鉴权全覆盖；62 张写表/7 张敏感表校验通过。宿主版本低于手册 Node 24 要求，不据此声称 Node 24 全量快速检查已重跑。 |
+| Node 24.22.3 容器 + 隔离 PostgreSQL 16.16 / ICU | 串行运行 `monitor-plans`、`collection`、`collection-fairness`、`monitor-refresh`、`project-analysis` 五个 `*-postgres.test.ts`：**51 项通过，0 失败/跳过**；覆盖预览/预算/Run 续读与分块/队龄、窗口与发布、刷新恢复/补采去重及现有分析。专用 loopback 临时实例与场景库已清理，不读应用数据库，不访问供应商。 |
+| 文档归档后 | `npm run lint:policy` 通过，活动/归档链接、私有路径与迁移不变性校验通过；`git diff --check` 通过。源码与运行配置未改。 |
 
-R1 已迁入 research 并装配共享 CPU 执行器；R4 已迁移 Stories、Feed 专用查询及监测专用查询，洞察在共享 Worker 计算，受限来源不复用公域结果。删除无来源范围的平台基线缓存；公域故事聚簇仅在重新查询可见内容并核对输入指纹后复用。隔离 PG16 全量 74 项通过，编译产物验证了洞察 Worker、空库迁移、登录及 Linux 优雅退出。
+本次**没有**全量 PG 集成、编译冒烟、远端 CI、镜像代理/备份恢复、浏览器、付费采集或容量压测。96/51 是各自运行范围的结果，不是完成百分比。2–5 秒端到端目标仍需真实数据规模、并发与客户端联合验证。
 
-**本轮后端核对与清理：** 修复账号 sort 规范化丢失、Red 社区 timeRange 未传、Reddit previewImages/video 形状未映射；失败用例先复现，再做最小修复。删除 NLP/权限跨域中转和仅内部使用指标的门面转导出，算法/差值改依赖 shared 纯函数，不改计算口径。CI 触发已改向 main；托管 CI 结果尚未核验。全量 Dataset 堆积、同步派生回算、精确覆盖/长任务恢复仍未修复，按[主计划源码清单](plans/v2-reconstruction.md#2-源码复核真实债务已完成项与减法)进入 R5.A–C 与按需 R2；本轮没有新的吞吐/端到端实测。
+## 上下文交接
 
-`6da2ee8` 独立内容另在隔离工作树验证，当时不依赖未提交的 R4：Node 24 快速检查 85 项通过；隔离 PG16 采集、项目事务、分析及监测调度 17 项通过；构建与编译冒烟通过（71 迁移、readyz、登录、受保护读取及 Linux 优雅关闭）。这组是本轮提交的独立证据，不替代上方共享工作树全量 88/74 项结果。
+默认只读本页 → [主计划](plans/v2-reconstruction.md) → 当前任务的契约/领域设计；做后端收尾再读[唯一待办](plans/backend-followups-r1-r5.md)。[架构](architecture.md)描述现行实现，[contracts](contracts.md)补已发布 API 语义，R6/R7 文档中的拟议路径不能直接当接口调用。
 
-600 条合成内容、4 个来源、每类 12 次串行请求的本机对照中，两页共 24 条、重复 0、最大来源占比 50%，最新内容约 10 分钟前；重查授权后的 Stories 热读首页 p95 为 38.5ms，原无权限重验缓存为 3.5ms。模拟幂等入库及独立研究 Worker 压力下，新实现分别为 136.4ms 和 77.1ms；该对照不是生产 SLA。
-
-**R4 采集与并发实测：**隔离 PG16、Node 24、600 条种子、24 个定时源，应用调度和采集 Worker 使用真实预算、提交与回调，上游 Kaix HTTP 为固定 fixture（每次模拟 1.5 秒），不访问供应商。4 个采集协程/4 个上游槽，API/Worker 池分别为 8/4；两个并发阅读客户端，同时运行研究任务和 Stories 洞察，二者使用应用内同一个 CPU 执行器。Fastify `inject` 为避免单客户端限速上调了限流值，种子后执行 `ANALYZE`；因此结果不代表真实网络、供应商或线上容量。
-
-- 24 个采集任务及 24 次模拟 Run 全部成功，18.1 秒观察窗口内新增 1,080 条唯一发现；9 个真实研究任务全部成功。修复前相同类型的混合负载中，6 个已接收研究任务有 2 个因 CPU 队列满而失败；现有容量前等待且可取消，洞察遇到同样的临时拥塞继续返回 pending。观察到采集与研究 Worker 同时运行，研究与洞察的 CPU Worker 最大同时数为 1。
-- 匿名/登录、info/social 的 Stories 和 Stream 连续两页均为 200，混合阶段 165 组两页无重复，每组 24 条；修正采样前候选多样性后，单源密集输入下 Stream info 两页最大单源占比从 100% 降至 58.3%，Stories 为 25%。首个采集完成至公域 Stories 看见新源约 13.8 秒（30 秒窗口分槽内的单次观察，不是上限保证）。
-- 每类热读基线仅 12 次、混合阶段 40–42 次：Stories p95 从 53.7–69.5ms 上升到 142.8–219.2ms；Stream 从 68.2–96.4ms 上升到 221.1–349.7ms。API 池获取 p95 为 0.5→1.4ms，Worker 池混合 p95 为 16.8ms；事件循环延迟 p99 为 36.6→128.6ms。冷读每类仅一组，不以小样本计算稳定 p95。
-
-这些结果证明了固定供给下的混合路径和延迟变化；受测阅读请求均低于用户表示可接受的 5 秒，**不能仅因相对延迟上升判定失败**。但这只是两个并发阅读客户端、少量数据和本地 `inject` 的结果，不能据此宣称目标并发、数据传输或 R4 整体验收完成。用户目标是从操作到前端结果可见可用约 2–5 秒；后续按[主计划的性能口径](plans/v2-reconstruction.md#44-高并发与高性能的具体边界)增加多规模、多并发下的准确性、吞吐和资源测量，结合客户端测传输、计算和渲染；首次临时触发第三方采集是否纳入同一时限待明确，R5 再做 2/4 槽对照。板块关键词、持久认领、原始块保留/重处理与执行中 Dataset 入库仍待后续轮次。没有付费复测、部署或线上配置变更。公开运行前另验账号恢复、代理镜像、备份恢复和付费回执处置，见[运行手册](plans/production-readiness.md)。
+旧状态、R4 小样本实验、旧主计划诊断及 A–F/C1/C2 实施顺序已[归档](archive/README.md)；只在追溯时读取，不自动进入后续代理上下文，不恢复为当前待办。会话笔记、历史测试数字和旧部署/外部分支不是当前行为真源。

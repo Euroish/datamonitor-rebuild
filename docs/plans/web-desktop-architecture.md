@@ -1,284 +1,215 @@
-# Web 技术设计：让高性能 API 变成高质量交互
+# Web 技术架构、字段契约与反腐工程规范（SIFTLINE · R7）
 
-**状态：R7 的待实施技术规格。** 桌面客户端已搁置，本页保留旧文件名以维持链接，**不再以共享桌面宿主、原生计算或桌面登录为选型前提**。本轮不安装前端依赖、不实现接口、不改另一线程 R4，也不诊断旧前端。[产品设计](client-product-design.md)定义体验，[R7](web-productization-r7.md)定义实施顺序，[分析契约](analysis-and-client-contract.md)定义结果与工作集语义。
+> **状态：R7 锁定工程技术规格（2026-12-01 更新，基于 `main` 提交 `05b237e` 核对，R5.C 已提交）。** 桌面客户端暂缓，沿用原文件路径以保持仓内链接稳定。本页定义前端基线框架、信息流/RSS 与数据分析全字段契约、高性能高并发同步/异步调用规范、可扩展图表架构、根治 4 类 AI 前端顽疾的硬门禁，以及与后端的实际对接清单。产品视觉规范见[产品设计](client-product-design.md)，实施计划见[R7 开发计划](web-productization-r7.md)，分析域补充语义见[分析契约](analysis-and-client-contract.md)。
 
-## 1. 架构判断：前后端协作，不是 API 外面再包一层 UI
+---
 
-**以服务端计算为主，按全链路总成本分配。** 后端优先完成爬取 API 响应的解码/归一化、去重、监控聚合、统计和可复用分析，返回准确而适量的结果。Web 仍须解析网络响应、布局/绘图并处理交互；不把所有图预渲染成图片，也不把后端工作机械搬进 Worker。需要报告/图片时可增加具名服务端输出，不取代交互图的数据契约。
+## 1. 总体架构判断：紧耦合服务端真源，绝不自立门户
 
-页面慢可来自采集队列、数据未就绪、连接与下载、响应过大、解析/转换、React 提交、布局/媒体解码、图表绘制。**本轮不判断旧站瓶颈；新 Web 必须沿这条完整链路建立预算。** React、静态托管、SSR 或桌面壳都不能单独保证流畅。用户接受约 **2–5 秒端到端可用结果**，不是要求全部接口毫秒级返回；优先准确性、并发有效吞吐、有限占用、少等待与稳定恢复。
+**服务端计算优先，前端专注流畅交互与精确呈现。** 后端（Fastify 5 + TypeBox + PG16 + 共享 CPU 执行器）承担外部采集归一化、去重、授权过滤、监测聚合与可复用分析；Web 前端通过同源 `/api/v1`（Caddy 反代到后端 `/v1`）消费适量投影，在浏览器完成布局、交互、微动效与 Canvas/SVG 绘制。
 
 ```text
-用户意图 → 页面局部草稿 → 确认的范围/动作
-                          ↓
-                    一个类型化请求入口
-                          ↓ 同源 /api/v1
-Fastify：主体/对象授权 → 数据投影/聚合 → 具体业务结果/证据
-                          ↓
-Query 内存状态 → 页面选择器 → 图表/表格/阅读器
-                          ↘ 必需时 Worker：布局/有界纯计算
+用户意图 → 本地即时草稿/解析（0ms，不发请求） → 确认动作
+                                                    ↓
+                                       唯一 Typed API Client (/api/v1)
+                                       (同源 Cookie + AbortSignal + 错误判别)
+                                                    ↓
+Fastify 5：主体/对象鉴权 → 读模型/聚合/202 异步队列 → TypeBox/OpenAPI 响应
+                                                    ↓
+TanStack Query v5 (唯一服务端缓存，按 authGeneration 隔离，有界 maxPages)
+         ├─ 阅读流 / 阅读器 (≤200 KiB gzip，零图表引擎依赖)
+         └─ 懒加载分析路由 → 三层可扩展图表架构 (ECharts Canvas + 原生 SVG) + Vaul 证据抽屉
 ```
 
-| 责任 | 后端 | Web |
+**明确禁令：** 不新建 BFF、不引入客户端业务数据库（IndexedDB/SQLite 业务副本）、不引入 Redux/Zustand 复制服务端实体列表、不为前端发明第二套手写 DTO 接口名、不让后端 `npm run check` / `test:postgres` 依赖前端构建或浏览器。
+
+---
+
+## 2. 锁定前端基线技术栈与目录骨架（`apps/web`）
+
+### 2.1 基线技术栈（易复现、长期可扩展、性能可控）
+
+| 层级 | 锁定选型 | 职责与严格边界 |
 |---|---|---|
-| 权限、范围、费用、内容写入、持久任务 | 唯一事实来源；每次请求重验 | 解释允许动作，不能靠角色判断代替授权 |
-| Feed 候选/归并/排名、监测聚合 | 同一业务读模型，有限准入 | 不把当前页重新排成“推荐算法”，不还原全量分母 |
-| 结论与证据关系 | 返回窗口/方法/覆盖/实际证据依赖 | 以问题组织显示，选择与下钻不改变原结果身份 |
-| 图形、布局、列表与媒体 | 给适当投影，不返回 UI 组件配置 | 在浏览器执行；有界 DOM/内存，主线程可响应 |
-| 可保存结果与组织资料 | 按用户明确意图准备内部项目/结果引用 | 不要求用户先创建项目，不建立本地业务数据库 |
+| **框架与构建** | **React 19 + TypeScript (strict) + Vite 6** | 极速 HMR 与路由级分包；纯静态构建直接挂 Caddy，不引入第二套 SSR 服务器（除非公开全文 SEO 确认为首发硬需求，届时平滑切 React Router 框架模式）。 |
+| **路由** | **React Router v7（SPA 模式）** | 路由级 `React.lazy` 拆分、URL 编码筛选状态（可分享复现）、深链接与基于 `contentId` 的阅读锚点恢复。 |
+| **样式与视觉真源** | **Tailwind CSS v4 + OKLCH CSS Tokens** | CSS-first `@theme` 配置；全站色阶、间距、圆角、漫射阴影收口到唯一 `src/styles/tokens.css`，零 runtime CSS-in-JS。 |
+| **无头交互与抽屉** | **Base UI (`@base-ui/react`) + Vaul + Lucide React** | Base UI 负责 Combobox/Popover/Dialog/Tabs/Tooltip 完整无障碍与焦点管理；Vaul 负责详情与证据抽屉的柔滑物理阻尼；Lucide 统一 1.5px 线性图标。 |
+| **服务端状态** | **TanStack Query v5 + 原生 `fetch` Typed Client** | 唯一服务端缓存所有者；直引 `packages/contracts/src/*` 类型（`import type`）；统一 `AbortSignal`、`authGeneration`、202/409/429 判别与 `maxPages` 上界。 |
+| **可视化引擎** | **原生 SVG（微图/火花线/占比条）+ 按需模块化 Apache ECharts (`echarts/core` Canvas)** | 阅读首屏 **0 KB 图表包**；监测/分析路由按需懒加载 ECharts Canvas（~110–135 KiB gzip），兼顾柔清美学、60fps 万点刷选及未来无限扩展新图种。 |
+| **列表与表格** | **语义原生 Table + `@tanstack/react-virtual`** | 常规表格用语义 HTML（列配置复杂时再按需加 `@tanstack/react-table`）；长阅读流用 TanStack Virtual 控制 DOM 数量。 |
+| **微动效与触感** | **CSS Transitions / WAAPI 优先 + 按需轻量 `motion/react` (`LazyMotion`)** | 按钮微弹、平滑胶囊 Tab（`layoutId`）、抽屉过渡与克制数字过渡收口到唯一 `src/styles/motion.ts`；绝不混装 GSAP/Lottie；严格遵循 `prefers-reduced-motion`。 |
+| **质量与防腐工具** | **Knip + 独立 ESLint/Biome + Vitest + Playwright (`axe-core`) + `react-grab` (DEV)** | 机器强制清零死代码、浏览器点选精准微调、多视口像素截图与网络 N+1 自动验收。 |
 
-**不增加泛用 BFF、图表服务、客户端数据库或全站同步引擎。** 真正缺失的业务命令回到所属模块，用 TypeBox/OpenAPI 定义；不是用前端脚本串十个请求来伪装一次业务操作。
+### 2.2 扁平内聚目录结构（最多 3 层，物理隔离）
 
-## 2. 技术栈与渲染方式：按新 Web 的任务重新决策
+```text
+apps/web/
+├── package.json              # 独立依赖与脚本，零污染根 package.json
+├── tsconfig.json             # strict + noUncheckedIndexedAccess + noUnusedLocals
+├── knip.json                 # 零僵尸代码硬门禁配置
+├── MAP.md                    # <=40 行！路由 → 文件 → API 索引，禁止全仓盲扫
+├── DESIGN.md                 # 锁定后的 OKLCH 色板、排版尺阶、图表与动效红线
+└── src/
+    ├── app/                  # Router、全局壳、ErrorBoundary、AuthSessionProvider
+    ├── api/                  # 唯一 client.ts + 按域组织的 queryOptions（直引 packages/contracts）
+    ├── styles/               # tokens.css（唯一视觉真源）+ motion.ts（唯一弹簧表）+ global.css
+    ├── ui/                   # 全站仅 ~10 个高复用无头原语（严禁无消费组件）
+    ├── viz/                  # theme.ts（唯一 ECharts 主题）+ registry.ts + charts/*.ts + AnalysisCanvas
+    ├── features/
+    │   ├── reading/          # R7.1：推荐/热榜/Stories、202 洞察、阅读器与讨论树
+    │   ├── monitors/         # R7.2：单输入意图解析、preview 确认、监测详情与证据联动
+    │   ├── analysis/         # R7.3：问题入口、L1/L2/L3 结论与方法、同范围证据焦点
+    │   └── auth/             # 登录、注册、MFA 202、会话管理
+    └── dev/                  # 仅 import.meta.env.DEV 编译的 /__dev/sandbox 全状态标尺页
+```
 
-### 2.1 主栈建议
+---
 
-| 层 | 建议 | 使用边界 / 替代判断 |
+## 3. 数据供给与全字段契约矩阵（信息流/RSS + 社交 + 数据分析）
+
+不能只画空壳 UI，必须从源头确保**信息流所需的时间/插图/摘要/互动**与**数据分析所需的窗口/口径/覆盖/证据**完整到达前端。
+
+### 3.1 信息流与 RSS/Web/社交字段审计（现状 vs 必须补齐）
+
+逐行核查 `src/connectors/web/sources.ts`、`src/connectors/reddit/reddit-fields.ts`、`packages/contracts/src/content.ts` 与 `feed.ts` 后的真实字段差距：
+
+| 字段组 | 当前后端真实状态 | 前端消费要求与待补齐项（后端采集/投影侧补齐，前端绝不擅自爬图） |
 |---|---|---|
-| UI | React + TypeScript | 推荐是生态和交付判断，不是性能结论；旧站也用 React 不构成保留旧组件或更换框架的依据 |
-| 构建/路由 | Vite + 一个 Router，优先 React Router | 路由级拆分、深链接、返回锚点；不同时用 loader、Effect 和 Query 重复取同一数据 |
-| 服务端状态 | TanStack Query v5 | 一个缓存所有者，逐资源配置重试/新鲜度/页数；不再复制到全局实体 store |
-| 常规可视化 | 按需模块化 ECharts | 统一语义和主题，自有少量容器；不把整包和词云插件放进阅读入口 |
-| 简单火花线/少量图形 | 原生 SVG/CSS | 不为 8 个点加载分析引擎；不借此再接第二套通用绘图库 |
-| 列表 | 普通列表起步；长会话用 TanStack Virtual | 解决 DOM 数量，不解决缓存无限增长；动态高度/焦点/媒体尺寸必须验 |
-| 数据表 | 语义 table；真实列配置/排序复杂后再选 TanStack Table | 不默认装电子表格、任意 pivot 或付费 BI 内核 |
-| 控件与样式 | CSS 语义 token + 局部样式；复杂浮层选少量无样式原语 | 组件外观来自本产品设计；不 fork 仪表盘模板或铺一套没人用的组件目录 |
-| 动效 | CSS / Web Animations 优先；Motion 按真实需求延后加载 | 只解决状态连续性；一套动效语法，不并装多个编排引擎 |
-| 计算 | 标准 Worker + 必要 TypedArray/Transferable | 常规图表直接消费聚合；WASM/Arrow/GPU 不是 R7 开工前提 |
-| 测试 | 客户端自有单测、Playwright 贯穿流程、构建分析 | 不成为后端独立 `npm run check` 的运行条件 |
+| **RSS / Atom 插图（核心缺口）** | `src/connectors/web/sources.ts` 目前**仅对 YouTube Atom 源**读取 `media:thumbnail`；普通 RSS/Atom 漏采 `<media:content>`、顶层 `<media:thumbnail>`、`<enclosure type="image/*">`、Atom `<link rel="enclosure">` 与正文 HTML 首张有效 `<img>`；`bilibili-hot-video` 漏映射 `row.pic`；HTML `listEntries` 无封面图提取。 | **R7.1 前置补采（`src/connectors/web/sources.ts`）**：扩展 `rss-parser` `customFields`（`media:content`、`media:thumbnail`、`content:encoded`），建立确定性插图提取优先级：`media:content(image)` → `media:thumbnail` → `enclosure(image/*)` → 正文 HTML 首张有效 HTTPS `<img>`（过滤 `<32px`/追踪像素/icon）；补映射 Bilibili `row.pic` 与列表封面选择器；所有 URL 经 `httpsUrl` 校验。 |
+| **RSS / Web 发布与收录时间** | `sources.ts` 仅读 `entry.isoDate`；对非标准 `pubDate`/`dc:date`/`updated`/`published` 易落 `null`；Hacker News 固定 `publishedAt: null`；`FeedCard` 目前返回 `publishedAt` 但未带 `fetchedAt`。 | 补齐 RSS 多字段时间解析与合法性校验（拒绝未来异常时间）；`FeedCard` 补充 `fetchedAt` 字段，使前端可严格区分“发布于 X”与“发布时间未知 · 收录于 Y”，绝不拿收录时间冒充发布时间。 |
+| **媒体尺寸与防 CLS** | `Media` 与 `FeedCard.media` 仅有 `type/url/previewUrl/altText/durationSeconds`，无 `width`/`height`；Reddit 已在 `reddit-fields.ts` 补齐 `previewImages`/`video`，但未透出尺寸。 | `Media` / `FeedCard.media` 增加可选 `width`、`height`、`altText`（从 RSS `media:content` 属性、Reddit `preview.images[].source.{width,height}` 与 X 媒体元信息直接透出，不额外发 HEAD 探测）；缺失时前端按容器预设安全比例裁剪防 CLS。 |
+| **正文完整度与摘要** | `platformDetails.textCompleteness` 区分 `full/summary/title_only`；`FeedCard` 已有 `headline`/`tldr`/`cardLayout`/`topCommentsPreview`/`tags`/`intentTag`/`reason`/`viewerState`。 | 阅读列表用 `tldr` + `cardLayout`；进入详情 `/v1/content/:id` 展示完整清洗正文与来源链接，清晰标注 `textCompleteness`（避免把 RSS 摘要伪装成全文）。 |
+| **社交互动与讨论线程** | `FeedCard.discussion` 含 `score/comments/views/likes/reposts/upvoteRatio/unifiedHeat/heatVelocity`；`thread` 含 `contextMissing` 与已采/平台报告评论数。 | 跨平台互动按平台语义渲染（Reddit score+comments、X likes+reposts+views），绝不混加；线程展开显式提示“已收录 N 条 / 平台报告 M 条”及缺失父节点。 |
 
-Vue/Svelte/Solid 都可以实现本设计。只有团队维护能力或同任务 trace 证明明显收益才重选；不能用“换框架”替代数据/渲染约束。Observable Plot 可作统计表达的对照，uPlot 只在时间序列热点成立时考虑；默认不让多个图形引擎共同承担相同问题。
+### 3.2 数据分析全字段需求矩阵（监测 + L1/L2/L3 + 证据联动）
 
-### 2.2 SPA、公共首屏与 SEO 的实际取舍
-
-公开阅读是核心，不能因“原来只有后端”就忽略可分享链接、首屏和爬虫。
-
-| 方式 | 收益 | 成本 / 裁决 |
+| 分析层级 | 必备核心字段（前端严禁自行估算或补造） | 当前后端供给状态（基于 `05b237e` 核对） |
 |---|---|---|
-| **Vite 应用 + 同源静态资产** | 无额外应用服务器，完整交互、简单发布，直接消费现有 API | 首屏需 JS；公共链接的元信息/索引能力另有要求。当前首选，但 R7.0 要确认公共搜索索引是否首发目标 |
-| React Router 框架模式 SSR/预渲染 | 公共内容可有服务端 HTML，工作区仍可高度交互 | 需要额外渲染运行/部署，Cookie 转发与缓存严格按身份；若公共可索引正文是首发硬要求，在 R7.1 前裁决，而非后期大迁移 |
-| Next.js | 公共渲染、路由/流式生态成熟 | 新增一套服务器与缓存语义；不得让 Server Actions 复制 Fastify 写业务。仅当具体 SSR/产品需求超过新增复杂度才选 |
+| **范围、新鲜度与覆盖（所有分析公共头）** | `window (from, to, previousFrom, bucket, timeBasis)`、`freshness (mode, asOf)`、`coverage (model: stored_sample, sampleSize, metricSamples, activeSources, failedSources, missingBuckets)`、`methodology (dedupBasis, groupingBasis)`、`inputLimits` | L1 已具备 `population`、`missingBuckets: "unknown_coverage"`、`methodology`、`coverage`；L3 已具备 `inputLimits` 与 `sampleLimit≤50,000`；监测 `MonitorOverview` 已随 R5.C 发布 `freshness`、`window.from/to/previousFrom`、`metricSamples`。 |
+| **变化趋势与异常检测** | 时间桶数组（区分真实 `0` 与未收录缺测桶、未完成当前桶）、周期差值对象 `{ current, previous, delta, deltaPct, status: up\|down\|flat\|new\|unknown }`、异常点 `{ bucket, baselineAvg, zScore, direction, topTerms, topItemIds }` | `overview.kpis` 与 `timeline`、`L1.trend`、`L2.windowComparison`、`L2.anomalyDetection` 已具备结构化字段；前端按 `status === "unknown"` 如实灰显，绝不把 `0` 基期算成 `Infinity%`。 |
+| **对比与贡献拆解** | 对象/关键词/平台/社区的 `contentCount`、`sharePct`、`exclusiveCount`、`overlapCount`、`shareOfVoiceMethod`/`shareOfVoiceNote`、跨平台分面互动（`L1PlatformEngagementSummary`） | `overview.shareOfVoice` + `method/note`、`L1.keywords/platforms/sources/engagement`、`L2.objectCounts/objectTrends/objectPlatformMatrix/objectCommunityMatrix/overlapMatrix` 已齐备。 |
+| **词频漂移、主题与情感** | 词项 `{ term, docCount, termCount, sharePct, beforeCount, afterCount, deltaPctPoints, beforeEvidenceIds, afterEvidenceIds }`；主题 `{ topicIndex, label, topTerms, docCount, unassignedCount, representativeExcerpts }`；情感 `{ label, count, sharePct, trend, byPlatform, byTarget, exemplars }` | `211a045` 已为 `L2WindowTermShift` 补齐 `beforeEvidenceIds`/`afterEvidenceIds` 与前后样本量；`L3SentimentSummary` / `L3TopicSummary` 结构完整；`GET /tasks/:taskId/evidence` 现支持 `sentiment`/`topicIndex` 过滤。 |
+| **同范围证据下钻条件** | 类型化有界筛选参数：`from/to`、`platform`、`community`、`author`、`domain`、`intent`、`term`、`topicId`/`topicIndex`、`sentiment`、`contentIds`（严禁下发任意 SQL 或用全库模糊搜索冒充同范围证据） | `stories` 已支持 `term/topicId/bucketFrom/bucketTo/insight*`；监测 `posts` 已随 R5.C 支持 `from/to`；研究 `tasks/:taskId/evidence` 后续按需补 `termKey` 过滤。 |
 
-**当前建议：** 先用 Vite 贯穿应用；共享公开内容需要元信息时，由明确的公开 permalink 能力提供已清洗标题/摘要，不能把私有数据渲染进 OG、HTML 或公共缓存。若需要完整正文索引，则重新裁决公共渲染模式，不承诺单靠 SPA 已满足 SEO。营销站不进入本轮主路径。
+---
 
-## 3. 页面请求设计：页面可独立前进，不做请求风暴
+## 4. 高性能高并发调用、同步异步编排与可扩展图表架构
 
-浏览器使用 `/api/v1`，Caddy 去掉 `/api` 后后端仍为 `/v1`。以下路径为当前已有操作；能力完成度以响应 schema 与测试为准。
+### 4.1 四类接口的同步 / 异步分层调用协议
 
-| 页面 / 动作 | 关键请求与时序 | 不应该发的请求 |
-|---|---|---|
-| 阅读首次打开 | `/auth/session` 与当前 `/feed/stream` 或 `/content/stories` 并行；cookie 由后端判主体，前端身份未知时导航显示中性状态 | 等预算、来源管理、所有偏好/项目/分析后再读；每条详情/评论 |
-| 切热门/关注/栏目 | 只读对应业务资源，规范化参数/当前会话进 Query key | 客户端重建排名、同时请求三个隐藏标签页 |
-| 开内容 | `/content/:id`；用户打开讨论后再 `/content/:id/thread` | 先下载整页所有线程；展开讨论隐式补采 |
-| 看栏目洞察 | 可见面板才读 `/content/stories/insights`；202 有界续查，基础内容不等待 | 以洞察 pending 判整页失败；每个子图各读一次同一个洞察 |
-| 看监测 | `/intelligence/monitors`；详情 `/.../:id/overview` 与首屏需要的 `/.../:id/posts` 独立加载 | 为每行拉详情、全量作者/社区目录、全站作业 |
-| 新建监测 | 输入解析本地完成；用户提交意图后读无副作用预览，确认后发一个启动命令 | 按每个字符建监测，create 后又自动 collect 造成重复工作 |
-| 看已有分析 | 已知内部范围/结果标识就直接读结果；按需开 scope 编辑器 | 先枚举全部项目和完整筛选树才能显示已有结果 |
-| 跑分析 | 既有 `POST .../research/tasks` → 单任务轻状态 → 成功后 `/result` → 按需 `/evidence` | 不断请求完整历史列表/结果；hover、换图、选证据重跑任务 |
-| 开“更多条件” | 此时才读必要 facet/有效额度；如需可复用 `/quotas/summary` 的最小用户投影 | 普通首屏读取管理员凭证/预算列表或假设 viewer 没有监测能力 |
+前端将全部 API 严格分为四类，分别施加不同的并发、缓存、取消与重试策略，**保护后端 4 GB 单机 PG16 连接池（API 池 8 / 后台池 4）并支撑 2–5 秒端到端目标**：
 
-### 一个逻辑动作只有一个在途请求链
+| 接口类别 | 代表端点 | 同步/异步与并发策略 | 严禁行为 |
+|---|---|---|---|
+| **A. 同步轻读（首屏关键链）** | `/v1/auth/session`、`/v1/feed/stream`、`/v1/feed/hot`、`/v1/content/stories`、`/v1/content/:id`、`/v1/content/:id/thread` | 首屏固定 **2 个并行请求**（会话 + 主流）；切换栏目透传 **`AbortSignal`** 立即取消旧页；详情与线程仅在用户点开时按需加载；列表 `staleTime: 30–60s`，关闭窗口聚焦盲目重拉。 | 列表 per-row 预拉详情/线程（N+1）；同时预加载三个隐藏 Tab；在首屏串行等偏好/配额/项目列表。 |
+| **B. 受控同步聚合（分析/监测读）** | `GET /v1/intelligence/monitors/:id/overview` & `/posts`、`POST .../research/l1`、`POST .../research/l2` | 筛选草稿与已应用范围分离（拖拽/多选仅本地预览，点击应用或释放选区才发 1 次请求）；强制透传 **`AbortSignal`** + **`scopeGeneration`** 代际号丢弃晚到响应；L1/L2 同范围结果缓存复用（`staleTime: 5min`），切图/切表/hover **0 网络请求**。 | 输入每个字符或每次鼠标拖拽实时打后端；切图表类型或看 Tooltip 时重跑聚合。 |
+| **C. 异步 202 任务与派生轮询** | `GET /v1/content/stories/insights`（`202`）、`GET /v1/content/stories?topicId=...`（`202`）、`POST .../research/tasks`（`202`）→ `GET .../tasks/:taskId` → `/result` → `/evidence` | 严格判别 HTTP `202` 响应体，**不把 `202` 当空数据或报错**；遵循服务端 `Retry-After` / `retryAfterMs` 有界退避轮询（如 `1s → 1.5s → 2s → 3s`，有最大次数）；**页面切后台（`document.hidden`）或折叠面板时自动暂停轮询**；持久任务离开页面不取消，切回无缝恢复。 | 洞察 `202` 阻塞主内容渲染；把 `202` 伪装成“加载完成”；无上限高频死循环轮询；多子图重复轮询同一任务。 |
+| **D. 有副作用写命令（幂等与防重放）** | `POST /v1/intelligence/monitors/preview`（只读预览）→ `POST /v1/intelligence/monitors`、`PATCH/DELETE`、`POST :id/collect`、`PUT /v1/workspace/annotations/:id` | 写操作禁用 TanStack Query 自动重试（`retry: false`）；`PATCH`/`DELETE`/`annotations` 强制携带 `revision`，遇 `409` 展示差异让用户确认；`collect` 与后续创建带 `Idempotency-Key`；遇 `429`/`503`/断网/未知费用只查原回执，**绝不自动换键重发付费命令**。 | 预览阶段调用默认 `create(enabled=true)`；登录恢复回调自动重放付费动作；收藏同时双写 `workspace` 与 `feed/events`。 |
 
-- Query function 必须消费 AbortSignal；相同 key 合并。组件订阅同一查询的 selector，不让每个图创建自己的独立 query key。
-- 页面切范围提升 scope generation，旧响应只可回到对应旧缓存，不能覆盖新范围。旧结果保留期间必须显示旧标签，不把旧曲线与新时间栏混搭。
-- hover/拖动用本地状态；提交时才取数。`useDeferredValue` 不会减少请求，`startTransition` 不会把同步 CPU 移出主线程。
-- 首屏每页初始目标最多 2–3 个关键 API；详情/证据独立请求，低优先级预取最多 1 个，只有当前页可见且网络允许才开启。不一次预取所有标签或全部下一屏媒体。
-- 状态轮询只覆盖可见/确有需求的活动任务，带退避和抖动；隐藏页停，恢复先重验身份。202/429/503 尊重 Retry-After，只有纯读有有限自动重试。
-- POST 不天然等于命令：现有 L1/L2、拟议工作集可为纯读；客户端按**操作语义**标记重试，不根据 HTTP 方法猜是否付费。持久任务/付费命令重试必须使用原幂等键查回执。
+### 4.2 高并发资源与背压控制
+- **客户端请求闸门**：单页面同时在途重分析请求 ≤2；`feed/events` 曝光/停留本地有界合并（前台可见 ≥50% 且 ≥1s 才记曝光，超高长文按可视区修正；切后台暂停停留计时；每批 ≤50 条，不报正文/私有查询）。
+- **长会话内存封顶**：TanStack Query 列表设置 `maxPages`（如 5 页 × 30 条投影）；长流配合 `@tanstack/react-virtual` 与图片 `loading="lazy" decoding="async"`；离开分析页及时 `chart.dispose()` 释放 Canvas 与 Worker 引用。
+- **单会话零串联**：全局唯一 `/auth/session` 查询；登录/退出/切账号/401 严格执行：**取消所有在途请求与 Worker → 递增 `authGeneration` → `queryClient.clear()` 清空所有敏感数据/图表/阅读器正文 → 切入新主体**。
 
-## 4. 状态、长会话和渲染的成本归属
+### 4.3 三层长期可扩展图表架构（支持未来持续加图/加分析不腐烂）
 
-### 4.1 最小代码边界
+为避免后期每新增一个分析模块就堆出一堆风格分裂、难以维护的图表组件，全站可视化收敛为极简三层：
+1. **唯一软清主题工厂（`src/viz/theme.ts`）**：统一收敛 OKLCH 语义色板、无硬边框坐标轴、淡虚线网格、适度平滑曲线与柔角柱条、浮空柔影 Tooltip 模板与缺测断线样式。所有图表必须消费该工厂，天然风格一致。
+2. **纯函数图表注册表（`src/viz/registry.ts` + `src/viz/charts/*.ts`）**：每新增一种图表/分析视图，仅新增 **1 个 ≤80 行的纯函数 `buildXxxOption(contractDto, theme)`**（入参直连 `packages/contracts` 类型，无副作用、可单测）并注册一行。删掉某项分析只需删 1 个文件，Knip 自动检出零残留。
+3. **统一交互外壳（`<AnalysisCanvas>`）**：统一封装标题与口径角标、顶部变化结论、平滑“图 / 等价数据表”胶囊切换、区间/对象点击触发「证据焦点」联动、以及 `202`/空范围/缺测态展示。新增分析直接复用外壳，无需重复写状态机与交互动效。
 
-未来 `apps/web/src` 按 reading / monitoring / analysis / evidence / account 组织，另保留薄 data、ui 和少量 compute；这是实施落点，不是本轮新建目录。组件可直接消费具名查询函数，不强造 controller/service/repository 三层。
-
-- `packages/contracts` 只含协议；前端只消费可公开的类型/生成客户端，不 import `src/modules`、PG、server config 或供给密钥。
-- 请求层统一处理 base URL、signal、状态码/错误 envelope、requestId、202 和回执，返回判别类型；不吞异常给空数组，不自动“兼容”不一致 DTO。
-- 响应 schema 是外部真源，TS 用 TypeBox Static 或 OpenAPI 生成；当前未声明的响应在消费切片补 schema，不把整站完美 OpenAPI 设为首屏门槛。
-- 页面 owns 交互编排，图表 owns 绘图实例，服务器 owns 业务语义；不预建跨平台包、微前端或低代码 dashboard schema。
-
-### 4.2 状态只存一次
-
-| 状态 | 所有者与生命周期 | 禁止的副本 |
-|---|---|---|
-| 内容页/任务/结果 | 一个 QueryClient 的内存缓存 | Redux/Zustand/Context 再存一份完整实体树 |
-| 已确认范围/公开视图/当前内容 | 可安全分享的 URL + 规范化参数 | 私有关键词、正文、token 放 URL 或分析埋点 |
-| 私有草稿、未应用筛选 | 页面内存；明确提交后才服务器保留 | localStorage/IndexedDB 业务仓库；登录回调自动执行草稿 |
-| hover/拖动/viewport | 图表/ref/局部状态 | 每帧更新全局 store，引起全页重渲染 |
-| 原始大数组与计算中间量 | 必需时 Worker 内存；UI 只拿有界显示结果 | Query、React props、Worker 同时各留一份全文 |
-| 主题/密度 | 小型非敏感版本设置 | 顺便持久化任务结果、账号凭证或语料 |
-
-**没有客户端业务数据库。** SQLite、DuckDB（包括内存数据库）、IndexedDB/OPFS 语料仓和离线同步不进入 R7。私有 API no-store，Query 不持久化；用户主动导出另按数据外发资格检查。
-
-### 4.3 连续推荐的两个边界
-
-1. **DOM 边界：** 虚拟化只挂视窗附近内容，稳定 contentId，媒体尺寸提前保留，动态高度测量批处理。焦点中的行不能突然卸载；浏览器返回按 ID/偏移恢复。
-2. **数据边界：** 限制活跃页数、解码图片、旧详情/图实例和工作集引用。Query 的 gcTime 只处理非活跃缓存，不会清掉仍被观察的无限页；maxPages 必须配可回读的分页契约，不能删完历史还保证任意返回。
-
-当前 Stream 无 cursor 且 excludeIds 最多 120，不能简单使用“上次全量 IDs”实现无限翻页。R7.1 在 feed 原资源补明确 continuation/窗口耗尽/过期语义；绑定推荐模式、规范化过滤、种子/排名窗口与当前授权。**不承诺跨权限变化的固定快照，不把所有候选 ID 塞进越来越大的 cursor，也不新增永久推荐会话库。** 如果采用有界窗口缓存，失效必须有恢复响应；后端选择实现时用连续会话测延迟和重复率。
-
-初始每个活跃 Feed 窗口最多保留约 5 页 × 30 条窄投影；前后页定位可重取，旧窗口只保留有限锚点。这个目标不适用于尚不支持回读的原 Stream：续读能力未就绪时，诚实采用有限轮次，不伪装无缝无限流。
-
-### 4.4 图表/动效不是 React 的副产品
-
-- 图表按需加载，一容器一实例，数据更新复用实例；resize 批处理，卸载 dispose 并移除监听。隐藏面板不继续重绘。
-- React 负责控制和语义摘要，不为十万点生成十万个组件；series、dataset 和事件引用稳定，只在对应数据版本/选择变化时更新必要部分。
-- 选区/tooltip 命中不往返 HTTP；证据点击读另一份小投影。先做单图/小多图，不给所有图同时订阅指针移动。
-- 文本分词/复杂布局等明确热点才入 Worker；普通数十行排序不为“高级”开线程。worker message 带 runId/scope generation；ArrayBuffer 转移后原持有者失效，不能假设所有 JS 对象零复制。
-- CSS/WAAPI 做基本反馈；Motion 只有具名编排需要才按路由/能力延迟加载，尊重 reduced motion。图形更新不全量重播，虚拟行不做 layout 共享动画。
+---
 
 ## 5. 与当前后端的实际对接缺口
 
-以下是 2026-11-30 的工作区源码观察，R4 尚在另一线程收尾，不代表最终发布状态。新能力全部是**拟议**；有路径不等于已有完整响应/持久执行。
+> 后端事实已同步到 `main` / `05b237e`（R5.C 已提交）；区分**已就绪 / 仍需联合补齐**，前端严禁用假交互掩盖未落地能力。完整能力与实际验证见[当前状态](../status.md)，R1–R5 剩余可靠性/资源项见[后端收尾](backend-followups-r1-r5.md)。
 
-| 代码事实 | 不能用 UI 补丁掩盖的缺口 | 落点 |
+| 模块与代码事实 | 现状与对接缺口 | 落点与处理策略 |
 |---|---|---|
-| [`feed.ts`](../../packages/contracts/src/feed.ts)：已有 foryou/hot/following/explore、reason、个人事件/偏好，Stream 无 cursor | 成熟推荐流需连续会话、有限缓存/回读、耗尽与匿名反馈边界 | R7.1，feed 所有者；不重写 R4 排序 |
-| [`content-stories.ts`](../../packages/contracts/src/content-stories.ts)：Stories/Insights 有 schema、stored_sample，洞察有 202 | 不能等洞察才显示故事，也不能把公开有限洞察当全库分析 | R4 的实际契约 + R7.1 的可见面板/202 协议 |
-| [`intelligence/sql.ts`](../../src/modules/intelligence/sql.ts)：create 默认 enabled=true；estimate 依赖既有 monitor ID | 输入/预览不能调用默认创建；需要无副作用计划预览和绑定计划的确认 | R7.2，与 R3/R5 的计划/预算实现复用 |
-| 同文件检查浏览器主体、有效套餐、provider、频率、来源约束和数量上限 | 不能声称所有 viewer 必须找管理员；也不能仅凭角色宣称可以付费启动 | access/collection 的有效策略 + intelligence 的业务校验 |
-| [`intelligence.ts`](../../packages/contracts/src/intelligence.ts)：overview/posts 主要接 days，overview 只有 6h/1d 桶 | 任意刷选区间、对照窗和证据无法用两个独立 now 的 days 参数精确表达 | R7.2，显式窗口/时间基准及同范围证据 |
-| [`analytics.ts`](../../src/modules/intelligence/analytics.ts)：冷 overview 可 await 刷新，并同时读上期、SoV、作者/社区等 | 单个 HTTP 不等于轻量查询；首屏不要被全部辅助分析捆住 | R7.2，测冷路径；如超预算用既有派生刷新机制，返回准备中/新鲜度，不另造队列 |
-| [`research/routes.ts`](../../src/modules/research/routes.ts)：scope/l1/l2/tasks/result/evidence 都以 projectId 为父级 | 用户不应先枚举/创建项目；必须有后端组织资料的明确命令 | R7.3，下面的内部项目准备方案 |
-| [`research.ts`](../../packages/contracts/src/research.ts)：已有 summary/methodology/coverage；当前 task type 仍限已有模型 | 可以消费已有解释；词频、持久恢复、深层贡献等需实际交付，不用假按钮 | R2 的实有能力 + R7.3，复杂新模型归 R6 |
-| [`workspace/sql.ts`](../../src/modules/workspace/sql.ts) 的 favorite 与 Feed bookmark 事件各有状态 | 收藏/取消要一个当前真源，不让 UI 双写/OR 兜底 | R7.1 建议 workspace favorite 为当前值，Feed 留行为事实并读取同值 |
-| workspace saved query 只保留 name/filter | 可复用保存筛选，但不是已有完整分析视图/报告系统 | R7.3 按消费者扩展有限参数/结果引用 |
-| [`Caddyfile`](../../deploy/Caddyfile)：/api 反代并 no-store，其余当前 404 | 尚无 Web 静态发布、SPA fallback、资产缓存和公开元信息处理 | R7.0/7.5，保持后端独立 |
+| [`sources.ts`](../../src/connectors/web/sources.ts)（RSS/Web 采集） | 普通 RSS/Atom 未提取 `<media:content>`/`<media:thumbnail>`/`<enclosure>`/正文首图，时间仅读 `isoDate`，Bilibili 漏 `row.pic`；`Media`/`FeedCard` 缺 `width`/`height` 与 `fetchedAt`。 | **R7.1 前置切片**在 `web/sources.ts` 与 `feed` 投影补齐（保持 SSRF 与 URL 校验不变）。 |
+| [`feed.ts`](../../packages/contracts/src/feed.ts)（推荐流） | 已有 `foryou/hot/following/explore`、`reason`、`events`、`preferences`；**Stream 仍无 continuation cursor**（`excludeIds` 硬上限 120）。 | R7.1 前端先按 120 条诚实展示“本轮已看完”；在 `feed` 模块补轻量续读游标与耗尽协议后直接替换 `getNextPageParam`。 |
+| [`workspace/sql.ts`](../../src/modules/workspace/sql.ts) 与 `feed/sql.ts`（收藏态） | `content_annotation.favorite` 与 `feed_user_event(bookmark)` 仍为两套状态。 | R7.1 收敛为 **`workspace favorite` 为唯一当前真源**，Feed 事件仅记行为事实并读同值，前端绝不双写兜底。 |
+| [`story-routes.ts`](../../src/modules/feed/story-routes.ts)（R4 已就绪） | Stories 与 `202` 异步洞察、共享 CPU Worker、drilldown 过滤均已就绪。 | R7.1 直接对接；洞察面板仅在可见时有界续查，不阻塞故事阅读。 |
+| [`intelligence/sql.ts`](../../src/modules/intelligence/sql.ts)（R5.A 已就绪） | `POST /v1/intelligence/monitors/preview` 已落地无副作用计划编译、能力标记与日估算；但尚未返回 `planHash`/存量预览数，`POST /monitors` 尚未接入 `Idempotency-Key` 与计划变更 `409`。 | R7.2 前端已可直接接入 `preview`；联合在 `intelligence` 补 `Idempotency-Key` 与 `planHash` 校验。 |
+| [`analytics.ts`](../../src/modules/intelligence/analytics.ts)（R5.C 已就绪） | `05b237e` 已发布 `overview`/`posts` 显式 `from`/`to`（左闭右开、≤90 天）、`MonitorOverview` 响应 schema、`freshness`、`metricSamples` 及独立刷新循环。overview 仍允许实时 SQL/准确窗口边界，不等于无查询成本。 | R7.2 对齐 `05b237e` 即可直接消费；不再等待 R5.C 合入或重复实施刷新。 |
+| [`research/routes.ts`](../../src/modules/research/routes.ts)（`211a045` 已增强） | L1/L2/L3 已有 `summaryText`/`methodology`/`coverage`、词项漂移证据 ID、50k 采样与字节上限；但所有路由仍强依赖 `:id (projectId)`，L3 队列仍在内存，`/tasks` 缺 `Idempotency-Key`。 | R7.3 落地拟议 `POST /v1/research/prepare`（见 §5.2）；前端先对带 `projectId` 的监测/项目完整打通，再挂无项目入口。 |
+| [`Caddyfile`](../../deploy/Caddyfile) | `/api/*` 反代且 `no-store`，其余当前 `404`。 | R7.5 增补静态 hash 资产（`immutable`）、`index.html` 协商缓存与非 `/api/*` SPA fallback。 |
 
-### 5.1 无副作用的监测计划预览
-
-**拟议** `POST /v1/intelligence/monitors/preview`，输入具体 kind/config、候选频率/预算，不传 provider 实现配置。请求仅在用户提交意图/改变有效条件后发生；不是每个字符发请求。使用已有/计划中的同一计划编译器和有效套餐，返回：
-
-- 规范化目标、支持/后过滤/不支持的条件、建议默认值及限制；
-- 有界的存量预览（估计必须标识），计划资源/费用上界及无法确认的部分；
-- 绑定主体、规范化意图、有效策略/供给版本、有限期限的 planHash；
-- 可开始/不可开始的稳定原因，不泄露 provider 凭证或整个内部执行规格。
-
-预览不创建监测/来源、不入队、不 start Run、不预扣费用、不触发重分析。确认启动扩展**现有 create 资源**，使用原幂等键和所确认计划身份；服务器重编译/重验策略和预算，变化则 409 返回需重新确认的差异。planHash 不是授权凭证或价格永久承诺。
-
-不新增通用“动作编排服务”。若 R3/R5 已交付相同纯计划能力直接复用；旧 estimate 可服务既有监测，不永久保留两份算法。实施前由实际消费者决定替换范围，不能靠“先建 disabled 草稿再逐项请求”作为最终产品路径。
+### 5.1 无副作用的监测计划预览与确认绑定
+R5.A 已交付只读 `POST /v1/intelligence/monitors/preview`（返回规范化 `config`、`sources[]`、过滤器 `native`/`post_filter`/`unsupported`、`scheduled.providerReady`、`estimatedDaily`、`blockers`、`notes`）。R7.2 在此基础上仅做两处最小增强：
+1. 预览补充有界存量命中估算（明确标识估计）与绑定主体/策略版本的短周期 `planHash`；
+2. 确认创建 `POST /v1/intelligence/monitors` 支持 `Idempotency-Key` 与可选 `planHash`，若配置/预算发生实质变化返回 `409` 供用户重确认，避免弱网重试重复建监测或静默漂移。
 
 ### 5.2 无手工项目创建：两种后端方案与裁决
 
 | 方案 | 变化与收益 | 代价 / 判断 |
 |---|---|---|
-| **A：显式分析命令中准备内部 project（推荐）** | 复用 project 权限/成员、现有 research 路径、任务/证据；用户不见创建表单 | 必须定义幂等、归属和生命周期，不能只是前端悄悄串 POST |
-| B：让 research 原生接受 monitor/query 等多种父级 | 领域上可直接研究不同意图，不需要内部项目适配 | 当前任务 FK/授权/缓存和证据都依赖项目；首发会扩大迁移面。仅在 A 确实阻碍真实场景时再收敛，不同时实现两套 |
+| **A：显式分析命令中准备内部 project（锁定方案）** | 复用现有 project 权限/成员、research 路由、任务/证据链；用户不见任何创建项目表单 | 需定义主体内幂等、归属与清理语义，绝不是前端悄悄串 POST |
+| B：让 research 原生接受 monitor/query 等多种父级 | 领域模型直接挂接不同父级 | 改动任务 FK、权限、缓存与证据面过大，不作首发前提 |
 
-A 的最小落点为**拟议** `POST /v1/research/prepare`（正式路径随契约确定）：
+按方案 A，R7.3 落地 `POST /v1/research/prepare`：
+1. 仅接受具名来源意图（`monitor` / `saved_query`）与已校验范围；匿名公开观察走公域接口，不调用此命令。
+2. 由 `research` 编排、`projects` 拥有内部项目写入、`intelligence` 经公开入口提供目标解析，保持模块依赖无环。
+3. 仅在用户明确“深入分析 / 保留发现”时携 `Idempotency-Key` 调用；仅当主体、范围与权限完全匹配时复用监测既有 `projectId`，绝不修改共享项目或扩大可见范围。
+4. 缺承载时幂等创建主体归属的内部项目并返回 `projectId` 与规范化范围，后续全部复用现有 `l1`/`l2`/`tasks`/`result`/`evidence`，不新建第二套 `analysis_session` 或任务表。
 
-1. 只接受少量具名来源意图，如 `monitor` 或 `saved_query`，以及已校验的当前范围；匿名公开观察直接走已有公域读，不调用它。任意 contentId 加库、任意 SQL 和模糊自然语言不在首版。
-2. research 编排，projects 拥有内部项目写入；监测读取/目标解释由 intelligence 的公开入口或装配注入提供，避免反向依赖形成环。collect/content 的资格与授权继续由原模块负责。
-3. 只在用户明确运行/保留分析时执行，携主体内幂等键；事务中重验来源访问、项目可用性和准确资料范围。监测可复用其 projectId，**仅当当前主体、范围和权限语义完全相符**；不能把可读的共享项目改成自己的工作空间。
-4. 缺少合法承载时按明确意图创建一个主体归属的内部项目；不为每个图、筛选草稿或刷新建项目。已有 public 搜索需保留时，可在同一明确命令中由 workspace 保存有限查询，再由 projects 绑定确切范围；未授权来源不因“全局默认项目”混入。
-5. 返回内部 projectId、规范化范围/版本、可用动作和重用/新建事实；之后复用现有 tasks/result/evidence，不新建 analysis_session、第二任务表或任意 artifact 服务。prepare 不启动采集或模型，也不能用它绕过任务/存储配额。
-6. 明确关联、归档/删除与孤立对象处理；监测改配置/撤权使旧结果重验，不静默扩大内部项目去覆盖旧任务。用户“移除已保存”与“删除源内容”分开。
-
-以上是新增业务能力，不是已有端点。切片先以监测这个明确起点落地；跨任意公开搜索的持久研究在准确范围/保留语义就绪后接，不能用全部来源项目充数。UI 在每种场景下都不要求用户手工建项目。
-
-### 5.3 同一范围的图表、比较与证据
-
-在现有 overview/posts 资源增加显式 `from/to`、timeBasis、规范化分组/筛选和必要比较窗；days 仅保留有调用证据的快捷兼容，客户端不再将任意刷选舍入成天数。响应共用最小语义：
-
-- resolvedScope（monitor revision、规范化选择、精确窗口/时间基准）；
-- generatedAt、已有实现能证明的数据新鲜度、coverage/missingness；
-- metric/unit、去重与分母/重叠归属、对照窗的可比性；
-- 有类型且有上限的 evidence 操作条件，不能下发可执行 SQL/图表表达式。
-
-显示层不生成第二种事实。taskId/termKey 的证据使用该任务实际成员；动态监测证据只表示明确窗口中的**当前可读事实**，不谎称不可变历史快照。复现性要求由既有结果保留策略负责，不靠 scopeHash 假装完成。
+---
 
 ## 6. 一次会话与授权边界
 
-- 复用 `/auth/session` 和既有浏览器登录/注册/MFA；同源 HttpOnly cookie，非 Bearer 写继续 APP_ORIGIN 检查。没有桌面授权、额外研究登录或前端保存 token 的工作。
-- 会话读取按应用级合并，不让每个组件做一次。公开 Feed 可与会话查询并行，后端仍独立判权；身份确定后再取个人偏好/配额，不能为了少请求把私有数据混进匿名公共缓存。
-- 普通模块共享会话；只有真正高风险管理需要既有近期认证/MFA。过期时一次性引导恢复，不同时弹三个登录框。
-- 账号切换/退出：取消旧请求和计算 → 递增 auth generation → 清理敏感 Query/图/阅读器 → 进入新主体。晚到响应仍受代际检查；不只清导航头像。
-- 登录中保留匿名输入与锚点；旧账号私有草稿不自动交给新账号。会话恢复不自动重新启动监测、采集、发布或付费 AI。
-- capability/套餐用于说明可能动作，不是授权；每次服务器当前事实决定最终许可。Machine Key 不能变成人类浏览器会话。
+- 复用 `/v1/auth/session`、HttpOnly Cookie、同源写校验、登录/注册/MFA `202` 挑战与管理员 `step-up`，不另建研究账号或前端存 Token。
+- 公开阅读与 `/auth/session` 并行；身份确认后再拉个人偏好与收藏，绝不把私有数据写入匿名公共缓存。
+- 切账号/退出/401/403 立即执行：**取消在途请求与 Worker → 递增 `authGeneration` → 清空敏感 Query 缓存与阅读器/图表状态**；登录中仅保留匿名阅读锚点与草稿，不把旧账号私有草稿交给新账号，不自动重放付费动作。
+- 套餐/capability 仅用于说明提示，不代替服务端鉴权；Machine Key 永不充当浏览器会话。
 
-## 7. 本机计算：先让界面响应，再谈搬运语料
+---
 
-服务器聚合、现有版本化结果和有限证据优先。**批量正文工作集不再是 Web 首发前置，也不要求用户先“下载资料到本机”才能看监测。**
+## 7. 根治 4 类 AI 前端顽疾的工程硬门禁（人机协作基线）
 
-| 操作 | 执行位置 | 是否新业务任务 |
-|---|---|---|
-| tooltip、选中、视窗、列显隐、少量已载入排序 | 图表/页面局部 | 否 |
-| 大词云布局、复杂几何/明确的小型探索 | 必需时 Web Worker | 本机 runId；不插持久任务 |
-| 全范围分母、趋势/基准、权威文本统计 | 既有服务器聚合/持久任务 | 按已有业务资源 |
-| 新模型、深关系/GPU、AI 引用草稿 | R6 的明确能力 | 不因 R7 要“高级图”提前引入 |
+为杜绝传统 AI 前端开发常见的**审美机械、僵尸代码堆积、微调改不动空转 Token、脱离后端性能差**四大顽疾，`apps/web` 从第 1 天强制执行以下工程纪律：
 
-后续本机探索仍可消费[有界工作集协议](analysis-and-client-contract.md#45-本机分析工作集拟议新增能力)，只在真实流程证明需要时实施；原设计的 Web 16 MiB/1 万行是待测上界起点，不是首发配额或必须下载量。正文、字典、矩阵、解码副本和 GPU buffer 全计入内存；不把 1 万行当无条件安全。
-
-Worker 必须有字节/维度/结果/时间上界与可验证取消；无法协作取消的计算终止 Worker。关闭范围、失权或退出时释放引用与监听。无本地语料数据库/自动离线副本，不承诺 OS swap、浏览器运行缓存或 JS GC 的物理零落盘/安全擦除。
-
-## 8. 部署与并发：保护 API 的资源优势
-
-- Web 资产独立构建/部署；后端仍可单独安装、check、PG16 和编译冒烟。客户端工具和浏览器不是 API runtime 依赖，不恢复旧前端/夹具/发布流水线。
-- 现有 `/api` 反代和 no-store 保留；新增 hash 资产长期 immutable、HTML 可验证更新、SPA 路由 fallback。不存在的 `/api/*` 与资源文件不能掉回 index.html；MIME、内容哈希和缓存行为可验。
-- HTML/资产先部署成可引用的一组版本，旧 hash 资产保留必要回退窗口；不删除仍被旧页面动态 import 的 chunk。API 变化与前端显式兼容窗口协调，版本不符提示刷新，不循环失败重载。
-- 私有 API、含 cookie 的个性化 Feed、研究结果和证据不公共缓存。只有明确匿名/可公开的投影才讨论共享缓存，必须定义 key、Vary、授权变化与失效；CDN 命中率不能以泄露身份换取。
-- 图像默认懒加载，首屏主图按需优先；保留宽高、限制解码和预加载。第三方媒体清楚网络边界，不引入可代理任意 URL 的开放图片代理。
-- 先分页 JSON + 具名聚合，不默认 WebSocket/SSE/Arrow。确实出现多用户实时提醒且轮询成本可测时，再比较单条可恢复推送流与退避轮询；共享推送仍按主体授权，不推送整份语料。
-- 用户多不代表每人下载全部。客户端的页数/预取/并发上界与服务器的 SQL/CPU/出口准入共同限制放大；限流返回真实 code 与 Retry-After，不靠每页一个无限 spinner 掩盖排队。
-
-## 9. 失败恢复与证据完整性
-
-| 类型 | 行为 |
+| 顽疾 | 强制工程门禁（机器可执行，不靠口头提醒） |
 |---|---|
-| 202 洞察准备中 | 判别响应，不当成空结果或普通错误；可见范围内有界续读 |
-| 401 | 一次会话恢复；私有结果停止显示，纯公开阅读可按站点设置继续 |
-| 403/404 失权或不可用 | 清掉对应摘要/计数/证据；不靠保留旧缓存“离线可读” |
-| 409 revision/计划/范围冲突 | 保留允许保留的输入，展示差异；重验后由用户确认，不静默覆盖 |
-| 422 | 字段/能力说明就地呈现，不将无效范围默认为全部 |
-| 429/503 | 纯读有限退避；付费/任务提交以原键查回执，绝不自动换键、换 provider |
-| 离线/网关非 JSON/超时 | 区分网络状态，保留可安全的页面上下文；不假报任务取消或未扣费 |
-| 部分结果/缺测 | 保留可用事实，明确 partial/coverage；结果标题不得冒充全量成功 |
+| **1. 审美机械（AI Slop）** | 先固化 `DESIGN.md` + 唯一 `tokens.css`（OKLCH）+ 唯一 `viz/theme.ts`；先交付 `/__dev/sandbox` 视觉标尺页经 **Playwright 多视口真实截屏**由人机共同确认品味后，再铺业务页面；每个 UI 切片交付必附真实渲染截屏自检（含中文长标题、缺测、空态、失权态）。 |
+| **2. 复杂度失控与僵尸代码** | 扁平 3 层切片目录；**每次提交必跑 `npx knip`（0 未用文件、0 未用导出、0 未用依赖）** + `tsc --noEmit` 严格模式；禁止单消费者过早抽象；将 Query Hook、纯图表 Option、视图组件分离，单文件保持小而清晰。 |
+| **3. 微调改不动、狂烧 Token** | 开发态接入 **`react-grab`**（浏览器鼠标点选元素一键复制精确 `Component @ file:line` 发给 Agent，消灭盲搜）；关键区域标清晰 `data-slot` 语义属性；维护 ≤40 行 `apps/web/MAP.md` 索引；全站样式收口到 `tokens.css` 单一真源，绝不混写多层覆盖 CSS。 |
+| **4. 自立门户与性能差** | 零手写重复 DTO（直引 `packages/contracts` 类型）；TanStack Query 为唯一服务端状态（零 Zustand 业务副本）；Playwright 测试内置 **网络请求数断言（首屏 ≤2 关键 API、零 per-row N+1）** 与 **`vite build` 包体体积检查**。 |
+
+---
+
+## 8. 部署与并发保护
+
+- `apps/web` 独立安装、构建、类型检查与 Playwright 测试；根 `eslint.config.mjs` 显式忽略 `apps/web`，确保后端 `npm run check`、`test:postgres`、`smoke:compiled` 完全独立。
+- `deploy/Caddyfile` 保持 `/api/*` 反代与 `no-store`，新增：hash 静态资产 `Cache-Control: public, max-age=31536000, immutable`；`index.html` 协商缓存；非 `/api/*` 且非缺失静态文件的 SPA fallback；严禁私有数据进入公共缓存或 OG 元信息。
+- 图片懒加载、限制预解码，不建设可代理任意 URL 的开放图片代理。
+
+---
+
+## 9. 失败恢复与状态完整性
+
+| 响应 / 状态 | 统一客户端行为 |
+|---|---|
+| `202`（洞察 / L3 任务） | 判别响应，主内容正常可读；仅在可见时按 `Retry-After` 有界续查 |
+| `401` | 触发一次会话恢复引导；立即隐藏私有结果，纯公开阅读按 `publicRead` 继续 |
+| `403 / 404` | 立即清掉对应摘要、计数与证据缓存，不留“过期离线预览” |
+| `409`（`revision` / 计划变更 / `cursor_scope_changed`） | 保留安全输入，清晰展示差异并由用户重确认或重置分页，不静默覆盖 |
+| `422` | 原位字段说明，绝不把无效范围静默回退为全量 |
+| `429 / 503` / 断网 / 超时 | 纯读有限退避；付费与任务提交仅查原回执，绝不自动重发或换键 |
+
+---
 
 ## 10. 测量预算与取舍实验
 
-**以下均是待实测的起始验收目标，不是本轮测量，也不是固定 CI 硬阈值。** 基准使用同一批内容/网络/设备，分别记录冷/热缓存；移动端真实设备与桌面浏览器分开。主验收从采集/调度、数据就绪、API 处理到前端可用结果，不能为了浏览器微指标降低字段准确性、截断资料或封死分析能力。
+> **说明：** 以下为可执行起始预算与验证方法，不将未执行的预算写成已达成成绩。主验收看**全链路端到端 2–5 秒可用结果**（含排队、后端、传输、解析与绘制），同时报告吞吐、资源占用、数据完整性与恢复，不以单个接口毫秒数或 Lighthouse 分数替代。
 
-### 10.1 完整链路，而非只测接口毫秒数
-
-记录：用户动作 → 等待数据就绪（如需：排队/上游执行/有界回收/提交/监控更新）→ API 排队/处理 → TTFB/下载 → 解码/转换 → React commit → 布局/媒体解码/图表完成 → 正确且可操作的结果。网络可用 Resource Timing，内部 Server-Timing 仅暴露必要非敏感阶段；服务器无该标记时结合 requestId/本地日志，不先建设全栈追踪平台。
-
-- **产品主目标 2–5 秒：** 记录从操作到可用结果的完整等待、并发负载、数据规模/新鲜度与结果正确性。202/提交反馈、首批可用结果、完整结果分别计时，不用缩短提交响应冒充完成。首次未采集关键词若依赖第三方，是否要求完整采集也在此窗口尚待确认；不能一概豁免或保证。
-- **主指标同时报告：** 多接口有效吞吐、错误/取消/超时、队列等待/年龄、单位有效新增和分析结果的 CPU/内存/连接/出口成本、资料完整性/精度及恢复。采集排队属于完整链路，不能只测 API 网关后的耗时。
-- **分工实验按净成本裁决：** 先测服务端聚合/复用结果；再对照必要的客户端局部计算，计入重复计算人数、传输、解析、内存和绘图。只有净收益明确才移工作，不以“前端算力免费”或“服务端包办全部”替代实测。
-
-- Web Vitals：真实用户 p75 LCP ≤2.5s、INP ≤200ms、CLS ≤0.1，按页面/设备类别区分；实验室分数不是 RUM 分布。
-- 关键按钮/选择的本地视觉反馈目标 ≤100ms；常规图形选择与表排序目标多数在一帧至约 100ms 可响应。后台重算可更久，但输入/返回不能随之阻塞。
-- 记录 >50ms long task 的来源和最长值；不宣称“整个浏览器绝无长任务”，先消除应用自己的整页同步转换/重绘。
-- 客户端遥测只发必要聚合：不记录正文、私有关键词、完整 URL/截图/会话录像；没有必要不新增第三方分析服务。
-
-### 10.2 起始资源预算
-
-| 项目 | 起始目标 | 测量口径 |
+| 预算项 | 起始验收目标 | 测量方式 |
 |---|---|---|
-| 阅读入口首屏 JS | gzip 合计约 ≤200 KiB | 含框架/Router/Query 和入口，不含分析引擎；展示构建依赖图，不能只报自己代码 |
-| 分析增量 JS | 首个分析路由额外约 ≤350 KiB gzip | 图表按组件导入；词云/模型不预装；超出需同任务价值说明 |
-| 阅读首屏 API | 2 个关键资源为基线；每次续页 1 个请求 | 会话与内容并行，无 per-row 详情/线程 N+1 |
-| 列表/概览响应 | 约 ≤128 KiB 未压缩为首个警戒线 | 不是截掉必要正文；大正文详情独立，辅助分析按真实热点拆 |
-| 长阅读会话 | 约 5 页 ×30 条活跃投影；15–30 分钟不持续线性增长 | heap/DOM/已解码媒体分别测；退出详情/图表后看引用释放和回落趋势 |
-| 阅读/分析内存增量 | 初始目标分别约 ≤128/256 MiB | 相同浏览器基线差值；不是整机或 RSS 保证，需真实设备验证 |
-| 图形复杂度 | 常规趋势先聚合为有限桶；系列默认约 ≤6 | 保持可查的完整业务统计；不丢极值/方法来凑流畅 |
-
-CPU 4× 节流和受控网络可作可重复实验，不能当所有低端设备的替身。关键端到端路径还要在真实普通笔记本和移动浏览器验证；设备参数随执行记录。
-
-### 10.3 必须通过的对照
-
-| 实验 | 测什么 | 失败后的优先动作 |
-|---|---|---|
-| 阅读冷启、100 次详情往返、长会话 | 请求瀑布、锚点、重复率、DOM/媒体/heap、输入响应 | 先删预取/重复订阅/缓存副本，改投影，不先换框架 |
-| 监测同时加载图/证据，连续快速切范围 | API 时序、旧响应、冷 overview 成本、精确窗口 | 补同范围契约，合并/分离真正关键读；禁止补 UI 近似 |
-| 同结果图/表/选择与 reduced motion | 单次绘制/重绘、主线程、键盘等价路径 | 改实例更新、选择传播和数据规模，不靠延长动画遮卡顿 |
-| 纯阅读与 +R3 采集/+R2 研究的混合负载 | 客户端动作延迟 + API p95/池等待/事件循环/出口 | 只改有证据的资源争用，保留正确范围/费用语义 |
-| 身份切换、撤权、202/429/503/断网 | 敏感缓存、取消、回执恢复、重复付费风险 | 修身份代际/错误判别，不能加无限重试 |
-
-并发人数或相对延迟倍数都不是单独的性能结论。以测得的每页请求、到达率、停留/思考时间和并发会话建负载；浏览器验证端到端交互与绘图，负载工具验证多接口吞吐/数据与资源，两者不能互相替代。在可接受等待内改善有效吞吐和总成本是收益，不能仅因 p95 相对增加而判失败；同样不能用等待低于 5 秒掩盖缺字段、串范围或不断增长的积压。未执行前不填虚构 RPS/p95 或宣称“顶级体验已达成”。
-
-## 11. 桌面与重本机协议的处理
-
-桌面目标 Windows/macOS 作为将来可重评的方向保留，**目前不选 Tauri/Electron，不实施原生身份/IPC/更新，不建跨平台抽象**。以前研究的官方资料保留为历史参考，不代表当前推荐或 R7 验收。
-
-有界本机探索同样按真实需求后置，不妨碍浏览器承担渲染/布局。R7 的第一结果是成熟阅读、无需手工项目的监测分析、精确图表—证据和现代交互，而不是证明能把最多数据搬到本机。
+| **阅读入口首屏 JS** | ≤ 200 KiB gzip（含 React / Router / Query / Base UI） | `vite build` 依赖体积报告，不含 ECharts |
+| **监测/分析路由增量 JS** | ≤ 350 KiB gzip（含按需 ECharts Canvas + Vaul） | 路由懒加载分包报告 |
+| **阅读首屏请求数** | 2 个关键并行 API（`/auth/session` + 主流）；翻页 1 个 | Playwright 网络监听断言，零 per-row N+1 |
+| **单次列表/概览载荷** | 警戒线 ≤ 128 KiB 未压缩 | Resource Timing + 响应体核验 |
+| **端到端可用结果** | 2–5 秒（冷/热缓存与首次外部采集分别记录） | 固定数据/并发下分段计时（排队/API/解析/绘制） |
+| **交互响应与流畅度** | 本地视觉反馈 ≤ 100ms；INP ≤ 200ms、LCP ≤ 2.5s、CLS ≤ 0.1 | Playwright + Chrome Performance Trace（桌面与 4× 节流） |
+| **长会话内存稳定性** | 约 5 页 × 30 条活跃投影；15–30 分钟阅读与 100 次详情往返不线性上涨 | 浏览器 Heap / DOM / 媒体节点前后基线对比 |
+| **混合负载联验** | 纯阅读 vs +采集 vs +研究混合负载下客户端延迟 + 后端 PG 池/CPU/事件循环共同报告 | 隔离 PG16 固定种子数据联验 |

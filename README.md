@@ -9,4 +9,4 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-继续开发从[二开重构主计划](docs/plans/v2-reconstruction.md)进入：研究职责与执行收敛、持久分析与扩展证明、监测讨论证据闭环，信息流独立推进；每轮明确旧实现如何退出。启动、PG16 集成和编译冒烟见[开发手册](docs/development.md)；现行架构、API 契约和运行手册见[文档索引](docs/README.md)。
+继续开发先看[当前状态](docs/status.md)与[二开重构主计划](docs/plans/v2-reconstruction.md)：R1/R4、R5.A/B/C 与分析证据增强已有实现，现转入 R6 深度分析 / R7 Web；[R1–R5 后端收尾](docs/plans/backend-followups-r1-r5.md)按实际消费风险补齐，不整轮返工。启动、PG16 集成和编译冒烟见[开发手册](docs/development.md)；现行架构、API 契约和运行手册见[文档索引](docs/README.md)。

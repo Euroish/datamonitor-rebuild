@@ -1,6 +1,6 @@
 # 数据与 API 契约
 
-完整端点和参数以 `GET /v1/openapi.json`、实际路由注册及 [TypeBox 契约](../packages/contracts/src/) 为准。`npm run check:openapi` 验证注册与鉴权；本文只补 schema 不能表达的语义，不手抄全量路由清册。新前端、任务轻状态和版本化分析结果属于[拟议契约](plans/analysis-and-client-contract.md#4-新客户端如何使用-api)，不要按已实现接口调用。
+完整端点和参数以 `GET /v1/openapi.json`、实际路由注册及 [TypeBox 契约](../packages/contracts/src/) 为准。`npm run check:openapi` 验证注册与鉴权；本文只补 schema 不能表达的语义，不手抄全量路由清册。现有研究任务状态与独立结果读取已经实现；新增范围准备、结果变体、本机工作集等仍属[拟议契约](plans/analysis-and-client-contract.md#4-新客户端如何使用-api)，须实际发布后才能调用。当前能力/验证看[状态页](status.md)，不能把设计示例当已实现接口。
 
 ## 1. 内容、来源与时间
 

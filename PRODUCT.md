@@ -34,11 +34,11 @@ SIFTLINE 从外部来源收集可追溯证据，让用户读信息、跟踪变�
 
 ## Brand Commitments
 
-产品语言极简、操作直接、尽量降低学习成本。拒绝机械卡片堆叠、装饰性可视化、冗余代码和为视觉效果牺牲交互性能。颜色、字体、最终排版与交互方案仍需讨论，没有已批准的视觉稿。
+产品语言清晰直观、操作直接、尽量降低学习成本。排除“过度软的装饰玩具风”与“过度硬的学术/运维终端风”两个极端，锁定“Folo/Readwise 阅读质感 + Coss/Base UI 精密控件 + Evidence.dev 极简 ECharts 主题 + OpenStatus/Dub.co 主图→拆解→证据联动”的平衡基线，辅以温润克制的层次与跟手微交互；拒绝机械卡片堆叠、冗余僵尸代码和为视觉效果牺牲交互性能。
 
 ## Evidence on Hand
 
-现有后端源码、TypeBox 契约、测试和文档；没有本轮实测的客户端性能、用户访谈数据或可发布 UI。本轮用户要求详细规格与视觉/交互方向比较，暂不做样板。校准了另一 Pi 线程 `01a22c5d-6088-766f-8347-6c47dd775088` 从用户消息 `0ea1befe` 开始的三条原话：公开数据分析产品、2–5 秒端到端可用结果、服务端计算优先及不机械返工。公开产品与源码研究见[参考研究](docs/plans/frontend-reference-research.md)。
+现有后端源码（含 R4 阅读读模型、R5.A 监测计划预览、R5.B 采集恢复、`211a045` 分析证据增强及 `05b237e` 已提交的 R5.C）、TypeBox 契约、测试和文档；尚未实施 `apps/web` 可发布 UI 与客户端实测性能。2026-12-01 已完成视觉平衡基准、前端基线技术栈、RSS/信息流与数据分析字段缺口及 4 类 AI 前端顽疾防腐门禁的文档收敛，公开标杆与选型证据见[参考研究](docs/plans/frontend-reference-research.md)。
 
 ## Product Principles
 
@@ -50,4 +50,4 @@ SIFTLINE 从外部来源收集可追溯证据，让用户读信息、跟踪变�
 
 ## Design Documents
 
-[二开重构主计划](docs/plans/v2-reconstruction.md)拥有总体开发顺序；[R7](docs/plans/web-productization-r7.md)细化 Web 联合切片；[Web 产品与可视化设计](docs/plans/client-product-design.md)拥有页面/视觉候选/动效规格；[Web 技术设计](docs/plans/web-desktop-architecture.md)拥有服务端优先分工、请求/渲染/资源及验证；[分析契约](docs/plans/analysis-and-client-contract.md)拥有结果/证据与可选工作集的 API 语义。新增设计均未实施。
+[二开重构主计划](docs/plans/v2-reconstruction.md)拥有总体开发顺序；[R7](docs/plans/web-productization-r7.md)拥有独立 worktree 并行开发、前置字段补齐与联合切片验收计划；[Web 产品与可视化设计](docs/plans/client-product-design.md)拥有锁定的平衡视觉基线、三大核心屏、证据焦点与动效规范；[Web 技术设计](docs/plans/web-desktop-architecture.md)拥有基线技术栈、RSS/信息流与分析全字段契约、高并发同步/异步调用、三层可扩展图表架构与 AI 防腐门禁；[分析契约](docs/plans/analysis-and-client-contract.md)拥有结果/证据与可选工作集的 API 语义。
