@@ -60,7 +60,7 @@ Kaix 的 `timeRange` 是相对窗口选项，X 的 `supportsTimeRange=false` 对
 | [`credentials.ts`](../../src/modules/collection/credentials.ts) 的 `CONNECTORS_BY_VENDOR/toCanonicalVendor` | 凭证归属由同一静态定义派生；新 Apify adapter 复用 Apify 凭证/轮换。旧凭证别名按现有数据迁移处理，不为每个新 Actor 增加永久别名分支 |
 | [`demand.ts`](../../src/modules/collection/demand.ts)、[预算规则](../../packages/contracts/src/collection-budget.ts)、[`schedule.ts`](../../src/modules/collection/schedule.ts) | 页/资源/费用按具体操作的同一具名规则计算，预览、准入、调度、执行共用；SQL 接受准备好的能力/成本数据，不再复制 provider 名称版公式。Kaix fanout、X 固定页、评论根节点等真实差异继续保留 |
 | [`config.ts`](../../src/modules/collection/config.ts)、[`plans.ts`](../../src/modules/collection/plans.ts)、[`automatic-hydration.ts`](../../src/modules/collection/automatic-hydration.ts) | 过滤方式、补采/按 ID 读取能力与实际策略分开；以声明的能力/预算归属选择，而非靠“某平台/名字大概支持”。加入 Apify 不自动获得社交自动补采资格或新收费策略 |
-| [`ApifyClient`](../../src/connectors/reddit/apify-client.ts) 与 Relay | 公共传输从 Reddit 专属位置归到 connectors 的共享 Apify 入口，删除旧路径包装；沿用当前有界响应、终态/续读与付费不重放。Relay 只增加具体 Actor/方法/路径授权，不开放任意上游 URL |
+| [`ApifyClient`](../../src/connectors/apify/apify-client.ts) 与 Relay | 公共传输从 Reddit 专属位置归到 connectors 的共享 Apify 入口，删除旧路径包装；沿用当前有界响应、终态/续读与付费不重放。Relay 只增加具体 Actor/方法/路径授权，不开放任意上游 URL |
 | [平台/来源契约](../../packages/contracts/src/common.ts)、[provider/凭证契约](../../packages/contracts/src/collection.ts)及数据库约束 | 平台/provider 枚举与数据库 CHECK 是有意保留的边界，新增时显式同步契约和必要前向迁移；解除的是跨层重复的执行/凭证归属判断。不改为任意字符串、不删除约束，也不建设 schema/迁移生成平台 |
 
 共享 Apify 凭证/远端容量**不合并**各 provider 的对象授权、用户额度、资源单位和实际费用。当前单账户按已有容量组实现，不借此建设多账户路由。槽位/回收分类须包含已知在途和 unknown provider，不能只从 `enabled=true` 的可新购列表派生；停购、断网、凭证撤销及 adapter 退役仍是不同操作。已有任务的 provider ID、Actor/build 和执行意图保留，不在重构时改成另一家供给或重购。

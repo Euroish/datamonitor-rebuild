@@ -2,6 +2,26 @@ import type { CollectionSource, SourceCapability, SourceTarget } from "../../../
 import type { ContentObservation, PublicContent } from "../../../packages/contracts/src/content";
 import type { JsonValue, PublicContentKind } from "../../../packages/contracts/src/common";
 
+export type ProviderExecutionFamily = "apify" | "http_paged" | "feed" | "ingest";
+export type ProviderCredentialVendor = "apify" | "twitterapis" | "scrapebadger";
+export type TimeWindowFilterMode = "native" | "post_filter" | "unsupported";
+
+/**
+ * Internal execution/credential metadata declared once by a provider adapter.
+ * Never exposed in public SourceCapability DTOs.
+ */
+export interface ProviderExecutionMeta {
+  executionFamily: ProviderExecutionFamily;
+  credentialVendor: ProviderCredentialVendor | null;
+  capacityGroup: "apify" | null;
+  supportsRunReconcile: boolean;
+  deferDatasetRead: boolean;
+  budgetedSocial: boolean;
+  timeWindowFilterMode: TimeWindowFilterMode;
+  /** Whether manual collect `limit` caps accepted primary target items across pages. */
+  primaryTargetCapped?: boolean;
+}
+
 export interface CollectedContent extends Omit<
   PublicContent,
   "firstFetchedAt" | "lastFetchedAt" | "observations" | "textState"
@@ -9,6 +29,37 @@ export interface CollectedContent extends Omit<
   fetchedAt: string;
   observation: ContentObservation;
 }
+
+/**
+ * Sanitized upstream payload captured prior to local filtering or target-cap slicing.
+ * Must NEVER contain auth headers, API tokens, or unrelated account credentials.
+ */
+export interface CollectedPageRawCapture {
+  kind: "apify_chunk" | "x_page";
+  requestKey: string;
+  runId?: string | null;
+  actorBuild?: string | null;
+  executionSpecHash?: string | null;
+  rowOffset: number;
+  rowCount: number;
+  normalizerVersion: string;
+  fetchedAt: string;
+  payload: JsonValue;
+}
+
+/**
+ * Separate accounting for raw upstream rows vs parsed/in-window/accepted records.
+ */
+export interface CollectedPageDiagnostics {
+  rawScanned: number;
+  parsedValid: number;
+  inWindowMatched: number;
+  filteredOutOfWindow: number;
+  timeWindowMode: TimeWindowFilterMode;
+  activeSliceIndex?: number;
+  sliceCount?: number;
+}
+
 export interface CollectedPage {
   items: CollectedContent[];
   nextCheckpoint: JsonValue | null;
@@ -26,12 +77,19 @@ export interface CollectedPage {
   truncated?: boolean;
   /** Persist only with this chunk's content and memberships, never at fetch time. */
   runChunk?: { state: JsonValue; hasMore: boolean; failure?: string };
+  /** Controlled raw capture persisted alongside page commit for deterministic remapping. */
+  rawCapture?: CollectedPageRawCapture;
+  /** Structured per-page coverage & filtering diagnostics. */
+  diagnostics?: CollectedPageDiagnostics;
 }
+
 export interface CollectContentPageRequest {
   source: CollectionSource;
   from: string;
   to: string;
   limit: number;
+  /** Total page budget for this job, used by multi-slice connectors to allocate fairly. */
+  maxPages?: number;
   checkpoint: JsonValue | null;
   httpEtag?: string | null;
   httpLastModified?: string | null;
@@ -49,10 +107,19 @@ export interface CollectContentPageRequest {
   maxCommentsPerPost?: number;
   commentSort?: "top";
 }
+
 export interface ContentProvider {
   readonly capability: SourceCapability;
+  readonly executionMeta?: ProviderExecutionMeta;
   normalizeTarget(target: SourceTarget, kind: PublicContentKind): SourceTarget;
   collectPage(request: CollectContentPageRequest): Promise<CollectedPage>;
+  /** Re-normalize a previously archived raw payload without touching upstream or charging resources. */
+  remapRawPayload?(input: {
+    sourceId: string;
+    fetchedAt: string;
+    runId?: string | null;
+    payload: JsonValue;
+  }): CollectedContent[];
   /** A bounded lookup of existing IDs, independent of time/search pagination. */
   refreshIds?(request: {
     source: CollectionSource;
@@ -60,6 +127,7 @@ export interface ContentProvider {
     signal?: AbortSignal;
   }): Promise<CollectedPage>;
 }
+
 export class ContentProviderError extends Error {
   constructor(
     message: string,

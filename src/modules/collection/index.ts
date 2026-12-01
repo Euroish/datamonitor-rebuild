@@ -9,6 +9,8 @@ export {
 } from "./automatic-hydration";
 export {
   collectionRequestRestriction,
+  compiledQueryRestriction,
+  computePlanCoverageGuidance,
   providerFilterCapabilities,
   queryHintsRestriction,
   validateSource,
@@ -32,6 +34,26 @@ export { policyRoutes } from "./policy";
 export { refreshRoutes } from "./refresh";
 export { collectionRoutes, collectionRoutes as registerCollectionModule } from "./routes";
 export { allSourcesExist, listSourcesByIds } from "./sql";
+export {
+  isApifyProvider,
+  listApifyProviderNames,
+  listBudgetedSocialProviders,
+  listCredentialedProviders,
+  providerCapsPrimaryTargets,
+  providerCredentialVendor,
+  providerSupportsRunReconcile,
+  providerTimeWindowFilterMode,
+  providerUsesDeferredDataset,
+  resolveProviderMeta,
+} from "./provider-registry";
+export {
+  persistRawChunk,
+  purgeExpiredRawChunks,
+  purgeRawChunk,
+  readAndVerifyRawChunk,
+  remapRawChunk,
+  type StoredRawChunkMeta,
+} from "./raw-archive";
 export { readCollectionWorkerHealth, startWorker } from "./worker";
 
 export { batchMembership, contentVisibility, createSnapshotBatch, loadAuthorizedBatches, lockCollectionSources, tryLockCollectionSource } from "./batches";

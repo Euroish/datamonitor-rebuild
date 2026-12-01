@@ -7,9 +7,10 @@ import { getUserRoleStatus } from "../access/index";
 import { findCommunityHydrationCandidates } from "../content/index";
 import { contentVisibility } from "./batches";
 import { enqueueHydration, supportsHydration } from "./hydrate";
+import { listBudgetedSocialProviders } from "./provider-registry";
 import { audit, lockSource } from "./sql";
 
-export const budgetedSocialProviders = ["kaix", "red_crawler", "twitterapis", "scrapebadger"];
+export const budgetedSocialProviders = listBudgetedSocialProviders();
 export const DAILY_SOCIAL_ITEM_CEILING = 20_000;
 const commentLimit = 15;
 
@@ -125,8 +126,10 @@ export async function enqueueAutomaticCommunityHydration(
       source.delivery_mode !== "pull" || source.automatic_collection_blocked) return { status: "deferred" };
 
   const providerNames = [source.primary_provider, source.fallback_provider].filter((name) =>
-    ["kaix", "red_crawler"].includes(name) && providers.some((provider) =>
-      provider.capability.provider === name && supportsHydration(provider, commentLimit)),
+    Boolean(name) && providers.some((provider) =>
+      provider.capability.provider === name &&
+      provider.capability.platform === "reddit" &&
+      supportsHydration(provider, commentLimit)),
   );
   if (!providerNames.length) return { status: "deferred" };
 

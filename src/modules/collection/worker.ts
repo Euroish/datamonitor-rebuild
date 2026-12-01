@@ -10,9 +10,18 @@ import { createPgNotifier } from "../../platform/pg-notify";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { commitContentBatch, prepareContentBatch } from "../content/index";
-import { budgetedSocialProviders, cancelHydrationOutsideBudget, deferSocialCollectionOutsideBudget, lockSocialDispatchBudget } from "./automatic-hydration";
+import { cancelHydrationOutsideBudget, deferSocialCollectionOutsideBudget, lockSocialDispatchBudget } from "./automatic-hydration";
 import { tryReserveHydrationPost } from "./hydrate";
 import { isViewerJobStillAuthorized, recordUserExecutedRequest, requestedCommentLimit } from "./policy";
+import {
+  isApifyProvider,
+  listApifyProviderNames,
+  listBudgetedSocialProviders,
+  providerCapsPrimaryTargets,
+  providerTimeWindowFilterMode,
+  providerUsesDeferredDataset,
+} from "./provider-registry";
+import { persistRawChunk } from "./raw-archive";
 import { scheduleDueSourcesOnce } from "./schedule";
 import { recordCommittedBatch, type BatchCommittedHook } from "./batches";
 import { lockSource, sourceFromRow } from "./sql";
@@ -23,10 +32,8 @@ const cleanupIntervalMs = 3600_000;
 const jobLeaseSeconds = 180; // Allow the supported 120s provider timeout plus local work.
 const maxIdleWaitMs = 15_000;
 const maxReadRetries = 12;
-const apifyProviderNames = new Set(["kaix", "red_crawler"]);
-const apifyProviders = "('kaix','red_crawler')";
-const occupiedApifySlots = `FROM source_collection_job act
-  WHERE act.provider IN ${apifyProviders}
+const occupiedApifySlotsSql = (providersParam: string) => `FROM source_collection_job act
+  WHERE act.provider = ANY(${providersParam}::text[])
     AND COALESCE(act.provider_state->>'phase','') <> 'reading'
     AND ((act.status IN ('queued','retrying','running') AND
       (act.provider_state->>'runId' IS NOT NULL
@@ -36,10 +43,11 @@ const occupiedApifySlots = `FROM source_collection_job act
         AND act.provider_state->>'phase' IN ('starting','unknown'))
       OR (act.status IN ('failed','cancelled') AND act.provider_state->>'phase'='running'
         AND act.provider_state->>'runId' IS NOT NULL))`;
-const pendingApifyReads = `FROM source_collection_job act
-  WHERE act.provider IN ${apifyProviders} AND act.status IN ('queued','retrying','running')
+const pendingApifyReadsSql = (providersParam: string) => `FROM source_collection_job act
+  WHERE act.provider = ANY(${providersParam}::text[]) AND act.status IN ('queued','retrying','running')
     AND act.provider_state->>'phase'='reading'`;
-const activeApifyReads = `${pendingApifyReads} AND act.status='running' AND act.lease_until>NOW()`;
+const activeApifyReadsSql = (providersParam: string) =>
+  `${pendingApifyReadsSql(providersParam)} AND act.status='running' AND act.lease_until>NOW()`;
 
 // A bounded head start for paid recovery and recent scans, not a strict
 // priority: a waiting backfill eventually sorts before newer work.
@@ -48,24 +56,34 @@ const dispatchOrder = (alias: "j" | "head") => `${alias}.next_run_at + CASE
   WHEN ${alias}.purpose='scheduled' THEN interval '0 seconds'
   ELSE interval '15 seconds' END`;
 
-export function providerMaxConcurrentRuns(provider: string): number | null {
-  if (!apifyProviderNames.has(provider)) return null;
+export function providerMaxConcurrentRuns(provider: string, providers?: readonly ContentProvider[]): number | null {
+  if (!isApifyProvider(provider, providers)) return null;
   const raw = process.env.KAIX_MAX_CONCURRENT_JOBS?.trim();
   const configured = raw && /^[+-]?\d+$/.test(raw) ? Number(raw) : NaN;
   return Number.isInteger(configured) ? Math.min(6, Math.max(1, configured)) : 2;
 }
 
-async function lockApifySlots(client: PoolClient) {
-  await client.query(`SELECT provider FROM source_provider_budget WHERE provider IN ${apifyProviders} ORDER BY provider FOR UPDATE`);
+async function lockApifySlots(client: PoolClient, apifyProviderList: readonly string[]) {
+  await client.query("SELECT pg_advisory_xact_lock(728419, 11)");
+  await client.query(
+    "SELECT provider FROM source_provider_budget WHERE provider = ANY($1::text[]) ORDER BY provider FOR UPDATE",
+    [apifyProviderList],
+  );
 }
 
-async function apifyCapacityFull(client: PoolClient, jobId: string, maxConcurrent: number, reading: boolean) {
+async function apifyCapacityFull(
+  client: PoolClient,
+  jobId: string,
+  maxConcurrent: number,
+  reading: boolean,
+  apifyProviderList: readonly string[],
+) {
   const { rows: [row] } = await client.query<{ full: boolean }>(
     reading
-      ? `SELECT COUNT(*) >= $2 AS full ${activeApifyReads} AND act.id<>$1`
-      : `SELECT (SELECT COUNT(*) ${occupiedApifySlots} AND act.id<>$1) >= $2
-          OR (SELECT COUNT(*) ${pendingApifyReads} AND act.id<>$1) >= $2 * 2 AS full`,
-    [jobId, maxConcurrent],
+      ? `SELECT COUNT(*) >= $2 AS full ${activeApifyReadsSql("$3")} AND act.id<>$1`
+      : `SELECT (SELECT COUNT(*) ${occupiedApifySlotsSql("$3")} AND act.id<>$1) >= $2
+          OR (SELECT COUNT(*) ${pendingApifyReadsSql("$3")} AND act.id<>$1) >= $2 * 2 AS full`,
+    [jobId, maxConcurrent, apifyProviderList],
   );
   return row.full;
 }
@@ -81,8 +99,14 @@ function pruneCooldownHosts(hostCooldown?: Map<string, number>) {
   return cooledHosts;
 }
 
-async function claimNextJob(pool: Pool, cooledHosts: string[], hostCooldown?: Map<string, number>) {
-  const kaixMaxConcurrent = providerMaxConcurrentRuns("kaix") ?? 6;
+async function claimNextJob(
+  pool: Pool,
+  cooledHosts: string[],
+  hostCooldown?: Map<string, number>,
+  providers?: readonly ContentProvider[],
+) {
+  const apifyProviderList = listApifyProviderNames(providers);
+  const kaixMaxConcurrent = providerMaxConcurrentRuns("kaix", providers) ?? 6;
   return transaction(pool, async (client) => {
     const candidate = (
       await client.query(
@@ -112,27 +136,27 @@ async function claimNextJob(pool: Pool, cooledHosts: string[], hostCooldown?: Ma
                 AND split_part(peer.target->>'url','/',3)=split_part(cs.target->>'url','/',3))
           ))
           AND (
-            head.provider NOT IN ${apifyProviders}
-            OR (head.provider_state->>'phase'='reading' AND (SELECT COUNT(*) ${activeApifyReads}) < $2)
+            NOT (head.provider = ANY($3::text[]))
+            OR (head.provider_state->>'phase'='reading' AND (SELECT COUNT(*) ${activeApifyReadsSql("$3")}) < $2)
             OR (COALESCE(head.provider_state->>'phase','') <> 'reading' AND (
               head.provider_state->>'runId' IS NOT NULL
               OR head.provider_state->>'phase' IN ('running','starting','unknown')
-              OR ((SELECT COUNT(*) ${occupiedApifySlots}) < $2 AND (SELECT COUNT(*) ${pendingApifyReads}) < $2 * 2)
+              OR ((SELECT COUNT(*) ${occupiedApifySlotsSql("$3")}) < $2 AND (SELECT COUNT(*) ${pendingApifyReadsSql("$3")}) < $2 * 2)
             ))
           )
         ORDER BY ${dispatchOrder("head")},head.created_at,cs.id FOR UPDATE OF cs SKIP LOCKED LIMIT 1`,
-        [cooledHosts, kaixMaxConcurrent],
+        [cooledHosts, kaixMaxConcurrent, apifyProviderList],
       )
     ).rows[0];
     if (!candidate) return null;
     const source = await lockSource(client, workerActor, candidate.id, false);
-    const maxConcurrent = providerMaxConcurrentRuns(candidate.provider);
+    const maxConcurrent = providerMaxConcurrentRuns(candidate.provider, providers);
     if (maxConcurrent !== null) {
       // Serialize both remote-start and local-recovery admission across workers.
-      await lockApifySlots(client);
+      await lockApifySlots(client, apifyProviderList);
       const reading = candidate.provider_state.phase === "reading";
       if ((reading || (!candidate.provider_state.runId && !["running", "starting", "unknown"].includes(candidate.provider_state.phase))) &&
-          await apifyCapacityFull(client, candidate.job_id, maxConcurrent, reading)) return null;
+          await apifyCapacityFull(client, candidate.job_id, maxConcurrent, reading, apifyProviderList)) return null;
     }
     const job = (
       await client.query(
@@ -180,6 +204,7 @@ async function admitJobDispatch(
   provider: ContentProvider,
   token: string,
   hooks: WorkerHooks = {},
+  providers: readonly ContentProvider[] = [],
 ) {
   const refresh = Array.isArray(job.request_json.externalIds);
   const hydrate = job.operation === "hydrate";
@@ -228,14 +253,15 @@ async function admitJobDispatch(
         return false;
       }
     }
-    const socialProvider = budgetedSocialProviders.includes(job.provider);
+    const socialProvider = listBudgetedSocialProviders(providers).includes(job.provider);
     if (socialProvider) await lockSocialDispatchBudget(client);
-    const maxConcurrent = providerMaxConcurrentRuns(job.provider);
+    const maxConcurrent = providerMaxConcurrentRuns(job.provider, providers);
     if (maxConcurrent === null) {
       await client.query("SELECT 1 FROM source_provider_budget WHERE provider=$1 FOR UPDATE", [job.provider]);
     } else {
-      await lockApifySlots(client);
-      if (await apifyCapacityFull(client, job.id, maxConcurrent, false)) {
+      const apifyProviderList = listApifyProviderNames(providers);
+      await lockApifySlots(client, apifyProviderList);
+      if (await apifyCapacityFull(client, job.id, maxConcurrent, false, apifyProviderList)) {
         await client.query(
           `UPDATE source_collection_job
            SET status='queued', next_run_at=NOW() + interval '15 seconds',
@@ -359,6 +385,63 @@ function prepareContentBatches(items: CollectedPage["items"]): Array<ReturnType<
   return batches;
 }
 
+type JobAccountingSummary = {
+  rawScanned: number;
+  parsedValid: number;
+  inWindowMatched: number;
+  filteredOutOfWindow: number;
+  acceptedPrimary: number;
+  duplicatesSkipped: number;
+  overflowCount: number;
+  canonicalInserted: number;
+  canonicalUpdated: number;
+  timeWindowMode: string;
+  rawChunkIds: string[];
+};
+
+function mergeJobAccounting(
+  previous: unknown,
+  delta: {
+    rawScanned: number;
+    parsedValid: number;
+    inWindowMatched: number;
+    filteredOutOfWindow: number;
+    acceptedPrimary: number;
+    duplicatesSkipped: number;
+    overflowCount: number;
+    canonicalInserted: number;
+    canonicalUpdated: number;
+    timeWindowMode: string;
+    rawChunkId?: string;
+  },
+): JobAccountingSummary {
+  const prevObj = previous && typeof previous === "object" && !Array.isArray(previous)
+    ? (previous as Record<string, unknown>)
+    : {};
+  const prevAcc = prevObj.accounting && typeof prevObj.accounting === "object" && !Array.isArray(prevObj.accounting)
+    ? (prevObj.accounting as Record<string, unknown>)
+    : {};
+  const prevIds = Array.isArray(prevAcc.rawChunkIds)
+    ? prevAcc.rawChunkIds.filter((v): v is string => typeof v === "string")
+    : [];
+  const rawChunkIds = delta.rawChunkId && !prevIds.includes(delta.rawChunkId)
+    ? [...prevIds, delta.rawChunkId]
+    : prevIds;
+  return {
+    rawScanned: Number(prevAcc.rawScanned ?? 0) + delta.rawScanned,
+    parsedValid: Number(prevAcc.parsedValid ?? 0) + delta.parsedValid,
+    inWindowMatched: Number(prevAcc.inWindowMatched ?? 0) + delta.inWindowMatched,
+    filteredOutOfWindow: Number(prevAcc.filteredOutOfWindow ?? 0) + delta.filteredOutOfWindow,
+    acceptedPrimary: Number(prevAcc.acceptedPrimary ?? 0) + delta.acceptedPrimary,
+    duplicatesSkipped: Number(prevAcc.duplicatesSkipped ?? 0) + delta.duplicatesSkipped,
+    overflowCount: Number(prevAcc.overflowCount ?? 0) + delta.overflowCount,
+    canonicalInserted: Number(prevAcc.canonicalInserted ?? 0) + delta.canonicalInserted,
+    canonicalUpdated: Number(prevAcc.canonicalUpdated ?? 0) + delta.canonicalUpdated,
+    timeWindowMode: delta.timeWindowMode,
+    rawChunkIds,
+  };
+}
+
 async function commitCollectedPage(
   client: PoolClient,
   job: QueryResultRow,
@@ -368,6 +451,7 @@ async function commitCollectedPage(
   page: CollectedPage,
   batches: Array<ReturnType<typeof prepareContentBatch>>,
   elapsedMs: number,
+  providers: readonly ContentProvider[],
   onBatchCommitted?: BatchCommittedHook,
 ) {
   const finishingSource = await lockSource(client, workerActor, source.id, false);
@@ -378,12 +462,71 @@ async function commitCollectedPage(
     )
   ).rows[0];
   if (!current) fail(409, "Collection lease lost");
+
+  // M2: Persist full purchased raw payload BEFORE any local primary-target capping.
+  let rawChunkId: string | undefined;
+  if (page.rawCapture) {
+    const persisted = await persistRawChunk(client, {
+      jobId: job.id,
+      sourceId: source.id,
+      provider: job.provider,
+      capture: page.rawCapture,
+    });
+    rawChunkId = persisted.id;
+  }
+
+  // M1: Enforce deduplicated primary-target limit for capped manual collect jobs
+  // without discarding purchased overflow from raw retention.
+  const targetLimit = typeof job.request_json?.limit === "number" ? job.request_json.limit : job.page_size * job.max_pages;
+  const capsPrimary =
+    job.purpose === "collect" &&
+    job.operation !== "hydrate" &&
+    !Array.isArray(job.request_json?.externalIds) &&
+    providerCapsPrimaryTargets(job.provider, providers);
+
+  let acceptedItems = page.items;
+  let duplicatesSkipped = 0;
+  let overflowCount = 0;
+  let totalJobPrimaryAccepted = Number(current.records_processed ?? 0) + page.items.length;
+  let effectiveBatches = batches;
+
+  if (capsPrimary) {
+    const { rows: existingMembers } = await client.query<{ kind: string; external_id: string }>(
+      `SELECT c.kind, c.external_id
+       FROM collection_batch cb
+       JOIN collection_batch_item cbi ON cbi.batch_id = cb.id
+       JOIN content c ON c.id = cbi.content_id
+       WHERE cb.job_id = $1`,
+      [job.id],
+    );
+    const seenKeys = new Set(existingMembers.map((r) => `${r.kind}:${r.external_id}`));
+    const filtered: CollectedPage["items"] = [];
+    for (const item of page.items) {
+      const key = `${item.kind}:${item.externalId}`;
+      if (seenKeys.has(key)) {
+        duplicatesSkipped++;
+        continue;
+      }
+      if (seenKeys.size >= targetLimit) {
+        overflowCount++;
+        continue;
+      }
+      seenKeys.add(key);
+      filtered.push(item);
+    }
+    acceptedItems = filtered;
+    totalJobPrimaryAccepted = seenKeys.size;
+    if (acceptedItems.length !== page.items.length) {
+      effectiveBatches = acceptedItems.length > 0 ? prepareContentBatches(acceptedItems) : [];
+    }
+  }
+
   const committedAt = new Date().toISOString();
   const sourceMeta = { id: source.id, platformId: source.platform_id, platform: source.platform, provider: job.provider, contentKinds: provider.capability.contentKinds };
   let added = 0;
   let updated = 0;
   const contentIds: string[] = [];
-  for (const batch of batches) {
+  for (const batch of effectiveBatches) {
     const part = await commitContentBatch(client, sourceMeta, batch, committedAt);
     added += part.added;
     updated += part.updated;
@@ -404,10 +547,25 @@ async function commitCollectedPage(
       batchId: committed.batchId, projectId, userId: job.requested_by_user_id ?? null,
     });
   }
+  const diag = page.diagnostics;
+  const accounting = mergeJobAccounting(current.result_summary, {
+    rawScanned: diag?.rawScanned ?? page.items.length,
+    parsedValid: diag?.parsedValid ?? page.items.length,
+    inWindowMatched: diag?.inWindowMatched ?? page.items.length,
+    filteredOutOfWindow: diag?.filteredOutOfWindow ?? 0,
+    acceptedPrimary: acceptedItems.length,
+    duplicatesSkipped,
+    overflowCount,
+    canonicalInserted: counts.added,
+    canonicalUpdated: counts.updated,
+    timeWindowMode: diag?.timeWindowMode ?? providerTimeWindowFilterMode(job.provider, providers),
+    rawChunkId,
+  });
+
   const chunkState = page.runChunk?.state;
   if (page.runChunk && (!chunkState || typeof chunkState !== "object" || Array.isArray(chunkState)))
     fail(422, "Invalid collection chunk state");
-  const runProcessed = Number(current.provider_state.runRecordsProcessed ?? 0) + page.items.length;
+  const runProcessed = Number(current.provider_state.runRecordsProcessed ?? 0) + acceptedItems.length;
   const runInserted = Number(current.provider_state.runRecordsInserted ?? 0) + counts.added;
   const datasetChunksCommitted = Number(current.provider_state.datasetChunksCommitted ?? 0) +
     (chunkState && typeof chunkState === "object" && !Array.isArray(chunkState) &&
@@ -416,19 +574,28 @@ async function commitCollectedPage(
     ? { ...chunkState, runRecordsProcessed: runProcessed, runRecordsInserted: runInserted, datasetChunksCommitted }
     : null;
   if (page.runChunk?.hasMore) {
+    const chunkSummary = {
+      ...(page.warning ? { warning: page.warning } : {}),
+      ...(page.creditsUsed !== undefined ? { creditsUsed: page.creditsUsed } : {}),
+      stopReason: "in_progress_chunk",
+      accounting,
+    };
     await client.query(
       `UPDATE source_collection_job SET status='queued',
         provider_state=(provider_state-'readRetries')||$3::jsonb,
         records_processed=records_processed+$4,records_inserted=records_inserted+$5,records_updated=records_updated+$6,
+        result_summary=$8,
         lease_token=NULL,lease_until=NULL,next_run_at=now(),request_duration_ms=request_duration_ms+$7
        WHERE id=$1 AND lease_token=$2`,
-      [job.id, token, JSON.stringify(committedState), page.items.length, counts.added, counts.updated, elapsedMs],
+      [job.id, token, JSON.stringify(committedState), acceptedItems.length, counts.added, counts.updated, elapsedMs, chunkSummary],
     );
     return counts.added + counts.updated > 0;
   }
   const runFailure = page.runChunk?.failure ?? null;
   const scheduled = job.purpose === "scheduled";
-  const targetLimit = typeof job.request_json?.limit === "number" ? job.request_json.limit : job.page_size * job.max_pages;
+  const reachedTargetLimit = capsPrimary
+    ? totalJobPrimaryAccepted >= targetLimit
+    : job.records_processed + acceptedItems.length >= targetLimit;
   const nextPage =
     !runFailure && finishingSource.state === "active" &&
     job.provider !== "feed" &&
@@ -436,10 +603,32 @@ async function commitCollectedPage(
     job.pages_committed + 1 < job.max_pages &&
     (scheduled
       ? Boolean(finishingSource.schedule.enabled)
-      : job.purpose === "collect" && (page.continueAfterLimit || job.records_processed + page.items.length < targetLimit));
-  const summary = runFailure || page.warning || page.creditsUsed !== undefined
-    ? { warning: runFailure ?? page.warning ?? undefined, creditsUsed: page.creditsUsed }
-    : null;
+      : job.purpose === "collect" && (page.continueAfterLimit || !reachedTargetLimit));
+
+  const stopReason = runFailure
+    ? "failed"
+    : nextPage
+      ? "in_progress_page"
+      : (job.purpose === "collect" && reachedTargetLimit && !page.continueAfterLimit)
+        ? "limit_reached"
+        : page.exhausted
+          ? (accounting.inWindowMatched === 0 && accounting.filteredOutOfWindow > 0
+              ? "post_filter_zero"
+              : accounting.rawScanned === 0
+                ? "upstream_empty"
+                : "upstream_exhausted")
+          : job.pages_committed + 1 >= job.max_pages
+            ? "max_pages_reached"
+            : finishingSource.state !== "active"
+              ? "source_inactive"
+              : "partial_or_unknown";
+
+  const summary = {
+    ...(runFailure || page.warning ? { warning: runFailure ?? page.warning ?? undefined } : {}),
+    ...(page.creditsUsed !== undefined ? { creditsUsed: page.creditsUsed } : {}),
+    stopReason,
+    accounting,
+  };
   await client.query(
     `UPDATE source_collection_job SET status=CASE WHEN $12::text IS NOT NULL THEN 'failed' WHEN $9 THEN 'queued' ELSE 'succeeded' END,
       error=$12::text,
@@ -454,7 +643,7 @@ async function commitCollectedPage(
       coverage='partial',exhausted=$7,finished_at=CASE WHEN NOT $9 THEN now() END,
       lease_token=NULL,lease_until=NULL,next_run_at=now(),
       request_duration_ms=request_duration_ms+$10 WHERE id=$1 AND lease_token=$2`,
-    [job.id, token, page.nextCheckpoint, page.items.length, counts.added, counts.updated, page.exhausted, summary, nextPage, elapsedMs,
+    [job.id, token, page.nextCheckpoint, acceptedItems.length, counts.added, counts.updated, page.exhausted, summary, nextPage, elapsedMs,
       committedState ? JSON.stringify(committedState) : null, runFailure],
   );
   const interval = computeNextScheduleInterval(job, finishingSource.schedule, page, counts.added);
@@ -537,7 +726,7 @@ export function classifyJobFailure(
     ? confirmedCapacity || providerError?.startOutcome?.outcomeUnknown === false
     : httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408;
   const uncharged = rejected || (job.provider === "scrapebadger" && (httpStatus ?? 0) >= 500);
-  const paidStart = (provider?.capability.automaticRequestReplay === false || apifyProviderNames.has(job.provider)) &&
+  const paidStart = (provider?.capability.automaticRequestReplay === false || isApifyProvider(job.provider, providers)) &&
     phase === "starting" && !hasRunId;
   const unknown = phase === "unknown" || (paidStart && !uncharged);
   const retryRejectedCapacity = !unknown && phase === "starting" && !hasRunId &&
@@ -577,7 +766,7 @@ async function handleJobError(
   // A shutdown cannot turn an unresolved paid POST into a fresh attempt.
   if (signal?.aborted && phase !== "unknown" &&
       !(phase === "starting" && !hasRunId &&
-        (provider?.capability.automaticRequestReplay === false || apifyProviderNames.has(job.provider)))) {
+        (provider?.capability.automaticRequestReplay === false || isApifyProvider(job.provider, providers)))) {
     await client.query(
       "UPDATE source_collection_job SET status='queued',next_run_at=NOW(),lease_token=NULL,lease_until=NULL,error=NULL WHERE id=$1 AND lease_token=$2",
       [job.id, token],
@@ -636,6 +825,7 @@ async function fetchProviderPage(
   source: QueryResultRow,
   provider: ContentProvider,
   saveState: (state: JsonValue) => Promise<void>,
+  providers: readonly ContentProvider[],
   signal?: AbortSignal,
 ) {
   const collectionSource = {
@@ -669,8 +859,9 @@ async function fetchProviderPage(
         from: job.from_at.toISOString(),
         to: job.to_at.toISOString(),
         limit: job.page_size,
+        maxPages: job.max_pages,
         checkpoint,
-        deferDataset: job.provider === "kaix" || job.provider === "red_crawler",
+        deferDataset: providerUsesDeferredDataset(job.provider, providers),
         singleRun: job.provider === "kaix" && (job.purpose !== "collect" || job.max_pages === 1),
         httpEtag: source.http_etag ?? null,
         httpLastModified: source.http_last_modified ?? null,
@@ -682,10 +873,14 @@ async function fetchProviderPage(
       });
 }
 
-function assertProviderReadyForJob(job: QueryResultRow, provider: ContentProvider | undefined): asserts provider is ContentProvider {
+function assertProviderReadyForJob(
+  job: QueryResultRow,
+  provider: ContentProvider | undefined,
+  providers: readonly ContentProvider[],
+): asserts provider is ContentProvider {
   if (!provider?.capability.enabled) fail(422, "Provider is disabled");
   const phase = job.provider_state.phase;
-  const maxAttempts = providerMaxConcurrentRuns(provider.capability.provider) !== null ? 6 : 3;
+  const maxAttempts = providerMaxConcurrentRuns(provider.capability.provider, providers) !== null ? 6 : 3;
   if (job.page_request_attempts >= maxAttempts && phase !== "running" && phase !== "reading") {
     fail(409, "Page request attempt limit reached");
   }
@@ -714,7 +909,7 @@ export async function workOnce(
   hooks: WorkerHooks = {},
 ) {
   if (signal?.aborted) return false;
-  const claim = await claimNextJob(pool, pruneCooldownHosts(hostCooldown), hostCooldown);
+  const claim = await claimNextJob(pool, pruneCooldownHosts(hostCooldown), hostCooldown, providers);
   if (!claim) return false;
   const { source, job, token } = claim;
   const provider = providers.find((item) => item.capability.provider === job.provider && item.capability.platform === source.platform);
@@ -734,10 +929,10 @@ export async function workOnce(
   let elapsedMs = 0;
   const feedHost = job.provider === "feed" ? new URL(source.target.url).hostname : null;
   try {
-    assertProviderReadyForJob(job, provider);
+    assertProviderReadyForJob(job, provider, providers);
     const phase = job.provider_state.phase;
     if (!job.provider_state.runId && (!phase || (phase === "starting" && provider.capability.automaticRequestReplay !== false))) {
-      const startingState = await admitJobDispatch(pool, job as Parameters<typeof admitJobDispatch>[1], source, provider, token, hooks);
+      const startingState = await admitJobDispatch(pool, job as Parameters<typeof admitJobDispatch>[1], source, provider, token, hooks, providers);
       if (!startingState) return true;
       job.provider_state = startingState;
       job.page_request_attempts++;
@@ -746,7 +941,7 @@ export async function workOnce(
     if (feedHost && hostCooldown) hostCooldown.set(feedHost, Date.now() + hostCooldownMs);
     let page: CollectedPage;
     try {
-      page = await fetchProviderPage(pool, job, source, provider, saveState, signal);
+      page = await fetchProviderPage(pool, job, source, provider, saveState, providers, signal);
     } finally {
       elapsedMs = Math.max(0, Math.round((performance.now() - reqStart) * 10) / 10);
       if (feedHost && hostCooldown) hostCooldown.set(feedHost, Date.now() + hostCooldownMs);
@@ -759,7 +954,7 @@ export async function workOnce(
       return true;
     }
     const batches = prepareContentBatches(page.items);
-    const dirty = await transaction(pool, (client) => commitCollectedPage(client, job, source, provider, token, page, batches, elapsedMs, hooks.onProjectBatchCommitted));
+    const dirty = await transaction(pool, (client) => commitCollectedPage(client, job, source, provider, token, page, batches, elapsedMs, providers, hooks.onProjectBatchCommitted));
     const onSourceContentCommitted = hooks.onSourceContentCommitted;
     if (onSourceContentCommitted && (dirty || source.target.type === "community")) {
       await Promise.resolve().then(() => onSourceContentCommitted(source.id, {

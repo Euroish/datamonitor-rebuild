@@ -43,6 +43,9 @@ export const FeedCard = Type.Object({
     url: Type.String(),
     previewUrl: NullableText,
     domain: NullableText,
+    width: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
+    height: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
+    altText: Type.Optional(NullableText),
   })),
   discussion: Type.Object({
     score: Type.Union([Type.Integer(), Type.Null()]),
@@ -79,6 +82,7 @@ export const FeedCard = Type.Object({
   tags: Type.Array(Type.String()),
   intentTag: Type.Union([IntentTag, Type.Null()]),
   publishedAt: Type.Union([DateTime, Type.Null()]),
+  fetchedAt: DateTime,
   reason: Type.Object({
     channel: FeedReasonChannel,
     label: Type.String(),

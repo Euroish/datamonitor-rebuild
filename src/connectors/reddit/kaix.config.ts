@@ -1,8 +1,6 @@
-export interface KaixConfig {
-  apiToken?: string;
-  getApiToken?: () => string | undefined;
-  networkEnabled: boolean;
-}
+import type { ApifyClientConfig } from "../apify/apify-client";
+
+export type KaixConfig = ApifyClientConfig;
 
 export function resolveKaixConfig(
   env: NodeJS.ProcessEnv = process.env,

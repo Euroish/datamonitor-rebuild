@@ -7,14 +7,29 @@ import { kaixCommunityName, kaixPageScope } from "./kaix-pages";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
 import type { KaixConfig } from "./kaix.config";
 import { buildRedditDetails, extractRedditMedia } from "./reddit-fields";
-import { ApifyClient } from "./apify-client";
+import { ApifyClient } from "../apify/apify-client";
 import { normalizeRedditTarget, redditSnapshotMetrics } from "./reddit-target";
 import {
   ContentProviderError,
   type CollectedContent,
+  type CollectedPageDiagnostics,
+  type CollectedPageRawCapture,
   type CollectContentPageRequest,
   type ContentProvider,
+  type ProviderExecutionMeta,
 } from "../shared/content-provider.interface";
+
+const KAIX_NORMALIZER_VERSION = "reddit-kaix-v2";
+const KAIX_EXECUTION_META: ProviderExecutionMeta = {
+  executionFamily: "apify",
+  credentialVendor: "apify",
+  capacityGroup: "apify",
+  supportsRunReconcile: true,
+  deferDatasetRead: true,
+  budgetedSocial: true,
+  timeWindowFilterMode: "post_filter",
+  primaryTargetCapped: false,
+};
 
 const WARNING =
   "Bounded Kaix sample; no upstream continuation cursor. New sorting may fall back to relevance. Local date filtering does not establish complete coverage; native upstream query semantics are retained. Comment-only targets are accounts or individual posts.";
@@ -42,6 +57,7 @@ function httpUrl(v: unknown): string | null {
 /** One bounded Actor run per checkpoint. Never automatically resubmit an ambiguous paid POST. */
 export class KaixContentConnector implements ContentProvider {
   readonly capability: SourceCapability;
+  readonly executionMeta: ProviderExecutionMeta = KAIX_EXECUTION_META;
   private readonly client: ApifyClient;
   constructor(
     config: KaixConfig,
@@ -173,6 +189,8 @@ export class KaixContentConnector implements ContentProvider {
     const data: unknown[] = pageData;
     const fetchedAt = this.now();
     const items: CollectedContent[] = [];
+    let parsedValid = 0;
+    let filteredOutOfWindow = 0;
     const staged = fanoutPages > 0 || hydratePosts > 0;
     const seen = new Set<string>(previous ? previous.seen as string[] : stage?.phase === "fanout" ? stage.seenPostIds : []);
     const commentThreads = new Set<string>(previous ? previous.commentThreads as string[] : []);
@@ -189,7 +207,8 @@ export class KaixContentConnector implements ContentProvider {
         !(comments && row.type === "comment")
       )
         throw new ContentProviderError("Unexpected kaix content kind", false);
-      const item = this.normalize(row, request, fetchedAt, runId);
+      const item = this.normalizeRow(row, request.source.id, fetchedAt, runId);
+      parsedValid++;
       if (
         community &&
         item.platformDetails.platform === "reddit" &&
@@ -223,8 +242,10 @@ export class KaixContentConnector implements ContentProvider {
         (!item.publishedAt ||
           Date.parse(item.publishedAt) < from ||
           Date.parse(item.publishedAt) >= to)
-      )
+      ) {
+        filteredOutOfWindow++;
         continue;
+      }
       const minScore = "minLikes" in target ? target.minLikes : undefined;
       const minComments = "minComments" in target ? target.minComments : undefined;
       if (item.kind === "post" && minScore !== undefined && (item.observation.metrics["reddit.score"] ?? 0) < minScore) {
@@ -268,8 +289,28 @@ export class KaixContentConnector implements ContentProvider {
           density: [...density.entries()], returnedItems, reportedComments, hasComments },
       } : { ...base, datasetOffset },
     };
+    const executionSpec = object(saved?.executionSpec);
+    const rawCapture: CollectedPageRawCapture = {
+      kind: "apify_chunk",
+      requestKey: `apify:${runId}:offset:${offset}`,
+      runId,
+      actorBuild: text(base.runBuildNumber) ?? "0.2.25",
+      executionSpecHash: text(executionSpec?.inputHash),
+      rowOffset: offset,
+      rowCount: data.length,
+      normalizerVersion: KAIX_NORMALIZER_VERSION,
+      fetchedAt,
+      payload: data as JsonValue,
+    };
+    const diagnostics: CollectedPageDiagnostics = {
+      rawScanned: data.length,
+      parsedValid,
+      inWindowMatched: items.length,
+      filteredOutOfWindow,
+      timeWindowMode: "post_filter",
+    };
     if (hasMore) return {
-      items, runChunk, nextCheckpoint: null, exhausted: false,
+      items, runChunk, rawCapture, diagnostics, nextCheckpoint: null, exhausted: false,
       coverage: "partial" as const, warning: WARNING,
     };
     let missingComments = comments && reportedComments && !hasComments;
@@ -290,6 +331,8 @@ export class KaixContentConnector implements ContentProvider {
     return {
       items,
       runChunk,
+      rawCapture,
+      diagnostics,
       nextCheckpoint,
       continueAfterLimit: nextCheckpoint?.phase === "hydrate_comments",
       // A bounded staged sample cannot certify exhaustion of the search window.
@@ -301,13 +344,32 @@ export class KaixContentConnector implements ContentProvider {
     };
   }
 
+  remapRawPayload(input: {
+    sourceId: string;
+    fetchedAt: string;
+    runId?: string | null;
+    payload: JsonValue;
+  }): CollectedContent[] {
+    if (!Array.isArray(input.payload)) {
+      throw new ContentProviderError("Archived Kaix raw payload must be a record array", false);
+    }
+    const runId = input.runId ?? "archived";
+    const out: CollectedContent[] = [];
+    for (const value of input.payload) {
+      const row = object(value);
+      if (!row || !["post", "comment"].includes(String(row.type))) continue;
+      out.push(this.normalizeRow(row, input.sourceId, input.fetchedAt, runId));
+    }
+    return out;
+  }
+
   private json(...args: Parameters<ApifyClient["json"]>) {
     return this.client.json(...args);
   }
 
-  private normalize(
+  private normalizeRow(
     row: Row,
-    request: CollectContentPageRequest,
+    sourceId: string,
     fetchedAt: string,
     runId: string,
   ): CollectedContent {
@@ -401,7 +463,7 @@ export class KaixContentConnector implements ContentProvider {
       platformDetails: buildRedditDetails(row, community, linked),
       observation: {
         provider: "kaix",
-        sourceId: request.source.id,
+        sourceId,
         sourceObservedAt: null,
         fetchedAt,
         timeBasis: "provider_snapshot",

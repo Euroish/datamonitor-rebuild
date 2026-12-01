@@ -107,13 +107,28 @@ function optionalRedditExtras(row: Row, linkedUrl: string | null): Partial<Reddi
   };
 }
 
+function optionalRedditExtensions(row: Row): Record<string, unknown> | undefined {
+  const ext: Record<string, unknown> = {};
+  if (typeof row.locked === "boolean") ext.locked = row.locked;
+  if (typeof row.archived === "boolean") ext.archived = row.archived;
+  if (typeof row.contestMode === "boolean") ext.contestMode = row.contestMode;
+  else if (typeof row.contest_mode === "boolean") ext.contestMode = row.contest_mode;
+  if (typeof row.edited === "boolean") ext.edited = row.edited;
+  else if (typeof row.edited === "number" && Number.isFinite(row.edited) && row.edited > 0) ext.editedAt = new Date(row.edited * 1000).toISOString();
+  const depth = nonNegInt(row.depth);
+  if (depth !== null) ext.depth = depth;
+  return Object.keys(ext).length > 0 ? ext : undefined;
+}
+
 export function buildRedditDetails(row: Row, community: string, linkedUrl: string | null): RedditDetails {
   const nsfw = typeof row.over18 === "boolean" ? row.over18 : typeof row.isNsfw === "boolean" ? row.isNsfw : null;
+  const extensions = optionalRedditExtensions(row);
   return {
     platform: "reddit",
     community,
     flair: str(obj(row.flair)?.text ?? row.linkFlairText),
     nsfw,
     ...optionalRedditExtras(row, linkedUrl),
+    ...(extensions ? { extensions } : {}),
   };
 }

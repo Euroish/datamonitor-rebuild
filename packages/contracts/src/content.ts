@@ -61,6 +61,8 @@ export const Media = Type.Object(
     previewUrl: NullableText,
     altText: NullableText,
     durationSeconds: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
+    width: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
+    height: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
   },
   { additionalProperties: false },
 );

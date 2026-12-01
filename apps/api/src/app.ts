@@ -29,6 +29,7 @@ import {
   createCredentialVault,
   credentialRoutes,
   jobRoutes,
+  listCredentialedProviders,
   policyRoutes,
   refreshRoutes,
   registerCollectionModule,
@@ -281,16 +282,16 @@ export async function buildApp(options: {
   }
   if (options.mfa) await mfaRoutes(app, options.pool, options.mfa.key, cookie);
 
-  const vault = options.credentialVault ?? createCredentialVault(options.pool, options.sessionSecret);
+  const vault = options.credentialVault ?? createCredentialVault(options.pool, options.sessionSecret, process.env, providers);
   await credentialRoutes(app, vault);
   await policyRoutes(app, options.pool, providers);
-  const credentialed = new Set(["kaix", "red_crawler", "twitterapis", "scrapebadger"]);
+  const credentialed = new Set(listCredentialedProviders(providers));
   const getCredentialState = (providerName: string): "ok" | "missing" | "network_disabled" => {
     const matched = providers.find((item) => item.capability.provider === providerName);
     if (matched?.capability.enabled) return "ok";
     if (
       credentialed.has(providerName) &&
-      !vault.getSecret(providerName as CredentialLookupName) &&
+      !vault.getSecret(providerName as CredentialLookupName, providers) &&
       (process.env.SOURCE_NETWORK_ENABLED === "true" || providers.some((item) => item.capability.enabled))
     ) {
       return "missing";
@@ -302,7 +303,7 @@ export async function buildApp(options: {
     getCredentialState,
   });
   await refreshRoutes(app, options.pool, providers);
-  await jobRoutes(app, options.pool, listProjectBatchIds);
+  await jobRoutes(app, options.pool, listProjectBatchIds, providers);
 
   const shutdown = new AbortController();
   const cpuExecutor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });

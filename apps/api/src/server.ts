@@ -13,7 +13,7 @@ import {
 import { attachBatchToProjectInTx } from "../../../src/modules/projects/index";
 import { createCredentialVault, startWorker } from "../../../src/modules/collection/index";
 import { BlueskyAppViewContentConnector } from "../../../src/connectors/bluesky/bluesky-appview-content.connector";
-import { createApifyFetch } from "../../../src/connectors/reddit/apify-fetch";
+import { createApifyFetch } from "../../../src/connectors/apify/apify-fetch";
 import { resolveKaixConfig } from "../../../src/connectors/reddit/kaix.config";
 import { KaixContentConnector } from "../../../src/connectors/reddit/kaix-content.connector";
 import { redCrawler } from "../../../src/connectors/reddit/red-crawler";

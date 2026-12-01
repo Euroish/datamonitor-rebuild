@@ -294,6 +294,7 @@ export const L2ComparisonInput = Type.Object(
   {
     ...(AnalysisScopeInput.properties),
     compareMode: Type.Optional(Type.Union([Type.Literal("target"), Type.Literal("batch")])),
+    samplingStrategy: Type.Optional(Type.Union([Type.Literal("stratified"), Type.Literal("top_engagement")])),
     topN: Type.Optional(Type.Integer({ minimum: 5, maximum: 50 })),
     windowSplitAt: Type.Optional(Type.String({ format: "date-time" })),
     anomalySensitivity: Type.Optional(
@@ -404,6 +405,16 @@ export interface L2WindowTermShift {
   direction: "rising" | "falling";
 }
 
+export interface L2SamplingSummary {
+  strategy: "stratified" | "top_engagement";
+  candidateCount: number;
+  sampledCount: number;
+  inputBytes: number;
+  byteBudget: number;
+  truncatedByByteBudget: boolean;
+  seed: string;
+}
+
 export interface L2ComparisonResponse {
   projectId: string;
   projectName: string;
@@ -412,6 +423,7 @@ export interface L2ComparisonResponse {
   sampledCount: number;
   totalInScope: number;
   isSampled: boolean;
+  sampling?: L2SamplingSummary;
   generatedAt: string;
   scope: NormalizedAnalysisScope;
   compareMode: "target" | "batch";
@@ -429,17 +441,28 @@ export interface L2ComparisonResponse {
     overlapMatrix: AnalysisBlock<{ objects: Array<{ key: string; label: string; count: number }>; cells: L2OverlapCell[] }>;
     windowComparison: AnalysisBlock<{
       splitAt: string;
+      splitBasis?: "explicit" | "scope_midpoint" | "observed_midpoint";
+      population?: "authorized_stored_records";
       beforeLabel: string;
       afterLabel: string;
       beforeCount: number;
       afterCount: number;
       metrics: L2WindowCompareRow[];
     }>;
-    hotTermTrends: AnalysisBlock<{ buckets: string[]; series: L2HotTermSeries[] }>;
+    hotTermTrends: AnalysisBlock<{
+      buckets: string[];
+      series: L2HotTermSeries[];
+      missingBuckets?: "unknown_coverage";
+      missingBucketCount?: number;
+    }>;
     anomalyDetection: AnalysisBlock<{
       sensitivity: "low" | "medium" | "high";
       thresholdZ: number;
       anomalyCount: number;
+      population?: "authorized_stored_records";
+      missingBuckets?: "unknown_coverage";
+      missingBucketCount?: number;
+      baselineSufficient?: boolean;
       points: L2AnomalyPoint[];
     }>;
     windowTermShifts: AnalysisBlock<{

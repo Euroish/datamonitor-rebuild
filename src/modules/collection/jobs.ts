@@ -11,6 +11,8 @@ import { transaction } from "../../storage/db";
 import { getUserEmailsByIds } from "../access/index";
 import { tryReserveHydrationPost } from "./hydrate";
 import { admitViewerCollection, viewerCollectionDemand } from "./policy";
+import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
+import { providerSupportsRunReconcile } from "./provider-registry";
 import { assertSource, audit, lockSource } from "./sql";
 
 const RecentJobsQuery = Type.Object(
@@ -25,7 +27,12 @@ const RecentJobsQuery = Type.Object(
   { additionalProperties: false },
 );
 
-export async function jobRoutes(app: FastifyInstance, pool: Pool, listProjectBatches?: (db: Pool, actor: Actor, id: string) => Promise<string[]>) {
+export async function jobRoutes(
+  app: FastifyInstance,
+  pool: Pool,
+  listProjectBatches?: (db: Pool, actor: Actor, id: string) => Promise<string[]>,
+  providers?: readonly ContentProvider[],
+) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
   api.get("/v1/source-jobs/recent", { config: { auth: { access: "authenticated", machineScope: "read" } }, schema: { querystring: RecentJobsQuery } }, async (request) => {
     const actor = request.actor!;
@@ -137,7 +144,7 @@ export async function jobRoutes(app: FastifyInstance, pool: Pool, listProjectBat
         const { rows: [job] } = await client.query(
           "SELECT *,lease_until>now() AS leased FROM source_collection_job WHERE id=$1 FOR UPDATE", [request.params.id],
         );
-        if (!job || !["kaix", "red_crawler"].includes(job.provider) ||
+        if (!job || !providerSupportsRunReconcile(job.provider, providers) ||
             !["starting", "unknown"].includes(job.provider_state.phase) || job.provider_state.runId || job.provider_run_id ||
             (job.status === "running" && job.leased))
           fail(409, "Job has no reconcilable unknown Apify start");

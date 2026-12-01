@@ -8,7 +8,12 @@ import {
   ProviderCredentialInput,
   ProviderCredentialTestInput,
 } from "../../../packages/contracts/src/collection";
-import { createApifyFetch } from "../../connectors/reddit/apify-fetch";
+import { createApifyFetch } from "../../connectors/apify/apify-fetch";
+import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
+import {
+  listConnectorsByCredentialVendor,
+  providerCredentialVendor,
+} from "./provider-registry";
 import {
   decryptCredentialSecret,
   deriveCredentialKey,
@@ -22,7 +27,7 @@ import { getUserEmailsByIds, writeAuditLog } from "../access/index";
 export { decryptCredentialSecret, deriveCredentialKey, encryptCredentialSecret, maskSecret };
 
 export type CredentialVendorName = "apify" | "twitterapis" | "scrapebadger";
-export type CredentialLookupName = CredentialVendorName | "kaix" | "red_crawler";
+export type CredentialLookupName = CredentialVendorName | string;
 
 const VENDORS: readonly CredentialVendorName[] = ["apify", "twitterapis", "scrapebadger"];
 const ENV_KEY_BY_VENDOR: Record<CredentialVendorName, string> = {
@@ -30,14 +35,14 @@ const ENV_KEY_BY_VENDOR: Record<CredentialVendorName, string> = {
   twitterapis: "TWITTERAPIS_API_KEY",
   scrapebadger: "SCRAPEBADGER_API_KEY",
 };
-const CONNECTORS_BY_VENDOR: Record<CredentialVendorName, string[]> = {
-  apify: ["kaix", "red_crawler"],
-  twitterapis: ["twitterapis"],
-  scrapebadger: ["scrapebadger"],
-};
 
-export function toCanonicalVendor(name: CredentialLookupName): CredentialVendorName {
-  return name === "kaix" || name === "red_crawler" ? "apify" : name;
+export function toCanonicalVendor(
+  name: CredentialLookupName,
+  providers?: readonly ContentProvider[],
+): CredentialVendorName {
+  const vendor = providerCredentialVendor(name, providers);
+  if (vendor) return vendor;
+  fail(422, `Unsupported credential provider: ${name}`);
 }
 
 function validateApiKeyFormat(raw: string): string {
@@ -48,7 +53,12 @@ function validateApiKeyFormat(raw: string): string {
   return token;
 }
 
-export function createCredentialVault(pool: Pool, sessionSecret: string, env = process.env) {
+export function createCredentialVault(
+  pool: Pool,
+  sessionSecret: string,
+  env = process.env,
+  providers?: readonly ContentProvider[],
+) {
   const encryptionKey = deriveCredentialKey(sessionSecret, env);
   const dbSecrets = new Map<CredentialVendorName, string>();
   let apifyConflict = false;
@@ -82,8 +92,8 @@ export function createCredentialVault(pool: Pool, sessionSecret: string, env = p
     for (const [k, v] of next) dbSecrets.set(k, v);
   }
 
-  function getSecret(provider: CredentialLookupName): string | undefined {
-    const vendor = toCanonicalVendor(provider);
+  function getSecret(provider: CredentialLookupName, runtimeProviders?: readonly ContentProvider[]): string | undefined {
+    const vendor = toCanonicalVendor(provider, runtimeProviders ?? providers);
     return dbSecrets.get(vendor) ?? envSecret(vendor);
   }
 
@@ -115,7 +125,7 @@ export function createCredentialVault(pool: Pool, sessionSecret: string, env = p
       const source = dbRow ? ("db" as const) : envVal ? ("env" as const) : ("none" as const);
       return {
         provider: vendor,
-        connectors: CONNECTORS_BY_VENDOR[vendor],
+        connectors: listConnectorsByCredentialVendor(vendor, providers),
         envVar: ENV_KEY_BY_VENDOR[vendor],
         source,
         configured: source !== "none",

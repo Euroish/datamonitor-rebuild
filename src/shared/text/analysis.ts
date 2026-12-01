@@ -737,7 +737,134 @@ export function detectBucketAnomalies(
   return { thresholdZ, points };
 }
 
-/** Deterministic seeded sparse TF-IDF NMF factorization shared between L3 research and Feed insights. */
+/** Deterministic LCG PRNG shared by sparse NMF callers (Feed & L3). */
+export function createSeededPrng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (1664525 * state + 1013904223) >>> 0;
+    return 0.05 + (state / 0x100000000) * 0.9;
+  };
+}
+
+interface SparseNmfBuffers {
+  W: Float64Array;
+  H: Float64Array;
+  WtV: Float64Array;
+  WtW: Float64Array;
+  WtWH: Float64Array;
+  VHt: Float64Array;
+  HHt: Float64Array;
+  WHHt: Float64Array;
+}
+
+function initSparseNmfBuffers(D: number, V: number, effectiveK: number, seed: number): SparseNmfBuffers {
+  const rand = createSeededPrng(seed);
+  const W = new Float64Array(D * effectiveK);
+  const H = new Float64Array(effectiveK * V);
+  for (let i = 0; i < W.length; i++) W[i] = rand();
+  for (let i = 0; i < H.length; i++) H[i] = rand();
+  return {
+    W,
+    H,
+    WtV: new Float64Array(effectiveK * V),
+    WtW: new Float64Array(effectiveK * effectiveK),
+    WtWH: new Float64Array(effectiveK * V),
+    VHt: new Float64Array(D * effectiveK),
+    HHt: new Float64Array(effectiveK * effectiveK),
+    WHHt: new Float64Array(D * effectiveK),
+  };
+}
+
+function stepSparseNmfMultiplicativeUpdate(
+  rows: ReadonlyArray<ReadonlyArray<[number, number]>>,
+  V: number,
+  effectiveK: number,
+  buf: SparseNmfBuffers,
+): void {
+  const EPS = 1e-9;
+  const D = rows.length;
+  const { W, H, WtV, WtW, WtWH, VHt, HHt, WHHt } = buf;
+
+  WtV.fill(0);
+  for (let d = 0; d < D; d++) {
+    const row = rows[d];
+    if (!row.length) continue;
+    for (let k = 0; k < effectiveK; k++) {
+      const wdk = W[d * effectiveK + k];
+      for (const [v, val] of row) WtV[k * V + v] += wdk * val;
+    }
+  }
+  WtW.fill(0);
+  for (let d = 0; d < D; d++) {
+    for (let k1 = 0; k1 < effectiveK; k1++) {
+      const w1 = W[d * effectiveK + k1];
+      for (let k2 = k1; k2 < effectiveK; k2++) {
+        const prod = w1 * W[d * effectiveK + k2];
+        WtW[k1 * effectiveK + k2] += prod;
+        if (k1 !== k2) WtW[k2 * effectiveK + k1] += prod;
+      }
+    }
+  }
+  WtWH.fill(0);
+  for (let k1 = 0; k1 < effectiveK; k1++) {
+    for (let k2 = 0; k2 < effectiveK; k2++) {
+      const c = WtW[k1 * effectiveK + k2];
+      for (let v = 0; v < V; v++) WtWH[k1 * V + v] += c * H[k2 * V + v];
+    }
+  }
+  for (let i = 0; i < H.length; i++) H[i] = H[i] * (WtV[i] / (WtWH[i] + EPS));
+
+  VHt.fill(0);
+  for (let d = 0; d < D; d++) {
+    const row = rows[d];
+    if (!row.length) continue;
+    for (const [v, val] of row) {
+      for (let k = 0; k < effectiveK; k++) VHt[d * effectiveK + k] += val * H[k * V + v];
+    }
+  }
+  HHt.fill(0);
+  for (let k1 = 0; k1 < effectiveK; k1++) {
+    for (let k2 = k1; k2 < effectiveK; k2++) {
+      let sum = 0;
+      for (let v = 0; v < V; v++) sum += H[k1 * V + v] * H[k2 * V + v];
+      HHt[k1 * effectiveK + k2] = sum;
+      HHt[k2 * effectiveK + k1] = sum;
+    }
+  }
+  WHHt.fill(0);
+  for (let d = 0; d < D; d++) {
+    for (let k1 = 0; k1 < effectiveK; k1++) {
+      let sum = 0;
+      for (let k2 = 0; k2 < effectiveK; k2++) sum += W[d * effectiveK + k2] * HHt[k2 * effectiveK + k1];
+      WHHt[d * effectiveK + k1] = sum;
+    }
+  }
+  for (let i = 0; i < W.length; i++) W[i] = W[i] * (VHt[i] / (WHHt[i] + EPS));
+}
+
+/**
+ * Shared async sparse NMF multiplicative-update numeric core.
+ * Callers retain their own preprocessing, DF thresholds, seeds, iterations, and progress/cancel semantics.
+ */
+export async function runSparseNmfUpdates(options: {
+  rows: ReadonlyArray<ReadonlyArray<[number, number]>>;
+  vocabSize: number;
+  effectiveK: number;
+  iterations: number;
+  seed: number;
+  signal?: AbortSignal;
+  onIteration?: (iter: number, total: number) => void | Promise<void>;
+}): Promise<{ W: Float64Array; H: Float64Array }> {
+  const buf = initSparseNmfBuffers(options.rows.length, options.vocabSize, options.effectiveK, options.seed);
+  for (let iter = 0; iter < options.iterations; iter++) {
+    if (options.signal?.aborted) throw new Error("Task cancelled");
+    stepSparseNmfMultiplicativeUpdate(options.rows, options.vocabSize, options.effectiveK, buf);
+    if (options.onIteration) await options.onIteration(iter, options.iterations);
+  }
+  return { W: buf.W, H: buf.H };
+}
+
+/** Deterministic seeded sparse TF-IDF NMF factorization used by Feed insights (shares core updates with L3). */
 export function solveSparseNmf(
   tokenLists: ReadonlyArray<readonly string[]>,
   options: { numTopics: number; maxVocab?: number; iterations?: number; seed?: number },
@@ -805,83 +932,12 @@ export function solveSparseNmf(
   }
 
   const effectiveK = Math.min(options.numTopics, V, Math.max(1, nonEmptyCount));
-  let state = (options.seed ?? 20261125) >>> 0;
-  const rand = () => {
-    state = (1664525 * state + 1013904223) >>> 0;
-    return 0.05 + (state / 0x100000000) * 0.9;
-  };
-
-  const W = new Float64Array(D * effectiveK);
-  const H = new Float64Array(effectiveK * V);
-  for (let i = 0; i < W.length; i++) W[i] = rand();
-  for (let i = 0; i < H.length; i++) H[i] = rand();
-
-  const EPS = 1e-9;
+  const buf = initSparseNmfBuffers(D, V, effectiveK, options.seed ?? 20261125);
   const iters = options.iterations ?? 16;
-  const WtV = new Float64Array(effectiveK * V);
-  const WtW = new Float64Array(effectiveK * effectiveK);
-  const WtWH = new Float64Array(effectiveK * V);
-  const VHt = new Float64Array(D * effectiveK);
-  const HHt = new Float64Array(effectiveK * effectiveK);
-  const WHHt = new Float64Array(D * effectiveK);
-
   for (let iter = 0; iter < iters; iter++) {
-    WtV.fill(0);
-    for (let d = 0; d < D; d++) {
-      const row = rows[d];
-      if (!row.length) continue;
-      for (let k = 0; k < effectiveK; k++) {
-        const wdk = W[d * effectiveK + k];
-        for (const [v, val] of row) WtV[k * V + v] += wdk * val;
-      }
-    }
-    WtW.fill(0);
-    for (let d = 0; d < D; d++) {
-      for (let k1 = 0; k1 < effectiveK; k1++) {
-        const w1 = W[d * effectiveK + k1];
-        for (let k2 = k1; k2 < effectiveK; k2++) {
-          const prod = w1 * W[d * effectiveK + k2];
-          WtW[k1 * effectiveK + k2] += prod;
-          if (k1 !== k2) WtW[k2 * effectiveK + k1] += prod;
-        }
-      }
-    }
-    WtWH.fill(0);
-    for (let k1 = 0; k1 < effectiveK; k1++) {
-      for (let k2 = 0; k2 < effectiveK; k2++) {
-        const c = WtW[k1 * effectiveK + k2];
-        for (let v = 0; v < V; v++) WtWH[k1 * V + v] += c * H[k2 * V + v];
-      }
-    }
-    for (let i = 0; i < H.length; i++) H[i] = H[i] * (WtV[i] / (WtWH[i] + EPS));
-
-    VHt.fill(0);
-    for (let d = 0; d < D; d++) {
-      const row = rows[d];
-      if (!row.length) continue;
-      for (const [v, val] of row) {
-        for (let k = 0; k < effectiveK; k++) VHt[d * effectiveK + k] += val * H[k * V + v];
-      }
-    }
-    HHt.fill(0);
-    for (let k1 = 0; k1 < effectiveK; k1++) {
-      for (let k2 = k1; k2 < effectiveK; k2++) {
-        let sum = 0;
-        for (let v = 0; v < V; v++) sum += H[k1 * V + v] * H[k2 * V + v];
-        HHt[k1 * effectiveK + k2] = sum;
-        HHt[k2 * effectiveK + k1] = sum;
-      }
-    }
-    WHHt.fill(0);
-    for (let d = 0; d < D; d++) {
-      for (let k1 = 0; k1 < effectiveK; k1++) {
-        let sum = 0;
-        for (let k2 = 0; k2 < effectiveK; k2++) sum += W[d * effectiveK + k2] * HHt[k2 * effectiveK + k1];
-        WHHt[d * effectiveK + k1] = sum;
-      }
-    }
-    for (let i = 0; i < W.length; i++) W[i] = W[i] * (VHt[i] / (WHHt[i] + EPS));
+    stepSparseNmfMultiplicativeUpdate(rows, V, effectiveK, buf);
   }
+  const { W, H } = buf;
 
   const assignments = rows.map((row, d) => {
     if (!row.length) return { topicIdx: null, score: 0 };

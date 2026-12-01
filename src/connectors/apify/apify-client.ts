@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto";
+import { readBoundedJson } from "../shared/bounded-json";
 import { ContentProviderError, type CollectContentPageRequest } from "../shared/content-provider.interface";
-import type { KaixConfig } from "./kaix.config";
+
+export interface ApifyClientConfig {
+  apiToken?: string;
+  getApiToken?: () => string | undefined;
+  networkEnabled: boolean;
+}
+
+const APIFY_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 async function apify402Type(body: ReadableStream<Uint8Array> | null): Promise<unknown> {
   if (!body) return undefined;
@@ -33,7 +41,7 @@ export function apifyExecutionSpec(actor: string, build: string | null, input: o
 
 /** Bounded Apify transport. Paid POSTs are never retried by the client. */
 export class ApifyClient {
-  constructor(private readonly config: KaixConfig, private readonly fetcher: typeof fetch) {}
+  constructor(private readonly config: ApifyClientConfig, private readonly fetcher: typeof fetch) {}
 
   async run(options: {
     actor: string; build: string | null; input: object; sourceRevision: number | null;
@@ -119,24 +127,7 @@ export class ApifyClient {
         void response.body?.cancel().catch(() => {});
         throw new ContentProviderError(`Apify HTTP ${response.status}; check console before Retry (paid run may exist)`, false, 30, response.status);
       }
-      const chunks: Uint8Array[] = [];
-      let bytes = 0;
-      const reader = response.body?.getReader();
-      if (reader) try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          bytes += value.byteLength;
-          if (bytes > 16 * 1024 * 1024) {
-            await reader.cancel();
-            throw new ContentProviderError("Apify response exceeds 16 MiB", false);
-          }
-          chunks.push(value);
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      return await readBoundedJson(response, APIFY_MAX_RESPONSE_BYTES, "Apify");
     } catch (error) {
       if (error instanceof ContentProviderError) throw error;
       throw new ContentProviderError("Apify request interrupted or invalid JSON; check Apify console before Retry (paid run may exist)", !isRunStart);

@@ -30,7 +30,14 @@ export interface FeedCandidateRow {
   hasMedia: boolean;
   primaryMediaUrl: string | null;
   externalDomain: string | null;
-  media: Array<{ type: "image" | "video" | "audio" | "link"; url: string; previewUrl: string | null }>;
+  media: Array<{
+    type: "image" | "video" | "audio" | "link";
+    url: string;
+    previewUrl: string | null;
+    width?: number | null;
+    height?: number | null;
+    altText?: string | null;
+  }>;
   author: {
     handle: string;
     displayName: string | null;
@@ -106,6 +113,9 @@ function mapMedia(raw: unknown): FeedCandidateRow["media"] {
     type: (m.type as "image" | "video" | "audio" | "link") ?? "link",
     url: String(m.url ?? ""),
     previewUrl: typeof m.previewUrl === "string" ? m.previewUrl : null,
+    ...(typeof m.width === "number" && Number.isInteger(m.width) && m.width > 0 ? { width: m.width } : {}),
+    ...(typeof m.height === "number" && Number.isInteger(m.height) && m.height > 0 ? { height: m.height } : {}),
+    ...(typeof m.altText === "string" && m.altText.trim() ? { altText: m.altText.trim() } : {}),
   }));
 }
 

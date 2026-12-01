@@ -6,7 +6,13 @@ import type { Collect, CollectionSource, SourceInput } from "../../../packages/c
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { fail } from "../../shared/errors";
 import { canonical } from "../content/index";
-import { collectionRequestRestriction, isCollectionBudgetDisabled, queryHintsRestriction, validateSource } from "./config";
+import {
+  collectionRequestRestriction,
+  compiledQueryRestriction,
+  isCollectionBudgetDisabled,
+  queryHintsRestriction,
+  validateSource,
+} from "./config";
 import { collectionDemand } from "./demand";
 import { admitViewerCollection, loadEffectivePolicyForUser, viewerCollectionDemand } from "./policy";
 import { audit, insertSource, lockSource, sourceFromRow } from "./sql";
@@ -78,7 +84,8 @@ function collectionProvider(source: QueryResultRow, body: Static<typeof Collect>
     item => item.capability.provider === providerName && item.capability.platform === source.platform,
   );
   const restriction = collectionRequestRestriction(providerName, source.platform, source.target.type, body)
-    ?? queryHintsRestriction(providerName, source.target.type, body.queryHints);
+    ?? queryHintsRestriction(providerName, source.target.type, body.queryHints)
+    ?? compiledQueryRestriction(providerName, source.target, source.content_kind, body.from, body.to, body.queryHints);
   if (restriction) fail(422, restriction);
   if (!provider?.capability.enabled) fail(422, "Provider networking is disabled or credentials are missing");
   if (source.automatic_collection_blocked) fail(409, "Collection is blocked pending review of an unresolved operation");

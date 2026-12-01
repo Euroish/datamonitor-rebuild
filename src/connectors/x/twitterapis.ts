@@ -1,16 +1,22 @@
 import { createHash } from "node:crypto";
 import type { ContentAuthor, ContentMedia, ContentReference } from "../../../packages/contracts/src/content";
-import type { PublicContentKind } from "../../../packages/contracts/src/common";
+import type { JsonValue, PublicContentKind } from "../../../packages/contracts/src/common";
 import type { SourceCapability, SourceTarget } from "../../../packages/contracts/src/collection";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
 import { fail } from "../../shared/errors";
+import { readBoundedJson } from "../shared/bounded-json";
 import {
   ContentProviderError,
   type CollectedContent,
   type CollectedPage,
   type CollectContentPageRequest,
   type ContentProvider,
+  type ProviderExecutionMeta,
 } from "../shared/content-provider.interface";
+
+export const X_MAX_QUERY_BYTES = 511;
+export const X_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+export const X_NORMALIZER_VERSION = "x-twitterapis-v2";
 
 export const metricFields = {
   "x.likes": "favorite_count",
@@ -132,6 +138,19 @@ function buildXEntities(row: Record<string, unknown>, media: ContentMedia[]) {
   };
 }
 
+function buildNestedTweetContext(value: unknown): Record<string, JsonValue> | undefined {
+  const nested = object(value);
+  const id = tweetId(nested.id);
+  const text = string(nested.full_text) ?? string(nested.text);
+  const handle = string(object(nested.author).username);
+  if (!id && !text) return undefined;
+  return {
+    ...(id ? { id } : {}),
+    ...(handle ? { authorHandle: handle } : {}),
+    ...(text ? { text: text.slice(0, 500) } : {}),
+  };
+}
+
 export function normalizeTweet(value: unknown, sourceId: string, fetchedAt: string, provider = "twitterapis"): CollectedContent {
   const row = object(value);
   const externalId = tweetId(row.id);
@@ -153,6 +172,14 @@ export function normalizeTweet(value: unknown, sourceId: string, fetchedAt: stri
   }
   const metrics = Object.fromEntries(Object.entries(metricFields).map(([key, field]) => [key, nonNegInt(row[field])]));
   const media = tweetMedia(row);
+  const quotedContext = buildNestedTweetContext(row.quoted_tweet);
+  const repostedContext = buildNestedTweetContext(row.retweeted_tweet);
+  const extensions = quotedContext || repostedContext
+    ? {
+        ...(quotedContext ? { quotedContext } : {}),
+        ...(repostedContext ? { repostedContext } : {}),
+      }
+    : undefined;
   const content = {
     id: stableUuidFromString(`x:content:${externalId}`),
     platform: "x",
@@ -175,6 +202,7 @@ export function normalizeTweet(value: unknown, sourceId: string, fetchedAt: stri
       isQuote: flag(row.is_quote),
       sensitive: flag(row.possibly_sensitive),
       ...buildXEntities(row, media),
+      ...(extensions ? { extensions } : {}),
     },
   } satisfies Omit<CollectedContent, "fetchedAt" | "observation">;
   return {
@@ -236,6 +264,23 @@ export function buildXSearchQuery(target: NormalizedXTarget, fromMs: number, toM
   return parts.join(" ");
 }
 
+export function validateXCompiledQuery(
+  target: NormalizedXTarget,
+  fromMs: number,
+  toMs: number,
+): { query: string; byteLength: number; error?: string } {
+  const query = buildXSearchQuery(target, fromMs, toMs);
+  const byteLength = Buffer.byteLength(query, "utf8");
+  if (byteLength > X_MAX_QUERY_BYTES) {
+    return {
+      query,
+      byteLength,
+      error: `Compiled X search query is ${byteLength} UTF-8 bytes, exceeding the ${X_MAX_QUERY_BYTES}-byte upstream limit; shorten the expression or split into separate jobs`,
+    };
+  }
+  return { query, byteLength };
+}
+
 function isTweetInScope(
   tweet: CollectedContent,
   from: number,
@@ -261,52 +306,93 @@ export function buildXTimeSlices(fromMs: number, toMs: number): Array<{ from: nu
   return slices;
 }
 
+type XSliceProgress = { cursor: string | null; exhausted: boolean; pages: number };
+
+function parseXSliceCheckpoint(
+  cp: Record<string, unknown>,
+  sliceCount: number,
+): { sliceIndex: number; slices: XSliceProgress[] } {
+  if (cp.mode === "round_robin" && Array.isArray(cp.slices) && cp.slices.length === sliceCount) {
+    const slices: XSliceProgress[] = cp.slices.map((entry) => {
+      const s = object(entry);
+      return {
+        cursor: string(s.cursor),
+        exhausted: s.exhausted === true,
+        pages: typeof s.pages === "number" && Number.isInteger(s.pages) && s.pages >= 0 ? s.pages : 0,
+      };
+    });
+    const rawIdx = typeof cp.sliceIndex === "number" && Number.isInteger(cp.sliceIndex) ? cp.sliceIndex : 0;
+    const sliceIndex = Math.max(0, Math.min(rawIdx, sliceCount - 1));
+    return { sliceIndex, slices };
+  }
+  // Backward compatibility with legacy sequential checkpoints { sliceIndex, slicePage, cursor }.
+  const rawIdx = typeof cp.sliceIndex === "number" && Number.isInteger(cp.sliceIndex) ? cp.sliceIndex : 0;
+  const sliceIndex = Math.max(0, Math.min(rawIdx, Math.max(0, sliceCount - 1)));
+  const slicePage = typeof cp.slicePage === "number" && Number.isInteger(cp.slicePage) && cp.slicePage >= 0 ? cp.slicePage : 0;
+  const slices: XSliceProgress[] = Array.from({ length: sliceCount }, (_, idx) => ({
+    cursor: idx === sliceIndex ? string(cp.cursor) : null,
+    exhausted: idx < sliceIndex,
+    pages: idx === sliceIndex ? slicePage : 0,
+  }));
+  return { sliceIndex, slices };
+}
+
 function formatXPage(
   matched: CollectedContent[],
   rawCount: number,
   limit: number,
   cursor: string | null,
   body: Record<string, unknown>,
-  sliceState?: { sliceIndex: number; sliceCount: number; slicePage: number; maxPagesPerSlice: number },
+  sliceState?: { sliceIndex: number; slices: XSliceProgress[]; maxPagesPerSlice: number },
 ): CollectedPage {
   const next = string(body.next_cursor);
   const truncated = rawCount > 20 || matched.length > limit;
   const partial = body.partial === true;
   const hasNextInSlice = rawCount > 0 && next !== null && next !== cursor && body.has_more !== false;
 
-  if (sliceState && sliceState.sliceCount > 1) {
-    const canContinueSlice = !truncated && !partial && hasNextInSlice && sliceState.slicePage + 1 < sliceState.maxPagesPerSlice;
-    if (canContinueSlice) {
+  if (sliceState && sliceState.slices.length > 1) {
+    const sliceCount = sliceState.slices.length;
+    const updatedSlices: XSliceProgress[] = sliceState.slices.map((s, idx) => {
+      if (idx !== sliceState.sliceIndex) return { ...s };
+      const nextPages = s.pages + 1;
+      const sliceCanContinue = !truncated && !partial && hasNextInSlice && nextPages < sliceState.maxPagesPerSlice;
+      return {
+        cursor: sliceCanContinue ? next : null,
+        exhausted: !sliceCanContinue,
+        pages: nextPages,
+      };
+    });
+
+    // Round-robin: advance to the next non-exhausted slice so older slices are never starved.
+    let nextSliceIndex = -1;
+    if (!partial) {
+      for (let step = 1; step <= sliceCount; step++) {
+        const candidate = (sliceState.sliceIndex + step) % sliceCount;
+        if (!updatedSlices[candidate]!.exhausted) {
+          nextSliceIndex = candidate;
+          break;
+        }
+      }
+    }
+
+    if (nextSliceIndex >= 0) {
       return {
         items: matched.slice(0, limit),
         nextCheckpoint: {
-          sliceIndex: sliceState.sliceIndex,
-          slicePage: sliceState.slicePage + 1,
-          cursor: next,
+          mode: "round_robin",
+          sliceIndex: nextSliceIndex,
+          slices: updatedSlices,
         },
         exhausted: false,
         coverage: "partial" as const,
         warning: null,
       };
     }
-    const hasMoreSlices = !partial && sliceState.sliceIndex + 1 < sliceState.sliceCount;
-    if (hasMoreSlices) {
-      return {
-        items: matched.slice(0, limit),
-        nextCheckpoint: {
-          sliceIndex: sliceState.sliceIndex + 1,
-          slicePage: 0,
-          cursor: null,
-        },
-        exhausted: false,
-        coverage: "partial" as const,
-        warning: null,
-      };
-    }
+
     return {
       items: matched.slice(0, limit),
       nextCheckpoint: null,
-      exhausted: !partial && !truncated && !hasNextInSlice,
+      exhausted: !partial && !truncated && !hasNextInSlice && updatedSlices.every((s) => s.exhausted),
       coverage: "partial" as const,
       warning: partial ? "TwitterAPIs returned a partial page" : null,
     };
@@ -320,6 +406,17 @@ function formatXPage(
     warning: partial ? "TwitterAPIs returned a partial page" : null,
   };
 }
+
+const TWITTERAPIS_EXECUTION_META: ProviderExecutionMeta = {
+  executionFamily: "http_paged",
+  credentialVendor: "twitterapis",
+  capacityGroup: null,
+  supportsRunReconcile: false,
+  deferDatasetRead: false,
+  budgetedSocial: true,
+  timeWindowFilterMode: "native",
+  primaryTargetCapped: true,
+};
 
 export function twitterApis(
   env: NodeJS.ProcessEnv = process.env,
@@ -344,7 +441,15 @@ export function twitterApis(
     })),
   };
   return {
-    capability, normalizeTarget: normalizeXTarget,
+    capability,
+    executionMeta: TWITTERAPIS_EXECUTION_META,
+    normalizeTarget: normalizeXTarget,
+    remapRawPayload({ sourceId, fetchedAt, payload }) {
+      if (!Array.isArray(payload)) {
+        throw new ContentProviderError("Archived X raw payload must be a tweet array", false);
+      }
+      return payload.map((row) => normalizeTweet(row, sourceId, fetchedAt));
+    },
     async collectPage(request: CollectContentPageRequest) {
       if (!capability.enabled || request.includeComments)
         throw new ContentProviderError("TwitterAPIs requires networking and credentials and does not collect comments", false);
@@ -354,16 +459,22 @@ export function twitterApis(
       const cp = object(request.checkpoint);
       const slices = buildXTimeSlices(from, to);
       const sliceCount = slices.length;
-      const rawSliceIndex = typeof cp.sliceIndex === "number" && Number.isInteger(cp.sliceIndex) ? cp.sliceIndex : 0;
-      const sliceIndex = Math.max(0, Math.min(rawSliceIndex, Math.max(0, sliceCount - 1)));
-      const slicePage = typeof cp.slicePage === "number" && Number.isInteger(cp.slicePage) && cp.slicePage >= 0 ? cp.slicePage : 0;
+      const multiSlice = sliceCount > 1;
+      const parsedSlices = multiSlice ? parseXSliceCheckpoint(cp, sliceCount) : null;
+      const sliceIndex = parsedSlices?.sliceIndex ?? 0;
       const activeSlice = slices[sliceIndex] ?? { from, to };
-      const maxPagesPerSlice = sliceCount > 1 ? Math.max(5, Math.min(25, Math.ceil(100 / sliceCount))) : 0;
+      const cursor = parsedSlices ? parsedSlices.slices[sliceIndex]!.cursor : string(cp.cursor);
+      const maxPagesPerSlice = multiSlice
+        ? Math.max(1, Math.min(25, request.maxPages ? Math.ceil(request.maxPages / sliceCount) : Math.ceil(100 / sliceCount)))
+        : 0;
 
-      url.searchParams.set("query", buildXSearchQuery(target, activeSlice.from, activeSlice.to));
+      const compiled = validateXCompiledQuery(target, activeSlice.from, activeSlice.to);
+      if (compiled.error) {
+        throw new ContentProviderError(compiled.error, false);
+      }
+      url.searchParams.set("query", compiled.query);
       url.searchParams.set("product", target.sort === "top" || target.sort === "hot" ? "Top" : "Latest");
       const limit = Math.min(request.limit, 20);
-      const cursor = string(cp.cursor);
       if (cursor) url.searchParams.set("cursor", cursor);
       const timeoutSignal = AbortSignal.timeout(timeout);
       const signal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal;
@@ -372,23 +483,51 @@ export function twitterApis(
         await response.body?.cancel();
         throw new ContentProviderError(`TwitterAPIs returned HTTP ${response.status}`, false, 30, response.status);
       }
-      const body = object(await response.json());
+      const body = object(await readBoundedJson(response, X_MAX_RESPONSE_BYTES, "TwitterAPIs"));
       if (!Array.isArray(body.tweets) || body.error || (body.next_cursor != null && typeof body.next_cursor !== "string"))
         throw new ContentProviderError("Invalid TwitterAPIs response envelope", false);
       const fetchedAt = new Date().toISOString();
-      const tweets = body.tweets.slice(0, 20).map((row) => normalizeTweet(row, request.source.id, fetchedAt));
+      const rawTweets = body.tweets.slice(0, 20);
+      const tweets = rawTweets.map((row) => normalizeTweet(row, request.source.id, fetchedAt));
       const allowedHandles = target.type === "account"
         ? new Set((target.accounts?.length ? target.accounts : [target.account]).map((h) => h.toLowerCase()))
         : null;
-      const matched = tweets.filter((tweet) => isTweetInScope(tweet, from, to, allowedHandles));
-      return formatXPage(
+      // Enforce exact per-slice half-open bounds locally after second-level query expansion.
+      const matched = tweets.filter((tweet) => isTweetInScope(tweet, activeSlice.from, activeSlice.to, allowedHandles));
+      const formatted = formatXPage(
         matched,
         body.tweets.length,
         limit,
         cursor,
         body,
-        sliceCount > 1 ? { sliceIndex, sliceCount, slicePage, maxPagesPerSlice } : undefined,
+        parsedSlices ? { sliceIndex, slices: parsedSlices.slices, maxPagesPerSlice } : undefined,
       );
+      const slicePageNumber = parsedSlices ? parsedSlices.slices[sliceIndex]!.pages : 0;
+      const queryHash = createHash("sha256").update(compiled.query).digest("hex").slice(0, 16);
+      return {
+        ...formatted,
+        rawCapture: {
+          kind: "x_page",
+          requestKey: `x:${request.source.id}:${queryHash}:s${sliceIndex}:p${slicePageNumber}:${cursor ?? "start"}`,
+          runId: null,
+          actorBuild: null,
+          executionSpecHash: queryHash,
+          rowOffset: 0,
+          rowCount: rawTweets.length,
+          normalizerVersion: X_NORMALIZER_VERSION,
+          fetchedAt,
+          payload: rawTweets as JsonValue,
+        },
+        diagnostics: {
+          rawScanned: body.tweets.length,
+          parsedValid: tweets.length,
+          inWindowMatched: matched.length,
+          filteredOutOfWindow: tweets.length - matched.length,
+          timeWindowMode: "native",
+          activeSliceIndex: sliceIndex,
+          sliceCount,
+        },
+      };
     },
   };
 }

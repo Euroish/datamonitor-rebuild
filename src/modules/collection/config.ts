@@ -4,8 +4,10 @@ import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool, PoolClient } from "pg";
 import type { PublicContentKind } from "../../../packages/contracts/src/common";
 import { QueryHints, type QueryHintsValue, SourceInput, SourcePreview, type SourceTarget } from "../../../packages/contracts/src/collection";
-import { ContentProviderError, type ContentProvider } from "../../connectors/shared/content-provider.interface";
+import { ContentProviderError, type ContentProvider, type TimeWindowFilterMode } from "../../connectors/shared/content-provider.interface";
+import { buildXTimeSlices, normalizeXTarget, validateXCompiledQuery } from "../../connectors/x/twitterapis";
 import { fail } from "../../shared/errors";
+import { providerTimeWindowFilterMode } from "./provider-registry";
 
 export interface ProviderFilterSupport {
   sortOptions: Array<"new" | "top" | "hot" | "relevance">;
@@ -15,9 +17,11 @@ export interface ProviderFilterSupport {
   supportsExcludeReposts: boolean;
   supportsLanguage: boolean;
   engagementFilterMode: "native" | "post_filter" | "none";
+  timeWindowFilterMode: TimeWindowFilterMode;
 }
 
 export function providerFilterCapabilities(provider: string, targetType: string): ProviderFilterSupport {
+  const timeWindowFilterMode = providerTimeWindowFilterMode(provider);
   if (provider === "kaix" || provider === "red_crawler") {
     const search = targetType === "search" || targetType === "community";
     return {
@@ -29,6 +33,7 @@ export function providerFilterCapabilities(provider: string, targetType: string)
       supportsExcludeReposts: false,
       supportsLanguage: false,
       engagementFilterMode: search ? "post_filter" : "none",
+      timeWindowFilterMode,
     };
   }
   if (provider === "twitterapis" || provider === "scrapebadger") {
@@ -42,6 +47,7 @@ export function providerFilterCapabilities(provider: string, targetType: string)
       supportsExcludeReposts: supported,
       supportsLanguage: search,
       engagementFilterMode: search ? "native" : "none",
+      timeWindowFilterMode,
     };
   }
   return {
@@ -52,6 +58,7 @@ export function providerFilterCapabilities(provider: string, targetType: string)
     supportsExcludeReposts: false,
     supportsLanguage: false,
     engagementFilterMode: "none",
+    timeWindowFilterMode,
   };
 }
 
@@ -65,6 +72,79 @@ export function queryHintsRestriction(provider: string, targetType: string, hint
   if (hints.excludeReposts !== undefined && !cap.supportsExcludeReposts) return `Provider ${provider} does not support excludeReposts`;
   if (hints.language && !cap.supportsLanguage) return `Provider ${provider} does not support language filter`;
   return undefined;
+}
+
+/**
+ * Validates provider-specific compiled query limits (e.g., X 511 UTF-8 byte cap)
+ * using the exact same compilation rule used at execution time.
+ */
+export function compiledQueryRestriction(
+  provider: string,
+  target: SourceTarget,
+  contentKind: PublicContentKind,
+  fromIso: string,
+  toIso: string,
+  hints?: QueryHintsValue,
+): string | undefined {
+  if (provider !== "twitterapis" && provider !== "scrapebadger") return undefined;
+  const fromMs = Date.parse(fromIso);
+  const toMs = Date.parse(toIso);
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) return undefined;
+  try {
+    const merged = hints && target.type !== "post" && target.type !== "feed"
+      ? ({ ...target, ...hints } as SourceTarget)
+      : target;
+    const normalized = normalizeXTarget(merged, contentKind);
+    const slices = buildXTimeSlices(fromMs, toMs);
+    const sampleSlice = slices[0] ?? { from: fromMs, to: toMs };
+    return validateXCompiledQuery(normalized, sampleSlice.from, sampleSlice.to).error;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface PlanCoverageGuidance {
+  timeWindowFilterMode: TimeWindowFilterMode;
+  sliceCount: number;
+  coveredSliceCount: number;
+  warnings: string[];
+}
+
+export function computePlanCoverageGuidance(input: {
+  provider: string;
+  fromIso: string;
+  toIso: string;
+  maxPages: number;
+  nowMs?: number;
+}): PlanCoverageGuidance {
+  const mode = providerTimeWindowFilterMode(input.provider);
+  const fromMs = Date.parse(input.fromIso);
+  const toMs = Date.parse(input.toIso);
+  const nowMs = input.nowMs ?? Date.now();
+  const warnings: string[] = [];
+
+  if (input.provider === "twitterapis" || input.provider === "scrapebadger") {
+    const slices = buildXTimeSlices(fromMs, toMs);
+    const sliceCount = Math.max(1, slices.length);
+    const coveredSliceCount = Math.min(sliceCount, Math.max(0, input.maxPages));
+    if (input.maxPages < sliceCount) {
+      warnings.push(
+        `Page budget (${input.maxPages}) is smaller than the ${sliceCount} seven-day slices in this window; only ${coveredSliceCount}/${sliceCount} slices can be queried unless limit is raised or the window is narrowed.`,
+      );
+    }
+    return { timeWindowFilterMode: mode, sliceCount, coveredSliceCount, warnings };
+  }
+
+  if (mode === "post_filter") {
+    const isHistorical = Number.isFinite(toMs) && toMs < nowMs - 24 * 3600_000;
+    const isLongSpan = Number.isFinite(fromMs) && Number.isFinite(toMs) && toMs - fromMs > 7 * 86_400_000;
+    if (isHistorical || isLongSpan) {
+      warnings.push(
+        `Provider ${input.provider} filters exact from/to locally (post_filter) after upstream retrieval; historical windows may return zero in-window matches and are not independent historical queries.`,
+      );
+    }
+  }
+  return { timeWindowFilterMode: mode, sliceCount: 1, coveredSliceCount: 1, warnings };
 }
 
 export { QueryHints };

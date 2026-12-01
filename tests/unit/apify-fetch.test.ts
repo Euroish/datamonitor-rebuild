@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createApifyFetch } from "../../src/connectors/reddit/apify-fetch";
+import { createApifyFetch } from "../../src/connectors/apify/apify-fetch";
 
 test("Apify relay drops caller credentials and preserves the operation", async () => {
   const fetchPage: typeof fetch = async (target, options) => {

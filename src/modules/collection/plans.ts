@@ -21,6 +21,8 @@ import { enqueueOnDemandCollection } from "./managed";
 import { sourceSelect } from "./sql";
 import {
   collectionRequestRestriction,
+  compiledQueryRestriction,
+  computePlanCoverageGuidance,
   isCollectionBudgetDisabled,
   providerFilterCapabilities,
   queryHintsRestriction,
@@ -222,10 +224,17 @@ async function previewMatchedSource(
   }
   const restriction =
     collectionRequestRestriction(providerName, matched.platform, matched.target.type, body)
-    ?? queryHintsRestriction(providerName, matched.target.type, body.queryHints);
+    ?? queryHintsRestriction(providerName, matched.target.type, body.queryHints)
+    ?? compiledQueryRestriction(providerName, matched.target, matched.content_kind ?? "post", body.from, body.to, body.queryHints);
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
-  const { requests, systemResources, personalResources } = collectionDemand(providerName, provider, matched.target.type, body);
+  const { maxPages, requests, systemResources, personalResources } = collectionDemand(providerName, provider, matched.target.type, body);
   const estimate = { requests, systemResources, personalResources };
+  const coverageGuidance = computePlanCoverageGuidance({
+    provider: providerName,
+    fromIso: body.from,
+    toIso: body.to,
+    maxPages,
+  });
   if (isViewer) blockers.push(...await previewQuotaBlockers(pool, actor.userId, effective, estimate.personalResources));
 
   const existingItemCount = await countSourceSamples(pool, matched.id, body.from, body.to,
@@ -265,6 +274,10 @@ async function previewMatchedSource(
       status: existingItemCount > 0 ? ("unknown" as const) : ("empty" as const),
       existingItemCount,
       lastSuccessAt: matched.last_success_at?.toISOString() ?? null,
+      timeWindowFilterMode: coverageGuidance.timeWindowFilterMode,
+      sliceCount: coverageGuidance.sliceCount,
+      coveredSliceCount: coverageGuidance.coveredSliceCount,
+      warnings: coverageGuidance.warnings,
       note:
         existingItemCount > 0
           ? "Existing stored samples found for this window, but full upstream coverage cannot be guaranteed without running a check. You can reuse an authorized batch below (0 API cost) or confirm collection."
@@ -338,10 +351,17 @@ async function previewUnmatchedTarget(
   }
   const restriction =
     collectionRequestRestriction(providerName!, body.platform, body.targetType, body)
-    ?? queryHintsRestriction(providerName!, body.targetType, body.queryHints);
+    ?? queryHintsRestriction(providerName!, body.targetType, body.queryHints)
+    ?? compiledQueryRestriction(providerName!, rawTarget, "post", body.from, body.to, body.queryHints);
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
-  const { requests, systemResources, personalResources } = collectionDemand(providerName!, provider, body.targetType, body);
+  const { maxPages, requests, systemResources, personalResources } = collectionDemand(providerName!, provider, body.targetType, body);
   const estimate = { requests, systemResources, personalResources };
+  const coverageGuidance = computePlanCoverageGuidance({
+    provider: providerName!,
+    fromIso: body.from,
+    toIso: body.to,
+    maxPages,
+  });
   if (isViewer) blockers.push(...await previewQuotaBlockers(pool, actor.userId, effective, estimate.personalResources));
 
   return {
@@ -357,6 +377,10 @@ async function previewUnmatchedTarget(
       status: "empty" as const,
       existingItemCount: 0,
       lastSuccessAt: null,
+      timeWindowFilterMode: coverageGuidance.timeWindowFilterMode,
+      sliceCount: coverageGuidance.sliceCount,
+      coveredSliceCount: coverageGuidance.coveredSliceCount,
+      warnings: coverageGuidance.warnings,
       note:
         blockers.length === 0
           ? "No registered source is required; starting this run will provision the target automatically under your quota."

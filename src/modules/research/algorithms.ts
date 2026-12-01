@@ -3,7 +3,7 @@ import type {
   L3TopicItem,
   L3TopicSummary,
 } from "../../../packages/contracts/src/research";
-import { cleanTextForAnalysis, tokenizeClauses } from "../../shared/text/analysis";
+import { cleanTextForAnalysis, runSparseNmfUpdates, tokenizeClauses } from "../../shared/text/analysis";
 import { scoreBilingualSentiment, SENTIMENT_ALGO_VERSION } from "../../shared/text/sentiment";
 
 export interface L3SourceDocument {
@@ -170,14 +170,6 @@ export async function runSentimentAnalysisTask(
   };
 }
 
-function makeSeededPrng(seed: number) {
-  let state = seed >>> 0;
-  return () => {
-    state = (1664525 * state + 1013904223) >>> 0;
-    return 0.05 + (state / 0x100000000) * 0.9;
-  };
-}
-
 /** Deterministic NMF topic discovery over sparse TF-IDF document matrix */
 export async function runTopicDiscoveryTask(
   docs: readonly L3SourceDocument[],
@@ -282,100 +274,24 @@ export async function runTopicDiscoveryTask(
     rows.push(entries);
   }
 
-  // Step 2: Deterministic NMF multiplicative updates over sparse X (D x V) ~= W (D x K) * H (K x V)
+  // Step 2: Shared deterministic sparse NMF multiplicative updates (preserving L3 seed, iterations, and progress/cancel hooks)
   const effectiveK = Math.min(K, V, Math.max(1, nonEmptyDocIndices.length));
-  const rand = makeSeededPrng(20261124);
-  const W = new Float64Array(D * effectiveK);
-  const H = new Float64Array(effectiveK * V);
-  for (let i = 0; i < W.length; i++) W[i] = rand();
-  for (let i = 0; i < H.length; i++) H[i] = rand();
-
-  const EPS = 1e-9;
   const maxIter = 18;
-  const WtV = new Float64Array(effectiveK * V);
-  const WtW = new Float64Array(effectiveK * effectiveK);
-  const WtWH = new Float64Array(effectiveK * V);
-  const VHt = new Float64Array(D * effectiveK);
-  const HHt = new Float64Array(effectiveK * effectiveK);
-  const WHHt = new Float64Array(D * effectiveK);
-
-  for (let iter = 0; iter < maxIter; iter++) {
-    if (options.signal?.aborted) throw new Error("Task cancelled");
-
-    // Update H: H = H * (W^T * V) / (W^T * W * H + EPS)
-    WtV.fill(0);
-    for (let d = 0; d < D; d++) {
-      const row = rows[d];
-      if (!row.length) continue;
-      for (let k = 0; k < effectiveK; k++) {
-        const wdk = W[d * effectiveK + k];
-        for (const [v, val] of row) {
-          WtV[k * V + v] += wdk * val;
-        }
+  const { W, H } = await runSparseNmfUpdates({
+    rows,
+    vocabSize: V,
+    effectiveK,
+    iterations: maxIter,
+    seed: 20261124,
+    signal: options.signal,
+    onIteration: async (iter, total) => {
+      if (iter % 4 === 3) {
+        const pct = Math.min(90, 35 + Math.round(((iter + 1) / total) * 55));
+        await options.onProgress?.(pct, lang === "zh" ? `NMF 主题分解迭代 ${iter + 1}/${total}` : `NMF iteration ${iter + 1}/${total}`);
+        await yieldTick();
       }
-    }
-    WtW.fill(0);
-    for (let d = 0; d < D; d++) {
-      for (let k1 = 0; k1 < effectiveK; k1++) {
-        const w1 = W[d * effectiveK + k1];
-        for (let k2 = k1; k2 < effectiveK; k2++) {
-          const prod = w1 * W[d * effectiveK + k2];
-          WtW[k1 * effectiveK + k2] += prod;
-          if (k1 !== k2) WtW[k2 * effectiveK + k1] += prod;
-        }
-      }
-    }
-    WtWH.fill(0);
-    for (let k1 = 0; k1 < effectiveK; k1++) {
-      for (let k2 = 0; k2 < effectiveK; k2++) {
-        const c = WtW[k1 * effectiveK + k2];
-        for (let v = 0; v < V; v++) {
-          WtWH[k1 * V + v] += c * H[k2 * V + v];
-        }
-      }
-    }
-    for (let i = 0; i < H.length; i++) {
-      H[i] = H[i] * (WtV[i] / (WtWH[i] + EPS));
-    }
-
-    // Update W: W = W * (V * H^T) / (W * H * H^T + EPS)
-    VHt.fill(0);
-    for (let d = 0; d < D; d++) {
-      const row = rows[d];
-      if (!row.length) continue;
-      for (const [v, val] of row) {
-        for (let k = 0; k < effectiveK; k++) {
-          VHt[d * effectiveK + k] += val * H[k * V + v];
-        }
-      }
-    }
-    HHt.fill(0);
-    for (let k1 = 0; k1 < effectiveK; k1++) {
-      for (let k2 = k1; k2 < effectiveK; k2++) {
-        let sum = 0;
-        for (let v = 0; v < V; v++) sum += H[k1 * V + v] * H[k2 * V + v];
-        HHt[k1 * effectiveK + k2] = sum;
-        HHt[k2 * effectiveK + k1] = sum;
-      }
-    }
-    WHHt.fill(0);
-    for (let d = 0; d < D; d++) {
-      for (let k1 = 0; k1 < effectiveK; k1++) {
-        let sum = 0;
-        for (let k2 = 0; k2 < effectiveK; k2++) sum += W[d * effectiveK + k2] * HHt[k2 * effectiveK + k1];
-        WHHt[d * effectiveK + k1] = sum;
-      }
-    }
-    for (let i = 0; i < W.length; i++) {
-      W[i] = W[i] * (VHt[i] / (WHHt[i] + EPS));
-    }
-
-    if (iter % 4 === 3) {
-      const pct = Math.min(90, 35 + Math.round(((iter + 1) / maxIter) * 55));
-      await options.onProgress?.(pct, lang === "zh" ? `NMF 主题分解迭代 ${iter + 1}/${maxIter}` : `NMF iteration ${iter + 1}/${maxIter}`);
-      await yieldTick();
-    }
-  }
+    },
+  });
 
   // Normalize each topic row in H and assign documents to dominant topic
   const topicAssignments: Array<{ docIdx: number; topicIdx: number | null; score: number }> = [];

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { load } from "cheerio";
 import Parser from "rss-parser";
-import type { JsonValue } from "../../../packages/contracts/src/source-content";
+import type { JsonValue } from "../../../packages/contracts/src/common";
 import { SourceTarget } from "../../../packages/contracts/src/collection";
 import type { webBoards } from "../../../packages/contracts/src/web-boards";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
@@ -12,7 +12,12 @@ import { ContentProviderError, type CollectedContent, type CollectedPage, type C
 import { canonicalizeUrl, httpsUrl, read, type ReadPage } from "./http";
 
 const hn = "https://news.ycombinator.com";
-type MediaGroup = { "media:description"?: ({ _?: string } | string)[]; "media:thumbnail"?: { $?: { url?: string } }[] };
+type MediaAttrs = { $?: { url?: string; type?: string; medium?: string; width?: string; height?: string } };
+type MediaGroup = {
+  "media:description"?: ({ _?: string } | string)[];
+  "media:thumbnail"?: MediaAttrs[];
+  "media:content"?: MediaAttrs[];
+};
 type TrendNewsItem = {
   "ht:news_item_title"?: string[];
   "ht:news_item_url"?: string[];
@@ -23,6 +28,12 @@ type TrendNewsItem = {
 const parser = new Parser<Record<string, never>, {
   author?: string;
   mediaGroup?: MediaGroup;
+  mediaContent?: MediaAttrs[];
+  mediaThumbnail?: MediaAttrs[];
+  contentEncoded?: string;
+  dcDate?: string;
+  published?: string;
+  updated?: string;
   approxTraffic?: string;
   trendPicture?: string;
   trendNews?: TrendNewsItem[];
@@ -30,6 +41,12 @@ const parser = new Parser<Record<string, never>, {
   customFields: {
     item: [
       ["media:group", "mediaGroup"],
+      ["media:content", "mediaContent", { keepArray: true }],
+      ["media:thumbnail", "mediaThumbnail", { keepArray: true }],
+      ["content:encoded", "contentEncoded"],
+      ["dc:date", "dcDate"],
+      ["published", "published"],
+      ["updated", "updated"],
       ["ht:approx_traffic", "approxTraffic"],
       ["ht:picture", "trendPicture"],
       ["ht:news_item", "trendNews", { keepArray: true }],
@@ -37,6 +54,137 @@ const parser = new Parser<Record<string, never>, {
   },
 });
 const clean = (value: string) => stripHtmlToPlainText(value);
+
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|avif|svg)(?:\?.*)?$/i;
+const TRACKING_IMAGE_RE = /(?:^|[/?._-])(?:pixel|spacer|1x1|tracking|beacon|blank|favicon|emoji|smiley|avatar-16)(?:[/?._-]|$)/i;
+const MIN_MEDIA_DIMENSION_PX = 32;
+const MAX_FUTURE_DRIFT_MS = 24 * 3600_000;
+const MIN_PLAUSIBLE_EPOCH_MS = Date.UTC(1990, 0, 1);
+
+function parsePositiveInt(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw > 0) return raw;
+  if (typeof raw === "string" && /^\d{1,5}$/.test(raw.trim())) {
+    const n = Number(raw.trim());
+    return Number.isInteger(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+function isTooSmallOrTrackingImage(url: string, width: number | null, height: number | null): boolean {
+  if ((width !== null && width < MIN_MEDIA_DIMENSION_PX) || (height !== null && height < MIN_MEDIA_DIMENSION_PX)) {
+    return true;
+  }
+  return TRACKING_IMAGE_RE.test(url);
+}
+
+export interface ExtractedWebImage {
+  url: string;
+  width?: number | null;
+  height?: number | null;
+  altText?: string | null;
+}
+
+function candidateImage(
+  rawUrl: unknown,
+  baseUrl: string,
+  widthRaw?: unknown,
+  heightRaw?: unknown,
+  altRaw?: unknown,
+): ExtractedWebImage | null {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  const validated = httpsUrl(rawUrl, baseUrl)?.href;
+  if (!validated) return null;
+  const width = parsePositiveInt(widthRaw);
+  const height = parsePositiveInt(heightRaw);
+  if (isTooSmallOrTrackingImage(validated, width, height)) return null;
+  const altText = typeof altRaw === "string" && altRaw.trim() ? clean(altRaw).slice(0, 240) || null : null;
+  return {
+    url: validated,
+    ...(width !== null ? { width } : {}),
+    ...(height !== null ? { height } : {}),
+    ...(altText ? { altText } : {}),
+  };
+}
+
+function extractFirstHtmlImage(html: string | undefined, baseUrl: string): ExtractedWebImage | null {
+  if (!html || !html.includes("<img")) return null;
+  const $ = load(html);
+  for (const el of $("img").toArray()) {
+    const img = $(el);
+    const src = img.attr("src") ?? img.attr("data-src");
+    const found = candidateImage(src, baseUrl, img.attr("width"), img.attr("height"), img.attr("alt"));
+    if (found) return found;
+  }
+  return null;
+}
+
+function extractFeedImage(
+  entry: {
+    mediaContent?: MediaAttrs[];
+    mediaThumbnail?: MediaAttrs[];
+    mediaGroup?: MediaGroup;
+    enclosure?: { url?: string; type?: string };
+    contentEncoded?: string;
+    content?: string;
+    summary?: string;
+  },
+  baseUrl: string,
+): ExtractedWebImage | undefined {
+  // Priority 1: media:content (explicit image type/medium or image URL)
+  const mediaContents = [...(entry.mediaContent ?? []), ...(entry.mediaGroup?.["media:content"] ?? [])];
+  for (const item of mediaContents) {
+    const attrs = item?.$;
+    if (!attrs?.url) continue;
+    const isImage =
+      attrs.medium === "image" ||
+      (typeof attrs.type === "string" && attrs.type.toLowerCase().startsWith("image/")) ||
+      IMAGE_EXT_RE.test(attrs.url);
+    if (!isImage) continue;
+    const found = candidateImage(attrs.url, baseUrl, attrs.width, attrs.height);
+    if (found) return found;
+  }
+  // Priority 2: media:thumbnail (top-level or media:group)
+  const thumbnails = [...(entry.mediaThumbnail ?? []), ...(entry.mediaGroup?.["media:thumbnail"] ?? [])];
+  for (const item of thumbnails) {
+    const attrs = item?.$;
+    const found = candidateImage(attrs?.url, baseUrl, attrs?.width, attrs?.height);
+    if (found) return found;
+  }
+  // Priority 3: enclosure (image/*)
+  if (entry.enclosure?.url) {
+    const encType = entry.enclosure.type?.toLowerCase() ?? "";
+    if (encType.startsWith("image/") || (!encType && IMAGE_EXT_RE.test(entry.enclosure.url))) {
+      const found = candidateImage(entry.enclosure.url, baseUrl);
+      if (found) return found;
+    }
+  }
+  // Priority 4: first valid HTTPS <img> in content:encoded / content / summary
+  const htmlFound =
+    extractFirstHtmlImage(entry.contentEncoded, baseUrl) ??
+    extractFirstHtmlImage(entry.content, baseUrl) ??
+    extractFirstHtmlImage(entry.summary, baseUrl);
+  return htmlFound ?? undefined;
+}
+
+function parseFeedPublishedAt(
+  entry: { isoDate?: string; pubDate?: string; dcDate?: string; published?: string; updated?: string },
+  nowMs: number,
+): string | undefined {
+  for (const raw of [entry.isoDate, entry.pubDate, entry.dcDate, entry.published, entry.updated]) {
+    if (typeof raw !== "string" || !raw.trim()) continue;
+    const ts = Date.parse(raw.trim());
+    if (!Number.isFinite(ts)) continue;
+    if (ts < MIN_PLAUSIBLE_EPOCH_MS || ts > nowMs + MAX_FUTURE_DRIFT_MS) continue;
+    return new Date(ts).toISOString();
+  }
+  return undefined;
+}
+
+function normalizeBilibiliPic(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  const trimmed = raw.trim().replace(/^http:\/\/((?:[a-z0-9-]+\.)*(?:hdslb|bilibili)\.com\/)/i, "https://$1");
+  return httpsUrl(trimmed)?.href;
+}
 
 function article(input: {
   provider: "feed" | "newsnow";
@@ -52,6 +200,7 @@ function article(input: {
   metrics?: Record<string, number>;
   author?: string;
   thumbnail?: string;
+  image?: ExtractedWebImage;
   externalId?: string;
   relatedUrl?: string;
 }): CollectedContent {
@@ -64,11 +213,12 @@ function article(input: {
     ...(input.rank === undefined ? {} : { "web.rank": input.rank }),
     ...input.metrics,
   };
+  const primaryImage: ExtractedWebImage | undefined = input.image ?? (input.thumbnail ? { url: input.thumbnail } : undefined);
   const evidence = input.rank !== undefined || Object.keys(metrics).length > 0
     ? JSON.stringify([externalId, snapshot, metrics, input.title, input.text, input.publishedAt, input.author, channel, textCompleteness])
     : JSON.stringify([
         externalId, input.title, input.text, input.publishedAt, input.author, channel, textCompleteness,
-        ...(input.thumbnail ? [input.thumbnail] : []),
+        ...(primaryImage ? [primaryImage.url] : []),
         ...(input.relatedUrl ? [input.relatedUrl] : []),
       ]);
   return {
@@ -86,7 +236,17 @@ function article(input: {
     availability: "available",
     references: [],
     media: [
-      ...(input.thumbnail ? [{ type: "image" as const, url: input.thumbnail, previewUrl: null, altText: null, durationSeconds: null }] : []),
+      ...(primaryImage
+        ? [{
+            type: "image" as const,
+            url: primaryImage.url,
+            previewUrl: null,
+            altText: primaryImage.altText ?? null,
+            durationSeconds: null,
+            ...(primaryImage.width != null ? { width: primaryImage.width } : {}),
+            ...(primaryImage.height != null ? { height: primaryImage.height } : {}),
+          }]
+        : []),
       ...(input.relatedUrl ? [{ type: "link" as const, url: input.relatedUrl, previewUrl: null, altText: null, durationSeconds: null }] : []),
     ],
     platformDetails: {
@@ -111,7 +271,7 @@ function article(input: {
 }
 
 type ListConfig = NonNullable<Extract<SourceTarget, { type: "feed" }>["list"]>;
-type Entry = { link?: string; title?: string; summary?: string; publishedAt?: string; author?: string; thumbnail?: string };
+type Entry = { link?: string; title?: string; summary?: string; publishedAt?: string; author?: string; thumbnail?: string; image?: ExtractedWebImage };
 
 function jsonDocument(body: string): unknown {
   try { return JSON.parse(body); }
@@ -276,15 +436,18 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
           const feed = await parser.parseString(response.body).catch(() => {
             throw new ContentProviderError("Expected a valid RSS or Atom feed", false);
           });
-          const youtube = url.hostname === "www.youtube.com" && url.pathname === "/feeds/videos.xml";
+          const nowMs = Date.parse(fetchedAt);
           entries = feed.items.map((entry) => {
-            const media = youtube ? entry.mediaGroup : undefined;
-            const description = media?.["media:description"]?.[0];
-            const thumbnail = media?.["media:thumbnail"]?.[0]?.$?.url;
+            const description = entry.mediaGroup?.["media:description"]?.[0];
+            const image = extractFeedImage(entry, baseUrl);
             return {
-              link: entry.link, title: entry.title, publishedAt: entry.isoDate, author: entry.creator ?? entry.author,
-              summary: entry.content ?? entry.summary ?? (typeof description === "string" ? description : description?._),
-              thumbnail: thumbnail ? httpsUrl(thumbnail, baseUrl)?.href : undefined,
+              link: entry.link,
+              title: entry.title,
+              publishedAt: parseFeedPublishedAt(entry, nowMs),
+              author: entry.creator ?? entry.author,
+              summary: entry.contentEncoded ?? entry.content ?? entry.summary ?? (typeof description === "string" ? description : description?._),
+              image,
+              thumbnail: image?.url,
             };
           });
         }
@@ -316,7 +479,7 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
             provider, sourceId: input.source.id, fetchedAt, url: link, title,
             publishedAt: Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null,
             text: clean(entry.summary ?? "") || null, feedUrl: url.href,
-            author: clean(entry.author ?? "") || undefined, thumbnail: entry.thumbnail,
+            author: clean(entry.author ?? "") || undefined, thumbnail: entry.thumbnail, image: entry.image,
           }));
         }
         if (target.list && entries.length && !valid)
@@ -451,6 +614,7 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
             feedUrl: null, board, rank: bilibili ? index + 1 : undefined,
             metrics: bilibili ? metrics : undefined,
             author: typeof name === "string" ? clean(name) : undefined,
+            thumbnail: bilibili ? normalizeBilibiliPic(row.pic) : undefined,
           })];
         });
         return boardPage(items);

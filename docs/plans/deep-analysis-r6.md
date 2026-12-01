@@ -33,7 +33,7 @@ L4–L6 是本轮的能力简称，不是必须逐级执行的流水线，也不
 | [任务选样](../../src/modules/research/tasks.ts)、[算法输入](../../src/modules/research/algorithms.ts) | 当前按互动优先，标题投影 512 字符、正文 4000 字符，输入约束 8 MiB；`sampleLimit` 请求上限为 50,000，实际参与数还受范围与字节限制。算法输入主要是正文、平台、时间桶、目标和互动 | 这些是已有任务的工作集限制，不是累计存储上限。需求发现须纳入低互动/专业样本；作者、关系、观测按具体分析增加投影，不能只换模型 |
 | [X 适配器](../../src/connectors/x/twitterapis.ts) | 使用 `api.twitterapis.com`，当前只调高级搜索，作者目标也编译为搜索；`refreshByIds=false`，不支持当前入口的评论采集 | TwitterAPIs 与 twitterapi.io 不混用；单帖复测、回复、连续帖和资料查询均属于待接能力 |
 | [内容契约](../../packages/contracts/src/content.ts)、X/Reddit normalizer | 已有作者、媒体、回复/线程根/引用/转发、平台细节、指标观测；X bio/location 分别截至 500/120 字符 | 底层已有事实应优先复用；当前作者档案不能重建历史资料，不把可选 `extensions` 当成原始字段已经保存 |
-| [Apify 传输](../../src/connectors/reddit/apify-client.ts)、[Kaix](../../src/connectors/reddit/kaix-content.connector.ts) | 共享传输已保存执行规格摘要、Run/Dataset、终态及实际 build 信息；Kaix 固定 build 为 `0.2.25`。本次未找到已接通的 collection 原始块归档链路 | 保留已完成回收成果；商店最新字段需核验固定 build。Dataset 引用不等于长期保真；缺字段先判断可重读/可重处理性，再决定是否新购 |
+| [Apify 传输](../../src/connectors/apify/apify-client.ts)、[Kaix](../../src/connectors/reddit/kaix-content.connector.ts) | 共享传输已保存执行规格摘要、Run/Dataset、终态及实际 build 信息；Kaix 固定 build 为 `0.2.25`。本次未找到已接通的 collection 原始块归档链路 | 保留已完成回收成果；商店最新字段需核验固定 build。Dataset 引用不等于长期保真；缺字段先判断可重读/可重处理性，再决定是否新购 |
 
 现有 [L2/L3 测试](../../tests/unit/research-l2-l3.test.ts)覆盖词项、共现、情感、主题等边界，不能据此宣称实体消歧、属性情感或商业建议已达到质量要求。R6 增补具体新语义的证据，不复制一套旧分析框架。
 

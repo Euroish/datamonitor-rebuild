@@ -6,7 +6,7 @@ import { fail } from "../../shared/errors";
 import { ContentProviderError, type CollectedContent, type ContentProvider } from "../shared/content-provider.interface";
 import { resolveKaixConfig } from "./kaix.config";
 import { buildRedditDetails, extractRedditMedia, safeHttpUrl } from "./reddit-fields";
-import { ApifyClient } from "./apify-client";
+import { ApifyClient } from "../apify/apify-client";
 import { normalizeRedditTarget, redditSnapshotMetrics } from "./reddit-target";
 
 const text = (value: unknown) => typeof value === "string" ? value : null;
@@ -196,7 +196,18 @@ export function redCrawler(
     return fail(422, "red_crawler supports search, community feeds and post comments");
   };
   return {
-    capability, normalizeTarget,
+    capability,
+    executionMeta: {
+      executionFamily: "apify",
+      credentialVendor: "apify",
+      capacityGroup: "apify",
+      supportsRunReconcile: true,
+      deferDatasetRead: true,
+      budgetedSocial: true,
+      timeWindowFilterMode: "post_filter",
+      primaryTargetCapped: false,
+    },
+    normalizeTarget,
     async collectPage(request) {
       const target = normalizeTarget(request.source.target, request.source.contentKind);
       const execution = request.execution;

@@ -25,7 +25,19 @@ import {
   tokenizeClauses,
 } from "../../shared/text/analysis";
 
-const METHOD_VERSION = "1.0.0";
+const METHOD_VERSION = "2.0.0";
+const TEXT_SAMPLED_BLOCK_IDS = new Set([
+  "L2-01", "L2-02", "L2-03", "L2-04", "L2-05", "L2-10", "L2-13", "L2-15",
+]);
+
+function countMissingCalendarDays(sortedIsoDays: readonly string[]): number {
+  if (sortedIsoDays.length < 2) return 0;
+  const firstMs = Date.parse(`${sortedIsoDays[0]}T00:00:00.000Z`);
+  const lastMs = Date.parse(`${sortedIsoDays[sortedIsoDays.length - 1]}T00:00:00.000Z`);
+  if (!Number.isFinite(firstMs) || !Number.isFinite(lastMs) || lastMs <= firstMs) return 0;
+  const spanDays = Math.round((lastMs - firstMs) / 86_400_000) + 1;
+  return Math.max(0, spanDays - sortedIsoDays.length);
+}
 
 type ComparisonContext = Pick<ResolvedResearchContext, "scope" | "dataVersion"> & {
   project: Pick<ResolvedResearchContext["project"], "id" | "name">;
@@ -33,6 +45,28 @@ type ComparisonContext = Pick<ResolvedResearchContext, "scope" | "dataVersion"> 
 
 export interface L2Inputs {
   total: Array<{ total_count: number; undated_count: number }>;
+  window_stats?: Array<{
+    split_at: string | null;
+    split_basis: "explicit" | "scope_midpoint" | "observed_midpoint";
+    before_count: number;
+    after_count: number;
+    before_avg_eng: number;
+    after_avg_eng: number;
+  }>;
+  daily_stats?: Array<{
+    bucket_day: string;
+    cnt: number;
+    top_item_ids: string[];
+  }>;
+  sampling_meta?: Array<{
+    strategy: "stratified" | "top_engagement";
+    candidate_count: number;
+    sampled_count: number;
+    input_bytes: number;
+    byte_budget: number;
+    truncated_by_byte_budget: boolean;
+    seed: string;
+  }>;
   object_stats: Array<{
     obj_key: string;
     obj_label: string;
@@ -223,6 +257,22 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
   const tfidf = extractTfIdfKeywords(tokenizedDocs, topN);
   const cooccurrence = computeTermCooccurrence(tokenizedDocs, 14);
 
+  const samplingRow = inputs.sampling_meta?.[0];
+  const samplingStrategy = samplingRow?.strategy ?? request.samplingStrategy ?? "stratified";
+  const samplingSummary = samplingRow
+    ? {
+        strategy: samplingRow.strategy,
+        candidateCount: Number(samplingRow.candidate_count),
+        sampledCount: Number(samplingRow.sampled_count),
+        inputBytes: Number(samplingRow.input_bytes),
+        byteBudget: Number(samplingRow.byte_budget),
+        truncatedByByteBudget: Boolean(samplingRow.truncated_by_byte_budget),
+        seed: samplingRow.seed,
+      }
+    : undefined;
+  const strategyLabelZh = samplingStrategy === "top_engagement" ? "按热度优先" : "按平台与互动层级确定性分层";
+  const strategyLabelEn = samplingStrategy === "top_engagement" ? "top-engagement" : "deterministic stratified";
+
   const mkBlock = <T>(
     analysisId: string,
     groupingBasis: AnalysisBlock["methodology"]["groupingBasis"],
@@ -230,36 +280,54 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
     data: T,
     interp: { summaryText: string; summaryBullets: string[] },
     notes: string[] = [],
-  ): AnalysisBlock<T> => ({
-    analysisId,
-    methodVersion: METHOD_VERSION,
-    projectId: ctx.project.id,
-    scope: ctx.scope,
-    dataVersion: ctx.dataVersion,
-    sampleCount,
-    coverage: {
-      model: isSampled && ["L2-01", "L2-02", "L2-03", "L2-04", "L2-05", "L2-10", "L2-13", "L2-15"].includes(analysisId)
-        ? "partial_sample"
-        : "stored_sample",
-      label: isSampled ? `基于按热度优先抽样 ${sampledDocs.length}/${dedupTotal} 条` : "项目已采集样本",
-      datedCount,
-      undatedCount,
-      isCompleteScope: !isSampled,
-    },
-    methodology: {
-      dedupBasis: "canonical_content_id",
-      groupingBasis,
-      denominatorLabel: lang === "zh" ? "当前范围内唯一内容数" : "Deduplicated items",
-      denominatorValue: sampleCount,
-      multiMembershipAllowed: groupingBasis === "collection_target",
-      notes,
-    },
-    summaryText: interp.summaryText,
-    summaryBullets: interp.summaryBullets,
-    data,
-    generatedAt,
-    status: sampleCount === 0 ? "empty" : "ok",
-  });
+  ): AnalysisBlock<T> => {
+    const usesTextSample = TEXT_SAMPLED_BLOCK_IDS.has(analysisId);
+    const blockPartial = usesTextSample && isSampled;
+    const blockNotes = [
+      ...notes,
+      ...(usesTextSample && samplingSummary?.truncatedByByteBudget
+        ? [
+            lang === "zh"
+              ? `文本投影触发 ${Math.round(samplingSummary.byteBudget / (1024 * 1024))} MiB 字节预算截断（实际参与 ${samplingSummary.sampledCount}/${samplingSummary.candidateCount} 条，${samplingSummary.inputBytes} 字节）。`
+              : `Text projection hit the ${Math.round(samplingSummary.byteBudget / (1024 * 1024))} MiB byte budget (${samplingSummary.sampledCount}/${samplingSummary.candidateCount} items, ${samplingSummary.inputBytes} bytes).`,
+          ]
+        : []),
+    ];
+    return {
+      analysisId,
+      methodVersion: METHOD_VERSION,
+      projectId: ctx.project.id,
+      scope: ctx.scope,
+      dataVersion: ctx.dataVersion,
+      sampleCount,
+      coverage: {
+        model: blockPartial ? "partial_sample" : "stored_sample",
+        label: blockPartial
+          ? (lang === "zh"
+              ? `基于${strategyLabelZh}抽样 ${sampledDocs.length}/${dedupTotal} 条`
+              : `Based on ${strategyLabelEn} sample (${sampledDocs.length}/${dedupTotal})`)
+          : (lang === "zh" ? "项目已采集完整授权范围" : "Full authorized stored scope"),
+        datedCount,
+        undatedCount,
+        isCompleteScope: !blockPartial,
+      },
+      methodology: {
+        dedupBasis: "canonical_content_id",
+        groupingBasis,
+        denominatorLabel: usesTextSample && blockPartial
+          ? (lang === "zh" ? "文本抽样参与内容数" : "Sampled text items")
+          : (lang === "zh" ? "当前范围内唯一内容数" : "Deduplicated items"),
+        denominatorValue: sampleCount,
+        multiMembershipAllowed: groupingBasis === "collection_target",
+        notes: blockNotes,
+      },
+      summaryText: interp.summaryText,
+      summaryBullets: interp.summaryBullets,
+      data,
+      generatedAt,
+      status: sampleCount === 0 ? "empty" : "ok",
+    };
+  };
 
   // L2-06: Object counts comparison
   const objRows: L2ObjectComparisonRow[] = inputs.object_stats.map((r) => ({
@@ -407,27 +475,51 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
   }
 
   // L2-12: Window Comparison & L2-15 Window Term Shifts
+  // L2-12: Window comparison MUST use full authorized scope numeric stats (never text-sample counts).
+  const sqlWindow = inputs.window_stats?.[0];
   const datedTimes = tokenizedDocs.map((d) => d.tsMs).filter((t): t is number => t !== null).sort((a, b) => a - b);
-  const splitMs = request.windowSplitAt
+  const scopeFromMs = ctx.scope.from ? Date.parse(ctx.scope.from) : NaN;
+  const scopeToMs = ctx.scope.to ? Date.parse(ctx.scope.to) : NaN;
+  const fallbackSplitBasis: "explicit" | "scope_midpoint" | "observed_midpoint" = request.windowSplitAt
+    ? "explicit"
+    : Number.isFinite(scopeFromMs) && Number.isFinite(scopeToMs) && scopeFromMs < scopeToMs
+      ? "scope_midpoint"
+      : "observed_midpoint";
+  const fallbackSplitMs = request.windowSplitAt
     ? Date.parse(request.windowSplitAt)
-    : datedTimes.length >= 2
-      ? Math.floor((datedTimes[0] + datedTimes[datedTimes.length - 1]) / 2)
-      : Date.now();
+    : fallbackSplitBasis === "scope_midpoint"
+      ? Math.floor((scopeFromMs + scopeToMs) / 2)
+      : datedTimes.length >= 2
+        ? Math.floor((datedTimes[0] + datedTimes[datedTimes.length - 1]) / 2)
+        : Date.now();
+  const splitBasis = sqlWindow?.split_basis ?? fallbackSplitBasis;
+  const splitMs = sqlWindow?.split_at ? Date.parse(sqlWindow.split_at) : fallbackSplitMs;
   const splitAtIso = new Date(Number.isFinite(splitMs) ? splitMs : Date.now()).toISOString();
 
+  // Sampled text docs split on the exact same boundary for L2-15 term shifts.
   const beforeDocs = tokenizedDocs.filter((d) => d.tsMs !== null && d.tsMs < splitMs);
   const afterDocs = tokenizedDocs.filter((d) => d.tsMs !== null && d.tsMs >= splitMs);
   const avgEng = (list: typeof tokenizedDocs) =>
     list.length ? Number((list.reduce((s, d) => s + d.engagementScore, 0) / list.length).toFixed(2)) : 0;
 
-  const volDelta = computePeriodDelta(afterDocs.length, beforeDocs.length);
-  const engDelta = computePeriodDelta(avgEng(afterDocs), avgEng(beforeDocs));
+  const fullBeforeCount = sqlWindow ? Number(sqlWindow.before_count) : beforeDocs.length;
+  const fullAfterCount = sqlWindow ? Number(sqlWindow.after_count) : afterDocs.length;
+  const fullBeforeAvgEng = sqlWindow ? Number(sqlWindow.before_avg_eng) : avgEng(beforeDocs);
+  const fullAfterAvgEng = sqlWindow ? Number(sqlWindow.after_avg_eng) : avgEng(afterDocs);
+  const windowComparable = fullBeforeCount > 0 && fullAfterCount > 0;
+
+  const volDelta = windowComparable
+    ? computePeriodDelta(fullAfterCount, fullBeforeCount)
+    : { delta: fullAfterCount - fullBeforeCount, deltaPct: null, status: "unknown" as const };
+  const engDelta = windowComparable
+    ? computePeriodDelta(fullAfterAvgEng, fullBeforeAvgEng)
+    : { delta: Number((fullAfterAvgEng - fullBeforeAvgEng).toFixed(2)), deltaPct: null, status: "unknown" as const };
   const windowMetrics: L2WindowCompareRow[] = [
     {
       metric: "volume",
       label: lang === "zh" ? "内容总量" : "Content Volume",
-      previousValue: beforeDocs.length,
-      currentValue: afterDocs.length,
+      previousValue: fullBeforeCount,
+      currentValue: fullAfterCount,
       delta: volDelta.delta,
       deltaPct: volDelta.deltaPct,
       status: volDelta.status,
@@ -435,8 +527,8 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
     {
       metric: "avgEngagement",
       label: lang === "zh" ? "篇均互动分" : "Avg Engagement",
-      previousValue: avgEng(beforeDocs),
-      currentValue: avgEng(afterDocs),
+      previousValue: fullBeforeAvgEng,
+      currentValue: fullAfterAvgEng,
       delta: engDelta.delta,
       deltaPct: engDelta.deltaPct,
       status: engDelta.status,
@@ -491,6 +583,7 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
     else docsByDay.set(doc.bucket, [doc]);
   }
   const dayBuckets = [...docsByDay.keys()].sort();
+  const textMissingBucketCount = countMissingCalendarDays(dayBuckets);
   const topTrackTerms = unigrams.slice(0, 6).map((t) => t.term);
   const hotTermSeries: L2HotTermSeries[] = topTrackTerms.map((term) => {
     const points = dayBuckets.map((b) => ({
@@ -508,17 +601,41 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
     };
   });
 
-  const bucketSummaries = dayBuckets.map((b) => {
-    const docsInBucket = docsByDay.get(b)!;
-    const termCnt = new Map<string, number>();
-    for (const d of docsInBucket) for (const t of d.tokenSet) termCnt.set(t, (termCnt.get(t) ?? 0) + 1);
-    const topTerms = [...termCnt.entries()].sort((a, b2) => b2[1] - a[1]).slice(0, 3).map(([t]) => t);
-    const topItemIds = [...docsInBucket].sort((a, b2) => b2.engagementScore - a.engagementScore).slice(0, 3).map((d) => d.id);
-    return { bucket: b, count: docsInBucket.length, topTerms, topItemIds };
-  });
+  // L2-14: Anomaly detection uses full-scope SQL daily_stats when available (never fabricating 0 for missing gap days).
+  const fullDailyRows = inputs.daily_stats && inputs.daily_stats.length > 0 ? inputs.daily_stats : null;
+  const fullDailyBuckets = fullDailyRows ? fullDailyRows.map((r) => r.bucket_day) : dayBuckets;
+  const anomalyMissingBucketCount = countMissingCalendarDays(fullDailyBuckets);
+  const anomalyTotalDatedCount = fullDailyRows
+    ? fullDailyRows.reduce((acc, r) => acc + Number(r.cnt), 0)
+    : beforeDocs.length + afterDocs.length;
+
+  const bucketSummaries = fullDailyRows
+    ? fullDailyRows.map((row) => {
+        const docsInBucket = docsByDay.get(row.bucket_day) ?? [];
+        const termCnt = new Map<string, number>();
+        for (const d of docsInBucket) for (const t of d.tokenSet) termCnt.set(t, (termCnt.get(t) ?? 0) + 1);
+        const topTerms = [...termCnt.entries()].sort((a, b2) => b2[1] - a[1]).slice(0, 3).map(([t]) => t);
+        return {
+          bucket: row.bucket_day,
+          count: Number(row.cnt),
+          topTerms,
+          topItemIds: Array.isArray(row.top_item_ids) ? row.top_item_ids : [],
+        };
+      })
+    : dayBuckets.map((b) => {
+        const docsInBucket = docsByDay.get(b)!;
+        const termCnt = new Map<string, number>();
+        for (const d of docsInBucket) for (const t of d.tokenSet) termCnt.set(t, (termCnt.get(t) ?? 0) + 1);
+        const topTerms = [...termCnt.entries()].sort((a, b2) => b2[1] - a[1]).slice(0, 3).map(([t]) => t);
+        const topItemIds = [...docsInBucket].sort((a, b2) => b2.engagementScore - a.engagementScore).slice(0, 3).map((d) => d.id);
+        return { bucket: b, count: docsInBucket.length, topTerms, topItemIds };
+      });
+  const baselineSufficient = bucketSummaries.length >= 4;
   const anomalyRes = detectBucketAnomalies(bucketSummaries, sensitivity);
-  const anomalyCount = anomalyRes.points.filter((p) => p.isAnomaly).length;
-  const peakAnomaly = anomalyRes.points.filter((p) => p.direction === "spike").sort((a, b) => b.zScore - a.zScore)[0];
+  const anomalyCount = baselineSufficient ? anomalyRes.points.filter((p) => p.isAnomaly).length : 0;
+  const peakAnomaly = baselineSufficient
+    ? anomalyRes.points.filter((p) => p.direction === "spike").sort((a, b) => b.zScore - a.zScore)[0]
+    : undefined;
 
   const overlapSummary = maxPairJaccard
     ? (lang === "zh"
@@ -526,11 +643,15 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
         : `Closest pair: "${maxPairJaccard.a}" & "${maxPairJaccard.b}" (${maxPairJaccard.inter} shared items, ${maxPairJaccard.jaccardPct}% Jaccard).`)
     : (lang === "zh" ? "需要至少 2 个对象才可计算 Jaccard 重叠度矩阵。" : "Select at least 2 objects to compute Jaccard overlap.");
 
-  const anomalySummary = anomalyCount > 0 && peakAnomaly
+  const anomalySummary = !baselineSufficient
     ? (lang === "zh"
-        ? `共检测到 ${anomalyCount} 个异常波动时间桶；峰值出现在 ${peakAnomaly.bucket}（${peakAnomaly.count} 条，Z=${peakAnomaly.zScore}），关联热词：${peakAnomaly.topTerms.join("、") || "—"}。`
-        : `Detected ${anomalyCount} anomalous bucket(s); highest spike on ${peakAnomaly.bucket} (${peakAnomaly.count} items, Z=${peakAnomaly.zScore}).`)
-    : (lang === "zh" ? "当前时间序列波动处于基线正常区间，未触发突变告警。" : "No statistical volume spikes detected in current window.");
+        ? `当前仅有 ${bucketSummaries.length} 个有效日期桶（少于 4 天），无法建立统计异常基线，未作正常区间断言。`
+        : `Only ${bucketSummaries.length} dated bucket(s) available (<4 required); anomaly baseline is insufficient and no normalcy claim is made.`)
+    : anomalyCount > 0 && peakAnomaly
+      ? (lang === "zh"
+          ? `共检测到 ${anomalyCount} 个异常波动时间桶；峰值出现在 ${peakAnomaly.bucket}（${peakAnomaly.count} 条，Z=${peakAnomaly.zScore}），关联热词：${peakAnomaly.topTerms.join("、") || "—"}。`
+          : `Detected ${anomalyCount} anomalous bucket(s); highest spike on ${peakAnomaly.bucket} (${peakAnomaly.count} items, Z=${peakAnomaly.zScore}).`)
+      : (lang === "zh" ? "当前时间序列波动处于基线正常区间，未触发突变告警。" : "No statistical volume spikes detected in current window.");
 
   return {
     projectId: ctx.project.id,
@@ -540,6 +661,7 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
     sampledCount: sampledDocs.length,
     totalInScope: dedupTotal,
     isSampled,
+    ...(samplingSummary ? { sampling: samplingSummary } : {}),
     generatedAt,
     scope: ctx.scope,
     compareMode,
@@ -623,40 +745,69 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
       windowComparison: mkBlock(
         "L2-12",
         "time_bucket",
-        beforeDocs.length + afterDocs.length,
+        fullBeforeCount + fullAfterCount,
         {
           splitAt: splitAtIso,
+          splitBasis,
+          population: "authorized_stored_records",
           beforeLabel: lang === "zh" ? "前半段" : "Earlier",
           afterLabel: lang === "zh" ? "后半段" : "Recent",
-          beforeCount: beforeDocs.length,
-          afterCount: afterDocs.length,
+          beforeCount: fullBeforeCount,
+          afterCount: fullAfterCount,
           metrics: windowMetrics,
         },
         {
-          summaryText: lang === "zh"
-            ? `以 ${splitAtIso.slice(0, 10)} 为界：前一窗口 ${beforeDocs.length} 条样本，后一窗口 ${afterDocs.length} 条样本。`
-            : `Split at ${splitAtIso.slice(0, 10)}: ${beforeDocs.length} sampled before vs ${afterDocs.length} sampled after.`,
+          summaryText: !windowComparable
+            ? (lang === "zh"
+                ? `以 ${splitAtIso.slice(0, 10)} 为界：前一窗口 ${fullBeforeCount} 条、后一窗口 ${fullAfterCount} 条（完整授权范围）；至少一侧样本不足，不作增长断言。`
+                : `Split at ${splitAtIso.slice(0, 10)}: ${fullBeforeCount} before vs ${fullAfterCount} after (full authorized scope); at least one half is empty so no growth claim is made.`)
+            : (lang === "zh"
+                ? `以 ${splitAtIso.slice(0, 10)} 为界：前一窗口 ${fullBeforeCount} 条，后一窗口 ${fullAfterCount} 条（完整授权范围统计）。`
+                : `Split at ${splitAtIso.slice(0, 10)}: ${fullBeforeCount} before vs ${fullAfterCount} after (full authorized scope).`),
           summaryBullets: [],
         },
+        splitBasis === "observed_midpoint"
+          ? [lang === "zh" ? "范围未指定显式起止时间，按已采观测起止中点切分，不代表等暴露历史对照。" : "No explicit scope bounds; split uses observed timestamp midpoint rather than equal-exposure history."]
+          : [],
       ),
       hotTermTrends: mkBlock(
         "L2-13",
         "time_bucket",
         beforeDocs.length + afterDocs.length,
-        { buckets: dayBuckets, series: hotTermSeries },
+        {
+          buckets: dayBuckets,
+          series: hotTermSeries,
+          missingBuckets: "unknown_coverage",
+          missingBucketCount: textMissingBucketCount,
+        },
         {
           summaryText: hotTermSeries.length > 0
             ? (lang === "zh" ? `追踪前 ${hotTermSeries.length} 个核心高频词的逐日提及轨迹。` : `Tracking daily mentions of top ${hotTermSeries.length} terms.`)
             : (lang === "zh" ? "暂无足够的多日词频数据。" : "Insufficient dated term series."),
           summaryBullets: [],
         },
+        textMissingBucketCount > 0
+          ? [lang === "zh" ? `起止日期之间存在 ${textMissingBucketCount} 个无记录日期桶，按未知覆盖（unknown）处理，未机械补零。` : `${textMissingBucketCount} intermediate day(s) have no stored records and are treated as unknown coverage, not zero.`]
+          : [],
       ),
       anomalyDetection: mkBlock(
         "L2-14",
         "time_bucket",
-        beforeDocs.length + afterDocs.length,
-        { sensitivity, thresholdZ: anomalyRes.thresholdZ, anomalyCount, points: anomalyRes.points },
+        anomalyTotalDatedCount,
+        {
+          sensitivity,
+          thresholdZ: anomalyRes.thresholdZ,
+          anomalyCount,
+          population: "authorized_stored_records",
+          missingBuckets: "unknown_coverage",
+          missingBucketCount: anomalyMissingBucketCount,
+          baselineSufficient,
+          points: anomalyRes.points,
+        },
         { summaryText: anomalySummary, summaryBullets: [anomalySummary] },
+        anomalyMissingBucketCount > 0
+          ? [lang === "zh" ? `起止日期之间存在 ${anomalyMissingBucketCount} 个无记录日期桶（未知覆盖），未作为 0 计入异常基线。` : `${anomalyMissingBucketCount} missing calendar day(s) are treated as unknown coverage and excluded from zero-imputation.`]
+          : [],
       ),
       windowTermShifts: mkBlock(
         "L2-15",
