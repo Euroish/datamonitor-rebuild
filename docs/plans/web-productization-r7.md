@@ -9,6 +9,7 @@
 - **独立 `git worktree` 并行开发**：后端收尾与 R6 在 `main` 推进时，前端在独立 worktree（如 `/opt/datamonitor-rebuild-web`，分支 `feat/r7-web`）开发 `apps/web/`，隔离文件编辑；共享契约仍需协调。R5.B/C 已合入 `main`，从 `05b237e` 或其后继提交对齐，不再等待这两轮合入。
 - **后端验证保持完全独立**：`apps/web` 自有 `package.json`、构建、类型、Knip 与 Playwright 验证；合入时在根 `eslint.config.mjs` 显式忽略 `apps/web`，不让后端 `npm run check` / `test:postgres` / `smoke:compiled` 依赖任何前端工具或浏览器。
 - **联合切片职责**：前端消费端确需补齐的字段与契约（RSS 插图/时间、Stream 游标、收藏单真源、`planHash`/幂等、`research/prepare`）回到对应拥有者模块实施，不造 BFF，也不用前端假逻辑掩盖缺口。
+- **R med 并行整备**：按[研究整备](research-readiness-rmed.md)联交供给解耦、字段/关系/观测→分析→DTO/证据贯通及准确覆盖/分母；后端解除名称名单耦合，不让 UI 重建平台事实。任务成功不显示为完整覆盖，样本窗口不显示为全网增长，未知桶不补零。R7.1 阅读不等待；R7.2/3 只等待其消费字段真实发布，不改变本页视觉/技术选型。
 
 ```text
 已有实现：R1 (research) + R4 (阅读/洞察读模型) + R5.A (监测预览) + R5.B (采集恢复) + 211a045 (分析证据/50k) + 05b237e (R5.C 窗口/freshness/独立刷新)
