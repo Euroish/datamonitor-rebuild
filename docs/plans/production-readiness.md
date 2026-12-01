@@ -1,6 +1,6 @@
 # 独立运行：账号、恢复与放量
 
-**状态：运行设计与演练清单，不是部署记录。** 日常开发按[开发手册](../development.md)；产品、结构与算力的开发顺序以[二开重构主计划](v2-reconstruction.md)为准，采集领域细节见[演进规格](backend-monitoring-and-compute-refactor.md)。当前主线是 `main`；本文不代表已部署，仓内 CI 不自动发布。
+**状态：操作与验收手册；实际运行和已完成演练见[当前状态](../status.md)。** 日常开发按[开发手册](../development.md)；产品、结构与算力的开发顺序以[二开重构主计划](v2-reconstruction.md)为准，采集领域细节见[演进规格](backend-monitoring-and-compute-refactor.md)。当前主线是 `main`；本文不代表已部署，仓内 CI 不自动发布。
 
 ## 1. 运行身份
 
@@ -41,7 +41,26 @@
 
 通过这些验收才讨论扩大流量。开放登记、开启昂贵模型和提高 Actor 并发分别决策，不绑到同一次上线。
 
-## 4. AI 产品：证据先于自动化
+## 4. 采集出口迁移：Apify / TwitterAPIs
+
+**Apify：** Rebuild App → 已有私有 client 网络 → [Apify relay](../../deploy/apify-relay.compose.yml) → 独立受限网关 → Apify。生产使用基础 Compose 加[采集出口覆盖配置](../../deploy/collection-production.compose.yml)：只给 App 接 relay 的 client 网络，沿用 relay 允许的唯一应用地址；DB、Caddy 不接该网络，relay 没有对外发布端口。原始令牌只保留在现有 relay 的只读主机密钥挂载，**不复制到 Rebuild、镜像、应用环境、数据库、前端或日志**。App 的 `APIFY_API_TOKEN` 置空；配置 relay 后，应用不读取历史 Apify 密文，也不能从管理接口设置令牌。Apify relay 不可用时排查私网和网关，不改走直连。
+
+**TwitterAPIs：** 当前 Apify 网关只允许 `api.apify.com:443`，没有 `api.twitterapis.com` 规则。现有 X connector 走独立服务端 HTTPS，凭证从已授权的加密凭证库或仓外受保护配置 `TWITTERAPIS_API_KEY` 供应。不要拿 Apify 代理转发 Twitter，不把任一服务端密钥注入 Vite。若生产出网策略不允许 TwitterAPIs 直连，应单独申请仅允许其固定目的地的出口；不放宽现有 Apify 网关。
+
+**操作顺序：**
+
+1. 先用仓外权限受限的环境文件检查合成配置，只运行 `config --quiet`，不要打印展开后的环境。保持 `SOURCE_NETWORK_ENABLED=false`；联调仍使用独立 PG16、无生产凭证的离线环境。
+
+   ```sh
+   docker compose --env-file "$PROTECTED_ENV_FILE" \
+     -f docker-compose.yml -f deploy/collection-production.compose.yml config --quiet
+   ```
+
+2. 正式切换时才交接私网地址。停止的旧 App 可能仍挂着允许的地址，先确认旧 App 不会再启动，再在维护窗口把该网络端点从旧 App 转给 Rebuild；同一时刻只能有一个 App 使用该地址。若保留旧项目的代理网络，新项目须分配不冲突的 `PROXY_TRANSPORT_SUBNET` 及匹配的 App/Proxy 地址。保留网关、relay、旧容器和卷。回退时先停 Rebuild，归还该地址；不得因回退启动两套付费 Worker。
+3. 以网络关闭启动，核对 App 是唯一接入方、relay 已可达、无端口对外开放、App 未注入 Apify 令牌。核对 TwitterAPIs 凭证来源和数据库解密配置。接着核对启用的来源、待派发队列、预算、已知 Run 及 `unknown`；恢复库有积压时先处理派发门禁，不直接打开全局网络开关。
+4. 另行批准首次真实供给验收。先核对 relay 鉴权和旧 Run 续读，再用限源、限额的手工样本验证写入与回执；TwitterAPIs 搜索也计费，不拿它做常规探活。已有 Run 只续读，未知扣费只对账，不换源或重放。配置通过、HTTP 健康和付费链通过分别记录。
+
+## 5. AI 产品：证据先于自动化
 
 AI 行业情报已[开发冻结](v2-reconstruction.md#ai-行业情报开发冻结)，以下仅约束现有功能的安全、数据正确性和主链兼容，不安排新增来源、候选自动化或专属前端。现有系统处理 AI 官方来源、候选、审核、目录和发布；[发现流程](../../src/modules/ai/ai-discovery.ts)已有 shadow 与按厂商开放自动发布的路径。先验证来源、真实发布日期与重复判定。外部正文是数据，不能决定工具权限；模型输出不直接改权限、预算、派发收费或越过审核边界。默认不把私有项目、评论发到第三方。无可靠引用、冲突或超时时回退到证据列表或人工审核，不生成看似确定的结论。
 

@@ -4,6 +4,9 @@ set -euo pipefail
 POSTGRES_PASSWORD=ci_fixture_only SESSION_SECRET=ci_fixture_only \
   APP_ORIGIN=https://monitoring.example.test SITE_ADDRESS=monitoring.example.test \
   docker compose config --quiet
+POSTGRES_PASSWORD=ci_fixture_only SESSION_SECRET=ci_fixture_only \
+  APP_ORIGIN=https://monitoring.example.test SITE_ADDRESS=monitoring.example.test \
+  docker compose -f docker-compose.yml -f deploy/collection-production.compose.yml config --quiet
 docker build --target runtime -t monitoring-ci:runtime .
 docker build --target proxy -t monitoring-ci:proxy .
 

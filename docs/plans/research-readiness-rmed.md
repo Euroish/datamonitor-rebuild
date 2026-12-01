@@ -1,6 +1,6 @@
 # R med · 供给解耦与全链路数据整备
 
-**状态：研究后形成的待实施工作包；本次未修改业务代码、迁移、配置或开关，未新增付费采集。** 核对时 `main` 为 `1f0d2b4`，其相对 `05b237e` 仅有文档变更，后端源码基线仍是 `05b237e`。
+**状态：`9b0ebf3` 已交付 M0–M3 基座，`36d3d5b` 已交付 M4 的 Viewer 自定义 RSS 与 MTranServer 摘要翻译。** 本页保留能力边界和后续验收；已提交代码不等于真实覆盖、模型质量或混合负载已验收。
 
 本阶段属于[主计划](v2-reconstruction.md)中的 R6/R7 并行整备：把“采集任务完成”补成“知道拿到了什么、缺什么、能计算什么”。不重开 R1–R5，不另建通用数据/任务平台，不取代 [R6](deep-analysis-r6.md) 的模型与业务判断或 [R7](web-productization-r7.md) 的产品/视觉/技术设计。R1–R5 已知债务仍只在[后端收尾](backend-followups-r1-r5.md)维护；本页拥有此次新增诊断、供给/计算准备和跨阶段退出条件。
 
@@ -19,7 +19,7 @@
 
 ## 2. 证据：会话结论必须与代码、协议和实验分开
 
-本次阅读了用户指定的两个历史会话末尾：会话 `01a23005-97ce-731c-bc1d-ce01591bf350` 的 R6/接口研究，以及 `01a22f5e-6390-734f-9a5e-5830d420d012` 的真实采集与后续分析。历史输出是当时行为的证据，不是当前版本重新实跑。
+以下是改造前的历史采样与离线诊断，用于解释现有约束；不是当前版本实跑或付费容量证据。
 
 ### 2.1 历史实验实际说明什么
 
@@ -32,9 +32,9 @@
 
 历史实跑脚本实例化的是 `twitterApis`，计数器为 `twitterapis`；源码请求 `api.twitterapis.com`。会话文字中的 TwitterAPI.io 称呼不作为供应商身份依据，不为此接入第二家 API。
 
-### 2.2 本次离线复现与源码定位
+### 2.2 改造前的离线复现与源码定位
 
-所有复现使用注入 fetch 的合成响应，无供应商网络或凭证；以下是已观察行为，不是尚待测量的性能猜测。
+这些复现针对改造前代码，使用注入 fetch 的合成响应。已修正的问题不再列为当前待办；当前剩余验收见第 8、9 节。
 
 | 问题 | 根因与实际复现 | 改动所有者 |
 |---|---|---|
@@ -49,19 +49,7 @@ Kaix 的 `timeRange` 是相对窗口选项，X 的 `supportsTimeRange=false` 对
 
 ### 2.3 M0 · 解除跨层供应商硬编码，保留真实领域差异
 
-当前 Apify 传输已经共享，但“哪些 provider 属于 Apify、使用谁的凭证、占哪个远端槽、能否对账/补采、如何计资源”仍散落在多个名单和分支。新平台若继续往这些名单逐处加名称，接入成本与遗漏风险会持续增加。
-
-**设计：沿现有 provider 装配建立一份轻量静态定义，复用现有 capability 和具名业务函数。** 对 provider ID 仅声明一次必要归属：执行族（如 Apify Run/Dataset）、凭证 vendor、共享远端容量组及实际业务能力；平台身份、Actor/build、输入/输出映射与具体计费规则仍各归其所有者。内部执行/凭证元信息不直接透出公共 DTO。不新建可配置注册平台、插件加载器、通用工作流或供应商配置数据库。
-
-| 当前耦合点 | 应回到的事实 / 最小改动 |
-|---|---|
-| [`worker.ts`](../../src/modules/collection/worker.ts) 的 `apifyProviderNames/apifyProviders`、`deferDataset` | 由同一执行族定义派生 provider 集合和 SQL 参数，共享 Run/回收容量、反压和 unknown 处理；不按 Kaix/Red 名字识别 Apify |
-| [`jobs.ts`](../../src/modules/collection/jobs.ts) 的 reconcile 名单 | 按具名执行/对账能力处理；仍核验任务、回执归属、状态与管理员授权，不把所有 provider 都允许附任意 Run |
-| [`credentials.ts`](../../src/modules/collection/credentials.ts) 的 `CONNECTORS_BY_VENDOR/toCanonicalVendor` | 凭证归属由同一静态定义派生；新 Apify adapter 复用 Apify 凭证/轮换。旧凭证别名按现有数据迁移处理，不为每个新 Actor 增加永久别名分支 |
-| [`demand.ts`](../../src/modules/collection/demand.ts)、[预算规则](../../packages/contracts/src/collection-budget.ts)、[`schedule.ts`](../../src/modules/collection/schedule.ts) | 页/资源/费用按具体操作的同一具名规则计算，预览、准入、调度、执行共用；SQL 接受准备好的能力/成本数据，不再复制 provider 名称版公式。Kaix fanout、X 固定页、评论根节点等真实差异继续保留 |
-| [`config.ts`](../../src/modules/collection/config.ts)、[`plans.ts`](../../src/modules/collection/plans.ts)、[`automatic-hydration.ts`](../../src/modules/collection/automatic-hydration.ts) | 过滤方式、补采/按 ID 读取能力与实际策略分开；以声明的能力/预算归属选择，而非靠“某平台/名字大概支持”。加入 Apify 不自动获得社交自动补采资格或新收费策略 |
-| [`ApifyClient`](../../src/connectors/apify/apify-client.ts) 与 Relay | 公共传输从 Reddit 专属位置归到 connectors 的共享 Apify 入口，删除旧路径包装；沿用当前有界响应、终态/续读与付费不重放。Relay 只增加具体 Actor/方法/路径授权，不开放任意上游 URL |
-| [平台/来源契约](../../packages/contracts/src/common.ts)、[provider/凭证契约](../../packages/contracts/src/collection.ts)及数据库约束 | 平台/provider 枚举与数据库 CHECK 是有意保留的边界，新增时显式同步契约和必要前向迁移；解除的是跨层重复的执行/凭证归属判断。不改为任意字符串、不删除约束，也不建设 schema/迁移生成平台 |
+[provider registry](../../src/modules/collection/provider-registry.ts) 已统一执行族、凭证归属、共享远端容量与必要能力声明。worker、对账与凭证按同一归属消费；平台身份、Actor/build、映射和实际计费仍各归其所有者。新增 provider 要同步 TypeBox 与必要的前向迁移，relay 单独授权具体方法和路径，不开放任意 URL。
 
 共享 Apify 凭证/远端容量**不合并**各 provider 的对象授权、用户额度、资源单位和实际费用。当前单账户按已有容量组实现，不借此建设多账户路由。槽位/回收分类须包含已知在途和 unknown provider，不能只从 `enabled=true` 的可新购列表派生；停购、断网、凭证撤销及 adapter 退役仍是不同操作。已有任务的 provider ID、Actor/build 和执行意图保留，不在重构时改成另一家供给或重购。
 
@@ -126,13 +114,9 @@ Kaix 的 `timeRange` 是相对窗口选项，X 的 `supportsTimeRange=false` 对
 
 ### 4.2 一条最小保真路径，先于扩大付费复用
 
-本轮目标已触发后端收尾的 raw 保真条件：未来要重复分析未映射字段。因此它不再只是遥远容量优化，但仍只先交付**一种 Apify 块与一种 X 响应**，不建数据湖。
+[raw 归档实现](../../src/modules/collection/raw-archive.ts) 已支持 Apify 块与 X 页的有界压缩载荷、元数据、校验、到期清理入口和本地重映射。PG 内保存，默认标记 30 天到期（不是自动运行清理的承诺）；与内容、批次和 checkpoint 同事务。回放走统一写入口，保留原始时间，不新启动付费 Run。
 
-- 上游响应/原行 → 有界受控块 → PG 中块引用/manifest → 完整规范化事实 → 具体分析投影。块记录 provider、Run/请求身份、实际 build/执行摘要、原始 offset/行位置、fetched/observed 时间、字节/行数、hash 与 normalizer 版本；执行 hash 不等于完整输入，保留可重现所需的受控意图。
-- Apify 保持 raw offset 分页，不加 `clean/skipEmpty/unwind` 破坏行位置；X 在本地筛选/裁目标数前保存完整购买页。保真不存认证头、密钥或无关账户材料，不把敏感 raw 直接下发用户。
-- 先落不可变块再提交引用与内容/checkpoint；重放按请求/块身份幂等。事务回滚可能留下未引用块，按明确保留窗口回收；损坏/缺块不推进成功位置。文件/对象存储不与 PG 伪装成分布式原子事务。
-- 容量、访问控制、保留/删除、备份恢复和缺块诊断随第一条路径交付；被删除内容和衍生片段失效，重映射不能复活已删除正文。存储介质按当前部署选择，不为规格预装新依赖。
-- 同一已购买材料的本地重新映射仍经 `commitContentBatch`，保留原观测/采集时间与归属依据；不重启 Actor、不重复记一次采集资源。远端重读的可能 IO 成本另记，不声称所有重读免费。
+扩大复用前必须用实际材料核对源数据权利、敏感字段、容量、备份恢复与删除后不能复活；不把 raw 直接下发给普通用户，不补造启用前没有保存的材料。
 
 对同一证据保留“已存可复用 / 远端仍可读但需核对 / 未保存且需新购 / 不可恢复”状态。Dataset ID 是线索，不是永久存档；不先付费重抓来掩盖旧字段丢失。
 
@@ -164,13 +148,9 @@ Kaix 的 `timeRange` 是相对窗口选项，X 的 `supportsTimeRange=false` 对
 
 ### 4.5 Web/RSS 媒体时间补采、多用户 RSS 开放与双语衍生边界（R7 联交整备）
 
-除社媒付费采集外，公开阅读与跨语言消费链还有三项已核实的后端供给与边界缺口，纳入本阶段与 R7 联合切片（不新建第二套业务库或破坏 canonical 原文）：
-
-| 缺口与核实事实 | 后端补齐与隔离设计 | 边界与不变量 |
-|---|---|---|
-| **RSS / Web 插图与时间漏采**（[`web/sources.ts`](../../src/connectors/web/sources.ts) 仅对 YouTube Atom 取 `media:thumbnail`，普通 RSS/Atom 漏采 `<media:content>`/`<media:thumbnail>`/`<enclosure>`/正文首图，时间仅读 `isoDate`，`bilibili-hot-video` 漏 `row.pic`；`FeedCard` 缺 `fetchedAt`） | **R7.1 前置补采**：扩展 `rss-parser` `customFields`（`media:content`、`media:thumbnail`、`content:encoded`），按确定性优先级 `media:content(image) → media:thumbnail → enclosure(image/*) → content:encoded 首张有效 HTTPS <img>` 提取（过滤 `<32px` 追踪像素/icon）；补齐 `pubDate`/`dc:date`/`updated`/`published` 多格式时间解析与异常未来时间校验、补映射 Bilibili `row.pic`；`Media`/`FeedCard.media` 透出可选 `width`/`height`/`altText`，`FeedCard` 补 `fetchedAt` | 所有图片 URL 经现有 `httpsUrl` 与 SSRF 规则校验；不发额外 HEAD 请求探测尺寸；不建任意 URL 开放图片代理；严格区分 `publishedAt` 与 `fetchedAt`，不拿收录时间冒充原文发布时间 |
-| **动态 RSS 前端开放与多用户隔离**（[`collection/routes.ts`](../../src/modules/collection/routes.ts)、[`config.ts`](../../src/modules/collection/config.ts) 与 [`import.ts`](../../src/modules/collection/import.ts) 已具备任意公网 HTTPS RSS/Atom/HTML 的 `preview`（含 `discoveredFeeds` 嗅探）、CRUD 与 OPML 200 条导入，当前仅限 `admin`；`preview` 仅用进程内单并发布尔锁） | 管理员会话直接复用现有 `/v1/sources/*` 接口，不再另建管理路由。**未来面向普通公开注册用户（`viewer`），严禁直接放开修改全局 `collection_source`**：普通用户的订阅/屏蔽/分组偏好继续走已有 `PATCH /v1/feed/preferences`（`followedTopics` / `mutedSources` / `mutedKeywords` / `mutedAuthors`）；若确需允许普通用户自添自定义 RSS，后端须新增 **「全局规范化 URL 去重共享爬取 + `user_source_subscription` 归属关联 + 单用户配额上限（如 10–30 源）+ 有界预览并发控制」** | 多用户订阅同一规范化 URL 只爬 1 份，防止 4 GB 单机遭遇重复爬取风暴；保持 `web/http.ts` IPv4/IPv6 内网 SSRF 拦截与 2 MiB 上限；`newsnow` 6 个官方榜单保持内置适配器 |
-| **双语翻译与摘要衍生层**（`src/` 当前具备 `zh` 语言识别、`Intl.Segmenter("zh-CN")` 与双语情感词典，但**零 LLM/翻译调用**，英文 RSS 与社媒条目无中文标题/要点） | 翻译与双语摘要作为**独立派生缓存**落地（按 `content_hash + target_lang + model/prompt_version` 键控，独立表存储），采用两级有界异步策略：① 仅对热榜 Top 或监测高亮的有界英文条目后台低成本预译 `titleZh` 与一句话 `tldrZh`；② 阅读器内用户点击「双语对照」时按需异步翻译并全站复用缓存 | **严禁覆写 `content_item.title` / `body_text` canonical 原文**（避免破坏英文检索、L2/L3 词项统计与证据定位）；外部翻译/模型 IO 与费用沿用后端收尾的模型费用台账与独立 IO 上界，绝不阻塞采集或首屏阅读；内容删除/撤权时派生译文同步失效 |
+- **阅读字段已落地：** RSS/Atom 插图、正文首个有效图片、多格式发布时间、Bilibili 封面和 `FeedCard.fetchedAt` 可直接消费。给媒体和时间留真实空态，不增加逐条探图请求。
+- **Viewer 自定义 RSS 已落地：** `sources/subscriptions` 使用规范化 URL 共享源、单人配额和独立标签；不开放全局来源管理。离线预览 `validated` 不代表实际抓取。
+- **可选双语派生已落地：** MTranServer 支持按可见内容缓存的卡片与详情摘要，不覆写 canonical 原文。按需补取，原文先显示；真实翻译质量、服务端负载与发布环境配置仍需验证。
 
 ## 5. M3 · 结构化分析输入、抽样与统计口径
 
@@ -202,7 +182,7 @@ research 按问题从授权集合准备有界输入；四种数据形状可复�
 - 词项、词移、文本异常等确实用样本时，逐块注明参与集合、抽样方式、范围总数与实际时间覆盖。`coverage.model/label/isCompleteScope`、方法分母和解释一致，不只改一条标签文案。
 - 默认前后窗用明确请求/研究窗边界，不用“当前恰好采到的最早/最晚”偷偷改变比较暴露；边界不足返回不足。历史样本还不能比较时，只保留描述，不给增长断言。
 - 时间轴区分有覆盖证据的零、未采/未知和区间外；按事实补桶，异常基线不足不输出“处于正常区间”的确定解释。保留 monitor 的精确窗口与 unknown 成果，不重写为另一套定义。
-- L2 目前正文每条 4000、最多 5,000 行，**仍无 L3 那样的总输入字节预算**，标题/其他序列化字段也要计入；220 token 上限在读取/JSON 解析后，不能保护此前的内存和传输。新投影需在正文搬运前有界，并报告实际参与/截断。
+- L2 已限制每条正文 4,000 字符、最多 5,000 行，并在 SQL 投影采用 6 MiB 估算字节预算；文本分层与全范围数值分开。仍需测真实序列化、Worker 和 RSS 开销。
 - 摘要、图表和证据下钻使用同一结果依赖；不能算样本结果却从当前全库重搜几篇内容充当原始证据。
 
 ## 6. M4 · 同步/异步、资源准入与复杂度
@@ -237,18 +217,7 @@ research 按问题从授权集合准备有界输入；四种数据形状可复�
 
 ## 7. 减法对象：随切片处理
 
-M0 删除跨层重复名单及旧传输路径；下表对象随 M3/M4 或实际触及的切片处理，不再单列 M5 阶段。只有第 1 节的减法约束，不另设代码行数或全库重构目标。
-
-本次用现有 dependency-cruiser 扫描 175 个模块、0 条规则违规；无静态入边项是 server/CLI/迁移入口、动态 research Worker 和类型声明等。**未发现可凭此次扫描直接整文件删除的僵尸模块。** 静态无入边不证明无运行用途，不能删除 Worker、运维 CLI、已应用迁移或冻结域代码来凑减法。
-
-| 对象 | 已核实问题 | 最小处理与停止条件 |
-|---|---|---|
-| [`research/algorithms.ts`](../../src/modules/research/algorithms.ts) 与 [`shared/text/analysis.ts`](../../src/shared/text/analysis.ts) | 两份稀疏 TF-IDF/NMF 数值循环；`solveSparseNmf` 注释声称 L3/Feed 共用，实际只有 Feed 调用。两者种子、迭代、DF 阈值、词频输入与 yield 不同 | 只收敛相同数值核心，调用侧保留各自预处理、参数、摘要与取消/进度语义；分别做确定性/主题质量回归，行为改变升方法版本。替换后删重复循环/PRNG，不直接让 L3 调 Feed 默认值 |
-| [`source-content.ts`](../../packages/contracts/src/source-content.ts) | 聚合重导出 common/access/content/collection/projects；仍有生产及测试调用，不是死文件 | 触及调用者时改为明确所属契约导入，最后确认生产/测试/编译引用皆空再删；不另加过渡 barrel 或一次迁移所有命名 |
-| [`comparison.ts`](../../src/modules/research/comparison.ts) 持久缓存 catch | 缺表 mock 注释掩盖所有读/写异常；PG 缓存和内存缓存不等于权威结果/授权 | 移除以假库为由的生产兼容，保留必要且可诊断的非权威缓存降级，测试显式模拟故障；缓存键纳入真实方法/输入版本，按命中收益保留层级 |
-| X 查询/传输 | 编译 query 无字节界限；`response.json()` 在限制结果条数前完整解码，缺少 Apify 那样的流式字节上界 | 在同一预览/执行规则校验完整 query，对 X 响应流设明确上界与超限诊断；不裁一页后假装 upstream 已耗尽，不让超限触发透明付费重试 |
-| 供给/分析测试 fixture | 部分 X 分片 fixture 使用 `userName/likeCount` 而 normalizer 读取 `author.username/favorite_count`；部分 L2 mock 使用旧状态/provider 名称 | 固定脱敏真实协议形状，输入/输出过实际 schema；分别断言作者/指标/覆盖，不能只验证拿到 cursor 或 SQL 子串。重复作者、零命中、边界时间、乱码/超字节、空页/重复 cursor 都要有针对性用例 |
-| 大文件与所谓低质量模块 | worker/tasks/analysis 同时承担多段具体逻辑，行数本身不是缺陷；权限/预算 helper 有真实不变量 | 本次只按上述故障点抽具名纯规则/查询并删除被替代分支；不设“拆成多少文件”的目标，不迁域、不复制仓储或错误框架 |
+已收口的公共 provider 名单、重复 NMF 核心、L2 非预期缓存降级、X query/响应字节边界不再作为待办。未用文件凭真实入边、入口与运行验证删除；不以静态无入边为由删 Worker、CLI、已应用迁移或冻结域。聚合契约重导出只在真实消费切片触及时收敛，不另做全站命名迁移。
 
 结果撤权/持久运行、保守版本推进、AI/cleanup 关闭等待、常规启动迁移职责和模型费用台账等**仍归后端收尾**，本页不复制其全部待办。取消/关闭 loader 的具体发现纳入 M4 消费验收，不能只为文档统一就重写全局生命周期。
 
@@ -256,15 +225,13 @@ M0 删除跨层重复名单及旧传输路径；下表对象随 M3/M4 或实际�
 
 | 工作包 | 交付边界 / 可以合并的阶段 | 退出条件 |
 |---|---|---|
-| **M0 · 供给解耦** | connector/collection 及必要契约；先解除已有两个 Apify adapter 的跨层名单耦合 | 现有行为保持；第三个不同平台的 Apify fixture 不改公共 worker/reconcile/凭证名单即可走通；同账户共享槽、独立预算/授权、停购后的已知/unknown 回收成立 |
+| **M0 · 供给解耦** | connector/collection 及必要契约；已有两个 Apify adapter 使用共享注册表 | 现有行为保持；第三个不同平台的 Apify fixture 不改公共 worker/reconcile/凭证名单即可走通；同账户共享槽、独立预算/授权、停购后的已知/unknown 回收成立 |
 | **M1 · 供给与覆盖** | collection/connector；与 R7.2 预览、R6.A 研究取样联交 | 30 条最后页、页预算少于时间格、长窗老片、旧在途续读、后过滤零均有回归；任务/费用/覆盖计数不混；无法支持的历史格明确拒绝或说明 |
-| **M2 · 保真与字段贯通** | content/collection/web/feed；并入 R6.A 与 R7.1，不等全部新 API | 一条 Apify 块和 X 页贯通 raw→规范化/关系/观测→输入/证据/DTO，并可重映射、删除与恢复；RSS/Web 插图、多格式时间与 `FeedCard.fetchedAt` 补采落地；时间不伪造、不重购；扩大付费复用前就绪 |
+| **M2 · 保真与字段贯通** | content/collection/web/feed；并入 R6.A 与 R7.1，不等全部新 API | 一条 Apify 块和 X 页贯通 raw→规范化/关系/观测→输入/证据/DTO，并可重映射、删除与恢复；验已落地的 RSS/Web 插图、时间和 `FeedCard.fetchedAt` 端到端消费；时间不伪造、不重购；扩大付费复用前就绪 |
 | **M3 · 统计与结构化输入** | research；并入 R6.B/C，变化部分与 R6.D | L2 全范围数值与文本样本分开；低互动/时间分层、总字节预算、实际成员/字段与证据定位可核验；未知桶不冒零 |
-| **M4 · 执行、负载与多用户/衍生边界** | 复用现有 CPU/PG/task，消费后端收尾成果；按 R7 消费点渐进启用 | 冷准入在重工作前、总期限/真实取消与 loader 关闭可证明；新长任务先过恢复/授权条件；轻读混合负载不被重算挤占；若开放 `viewer` 自添 RSS，须过 URL 去重共享爬取与单用户配额；若启用双语翻译派生层，须过 canonical 不变、独立外部 IO 预算与删权联动失效 |
+| **M4 · 执行、负载与多用户/衍生边界** | 复用现有 CPU/PG/task，消费后端收尾成果；按 R7 消费点渐进启用 | 冷准入在重工作前、总期限/真实取消与 loader 关闭可证明；新长任务先过恢复/授权条件；轻读混合负载不被重算挤占；联验已实现的 Viewer RSS 去重/配额、双语 canonical 不变/删权失效与本地翻译负载 |
 
-**推进关系：** M0 先收敛现有执行族归属，与 M1 的明确故障修复、M2 字段核对可并行；第一个新 Apify 平台接入消费 M0，扩大付费验证同时满足 M1/M2。M3 可先用现有授权材料推进，M4 在相应消费点接入。减法是每片的一条约束，不再独立成轮，也不另加行数/抽象审批制度。R6/R7 只等待对应能力的真实前置。
-
-**首批可交付切片：** 先在已有 Kaix/Red 上收敛 Apify 归属/恢复判定并删旧名单；随后把 X 页/Apify 块的保真、主目标上限与覆盖摘要一起打通；L2 统计口径/必要输入可独立与 R6 联交。新商品表、全量上下文接口和性能结构替换仍按实际问题/测量触发。
+**推进关系：** 沿已合入基座补验收，不重复实施 M0–M3；新供给须验证真实覆盖、费用、字段和删除。M4 的冷准入、真实取消、持久执行和混合负载随 R6/R7 的实际消费推进。
 
 涉及同一 `worker.ts/tasks.ts` 或 contracts 文件时，以具体切片协调拥有者，避免两个线程各重写一版；R7 继续独立 worktree。新增 DTO/方法版本由后端真实实现发布，前端不调用文档中的拟议协议。
 
@@ -285,13 +252,6 @@ M0 删除跨层重复名单及旧传输路径；下表对象随 M3/M4 或实际�
 - **有授权才 live：** 所需平台×问题×时间格、请求/资源/实际金额上限与停止条件先确认；记录 provider/build/输入版本、命中/重复/唯一有效、真实账单或未对账状态。HTTP 成功不代替覆盖、费用或质量核验。
 
 已达到一个问题所需的可信覆盖、必要字段、可重现输入与资源边界即进入 R6/R7 消费；不等“所有接口字段利用完”。向量库、图数据库、数据湖、新队列、GPU、全网图谱、复杂预测/因果及全平台采集均不因本阶段自动立项。
-
-### 9.3 本次实际执行记录
-
-- 只读源码/契约/相关测试与两段历史会话，核对公开 TwitterAPIs/Kaix/Apify 文档；无新付费调用。
-- 离线探针已复现：X 30→40、21 天/60 条全落最新片、编译 query 646 字节、Kaix 两窗同 input 不同本地命中、L2 100 范围/2 文本的窗口口径及缺桶。
-- 4 个相关单测文件（crawl-strategy、kaix-content.connector、source-connectors、research-l2-l3）：**36 通过、0 失败/跳过**。dependency-cruiser：**175 模块、0 规则违规**。这些检查没有修复上述问题，也不是质量/容量验收。
-- 宿主 Node **22.23.3** 的 `npm run check` 通过，**96 项单测通过、0 失败/跳过**；policy 检查 **23 个 Markdown 文件**，类型/ESLint/架构/OpenAPI 检查通过。`git diff --check` 通过。宿主版本低于项目 Node 24 要求，不宣称已重跑 Node 24 检查；没有新增 PG 集成、编译/浏览器、容量、备份恢复或供应商实跑结果。
 
 ## 10. 公开依据与采用边界
 

@@ -17,7 +17,7 @@
 Fastify 5：主体/对象鉴权 → 读模型/聚合/202 异步队列 → TypeBox/OpenAPI 响应
                                                     ↓
 TanStack Query v5 (唯一服务端缓存，按 authGeneration 隔离，有界 maxPages)
-         ├─ 阅读流 / 阅读器 (≤200 KiB gzip，零图表引擎依赖)
+         ├─ 阅读流 / 阅读器 (零图表引擎依赖)
          └─ 懒加载分析路由 → 三层可扩展图表架构 (ECharts Canvas + 原生 SVG) + Vaul 证据抽屉
 ```
 
@@ -76,15 +76,13 @@ apps/web/
 
 | 字段组 | 当前后端真实状态 | 前端消费要求与待补齐项（后端采集/投影侧补齐，前端绝不擅自爬图） |
 |---|---|---|
-| **RSS / Atom 插图（核心缺口）** | `src/connectors/web/sources.ts` 目前**仅对 YouTube Atom 源**读取 `media:thumbnail`；普通 RSS/Atom 漏采 `<media:content>`、顶层 `<media:thumbnail>`、`<enclosure type="image/*">`、Atom `<link rel="enclosure">` 与正文 HTML 首张有效 `<img>`；`bilibili-hot-video` 漏映射 `row.pic`；HTML `listEntries` 无封面图提取。 | **R7.1 前置补采（`src/connectors/web/sources.ts`）**：扩展 `rss-parser` `customFields`（`media:content`、`media:thumbnail`、`content:encoded`），建立确定性插图提取优先级：`media:content(image)` → `media:thumbnail` → `enclosure(image/*)` → 正文 HTML 首张有效 HTTPS `<img>`（过滤 `<32px`/追踪像素/icon）；补映射 Bilibili `row.pic` 与列表封面选择器；所有 URL 经 `httpsUrl` 校验。 |
-| **RSS / Web 发布与收录时间** | `sources.ts` 仅读 `entry.isoDate`；对非标准 `pubDate`/`dc:date`/`updated`/`published` 易落 `null`；Hacker News 固定 `publishedAt: null`；`FeedCard` 目前返回 `publishedAt` 但未带 `fetchedAt`。 | 补齐 RSS 多字段时间解析与合法性校验（拒绝未来异常时间）；`FeedCard` 补充 `fetchedAt` 字段，使前端可严格区分“发布于 X”与“发布时间未知 · 收录于 Y”，绝不拿收录时间冒充发布时间。 |
-| **媒体尺寸与防 CLS** | `Media` 与 `FeedCard.media` 仅有 `type/url/previewUrl/altText/durationSeconds`，无 `width`/`height`；Reddit 已在 `reddit-fields.ts` 补齐 `previewImages`/`video`，但未透出尺寸。 | `Media` / `FeedCard.media` 增加可选 `width`、`height`、`altText`（从 RSS `media:content` 属性、Reddit `preview.images[].source.{width,height}` 与 X 媒体元信息直接透出，不额外发 HEAD 探测）；缺失时前端按容器预设安全比例裁剪防 CLS。 |
+| **RSS / Web 插图、时间与尺寸** | 已有 RSS/Atom 插图与多格式时间，Bilibili 封面、`Media`/`FeedCard.media` 可选尺寸与 `FeedCard.fetchedAt`。具体来源可能缺字段。 | 有尺寸用实际比例，无图直接无图排版，不逐条探测；`publishedAt` 缺失时明确显示收录时间，不伪造发布时间。 |
 | **正文完整度与摘要** | `platformDetails.textCompleteness` 区分 `full/summary/title_only`；`FeedCard` 已有 `headline`/`tldr`/`cardLayout`/`topCommentsPreview`/`tags`/`intentTag`/`reason`/`viewerState`。 | 阅读列表用 `tldr` + `cardLayout`；进入详情 `/v1/content/:id` 展示完整清洗正文与来源链接，清晰标注 `textCompleteness`（避免把 RSS 摘要伪装成全文）。 |
 | **社交互动与讨论线程** | `FeedCard.discussion` 含 `score/comments/views/likes/reposts/upvoteRatio/unifiedHeat/heatVelocity`；`thread` 含 `contextMissing` 与已采/平台报告评论数。 | 跨平台互动按平台语义渲染（Reddit score+comments、X likes+reposts+views），绝不混加；线程展开显式提示“已收录 N 条 / 平台报告 M 条”及缺失父节点。 |
 
 ### 3.2 数据分析全字段需求矩阵（监测 + L1/L2/L3 + 证据联动）
 
-| 分析层级 | 必备核心字段（前端严禁自行估算或补造） | 当前后端供给状态（基于 `05b237e` 核对） |
+| 分析层级 | 必备核心字段（前端严禁自行估算或补造） | 当前后端供给状态（已提交契约为准） |
 |---|---|---|
 | **范围、新鲜度与覆盖（所有分析公共头）** | `window (from, to, previousFrom, bucket, timeBasis)`、`freshness (mode, asOf)`、`coverage (model: stored_sample, sampleSize, metricSamples, activeSources, failedSources, missingBuckets)`、`methodology (dedupBasis, groupingBasis)`、`inputLimits` | L1 已具备 `population`、`missingBuckets: "unknown_coverage"`、`methodology`、`coverage`；L3 已具备 `inputLimits` 与 `sampleLimit≤50,000`；监测 `MonitorOverview` 已随 R5.C 发布 `freshness`、`window.from/to/previousFrom`、`metricSamples`。 |
 | **变化趋势与异常检测** | 时间桶数组（区分真实 `0` 与未收录缺测桶、未完成当前桶）、周期差值对象 `{ current, previous, delta, deltaPct, status: up\|down\|flat\|new\|unknown }`、异常点 `{ bucket, baselineAvg, zScore, direction, topTerms, topItemIds }` | `overview.kpis` 与 `timeline`、`L1.trend`、`L2.windowComparison`、`L2.anomalyDetection` 已具备结构化字段；前端按 `status === "unknown"` 如实灰显，绝不把 `0` 基期算成 `Infinity%`。 |
@@ -174,7 +172,7 @@ R5.A 已交付只读 `POST /v1/intelligence/monitors/preview`（返回规范化 
 | **1. 审美机械（AI Slop）** | 先固化 `DESIGN.md` + 唯一 `tokens.css`（OKLCH）+ 唯一 `viz/theme.ts`；先交付 `/__dev/sandbox` 视觉标尺页经 **Playwright 多视口真实截屏**由人机共同确认品味后，再铺业务页面；每个 UI 切片交付必附真实渲染截屏自检（含中文长标题、缺测、空态、失权态）。 |
 | **2. 复杂度失控与僵尸代码** | 扁平 3 层切片目录；**每次提交必跑 `npx knip`（0 未用文件、0 未用导出、0 未用依赖）** + `tsc --noEmit` 严格模式；禁止单消费者过早抽象；将 Query Hook、纯图表 Option、视图组件分离，单文件保持小而清晰。 |
 | **3. 微调改不动、狂烧 Token** | 开发态接入 **`react-grab`**（浏览器鼠标点选元素一键复制精确 `Component @ file:line` 发给 Agent，消灭盲搜）；关键区域标清晰 `data-slot` 语义属性；维护 ≤40 行 `apps/web/MAP.md` 索引；全站样式收口到 `tokens.css` 单一真源，绝不混写多层覆盖 CSS。 |
-| **4. 自立门户与性能差** | 零手写重复 DTO（直引 `packages/contracts` 类型）；TanStack Query 为唯一服务端状态（零 Zustand 业务副本）；Playwright 测试内置 **网络请求数断言（首屏 ≤2 关键 API、零 per-row N+1）** 与 **`vite build` 包体体积检查**。 |
+| **4. 自立门户与性能差** | 零手写重复 DTO（直引 `packages/contracts` 类型）；TanStack Query 为唯一服务端状态（零 Zustand 业务副本）；Playwright 测试内置 **网络请求数断言（首屏 ≤2 关键 API、零 per-row N+1）** 与 **`vite build` 分包报告（非硬上限）**。 |
 
 ---
 
@@ -205,8 +203,7 @@ R5.A 已交付只读 `POST /v1/intelligence/monitors/preview`（返回规范化 
 
 | 预算项 | 起始验收目标 | 测量方式 |
 |---|---|---|
-| **阅读入口首屏 JS** | ≤ 200 KiB gzip（含 React / Router / Query / Base UI） | `vite build` 依赖体积报告，不含 ECharts |
-| **监测/分析路由增量 JS** | ≤ 350 KiB gzip（含按需 ECharts Canvas + Vaul） | 路由懒加载分包报告 |
+| **静态 JS 体积与隔离** | 按路由懒加载，阅读不引入 ECharts；体积仅记录，不设静态硬上限 | `vite build` 分包报告与浏览器实际加载路径 |
 | **阅读首屏请求数** | 2 个关键并行 API（`/auth/session` + 主流）；翻页 1 个 | Playwright 网络监听断言，零 per-row N+1 |
 | **单次列表/概览载荷** | 警戒线 ≤ 128 KiB 未压缩 | Resource Timing + 响应体核验 |
 | **端到端可用结果** | 2–5 秒（冷/热缓存与首次外部采集分别记录） | 固定数据/并发下分段计时（排队/API/解析/绘制） |

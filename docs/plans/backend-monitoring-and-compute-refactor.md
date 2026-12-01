@@ -21,7 +21,7 @@
 | X / Bluesky | 各用自己的查询/cursor/时间片与资源语义，不伪装 Actor；X 新回复/上下文能力由 R6 按需接入，未返回字段不能补造。 |
 | RSS / Web | 当前订阅窗口不等于历史全集；正文资格、媒体/时间等消费字段按实际输入核实，不能仅靠长度断言全文。具体阅读补采由 R7 拥有。 |
 
-**待实施的接入整备：** 公共 worker/reconcile/凭证归属仍有 Kaix/Red 名称名单，按 [R med M0](research-readiness-rmed.md#23-m0--解除跨层供应商硬编码保留真实领域差异)收敛为同一轻量定义及能力/成本规则，保留具体 Actor 输入/计费差异。共享传输不等于所有平台已经可插拔；字段保真、规范化、分析与 DTO 按同一数据链交付，不为新平台复制执行底座。
+**接入方式：** 用 [provider registry](../../src/modules/collection/provider-registry.ts) 统一执行族、凭证归属和共享容量；具体 Actor 输入、计费和覆盖差异仍归 adapter。新增供给必须明确能力、预算、字段映射以及 relay 路径授权，不开放任意 URL。生产出口见[运行手册](production-readiness.md#4-采集出口迁移apify--twitterapis)。
 
 早期 12 个付费 Relay Run 和合成算法时延只保留为[历史决策证据](../archive/r1-r5/backend-monitoring-and-compute-refactor.md#2-决策证据)，不作为当前容量结论；本轮未新增 live 探测。
 

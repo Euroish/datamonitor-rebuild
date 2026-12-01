@@ -1,0 +1,14 @@
+# Use with docker-compose.yml. The existing relay admits only this app address.
+# Attach only the app, not the database or public proxy. Never publish the relay port.
+services:
+  app:
+    environment:
+      APIFY_RELAY_ORIGIN: http://10.250.249.2:8080
+      APIFY_API_TOKEN: ""
+    networks:
+      apify_client:
+        ipv4_address: 10.250.249.3
+networks:
+  apify_client:
+    external: true
+    name: apify-production-client
