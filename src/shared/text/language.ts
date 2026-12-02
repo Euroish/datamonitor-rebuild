@@ -1,4 +1,4 @@
-import franc from "franc-min";
+import { franc } from "franc-min";
 import { stripHtmlToPlainText } from "./html";
 
 const ISO639_3_TO_1: Record<string, string> = {

@@ -165,7 +165,9 @@ test("PG16 collection entry parity: constraints, atomic rejection, and relative-
     assert.equal((await db.pool.query("SELECT 1 FROM user_provider_usage")).rowCount, 0);
   });
 
-  await t.test("source provisioning requires a staff browser and respects administrative source state", async () => {
+  await t.test("source provisioning respects the viewer's schedule policy and administrative source state", async () => {
+    // Self-service defaults permit scheduling; exercise an explicit plan denial here.
+    await db.pool.query("UPDATE plan_collection_policy SET allow_auto_schedule=false WHERE plan_tier='free'");
     const path = "/v1/intelligence/monitors";
     const config = { platforms: ["reddit"], subreddits: ["paused_example"] };
     const payload = { kind: "community_bundle", name: "Paused source", config };
