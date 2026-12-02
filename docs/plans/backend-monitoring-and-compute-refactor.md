@@ -23,13 +23,13 @@
 
 **接入方式：** 用 [provider registry](../../src/modules/collection/provider-registry.ts) 统一执行族、凭证归属和共享容量；具体 Actor 输入、计费和覆盖差异仍归 adapter。新增供给必须明确能力、预算、字段映射以及 relay 路径授权，不开放任意 URL。生产出口见[运行手册](production-readiness.md#4-采集出口迁移apify--twitterapis)。
 
-早期 12 个付费 Relay Run 和合成算法时延只保留为[历史决策证据](../archive/r1-r5/backend-monitoring-and-compute-refactor.md#2-决策证据)，不作为当前容量结论；本轮未新增 live 探测。
+早期 12 个付费 Relay Run 和合成算法时延只保留为[历史决策证据](../archive/r1-r5/backend-monitoring-and-compute-refactor.md#2-决策证据)，不作为当前容量结论；本次上线及真实采集状态见[状态页](../status.md)。
 
 ## 3. 计划、回收与派生
 
 - intelligence 编译具名监测意图；collection 负责来源、能力/授权、预算、持久任务及恢复；手动/自动评论使用统一 collection 命令，监测只选帖和定额度。
 - 新持续发现优先 new；板块关键词通过显式 scope 编译，旧配置不静默改变范围/费用。预览与保存共用规则，预览不是预算预扣或未来价格承诺。
-- 本地过滤不改变 raw offset。块内容/批次成员与 offset/checkpoint 同事务。部分准备已在锁外，raw 编码压缩仍在锁内；已付费读取不重复预留 Run start。
+- 本地过滤不改变 raw offset。内容和 raw 的准备、编码及压缩在锁外 Worker 完成；锁内重验租约与成员，块内容/批次成员与 offset/checkpoint 仍同事务。已付费读取不重复预留 Run start。
 - 持久化远端终态后回收不占远端 Run 槽；回收仍有本地准入，积压反压新启动。来源暂停/归档、供给预算停用不阻断已知回执的受控续读，也不抹掉 Run/unknown；adapter 的网络/凭证不可用仍阻断读取，不能把关预算与断网/删凭证混为一谈。
 - 非空块在事务内保守推进 evidence/discovery 版本，包括正文已存在但归属新增；通知仅唤醒。刷新/自动选帖分别记完成位置，失败退避并补扫，不建立通用事件总线。
 - rollup 计算与原子发布分开，发布重验实际输入；GET 不写刷新，但允许授权范围内实时 SQL/准确窗口边界。不能把“独立刷新”宣传成 overview 无 SQL 或全局重查询已受控。
@@ -47,8 +47,8 @@
 | 负载 | 现行边界 / 后续条件 |
 |---|---|
 | 列表、详情、任务状态/结果 | 同步授权读；状态不取 summary，但成员/数据版本成本仍待量化。 |
-| L1 / L2 | 服务端有界聚合/比较；L2 与其他消费者共用 CPU，已有缓存与同键合并。不同范围冷解析/重 SQL 的总准入仍待补，不为编号强制全部改任务。 |
-| L3 / 新长任务 | 已有 PG 记录和 Worker、8 MiB 输入投影；内存业务队列仍不保证重启恢复，发布/读取的完整授权仍需收口。新增可恢复重任务前补持久认领与栅栏。 |
+| L1 / L2 | 服务端有界聚合/比较；L2 与其他消费者共用 CPU，不安全的缓存与同键合并暂停。冷范围 SQL 成本仍取决于实际查询计划。 |
+| L3 / 新长任务 | PG 持久认领、租约和代次栅栏支持本地计算恢复，发布和读取重验授权及实际输入；现有投影上限为 8 MiB。 |
 | Stories 洞察 / 监测 rollup | 基础阅读不等重洞察；监测后台刷新、原子完成结果与实时精确边界并存，缺测/陈旧如实报告。 |
 | 外部模型 | 显式授权和费用事实，等待网络不占 CPU 槽；未决收费不按纯计算重领。行业情报冻结不变。 |
 
@@ -58,7 +58,7 @@
 
 精确 from/to、去重分母、指标实际样本数和权限范围随结果提供；监测前窗 coverage 无证据仍为 unknown。overview/posts 使用相同窗口下钻，不能以当前页重建总体或伪造缺桶零值；具体语义见[现行契约](../contracts.md)。
 
-完整规范化正文、搜索投影、模型工作集与客户端卡片是不同层。Apify/X 已保存有界 raw 块并支持本地重映射，现有到期标记未接完整读取/清理生命周期；Dataset 引用不等于永久归档；保真/重映射按[主计划数据边界](v2-reconstruction.md#56-数据资产与复杂分析限制工作集不提前裁掉能力)与 [R Fix](r-fix.md) 执行。新特征/模型与图表见[分析契约](analysis-and-client-contract.md)、[R6](deep-analysis-r6.md)和[R7](web-productization-r7.md)。
+完整规范化正文、搜索投影、模型工作集与客户端卡片是不同层。Apify/X 的有界 raw 到期拒读并定期有限清理，仍可在有效期内本地重映射；Dataset 引用不等于永久归档。保真/重映射按[主计划数据边界](v2-reconstruction.md#56-数据资产与复杂分析限制工作集不提前裁掉能力)与 [R Fix](r-fix.md) 执行。新特征/模型与图表见[分析契约](analysis-and-client-contract.md)、[R6](deep-analysis-r6.md)和[R7](web-productization-r7.md)。
 
 ## 6. 验收口径
 

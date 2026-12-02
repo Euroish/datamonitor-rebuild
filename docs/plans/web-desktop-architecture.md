@@ -1,6 +1,6 @@
 # Web 技术架构、字段契约与反腐工程规范（SIFTLINE · R7）
 
-> **状态：R7 工程技术规格；接口发布情况见状态页，分析扩面等 R Fix 退出。** 桌面客户端暂缓，沿用原文件路径以保持仓内链接稳定。本页定义前端基线框架、信息流/RSS 与数据分析全字段契约、高性能高并发同步/异步调用规范、可扩展图表架构、根治 4 类 AI 前端顽疾的硬门禁，以及与后端的实际对接清单。产品视觉规范见[产品设计](client-product-design.md)，实施计划见[R7 开发计划](web-productization-r7.md)，分析域补充语义见[分析契约](analysis-and-client-contract.md)。
+> **状态：R7 已确认的工程技术规格；R Fix 已部署，前端与接口联调状态见状态页。** 桌面客户端暂缓，沿用原文件路径以保持仓内链接稳定。本页定义前端基线框架、信息流/RSS 与数据分析全字段契约、高性能高并发同步/异步调用规范、可扩展图表架构、根治 4 类 AI 前端顽疾的硬门禁，以及与后端的实际对接清单。产品视觉规范见[产品设计](client-product-design.md)，实施计划见[R7 开发计划](web-productization-r7.md)，分析域补充语义见[分析契约](analysis-and-client-contract.md)。
 
 ---
 
@@ -36,7 +36,7 @@ TanStack Query v5 (唯一服务端缓存，按 authGeneration 隔离，有界 ma
 | **样式与视觉真源** | **Tailwind CSS v4 + OKLCH CSS Tokens** | CSS-first `@theme` 配置；全站色阶、间距、圆角、漫射阴影收口到唯一 `src/styles/tokens.css`，零 runtime CSS-in-JS。 |
 | **无头交互与抽屉** | **Base UI (`@base-ui/react`) + Vaul + Lucide React** | Base UI 负责 Combobox/Popover/Dialog/Tabs/Tooltip 完整无障碍与焦点管理；Vaul 负责详情与证据抽屉的柔滑物理阻尼；Lucide 统一 1.5px 线性图标。 |
 | **服务端状态** | **TanStack Query v5 + 原生 `fetch` Typed Client** | 唯一服务端缓存所有者；直引 `packages/contracts/src/*` 类型（`import type`）；统一 `AbortSignal`、`authGeneration`、202/409/429 判别与 `maxPages` 上界。 |
-| **可视化引擎** | **原生 SVG（微图/火花线/占比条）+ 按需模块化 Apache ECharts (`echarts/core` Canvas)** | 阅读首屏 **0 KB 图表包**；监测/分析路由按需懒加载 ECharts Canvas（~110–135 KiB gzip），兼顾柔清美学、60fps 万点刷选及未来无限扩展新图种。 |
+| **可视化引擎** | **原生 SVG（微图/火花线/占比条）+ 按需模块化 Apache ECharts (`echarts/core` Canvas)** | 阅读首屏 **0 KB 图表包**；监测/分析路由按需懒加载 ECharts Canvas（~110–135 KiB gzip），用于柔清图表及按需扩展图种；万点刷选帧率须实测。 |
 | **列表与表格** | **语义原生 Table + `@tanstack/react-virtual`** | 常规表格用语义 HTML（列配置复杂时再按需加 `@tanstack/react-table`）；长阅读流用 TanStack Virtual 控制 DOM 数量。 |
 | **微动效与触感** | **CSS Transitions / WAAPI 优先 + 按需轻量 `motion/react` (`LazyMotion`)** | 按钮微弹、平滑胶囊 Tab（`layoutId`）、抽屉过渡与克制数字过渡收口到唯一 `src/styles/motion.ts`；绝不混装 GSAP/Lottie；严格遵循 `prefers-reduced-motion`。 |
 | **质量与防腐工具** | **Knip + 独立 ESLint/Biome + Vitest + Playwright (`axe-core`) + `react-grab` (DEV)** | 机器强制清零死代码、浏览器点选精准微调、多视口像素截图与网络 N+1 自动验收。 |
@@ -101,7 +101,7 @@ apps/web/
 | 接口类别 | 代表端点 | 同步/异步与并发策略 | 严禁行为 |
 |---|---|---|---|
 | **A. 同步轻读（首屏关键链）** | `/v1/auth/session`、`/v1/feed/stream`、`/v1/feed/hot`、`/v1/content/stories`、`/v1/content/:id`、`/v1/content/:id/thread` | 首屏固定 **2 个并行请求**（会话 + 主流）；切换栏目透传 **`AbortSignal`** 立即取消旧页；详情与线程仅在用户点开时按需加载；列表 `staleTime: 30–60s`，关闭窗口聚焦盲目重拉。 | 列表 per-row 预拉详情/线程（N+1）；同时预加载三个隐藏 Tab；在首屏串行等偏好/配额/项目列表。 |
-| **B. 受控同步聚合（分析/监测读）** | `GET /v1/intelligence/monitors/:id/overview` & `/posts`、`POST .../research/l1`、`POST .../research/l2` | 筛选草稿与已应用范围分离（拖拽/多选仅本地预览，点击应用或释放选区才发 1 次请求）；强制透传 **`AbortSignal`** + **`scopeGeneration`** 代际号丢弃晚到响应；L1/L2 同范围结果缓存复用（`staleTime: 5min`），切图/切表/hover **0 网络请求**。 | 输入每个字符或每次鼠标拖拽实时打后端；切图表类型或看 Tooltip 时重跑聚合。 |
+| **B. 受控同步聚合（分析/监测读）** | `GET /v1/intelligence/monitors/:id/overview` & `/posts`、`POST .../research/l1`、`POST .../research/l2` | 筛选草稿与已应用范围分离（拖拽/多选仅本地预览，点击应用或释放选区才发 1 次请求）；强制透传 **`AbortSignal`** + **`scopeGeneration`** 代际号丢弃晚到响应；同一已显示结果可在图/表切换时复用；再次访问或获知失权时重新请求并清空旧结果，不将客户端缓存当作当前授权证明。 | 输入每个字符或每次鼠标拖拽实时打后端；切图表类型或看 Tooltip 时重跑聚合。 |
 | **C. 异步 202 任务与派生轮询** | `GET /v1/content/stories/insights`（`202`）、`GET /v1/content/stories?topicId=...`（`202`）、`POST .../research/tasks`（`202`）→ `GET .../tasks/:taskId` → `/result` → `/evidence` | 严格判别 HTTP `202` 响应体，**不把 `202` 当空数据或报错**；遵循服务端 `Retry-After` / `retryAfterMs` 有界退避轮询（如 `1s → 1.5s → 2s → 3s`，有最大次数）；**页面切后台（`document.hidden`）或折叠面板时自动暂停轮询**；持久任务离开页面不取消，切回无缝恢复。 | 洞察 `202` 阻塞主内容渲染；把 `202` 伪装成“加载完成”；无上限高频死循环轮询；多子图重复轮询同一任务。 |
 | **D. 有副作用写命令（幂等与防重放）** | `POST /v1/intelligence/monitors/preview`（只读预览）→ `POST /v1/intelligence/monitors`、`PATCH/DELETE`、`POST :id/collect`、`PUT /v1/workspace/annotations/:id` | 写操作禁用 TanStack Query 自动重试（`retry: false`）；`PATCH`/`DELETE`/`annotations` 强制携带 `revision`，遇 `409` 展示差异让用户确认；`collect` 与后续创建带 `Idempotency-Key`；遇 `429`/`503`/断网/未知费用只查原回执，**绝不自动换键重发付费命令**。 | 预览阶段调用默认 `create(enabled=true)`；登录恢复回调自动重放付费动作；收藏同时双写 `workspace` 与 `feed/events`。 |
 
@@ -127,11 +127,11 @@ apps/web/
 |---|---|---|
 | [`sources.ts`](../../src/connectors/web/sources.ts)（RSS/Web 采集） | RSS/Atom 已支持媒体字段、enclosure、正文首图和多格式时间，已有 Bilibili 封面与 `FeedCard.fetchedAt`，媒体尺寸可空。 | R7.1 验证已实现字段的真实消费和空态，不重复实施或逐行补查。 |
 | [`feed.ts`](../../packages/contracts/src/feed.ts)（推荐流） | 已有 `foryou/hot/following/explore`、`reason`、`events`、`preferences`；**Stream 仍无 continuation cursor**（`excludeIds` 硬上限 120）。 | R7.1 前端先按 120 条诚实展示“本轮已看完”；在 `feed` 模块补轻量续读游标与耗尽协议后直接替换 `getNextPageParam`。 |
-| [`workspace/sql.ts`](../../src/modules/workspace/sql.ts) 与 `feed/sql.ts`（收藏态） | `content_annotation.favorite` 与 `feed_user_event(bookmark)` 仍为两套状态。 | 等 R Fix 收敛 workspace 为唯一现态；不把 Feed 历史 bookmark 当当前状态，也不双写。 |
+| [`workspace/sql.ts`](../../src/modules/workspace/sql.ts) 与 `feed/sql.ts`（收藏态） | workspace 标注已是唯一收藏现态，Feed 读取同一状态；历史事件已回填且不覆盖明确取消。 | R7 只写 workspace，不把 Feed 行为事件当当前状态或双写。 |
 | [`story-routes.ts`](../../src/modules/feed/story-routes.ts)（R4 已就绪） | Stories 与 `202` 异步洞察、共享 CPU Worker、drilldown 过滤均已就绪。 | R7.1 直接对接；洞察面板仅在可见时有界续查，不阻塞故事阅读。 |
 | [`intelligence/sql.ts`](../../src/modules/intelligence/sql.ts)（R5.A 已就绪） | `POST /v1/intelligence/monitors/preview` 已落地无副作用计划编译、能力标记与日估算；但尚未返回 `planHash`/存量预览数，`POST /monitors` 尚未接入 `Idempotency-Key` 与计划变更 `409`。 | R7.2 前端已可直接接入 `preview`；联合在 `intelligence` 补 `Idempotency-Key` 与 `planHash` 校验。 |
 | [`analytics.ts`](../../src/modules/intelligence/analytics.ts) | `overview`/`posts` 已有显式 `from`/`to`（左闭右开、≤90 天）、`MonitorOverview` schema、`freshness`、`metricSamples` 及独立刷新。准确窗口仍可能实时查询。 | R7.2 用运行版本核对同窗口、缺测和证据，不重复实施刷新。 |
-| [分析契约](analysis-and-client-contract.md) | L1/L2/L3 走项目；监测探索/矩阵已支持无项目入口。现有短路径证据重算，长任务不跨进程恢复。 | R7.3 等 R Fix 后再接实际发布的结果与证据链；无手工创建项目。 |
+| [分析契约](analysis-and-client-contract.md) | L1/L2/L3 走项目；监测探索/矩阵支持无项目入口，短期结果和证据索引已发布，持久任务可重启恢复。 | R7.3 接入实际结果与证据契约；矩阵分页/判断带 `resultId`，任务创建带 `Idempotency-Key`。 |
 | [`Caddyfile`](../../deploy/Caddyfile) | `/api/*` 反代且 `no-store`，其余当前 `404`。 | R7.5 增补静态 hash 资产（`immutable`）、`index.html` 协商缓存与非 `/api/*` SPA fallback。 |
 
 ### 5.1 无副作用的监测计划预览与确认绑定
@@ -141,7 +141,7 @@ R5.A 已交付只读 `POST /v1/intelligence/monitors/preview`（返回规范化 
 
 ### 5.2 分析入口不要求创建项目
 
-监测探索/矩阵复用既有监测授权，不需要准备项目。已保存筛选如何承载持久结果，等具体消费者与 R Fix 契约决定；不预建 `research/prepare` 或另一套会话。若确需内部项目，必须是服务端明确归属的命令，不由前端隐式建项目、修改共享范围或扩大权限。
+监测探索/矩阵复用既有监测授权，不需要准备项目。已保存筛选如何承载持久结果，等具体消费者决定；不预建 `research/prepare` 或另一套会话。若确需内部项目，必须是服务端明确归属的命令，不由前端隐式建项目、修改共享范围或扩大权限。
 
 ---
 

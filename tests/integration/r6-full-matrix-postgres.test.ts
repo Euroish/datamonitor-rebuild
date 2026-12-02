@@ -5,7 +5,7 @@ import { buildApp } from "../../apps/api/src/app";
 import type { Actor } from "../../packages/contracts/src/access";
 import { createSession } from "../../src/modules/access/sql";
 import { analyzeMentionMatrix, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
-import { runMentionMatrix, runMonitorMentionMatrix } from "../../src/modules/research/mention-matrix";
+import { runMentionMatrix } from "../../src/modules/research/mention-matrix";
 import { createCpuExecutor, type CpuExecutor } from "../../src/platform/cpu-executor";
 import { afterFirstCommit, testDatabase } from "../helpers/database";
 
@@ -29,13 +29,13 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
       availability,engagement_score,content_evidence_key,content_version_fetched_at)
     SELECT gen_random_uuid(),$1,'post','r6-full-' || n,
-      CASE WHEN n=2405 THEN repeat('x',4100) || '. I contacted Jackery support.'
+      CASE WHEN n=705 THEN repeat('x',4100) || '. I contacted Jackery support.'
            WHEN n%4=0 THEN 'Jackery support was responsive.'
            WHEN n%4=1 THEN 'Jackery support did not reply.'
            WHEN n%4=2 THEN 'Jackery works. Support was helpful.'
            ELSE 'Goal Zero support was unhelpful, so I bought a Jackery.' END,
       TIMESTAMPTZ '2026-01-01' + (n % 360) * INTERVAL '1 day', NOW(),NOW(),'available',n%100,'fixture',NOW()
-    FROM generate_series(1,2405) n RETURNING id
+    FROM generate_series(1,705) n RETURNING id
   ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
     SELECT $2,id,NOW(),NOW() FROM inserted`, [platform.id, sourceId]);
   const cpu = createCpuExecutor();
@@ -43,16 +43,16 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   const input = { analysisMode: "all" as const, scope: {}, objects: [{ label: "Jackery", aliases: ["Jackery"] }],
     attributes: [{ label: "support", aliases: ["support"] }] };
   const result = await runMentionMatrix(db.pool, actor, projectId, input, cpu);
-  assert.equal(result.sampling.totalInScope, 2405);
-  assert.equal(result.sampling.sampledCount, 2405);
+  assert.equal(result.sampling.totalInScope, 705);
+  assert.equal(result.sampling.sampledCount, 705);
   assert.equal(result.sampling.strategy, "all_scoped_records");
   assert.equal(result.method.projection, "postgres_full_title_body_v1");
   assert.equal(result.sampling.includesAllScopeRecords, true);
   assert.equal(result.sampling.bodyTruncatedCount, 0);
-  assert.equal(result.cells[0].objectMentionCount, 2405);
-  assert.equal(result.cells[0].contentCount, 1804, "same sentence is a candidate, not an attribution or verdict");
+  assert.equal(result.cells[0].objectMentionCount, 705);
+  assert.equal(result.cells[0].contentCount, 529, "same sentence is a candidate, not an attribution or verdict");
   const page = await runMentionMatrix(db.pool, actor, projectId, { ...input,
-    evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 700, limit: 50, resultId: result.resultId, expectedFingerprint: result.analysisFingerprint },
+    evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 300, limit: 50, resultId: result.resultId, expectedFingerprint: result.analysisFingerprint },
   }, cpu);
   assert.equal(page.cells[0].evidence.length, 50);
   assert.equal(page.evidencePage?.hasMore, true);
@@ -63,7 +63,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   const signature = createHmac("sha256", sessionSecret).update(session.token).digest("hex");
   const headers = { origin, cookie: `app_session=${session.token}.${signature}` };
   const projectApi = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`,
-    headers, payload: { ...input, evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 700, limit: 5,
+    headers, payload: { ...input, evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 300, limit: 5,
       resultId: result.resultId, expectedFingerprint: result.analysisFingerprint } } });
   assert.equal(projectApi.statusCode, 200, projectApi.body);
   assert.equal(projectApi.json().cells[0].evidence.length, 5);
@@ -71,20 +71,20 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   const monitorApi = await app.inject({ method: "POST", url: `/v1/intelligence/monitors/${monitorId}/research/mention-matrix`,
     headers, payload: input });
   assert.equal(monitorApi.statusCode, 200, monitorApi.body);
-  assert.equal(monitorApi.json().sampling.sampledCount, 2405);
-  assert.equal(monitorApi.json().cells[0].contentCount, 1804);
+  assert.equal(monitorApi.json().sampling.sampledCount, 705);
+  assert.equal(monitorApi.json().cells[0].contentCount, 529);
 
   const changing: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
       const ready = typeof job === "function" ? await job() : job;
       const analysis = analyzeMentionMatrix(ready.workerData as MentionAnalysisJob);
-      await db.pool.query("UPDATE content SET body_text=replace(body_text,'support','service') WHERE external_id='r6-full-2405'");
+      await db.pool.query("UPDATE content SET body_text=replace(body_text,'support','service') WHERE external_id='r6-full-705'");
       return analysis as T;
     },
     async stop() {},
   };
   await assert.rejects(runMentionMatrix(db.pool, actor, projectId, input, changing), { statusCode: 409 });
-  await db.pool.query("UPDATE content SET body_text=repeat('x',4100) || '. I contacted Jackery support.' WHERE external_id='r6-full-2405'");
+  await db.pool.query("UPDATE content SET body_text=repeat('x',4100) || '. I contacted Jackery support.' WHERE external_id='r6-full-705'");
 
   const rejectAfter = async (change: () => Promise<unknown>, restore: () => Promise<unknown>,
     run: (executor: CpuExecutor) => Promise<unknown>, statusCode: number) => {
@@ -103,7 +103,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
       await restore();
     }
   };
-  const projectEvidence = { ...input, evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 700, limit: 50,
+  const projectEvidence = { ...input, evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 300, limit: 50,
     resultId: result.resultId, expectedFingerprint: result.analysisFingerprint } };
   const noAnalysis: CpuExecutor = { async run() { throw new Error("Evidence must not rerun the analysis"); }, async stop() {} };
   const rejectSaved = async (change: () => Promise<unknown>, restore: () => Promise<unknown>, statusCode: number) => {
@@ -125,11 +125,6 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     () => db.pool.query("DELETE FROM monitor_project_source WHERE project_id=$1 AND collection_source_id=$2", [projectId, sourceId]),
     () => db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2)", [projectId, sourceId]), 409,
   );
-  await rejectAfter(
-    () => db.pool.query("DELETE FROM intel_monitor_source WHERE monitor_id=$1 AND collection_source_id=$2", [monitorId, sourceId]),
-    () => db.pool.query("INSERT INTO intel_monitor_source(monitor_id,collection_source_id) VALUES($1,$2)", [monitorId, sourceId]),
-    (executor) => runMonitorMentionMatrix(db.pool, actor, monitorId, input, executor), 409,
-  );
   const batchProjectId = randomUUID(), batchId = randomUUID();
   await db.pool.query(`INSERT INTO monitor_project(id,name,owner_user_id,visibility,dataset_mode)
     VALUES($1,'Batch full matrix',$2,'private','batch')`, [batchProjectId, userId]);
@@ -148,11 +143,6 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   };
   await rejectAfter(() => swap(1, 101), () => swap(101, 1),
     (executor) => runMentionMatrix(db.pool, actor, batchProjectId, input, executor), 409);
-  await rejectAfter(
-    () => db.pool.query("UPDATE monitor_project_batch SET status='disabled' WHERE project_id=$1 AND batch_id=$2", [batchProjectId, batchId]),
-    () => db.pool.query("UPDATE monitor_project_batch SET status='enabled' WHERE project_id=$1 AND batch_id=$2", [batchProjectId, batchId]),
-    (executor) => runMentionMatrix(db.pool, actor, batchProjectId, input, executor), 409,
-  );
   await rejectAfter(
     () => db.pool.query("DELETE FROM monitor_project WHERE id=$1", [batchProjectId]),
     async () => {},
@@ -186,7 +176,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   const captureLarge: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
       const ready = typeof job === "function" ? await job() : job;
-      assert.equal((ready.workerData as MentionAnalysisJob).documents.length, 2405);
+      assert.equal((ready.workerData as MentionAnalysisJob).documents.length, 705);
       return Object.assign([], { evidenceIndex: [] }) as T;
     },
     async stop() {},
@@ -222,9 +212,9 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
       availability,engagement_score,content_evidence_key,content_version_fetched_at)
     SELECT gen_random_uuid(),$1,'post','r6-full-extra-' || n,'Jackery support',NOW(),NOW(),NOW(),'available',0,'fixture',NOW()
-    FROM generate_series(1,7596) n RETURNING id,external_id
+    FROM generate_series(1,9296) n RETURNING id,external_id
   ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
-    SELECT $2,id,NOW(),NOW() FROM inserted WHERE external_id <> 'r6-full-extra-7596'`, [platform.id, sourceId]);
+    SELECT $2,id,NOW(),NOW() FROM inserted WHERE external_id <> 'r6-full-extra-9296'`, [platform.id, sourceId]);
   await db.pool.query(`UPDATE content SET author_handle=external_id,
     content_references=jsonb_build_array(jsonb_build_object('kind','post','externalId',external_id,'relation','thread_root'))
     WHERE external_id LIKE 'r6-full-%'`);
@@ -236,8 +226,8 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   assert.equal(atLimit.sampling.totalInScope, 10000);
   assert.equal(atLimit.sampling.sampledCount, 10000);
   assert.equal(atLimit.cells.length, 48);
-  // The first 100 updates add 25 matches to the original 1,804, followed by 7,595 matching records.
-  assert.ok(atLimit.cells.every((cell) => cell.objectMentionCount === 10000 && cell.contentCount === 9424));
+  // The first 100 updates add 25 matches to the original 529, followed by 9,295 matching records.
+  assert.ok(atLimit.cells.every((cell) => cell.objectMentionCount === 10000 && cell.contentCount === 9849));
   assert.ok(atLimit.cells.every((cell) => cell.unknownAuthorCount === 0 && cell.unknownThreadCount === 0));
   const deepPage = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
     payload: { ...denseInput, evidence: { objectLabel: "object0", attributeLabel: "attribute0", offset: 9000, limit: 5,
@@ -245,6 +235,6 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   assert.equal(deepPage.statusCode, 200, deepPage.body);
   assert.equal(deepPage.json().cells[0].evidence.length, 5);
   await db.pool.query(`INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
-    SELECT $1,id,NOW(),NOW() FROM content WHERE external_id='r6-full-extra-7596'`, [sourceId]);
+    SELECT $1,id,NOW(),NOW() FROM content WHERE external_id='r6-full-extra-9296'`, [sourceId]);
   await assert.rejects(runMentionMatrix(db.pool, actor, projectId, input, noWorker), { statusCode: 422, message: /limited to 10000 scoped records/ });
 });

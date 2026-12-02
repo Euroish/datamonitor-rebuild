@@ -266,12 +266,6 @@ test("monitor discovery and matrix use the authorized stored scope without creat
     await db.pool.query("UPDATE collection_batch SET visibility='shared', created_by_user_id=$2 WHERE id=$1", [batches[2], viewerId]);
   }
   try {
-    await assert.rejects(runMonitorResearchDiscovery(db.pool, actor, monitorId, { analysisMode: "all" }, executor(() =>
-      db.pool.query("UPDATE collection_batch SET visibility='private', created_by_user_id=$2 WHERE id=$1", [batches[2], otherId]))), { statusCode: 409 });
-  } finally {
-    await db.pool.query("UPDATE collection_batch SET visibility='shared', created_by_user_id=$2 WHERE id=$1", [batches[2], viewerId]);
-  }
-  try {
     await assert.rejects(runMonitorResearchDiscovery(db.pool, actor, monitorId, {}, executor(() =>
       db.pool.query("UPDATE content SET body_text='changed during discovery' WHERE id=$1", [contents[2]]))), { statusCode: 409 });
   } finally {

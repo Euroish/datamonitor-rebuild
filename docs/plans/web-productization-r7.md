@@ -1,17 +1,17 @@
 # R7 · Web 前端产品化完整开发计划
 
-> **状态：独立分支已有工程基座、原型及接口切片；未随 `main` 发布。** [当前状态](../status.md)区分工作区与部署。阅读、RSS、搜索及既有监测读继续，收藏与分析结果链依赖 [R Fix](r-fix.md)。AI 行业情报已[移出主线](v2-reconstruction.md#ai-行业情报已移出)。产品与视觉见[产品设计](client-product-design.md)，技术与字段消费见[技术架构](web-desktop-architecture.md)，参考取舍见[前端参考](frontend-reference-research.md)。
+> **状态：独立分支已有工程基座、原型及接口切片；未随 `main` 发布。** [当前状态](../status.md)区分工作区与部署。[R Fix](r-fix.md) 已部署，收藏和研究结果按现行契约联调；现有前端分支需补 `resultId`。AI 行业情报已[移出主线](v2-reconstruction.md#ai-行业情报已移出)。产品与视觉见[产品设计](client-product-design.md)，技术与字段消费见[技术架构](web-desktop-architecture.md)，参考取舍见[前端参考](frontend-reference-research.md)。
 
 ---
 
 ## 1. 并行开发与隔离纪律
 
-- **独立 `git worktree` 并行开发**：R Fix 在 `main` 推进时，前端在独立 worktree（如 `/opt/datamonitor-rebuild-web`，分支 `feat/r7-web`）开发 `apps/web/`，隔离文件编辑；共享契约仍需协调。先单独提交视觉基线，仅在真实契约依赖点同步已验证后端 SHA；独占分支可 rebase，已共享则 merge。
+- **独立 `git worktree` 并行开发**：前端在独立 worktree（如 `/opt/datamonitor-rebuild-web`，分支 `feat/r7-web`）开发 `apps/web/`，隔离文件编辑；共享契约仍需协调。先单独提交视觉基线，仅在真实契约依赖点同步已验证后端 SHA；独占分支可 rebase，已共享则 merge。
 - **后端验证保持完全独立**：`apps/web` 自有 `package.json`、构建、类型、Knip 与 Playwright 验证；合入时在根 `eslint.config.mjs` 显式忽略 `apps/web`，不让后端 `npm run check` / `test:postgres` / `smoke:compiled` 依赖任何前端工具或浏览器。
 - **联合切片职责**：前端消费端确需补齐的字段与契约（如 Stream 续读、监测确认；收藏修复归 R Fix）回到对应拥有者模块实施，不造 BFF，也不用前端假逻辑掩盖缺口。
-- **R med 并行整备**：按[研究整备](research-readiness-rmed.md)联交供给解耦、字段/关系/观测→分析→DTO/证据贯通及准确覆盖/分母；后端解除名称名单耦合，不让 UI 重建平台事实。任务成功不显示为完整覆盖，样本窗口不显示为全网增长，未知桶不补零。R7.1 阅读不等待；R7.2 按已发布监测契约接入；R7.3 等 R Fix 退出，不改变本页视觉/技术选型。
+- **R med 并行整备**：按[研究整备](research-readiness-rmed.md)联交供给解耦、字段/关系/观测→分析→DTO/证据贯通及准确覆盖/分母；后端解除名称名单耦合，不让 UI 重建平台事实。任务成功不显示为完整覆盖，样本窗口不显示为全网增长，未知桶不补零。R7.1 阅读不等待；R7.2/R7.3 按已发布契约接入，不改变本页视觉/技术选型。
 
-**联调顺序：** 阅读/详情/讨论/双语/收藏 → Viewer RSS/⌘K/会话 → 已发布监测；新分析接入等 R Fix 退出。独立 PG16 与获准复用的公开语料；无生产备份、无供应商凭证与付费网络。前端真实接口不允许回退到示例，示例只在 DEV。使用实际 session 的 `user`、监测列表的 `monitors`，失败不吞为匿名或空数据。
+**联调顺序：** 阅读/详情/讨论/双语/收藏 → Viewer RSS/⌘K/会话 → 已发布监测与分析。离线测试使用独立 PG16 和获准复用的公开语料，不使用生产备份或供应商凭证；正式环境的真实付费采集由用户授权并受预算约束。前端真实接口不允许回退到示例，示例只在 DEV。使用实际 session 的 `user`、监测列表的 `monitors`，失败不吞为匿名或空数据。
 
 ---
 
@@ -34,7 +34,7 @@
 
 ## 3. R7.1 · 公开阅读、Viewer RSS 与搜索
 
-**已可消费：** RSS/Atom 插图与多格式时间、`FeedCard.fetchedAt`、Viewer 自定义 RSS、可选 MTranServer 摘要。仍须收敛收藏为 `workspace/annotations` 单一真源（Feed 同批读回，不双写）；Stream 续读游标落地前遵守现有 `excludeIds` 120 上限并诚实显示「本轮已看完」。
+**已可消费：** RSS/Atom 插图与多格式时间、`FeedCard.fetchedAt`、Viewer 自定义 RSS、可选 MTranServer 摘要。收藏以 `workspace/annotations` 为单一真源，Feed 已按同一状态读回；Stream 续读游标落地前遵守现有 `excludeIds` 120 上限并诚实显示「本轮已看完」。
 
 **前端交付：**
 - 公开阅读主壳：`推荐 / 关注 / 热门` + `资讯 / 讨论` 栏目切换，主内容流 `640–760px` 黄金行宽，适配 5 种 `cardLayout`，真实插图柔角呈现防 CLS、视频不自动播放。
@@ -64,14 +64,14 @@
 
 ## 5. R7.3 · 无手工项目渐进分析与可追问结论
 
-**待 R Fix 退出。** 监测已有无项目探索/矩阵入口；不默认准备内部项目，不把重算指纹当稳定证据 API。待结果、证据和重启恢复按实际发布契约验证后再接；现有同步候选不支持属性情感或持久判断。
+**后端结果契约已发布，前端接入仍待验证。** 监测已有无项目探索/矩阵入口；证据分页与人工判断须提交首次返回的 `resultId` 和 `analysisFingerprint`，任务创建须带 `Idempotency-Key`。现有独立前端尚未补齐矩阵 `resultId`；同步候选不支持属性情感或持久判断。
 
 **前端交付：**
 - 从监测页或已保存查询一键进入分析页（无手工建项目流程），继承精确时间窗与平台范围。
 - 问题导向视图：`变化趋势 | 对象对比 | 词频与漂移 | 主题与情感`，消费 `AnalysisBlock` 的 `summaryText`/`methodology`/`coverage`、`L2WindowTermShift` 的 `beforeEvidenceIds`/`afterEvidenceIds` 与 L3 `inputLimits`。
 - L3 异步建模（情感/主题）：提交 `202` 后轻状态轮询，支持离开页面继续阅读并回来恢复；结果、方法与同范围证据抽屉一致联动，支持“保留发现”与带口径导出。
 
-**最少验收：** 固定数据集贯穿“监测 → 渐进分析 → 至少两个问题（如对比 + 词频/主题）→ 图/表切换 → 同范围证据与反例 → 保留重开”；权限撤销或切换账号时旧结果立即不可见。
+**最少验收：** 固定数据集贯穿“监测 → 渐进分析 → 至少两个问题（如对比 + 词频/主题）→ 图/表切换 → 同范围证据 → 保留重开”；切换账号或获知撤权时立即清除旧结果，不声称客户端能即时获知服务端权变。
 
 ---
 

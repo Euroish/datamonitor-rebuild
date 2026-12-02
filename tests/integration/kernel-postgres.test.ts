@@ -221,8 +221,8 @@ test("PG16 HTTP workbench: auth, mixed ingest, permissions, replay, NULL cursors
     async () => {
       const responses = await Promise.all([ingest(), ingest()]);
       assert.deepEqual(
-        responses.map((response) => response.statusCode),
-        [201, 200],
+        responses.map((response) => response.statusCode).sort(),
+        [200, 201],
       );
       assert.equal(responses[0].json().jobId, responses[1].json().jobId);
       assert.equal(responses[0].json().added, 32);

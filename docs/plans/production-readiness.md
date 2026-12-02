@@ -17,7 +17,7 @@
 
 **两类凭证别混。** Machine Key 是调用本 API 的令牌；供给凭证用于应用调用上游。`node dist/src/modules/collection/credential-rotation.js --check` 校验供给凭证主密钥，维护窗口内才 `--apply`，随后用新主密钥重启/验读；该命令只轮换 `source_provider_credential`，不轮换 MFA。供给的上游令牌撤销仍需在上游核对。相关密钥与备份分开保存。
 
-高风险写的审计缺口归 [R Fix](r-fix.md)。轮换后的运行验收：新 Key 仅能做授权操作，旧 Key/旧会话被拒，账号禁用后不再派发未启动任务；已提交 Run 保留归属、回执及处置记录。不记录明文令牌或整份请求。
+Machine Key 和手动来源调度的审计修复见 [R Fix](r-fix.md)。轮换后的运行验收：新 Key 仅能做授权操作，旧 Key/旧会话被拒，账号禁用后不再派发未启动任务；已提交 Run 保留归属、回执及处置记录。不记录明文令牌或整份请求。
 
 ## 2. 故障定位与止损
 

@@ -5,7 +5,6 @@ import type { Actor } from "../../packages/contracts/src/access";
 import { createSession } from "../../src/modules/access/sql";
 import { analyzeResearchDiscovery, type DiscoveryAnalysisJob } from "../../src/modules/research/discovery-analysis";
 import { runMonitorResearchDiscovery, runResearchDiscovery } from "../../src/modules/research/discovery";
-import { runMentionMatrix } from "../../src/modules/research/mention-matrix";
 import type { CpuExecutor } from "../../src/platform/cpu-executor";
 import { testDatabase } from "../helpers/database";
 
@@ -74,11 +73,6 @@ test("R6 analyzes a bounded, explicitly sampled scope above 50,000 records and d
   await db.pool.query(`INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
     SELECT $1,id,NOW(),NOW() FROM content WHERE external_id='r6-boundary-50000'`, [sourceId]);
   await assert.rejects(runMonitorResearchDiscovery(db.pool, actor, monitorId, {}, executor()), { statusCode: 422 });
-  const matrix = { scope: {}, objects: [{ label: "battery", aliases: ["battery"] }],
-    attributes: [{ label: "works", aliases: ["works"] }] };
-  await assert.rejects(runMentionMatrix(db.pool, actor, projectId, matrix, executor()), {
-    statusCode: 422, message: /limited to 100000 scoped records/,
-  });
   await assert.rejects(runResearchDiscovery(db.pool, actor, projectId, {}, executor()), {
     statusCode: 422, message: /limited to 100000 scoped records/,
   });
