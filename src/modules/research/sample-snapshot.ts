@@ -1,16 +1,15 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
-import type { AnalysisScopeRequest, MentionMatrixResponse, MonitorResearchScopeRequest } from "../../../packages/contracts/src/research";
+import type { AnalysisScopeRequest, MentionMatrixResponse, MonitorResearchScopeRequest, ResearchScopeStatistics } from "../../../packages/contracts/src/research";
 import { canonical } from "../../shared/canonical";
 import { fail } from "../../shared/errors";
 import { refreshBrowserActor } from "../access/index";
 import { buildScopedSql, resolveMonitorResearchContext, resolveResearchContext, type ScopedResearchContext } from "./scope";
 import { hasResearchText, type ResearchTextDocument } from "./text-sample";
 
-const MAX_SCOPE = 100_000;
-const SAMPLE_LIMIT = 600;
-const BYTE_BUDGET = 2 * 1024 * 1024;
+const SAMPLE_LIMIT = 5_000;
+const BYTE_BUDGET = 16 * 1024 * 1024;
 const FULL_SCOPE_LIMIT = 10_000;
 const FULL_BYTE_BUDGET = 16 * 1024 * 1024;
 const FULL_DOCUMENT_BYTES = 256 * 1024;
@@ -23,10 +22,12 @@ export type ResearchSelection = "sampled" | "all";
 export type ResearchTextSample = {
   ctx: ScopedResearchContext;
   selection: ResearchSelection;
-  scopeLimit: number;
+  scopeLimit: number | null;
   sampleLimit: number;
   byteBudget: number;
   totalInScope: number;
+  statistics: ResearchScopeStatistics;
+  eligibleTextCount: number;
   scopeFingerprint: string;
   snapshotAt: string;
   seed: string;
@@ -81,7 +82,8 @@ const referenceJoin = `LEFT JOIN LATERAL (
 // Platform is hex-encoded; UUID, encoded platform and numeric fields cannot contain the separators.
 const scopeIdentity = `COUNT(*)::int AS scope_count,
   encode(sha256(convert_to(COALESCE(string_agg(id::text || ':' || encode(convert_to(platform, 'UTF8'), 'hex') || ':' ||
-    COALESCE(EXTRACT(EPOCH FROM ts)::text, '-') || ':' || COALESCE(engagement_score::text, '-') || ';',
+    COALESCE(EXTRACT(EPOCH FROM ts)::text, '-') || ':' || COALESCE(engagement_score::text, '-') || ':' ||
+    has_text::text || ':' || eligible_text::text || ';',
     '' ORDER BY id), ''), 'UTF8')), 'hex') AS scope_fingerprint`;
 const emptyScopeFingerprint = createHash("sha256").update("").digest("hex");
 function sampleTimeColumn(ctx: ScopedResearchContext) {
@@ -89,14 +91,24 @@ function sampleTimeColumn(ctx: ScopedResearchContext) {
     : ctx.scope.timeBasis === "collected" ? "d.first_seen_at" : "d.created_at_source";
 }
 
-async function readScopeIdentity(client: PoolClient, actor: Actor, ctx: ScopedResearchContext, scopeLimit: number) {
+// The ECMAScript trim whitespace set, independent of the database locale.
+const textWhitespace = String.raw`E' \t\n\r\f\013\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'`;
+function textAvailable(title: string, body: string) {
+  return `(COALESCE(length(btrim(${title}, ${textWhitespace})), 0) > 0 OR
+    COALESCE(length(btrim(${body}, ${textWhitespace})), 0) > 0)`;
+}
+function selectedRecords(ctx: ScopedResearchContext, scopeLimit: number | null) {
+  return `SELECT d.id, d.platform, ${sampleTimeColumn(ctx)} AS ts, d.engagement_score,
+    ${textAvailable("c.title", "c.body_text")} AS has_text,
+    ${textAvailable("LEFT(c.title, 512)", "LEFT(c.body_text, 4000)")} AS eligible_text
+    FROM dedup_content d JOIN content c ON c.id = d.id ORDER BY d.id
+    ${scopeLimit === null ? "" : `LIMIT ${scopeLimit + 1}`}`;
+}
+async function readScopeIdentity(client: PoolClient, actor: Actor, ctx: ScopedResearchContext, scopeLimit: number | null) {
   if (ctx.scope.emptySelection) return { scope_count: 0, scope_fingerprint: emptyScopeFingerprint };
-  const { cteSql, values } = buildScopedSql(actor, ctx, { limit: scopeLimit + 1 });
+  const { cteSql, values } = buildScopedSql(actor, ctx, scopeLimit === null ? {} : { limit: scopeLimit + 1 });
   const { rows: [identity] } = await client.query<{ scope_count: number; scope_fingerprint: string }>(
-    `${cteSql} SELECT ${scopeIdentity} FROM (
-      SELECT d.id, d.platform, ${sampleTimeColumn(ctx)} AS ts, d.engagement_score
-      FROM dedup_content d ORDER BY d.id LIMIT ${scopeLimit + 1}
-    ) selected`, values,
+    `${cteSql} SELECT ${scopeIdentity} FROM (${selectedRecords(ctx, scopeLimit)}) selected`, values,
   );
   return identity;
 }
@@ -110,7 +122,7 @@ function resolveSampleContext(client: PoolClient, actor: Actor, source: Research
 export async function loadResearchSample(
   client: PoolClient, actor: Actor, source: ResearchSampleSource, scope: ResearchSampleScope, selection: ResearchSelection = "sampled",
 ): Promise<ResearchTextSample> {
-  const scopeLimit = selection === "all" ? FULL_SCOPE_LIMIT : MAX_SCOPE;
+  const scopeLimit = selection === "all" ? FULL_SCOPE_LIMIT : null;
   const sampleLimit = selection === "all" ? FULL_SCOPE_LIMIT : SAMPLE_LIMIT;
   const byteBudget = selection === "all" ? FULL_BYTE_BUDGET : BYTE_BUDGET;
   await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -119,17 +131,30 @@ export async function loadResearchSample(
   const snapshotAt = clock.snapshot_at.toISOString();
   const ctx = await resolveSampleContext(client, actor, source, scope);
   const seed = createHash("sha256").update(JSON.stringify([source, ctx.dataVersion, ctx.scope])).digest("hex").slice(0, 16);
+  const emptyStatistics: ResearchScopeStatistics = {
+    population: "authorized_stored_records", totalCount: 0, availableTextCount: 0, withoutTextCount: 0,
+    undatedCount: 0, timeBasis: ctx.scope.timeBasis, bucket: ctx.scope.bucket, timezone: "UTC",
+    missingBuckets: "unknown_coverage", byPlatform: [], byTime: [], timeBucketLimit: 366, omittedTimeBucketCount: 0,
+  };
   if (ctx.scope.emptySelection) return { ctx, selection, scopeLimit, sampleLimit, byteBudget,
-    totalInScope: 0, scopeFingerprint: emptyScopeFingerprint, snapshotAt, seed,
+    totalInScope: 0, statistics: emptyStatistics, eligibleTextCount: 0, scopeFingerprint: emptyScopeFingerprint, snapshotAt, seed,
     documents: [], strata: [], candidateCount: 0, inputBytes: 0,
     truncatedByByteBudget: false, earliestSampleAt: null, latestSampleAt: null, undatedSampleCount: 0 };
 
-  const { cteSql, values } = buildScopedSql(actor, ctx, { limit: scopeLimit + 1 });
+  const { cteSql, values } = buildScopedSql(actor, ctx, scopeLimit === null ? {} : { limit: scopeLimit + 1 });
   const seedParam = `$${values.length + 1}`;
-  const timeColumn = sampleTimeColumn(ctx);
+  const timeBucket = ctx.scope.bucket === "6h"
+    ? "date_trunc('day', ts AT TIME ZONE 'UTC') + floor(extract(hour from ts AT TIME ZONE 'UTC') / 6) * interval '6 hours'"
+    : "date_trunc('day', ts AT TIME ZONE 'UTC')";
   const { rows: [row] } = await client.query<{
     scope_count: number;
     scope_fingerprint: string;
+    available_text_count: number;
+    eligible_text_count: number;
+    undated_count: number;
+    platform_rows: ResearchScopeStatistics["byPlatform"];
+    time_rows: ResearchScopeStatistics["byTime"];
+    omitted_time_bucket_count: number;
     documents: string;
     strata: string;
     candidate_count: number;
@@ -141,16 +166,19 @@ export async function loadResearchSample(
     undated_sample_count: number;
   }>(
     `${cteSql}, selected AS MATERIALIZED (
-       SELECT d.id, d.platform, ${timeColumn} AS ts, d.engagement_score
-       FROM dedup_content d ORDER BY d.id LIMIT ${scopeLimit + 1}
+       ${selectedRecords(ctx, scopeLimit)}
      ), identity AS MATERIALIZED (
        SELECT ${scopeIdentity} FROM selected
+     ), time_counts AS MATERIALIZED (
+       SELECT (${timeBucket}) AT TIME ZONE 'UTC' AS bucket,
+         COUNT(*)::int AS "totalCount", COUNT(*) FILTER (WHERE has_text)::int AS "availableTextCount"
+       FROM selected WHERE ts IS NOT NULL GROUP BY 1
      ), tiers AS (
        SELECT s.*,
          CASE WHEN ts IS NULL THEN 0 ELSE NTILE(3) OVER (PARTITION BY platform, (ts IS NULL) ORDER BY ts, id) END AS time_tier,
          NTILE(3) OVER (PARTITION BY platform ORDER BY COALESCE(engagement_score, 0), id) AS engagement_tier,
          md5(id::text || ':' || ${seedParam}::text) AS sample_hash
-       FROM selected s WHERE (SELECT scope_count FROM identity) <= ${scopeLimit}
+       FROM selected s WHERE ${scopeLimit === null ? "eligible_text" : `(SELECT scope_count FROM identity) <= ${scopeLimit}`}
      ), stratified AS (
        SELECT t.*, ROW_NUMBER() OVER (PARTITION BY platform, time_tier, engagement_tier ORDER BY sample_hash, id) AS stratum_rank
        FROM tiers t
@@ -183,6 +211,17 @@ export async function loadResearchSample(
      SELECT
        (SELECT scope_count FROM identity) AS scope_count,
        (SELECT scope_fingerprint FROM identity) AS scope_fingerprint,
+       (SELECT COUNT(*)::int FROM selected WHERE has_text) AS available_text_count,
+       (SELECT COUNT(*)::int FROM selected WHERE eligible_text) AS eligible_text_count,
+       (SELECT COUNT(*)::int FROM selected WHERE ts IS NULL) AS undated_count,
+       (SELECT COALESCE(json_agg(p ORDER BY p.platform), '[]'::json) FROM (
+         SELECT platform, COUNT(*)::int AS "totalCount", COUNT(*) FILTER (WHERE has_text)::int AS "availableTextCount"
+         FROM selected GROUP BY platform
+       ) p) AS platform_rows,
+       (SELECT COALESCE(json_agg(t ORDER BY t.bucket), '[]'::json) FROM (
+         SELECT * FROM time_counts ORDER BY bucket DESC LIMIT 366
+       ) t) AS time_rows,
+       (SELECT GREATEST(COUNT(*) - 366, 0)::int FROM time_counts) AS omitted_time_bucket_count,
        (SELECT COALESCE(json_agg(s ORDER BY s.sample_ord), '[]'::json)::text FROM sampled s
          ${selection === "all" ? `WHERE NOT EXISTS (SELECT 1 FROM candidate_documents WHERE oversized)
            AND NOT EXISTS (SELECT 1 FROM budgeted WHERE cumulative_bytes > ${byteBudget})` : ""}) AS documents,
@@ -196,11 +235,16 @@ export async function loadResearchSample(
        (SELECT COUNT(*)::int FROM sampled WHERE sample_ts IS NULL) AS undated_sample_count`,
     [...values, seed],
   );
-  if (row.scope_count > scopeLimit) fail(422, `Text analysis is limited to ${scopeLimit} scoped records; narrow the scope`);
+  if (scopeLimit !== null && row.scope_count > scopeLimit) fail(422, `Text analysis is limited to ${scopeLimit} scoped records; narrow the scope`);
   if (row.has_oversized_document) fail(422, `Full-text analysis is limited to ${FULL_DOCUMENT_BYTES} bytes per document; narrow the scope or use sampled mode`);
   if (selection === "all" && row.truncated_by_byte_budget) fail(422, `Full-text analysis is limited to ${byteBudget} input bytes; narrow the scope or use sampled mode`);
   return {
-    ctx, selection, scopeLimit, sampleLimit, byteBudget, totalInScope: row.scope_count, scopeFingerprint: row.scope_fingerprint, snapshotAt, seed,
+    ctx, selection, scopeLimit, sampleLimit, byteBudget, totalInScope: row.scope_count,
+    statistics: { ...emptyStatistics, totalCount: row.scope_count, availableTextCount: row.available_text_count,
+      withoutTextCount: row.scope_count - row.available_text_count, undatedCount: row.undated_count,
+      byPlatform: row.platform_rows, byTime: row.time_rows, omittedTimeBucketCount: row.omitted_time_bucket_count },
+    eligibleTextCount: selection === "all" ? row.available_text_count : row.eligible_text_count,
+    scopeFingerprint: row.scope_fingerprint, snapshotAt, seed,
     documents: JSON.parse(row.documents) as ResearchTextDocument[],
     strata: JSON.parse(row.strata) as Stratum[],
     candidateCount: row.candidate_count,
@@ -251,7 +295,17 @@ export async function readResearchSampleDocuments(client: PoolClient, selection:
 
 export function describeResearchSample(snapshot: ResearchTextSample): MentionMatrixResponse["sampling"] {
   const sampledWithTextCount = snapshot.documents.filter(hasResearchText).length;
+  const shortfallReasons: MentionMatrixResponse["sampling"]["shortfallReasons"] = [];
+  if (!snapshot.statistics.availableTextCount) shortfallReasons.push("no_text");
+  if (snapshot.selection !== "all" && snapshot.documents.length < snapshot.sampleLimit) {
+    if (snapshot.statistics.availableTextCount < snapshot.sampleLimit) shortfallReasons.push("text_population_exhausted");
+    if (snapshot.eligibleTextCount < snapshot.statistics.availableTextCount) shortfallReasons.push("projection_without_text");
+  }
+  if (snapshot.truncatedByByteBudget) shortfallReasons.push("byte_budget");
   return {
+    methodVersion: snapshot.selection === "all" ? "all-scoped-records-v1" : "platform-time-engagement-text-v2",
+    eligibleTextCount: snapshot.eligibleTextCount,
+    shortfallReasons,
     strategy: snapshot.selection === "all" ? "all_scoped_records" : "platform_time_engagement_stratified",
     seed: snapshot.seed,
     totalInScope: snapshot.totalInScope,

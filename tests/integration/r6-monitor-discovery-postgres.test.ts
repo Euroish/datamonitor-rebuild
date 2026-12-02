@@ -83,6 +83,7 @@ test("monitor discovery and matrix use the authorized stored scope without creat
   const staff = await post({}, headers(staffSession.token));
   assert.equal(staff.statusCode, 200, staff.body);
   assert.equal(staff.json().sampling.totalInScope, 5);
+  assert.equal(staff.json().statistics.totalCount, 5);
   assert.ok(staff.body.includes("hiddenprivate"));
   const before = await db.pool.query("SELECT (SELECT COUNT(*) FROM monitor_project) AS projects, (SELECT COUNT(*) FROM source_collection_job) AS jobs");
   const first = await post({});
@@ -93,6 +94,8 @@ test("monitor discovery and matrix use the authorized stored scope without creat
   assert.equal(result.status, "ready");
   assert.equal(result.scope.timeBasis, "published_at_or_first_seen");
   assert.equal(result.sampling.totalInScope, 4);
+  assert.equal(result.statistics.totalCount, 4);
+  assert.equal(result.statistics.availableTextCount, 4);
   assert.deepEqual(new Set(result.sampling.sampledContentIds), new Set([contents[0], contents[2], contents[3], contents[5]]));
   assert.ok(!first.body.includes("hiddenprivate") && !first.body.includes("outsidemonitor"));
   const coffee = result.keywords.find((row: { term: string }) => row.term === "coffee");
@@ -128,6 +131,8 @@ test("monitor discovery and matrix use the authorized stored scope without creat
   assert.equal(outside.json().status, "empty_scope");
   const window = await post({ scope: { from: "2026-01-03T00:00:00Z", to: "2026-01-04T00:00:00Z" } });
   assert.equal(window.statusCode, 200, window.body);
+  assert.equal(window.json().statistics.totalCount, 2);
+  assert.equal(window.json().statistics.byTime[0].totalCount, 2);
   assert.deepEqual(new Set(window.json().sampling.sampledContentIds), new Set([contents[2], contents[5]]));
   const overview = await app.inject({ url: `/v1/intelligence/monitors/${monitorId}/overview?from=2026-01-03T00%3A00%3A00Z&to=2026-01-04T00%3A00%3A00Z`, headers: viewerHeaders });
   assert.equal(overview.statusCode, 200, overview.body);
@@ -156,6 +161,7 @@ test("monitor discovery and matrix use the authorized stored scope without creat
   assert.equal(matrix.projectId, undefined);
   assert.equal(matrix.scope.timeBasis, "published_at_or_first_seen");
   assert.deepEqual(matrix.sampling.sampledContentIds, result.sampling.sampledContentIds);
+  assert.deepEqual(matrix.statistics, result.statistics);
   assert.equal(matrix.cells[0].contentCount, 3);
   assert.deepEqual(new Set(matrix.cells[0].evidence.map((item: { contentId: string }) => item.contentId)), new Set([contents[0], contents[2], contents[3]]));
   assert.ok(!matrixResponse.body.includes("hiddenprivate") && !matrixResponse.body.includes("outsidemonitor"));

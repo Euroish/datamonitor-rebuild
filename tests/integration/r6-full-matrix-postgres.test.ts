@@ -149,10 +149,17 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     (executor) => runMentionMatrix(db.pool, actor, batchProjectId, input, executor), 404,
   );
 
+  await db.pool.query(`WITH inserted AS (
+    INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
+      availability,engagement_score,content_evidence_key,content_version_fetched_at)
+    SELECT gen_random_uuid(),$1,'post','r6-sample-extra-' || n,'Jackery support.',NOW(),NOW(),NOW(),'available',0,'fixture',NOW()
+    FROM generate_series(1,4300) n RETURNING id
+  ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
+    SELECT $2,id,NOW(),NOW() FROM inserted`, [platform.id, sourceId]);
   const sampled = await runMentionMatrix(db.pool, actor, projectId, { ...input, analysisMode: "sampled" }, cpu);
-  assert.equal(sampled.sampling.sampledCount, 600);
+  assert.equal(sampled.sampling.sampledCount, 5000);
   const { rows: [outside] } = await db.pool.query<{ id: string; engagement_score: number }>(
-    "SELECT id,engagement_score FROM content WHERE external_id LIKE 'r6-full-%' AND NOT (id=ANY($1::uuid[])) LIMIT 1",
+    "SELECT id,engagement_score FROM content WHERE (external_id LIKE 'r6-full-%' OR external_id LIKE 'r6-sample-extra-%') AND NOT (id=ANY($1::uuid[])) LIMIT 1",
     [sampled.sampling.sampledContentIds],
   );
   const changingRank: CpuExecutor = {
@@ -173,6 +180,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 0, limit: 5, resultId: result.resultId, expectedFingerprint: result.analysisFingerprint },
   }, cpu), { statusCode: 409 });
 
+  await db.pool.query("DELETE FROM content_discovery WHERE collection_source_id=$1 AND content_id IN (SELECT id FROM content WHERE external_id LIKE 'r6-sample-extra-%')", [sourceId]);
   const captureLarge: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
       const ready = typeof job === "function" ? await job() : job;

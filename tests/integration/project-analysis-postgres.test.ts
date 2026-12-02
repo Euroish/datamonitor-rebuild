@@ -489,7 +489,9 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
       const missing = await app.inject({ method: "POST", url, headers: ownerHeaders, payload });
       assert.equal(missing.statusCode, 200, missing.body);
       assert.equal(missing.json().sampling.sampledWithTextCount, 4);
-      assert.equal(missing.json().sampling.sampledWithoutTextCount, 1);
+      assert.equal(missing.json().sampling.sampledWithoutTextCount, 0);
+      assert.equal(missing.json().statistics.totalCount, 5);
+      assert.equal(missing.json().statistics.withoutTextCount, 1);
       assert.equal(missing.json().cells[0].sampleSharePct, 25);
     } finally {
       await db.pool.query("UPDATE content SET title=$2,body_text=$3 WHERE id=$1", [missingText.id, missingText.title, missingText.body_text]);

@@ -87,14 +87,14 @@ async function discover(
     documents: snapshot.documents.map(({ id, fingerprint }) => [id, fingerprint]),
   })).digest("hex");
   const sampling = describeResearchSample(snapshot);
-  const status = !sampling.sampledCount ? "empty_scope" : !sampling.sampledWithTextCount ? "no_text"
+  const status = !snapshot.totalInScope ? "empty_scope" : !sampling.sampledWithTextCount ? "no_text"
     : !result.recognizedTextCount ? "no_recognized_tokens" : "ready";
 
   const resultId = randomUUID();
   const expiresAt = new Date(Date.parse(snapshot.snapshotAt) + 60 * 60 * 1000).toISOString();
   const response: DiscoveryResponse = {
     resultId, expiresAt, dataVersion: snapshot.ctx.dataVersion, analysisFingerprint, snapshotAt: snapshot.snapshotAt,
-    generatedAt: new Date().toISOString(), scope: snapshot.ctx.scope, sampling, status,
+    generatedAt: new Date().toISOString(), scope: snapshot.ctx.scope, statistics: snapshot.statistics, sampling, status,
     method: {
       version: METHOD,
       offsetUnit: "utf16_code_units_half_open",
@@ -110,7 +110,8 @@ async function discover(
         "Author handles are platform-scoped and only explicit thread_root references count as threads; missing authors and roots remain unknown.",
         selection === "all"
           ? "All currently authorized scoped records are included, but the token limit still applies to each record; this is not complete text or upstream coverage."
-          : "Sampling is deterministic and stratified, not random or representative.",
+          : "Sampling v2 round-robins platform/time/engagement strata of nonempty projected texts, up to 5,000 records and 16 MiB. Time tiers 1–3 are relative within each platform; tier 0 is undated. Stratum scopeCount counts eligible texts. This deterministic allocation is not proportional or representative.",
+        "Statistics count the complete authorized stored scope independently of the text sample. Available text means a nonblank stored title or body; eligibleTextCount additionally requires nonblank analysis projections. Time distributions show the latest 366 nonempty UTC buckets, with omittedTimeBucketCount and unknown coverage for absent buckets.",
         "Evidence identifies an original sentence and can include words beyond the token limit; excerpts longer than 512 UTF-16 units are truncated at the start of the sentence and may not contain the matched term. Sentence and excerpt offsets and hash refer to the original projected field, not a translation or an edited version.",
       ],
     },

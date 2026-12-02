@@ -5,7 +5,7 @@ import type { Actor } from "../../packages/contracts/src/access";
 import { bootstrapOwner, createSession } from "../../src/modules/access/sql";
 import { runMentionMatrix } from "../../src/modules/research/mention-matrix";
 import { runResearchDiscovery } from "../../src/modules/research/discovery";
-import { createCpuExecutor } from "../../src/platform/cpu-executor";
+import { createCpuExecutor, type CpuExecutor } from "../../src/platform/cpu-executor";
 import { testDatabase } from "../helpers/database";
 
 test("R6 stratifies a bounded sample across platforms, time and engagement and enforces the byte budget", async (t) => {
@@ -40,7 +40,7 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
          'post', 'r6-sample-' || n, NULL, 'Cursor price ' || repeat('💧', 4000),
          CASE WHEN n%50=0 THEN NULL ELSE NOW() - make_interval(days => n) END,
          NOW(), NOW(), 'available', (n*17)%101, 'r6-sample-ev-' || n, NOW()
-       FROM generate_series(1,720) AS n RETURNING id,source_id
+       FROM generate_series(1,1100) AS n RETURNING id,source_id
      )
      INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
      SELECT CASE WHEN source_id=$1::uuid THEN $3::uuid ELSE $4::uuid END,id,NOW(),NOW() FROM inserted`,
@@ -57,12 +57,15 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
   const second = await runMentionMatrix(db.pool, actor, projectId, { ...input,
     evidence: { objectLabel: "Cursor", attributeLabel: "price", offset: 4, limit: 25, resultId: first.resultId, expectedFingerprint: first.analysisFingerprint },
   }, cpu);
-  assert.equal(first.sampling.totalInScope, 720);
-  assert.equal(first.sampling.candidateCount, 600);
-  assert.equal(first.sampling.sampleLimit, 600);
+  assert.equal(first.sampling.totalInScope, 1100);
+  assert.equal(first.statistics.totalCount, 1100);
+  assert.equal(first.statistics.availableTextCount, 1100);
+  assert.equal(first.sampling.candidateCount, 1100);
+  assert.equal(first.sampling.sampleLimit, 5000);
   assert.equal(first.sampling.includesAllScopeRecords, false);
-  assert.ok(first.sampling.sampledCount > 0 && first.sampling.sampledCount < 600);
+  assert.ok(first.sampling.sampledCount > 0 && first.sampling.sampledCount < 1100);
   assert.equal(first.sampling.truncatedByByteBudget, true);
+  assert.deepEqual(first.sampling.shortfallReasons, ["text_population_exhausted", "byte_budget"]);
   assert.ok(first.sampling.estimatedInputBytes <= first.sampling.byteBudget);
   assert.equal(first.sampling.bodyTruncatedCount, first.sampling.sampledCount);
   assert.equal(first.cells[0].contentCount, first.sampling.sampledCount);
@@ -87,7 +90,7 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
   assert.equal(reviewed.cells[0].review?.evidence[0].evidence.contentId, later.contentId);
   assert.ok(first.sampling.earliestSampleAt && first.sampling.latestSampleAt);
   assert.equal(first.sampling.undatedSampleCount, first.sampling.strata.filter((row) => row.timeTier === 0).reduce((n, row) => n + row.sampledCount, 0));
-  assert.equal(first.sampling.strata.reduce((n, row) => n + row.scopeCount, 0), 720);
+  assert.equal(first.sampling.strata.reduce((n, row) => n + row.scopeCount, 0), 1100);
   assert.equal(first.sampling.strata.reduce((n, row) => n + row.sampledCount, 0), first.sampling.sampledCount);
   assert.deepEqual(new Set(first.sampling.strata.map((row) => row.platform)), new Set(["reddit", "x"]));
   assert.ok(first.sampling.strata.some((row) => row.timeTier === 0));
@@ -98,4 +101,77 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
   assert.equal(discovery.keywords.find((row) => row.term === "cursor")?.contentCount, discovery.sampling.sampledCount);
   assert.deepEqual(new Set(discovery.keywords.find((row) => row.term === "cursor")?.byPlatform.map((row) => row.platform)), new Set(["reddit", "x"]));
 
+});
+
+test("R6 separates complete-scope statistics from eligible texts, samples and bounded time distributions", async (t) => {
+  const db = await testDatabase();
+  t.after(db.close);
+  const userId = randomUUID(), projectId = randomUUID(), sourceA = randomUUID(), sourceB = randomUUID();
+  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'r6-statistics@example.test','owner','active')", [userId]);
+  const session = await createSession(db.pool, userId, "browser", [], null, 1);
+  const actor: Actor = { sessionId: session.id, userId, email: "r6-statistics@example.test", role: "owner",
+    clientKind: "browser", scopes: [], allowedSourceIds: null };
+  const { rows: [platform] } = await db.pool.query<{ id: string }>("SELECT id FROM source WHERE code='reddit'");
+  await db.pool.query(`INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,state,created_at,updated_at)
+    SELECT id,$1,'external_ingest','R6 statistics',jsonb_build_object('type','search','query',id::text),'post','pull','active',NOW(),NOW()
+    FROM unnest($2::uuid[]) id`, [platform.id, [sourceA, sourceB]]);
+  await db.pool.query(`INSERT INTO monitor_project(id,name,owner_user_id,visibility,dataset_mode)
+    VALUES($1,'R6 statistics',$2,'private','source_filter')`, [projectId, userId]);
+  await db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2),($1,$3)",
+    [projectId, sourceA, sourceB]);
+  const blankTexts = [null, "", " \t\n\r\f\v", "\u00a0\ufeff", "\u1680\u2000\u200a", "\u2028\u2029\u202f\u205f\u3000"];
+  await db.pool.query(`WITH inserted AS (
+    INSERT INTO content(id,source_id,kind,external_id,body_text,community_name,created_at_source,first_seen_at,last_seen_at,
+      availability,engagement_score,content_evidence_key,content_version_fetched_at)
+    SELECT gen_random_uuid(),$1,'post','r6-statistics-' || n,
+      CASE WHEN n<=6 THEN ($3::text[])[n] WHEN n=7 THEN repeat(' ',4100) || 'coffee grinder.' ELSE 'coffee grinder works.' END,
+      CASE WHEN n<=6 THEN 'blank' ELSE 'text' END,
+      CASE WHEN n=5208 THEN NULL ELSE TIMESTAMPTZ '2026-01-01' + (n % 400) * interval '1 day' END,
+      NOW(),NOW(),'available',n%100,'fixture',NOW()
+    FROM generate_series(1,5208) n RETURNING id
+  ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
+    SELECT source_id,id,NOW(),NOW() FROM inserted CROSS JOIN unnest($2::uuid[]) source_id`,
+    [platform.id, [sourceA, sourceB], blankTexts]);
+  const cpu = createCpuExecutor();
+  t.after(() => cpu.stop());
+  const result = await runResearchDiscovery(db.pool, actor, projectId, {}, cpu);
+  assert.equal(result.statistics.totalCount, 5208, "multiple source discoveries do not multiply canonical records");
+  assert.equal(result.statistics.availableTextCount, 5202);
+  assert.equal(result.statistics.withoutTextCount, 6);
+  assert.equal(result.statistics.undatedCount, 1);
+  assert.deepEqual(result.statistics.byPlatform, [{ platform: "reddit", totalCount: 5208, availableTextCount: 5202 }]);
+  assert.equal(result.statistics.byTime.length, 366);
+  assert.equal(result.statistics.omittedTimeBucketCount, 34);
+  assert.equal(result.statistics.missingBuckets, "unknown_coverage");
+  assert.ok(Date.parse(result.statistics.byTime[0].bucket) < Date.parse(result.statistics.byTime[365].bucket));
+  assert.equal(result.sampling.eligibleTextCount, 5201);
+  assert.equal(result.sampling.sampledCount, 5000);
+  assert.equal(result.sampling.sampledWithoutTextCount, 0);
+  assert.equal(result.sampling.strata.reduce((sum, row) => sum + row.scopeCount, 0), 5201);
+  assert.equal(result.keywords.find((row) => row.term === "coffee")?.contentCount, 5000);
+  assert.deepEqual(result.sampling.shortfallReasons, []);
+  const noText = await runResearchDiscovery(db.pool, actor, projectId, { scope: { communities: ["blank"], bucket: "6h" } }, cpu);
+  assert.equal(noText.status, "no_text");
+  assert.equal(noText.statistics.totalCount, 6);
+  assert.equal(noText.statistics.bucket, "6h");
+  assert.equal(noText.statistics.byTime.length, 6);
+  assert.equal(noText.statistics.byTime.reduce((sum, row) => sum + row.totalCount, 0), 6);
+  assert.equal(noText.sampling.sampledCount, 0);
+  assert.ok(noText.sampling.shortfallReasons.includes("no_text"));
+  const empty = await runResearchDiscovery(db.pool, actor, projectId, { scope: { sourceIds: [] } }, cpu);
+  assert.equal(empty.status, "empty_scope");
+  assert.equal(empty.statistics.totalCount, 0);
+  assert.deepEqual(empty.statistics.byPlatform, []);
+  const changing: CpuExecutor = {
+    async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
+      const output = await cpu.run<T>(job);
+      await db.pool.query("UPDATE content SET body_text='now usable text' WHERE external_id='r6-statistics-1'");
+      return output;
+    },
+    async stop() {},
+  };
+  await assert.rejects(runResearchDiscovery(db.pool, actor, projectId, {}, changing), { statusCode: 409 });
+  await assert.rejects(runResearchDiscovery(db.pool, actor, projectId, { evidence: {
+    kind: "keyword", key: "coffee", offset: 0, limit: 1, resultId: result.resultId, expectedFingerprint: result.analysisFingerprint,
+  } }, cpu), { statusCode: 409 });
 });

@@ -399,6 +399,31 @@ const MentionEvidence = Type.Object({
   attributeMatch: MentionMatch,
 });
 
+export const ResearchScopeStatistics = Type.Object({
+  population: Type.Literal("authorized_stored_records"),
+  totalCount: Type.Integer({ minimum: 0 }),
+  availableTextCount: Type.Integer({ minimum: 0 }),
+  withoutTextCount: Type.Integer({ minimum: 0 }),
+  undatedCount: Type.Integer({ minimum: 0 }),
+  timeBasis: MonitorResearchTimeBasis,
+  bucket: ResearchBucket,
+  timezone: Type.Literal("UTC"),
+  missingBuckets: Type.Literal("unknown_coverage"),
+  byPlatform: Type.Array(Type.Object({
+    platform: Platform,
+    totalCount: Type.Integer({ minimum: 0 }),
+    availableTextCount: Type.Integer({ minimum: 0 }),
+  })),
+  byTime: Type.Array(Type.Object({
+    bucket: DateTime,
+    totalCount: Type.Integer({ minimum: 0 }),
+    availableTextCount: Type.Integer({ minimum: 0 }),
+  }), { maxItems: 366 }),
+  timeBucketLimit: Type.Literal(366),
+  omittedTimeBucketCount: Type.Integer({ minimum: 0 }),
+}, { additionalProperties: false });
+export type ResearchScopeStatistics = Static<typeof ResearchScopeStatistics>;
+
 export const MentionMatrixResponse = Type.Object({
   projectId: Id,
   resultId: Id,
@@ -447,11 +472,16 @@ export const MentionMatrixResponse = Type.Object({
     limit: Type.Integer({ minimum: 1 }),
     hasMore: Type.Boolean(),
   })]),
+  statistics: ResearchScopeStatistics,
   sampling: Type.Object({
+    methodVersion: Type.Union([Type.Literal("platform-time-engagement-text-v2"), Type.Literal("all-scoped-records-v1")]),
+    eligibleTextCount: Type.Integer({ minimum: 0 }),
+    shortfallReasons: Type.Array(Type.Union([Type.Literal("no_text"), Type.Literal("text_population_exhausted"),
+      Type.Literal("projection_without_text"), Type.Literal("byte_budget")])),
     strategy: Type.Union([Type.Literal("platform_time_engagement_stratified"), Type.Literal("all_scoped_records")]),
     seed: Type.String(),
     totalInScope: Type.Integer({ minimum: 0 }),
-    scopeLimit: Type.Integer({ minimum: 0 }),
+    scopeLimit: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
     sampleLimit: Type.Integer({ minimum: 0 }),
     candidateCount: Type.Integer({ minimum: 0 }),
     sampledCount: Type.Integer({ minimum: 0 }),
@@ -590,6 +620,7 @@ const DiscoveryResponseFields = {
   snapshotAt: DateTime,
   generatedAt: DateTime,
   scope: MentionMatrixResponse.properties.scope,
+  statistics: ResearchScopeStatistics,
   sampling: MentionMatrixResponse.properties.sampling,
   status: Type.Union([Type.Literal("ready"), Type.Literal("empty_scope"),
     Type.Literal("no_text"), Type.Literal("no_recognized_tokens")]),

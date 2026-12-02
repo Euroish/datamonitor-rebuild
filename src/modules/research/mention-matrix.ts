@@ -161,6 +161,7 @@ async function mentionMatrix(
     snapshotAt: snapshot.snapshotAt,
     generatedAt: new Date().toISOString(),
     scope: snapshot.ctx.scope,
+    statistics: snapshot.statistics,
     method: {
       version: "literal-sentence-cooccurrence-v2",
       offsetUnit: "utf16_code_units_half_open",
@@ -175,7 +176,8 @@ async function mentionMatrix(
         "Handles are platform-scoped; only explicit thread_root references count as threads. Missing identities and roots remain unknown.",
         selection === "all"
           ? "All currently authorized scoped records and their stored title/body participate; this does not establish complete upstream or platform coverage."
-          : "Time tier 0 means undated; other time and engagement tiers are relative within each platform. Sampling is deterministic, not random or representative.",
+          : "Sampling v2 round-robins platform/time/engagement strata of nonempty projected texts, up to 5,000 records and 16 MiB. Time tier 0 means undated; other tiers are relative within each platform. Stratum scopeCount counts eligible texts. This allocation is not proportional or representative.",
+        "Statistics cover the complete authorized stored scope, not the sample. Available text means nonblank stored title/body; eligibleTextCount requires nonblank projections. Time distributions show the latest 366 nonempty UTC buckets and report omittedTimeBucketCount; absent buckets have unknown coverage.",
         "Evidence offsets and hashes address the original projected field, not a translation or the current edited version. The default is four excerpts per cell; a selected cell can be paged.",
         "Review verdicts and the claim are supplied by the requesting user, not verified conclusions. Unreviewed counts cover candidate content-cell pairs, not all relevant evidence; reviews are not persisted.",
         "The read is a snapshot, not a frozen corpus; changed inputs may prevent exact reproduction even when the sampling seed is unchanged.",

@@ -45,7 +45,11 @@ test("R6 full discovery uses all authorized records while reporting the per-cont
   const sampledResponse = await post({});
   assert.equal(sampledResponse.statusCode, 200, sampledResponse.body);
   const sampled = sampledResponse.json();
-  assert.equal(sampled.sampling.sampledCount, 600);
+  assert.equal(sampled.sampling.sampledCount, 704);
+  assert.equal(sampled.statistics.totalCount, 705);
+  assert.equal(sampled.statistics.availableTextCount, 705);
+  assert.equal(sampled.sampling.eligibleTextCount, 704);
+  assert.deepEqual(sampled.sampling.shortfallReasons, ["text_population_exhausted", "projection_without_text"]);
   assert.equal(sampled.method.projection, "postgres_left_title_512_body_4000_codepoints_v1");
   assert.equal(sampled.keywords.find((row: { term: string }) => row.term === "uniquequartz"), undefined);
   const explicitSample = await post({ analysisMode: "sampled" });

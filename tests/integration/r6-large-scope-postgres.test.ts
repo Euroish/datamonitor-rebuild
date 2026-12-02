@@ -8,7 +8,7 @@ import { runMonitorResearchDiscovery, runResearchDiscovery } from "../../src/mod
 import type { CpuExecutor } from "../../src/platform/cpu-executor";
 import { testDatabase } from "../helpers/database";
 
-test("R6 analyzes a bounded, explicitly sampled scope above 50,000 records and detects membership changes", async (t) => {
+test("R6 counts the complete scope above 100,000 records with bounded text input and detects membership changes", async (t) => {
   const db = await testDatabase();
   t.after(db.close);
   const userId = randomUUID(), sourceId = randomUUID(), monitorId = randomUUID(), projectId = randomUUID();
@@ -46,9 +46,16 @@ test("R6 analyzes a bounded, explicitly sampled scope above 50,000 records and d
   });
   const result = await runMonitorResearchDiscovery(db.pool, actor, monitorId, {}, executor());
   assert.equal(result.sampling.totalInScope, 50001);
-  assert.equal(result.sampling.sampledCount, 600);
+  assert.equal(result.sampling.sampledCount, 5000);
+  assert.equal(result.sampling.methodVersion, "platform-time-engagement-text-v2");
+  assert.equal(result.sampling.scopeLimit, null);
+  assert.equal(result.statistics.totalCount, 50001);
+  assert.equal(result.statistics.availableTextCount, 50001);
+  assert.equal(result.statistics.byPlatform[0].totalCount, 50001);
+  assert.equal(result.statistics.byTime.reduce((n, row) => n + row.totalCount, 0), 50001);
+  assert.deepEqual(result.sampling.shortfallReasons, []);
   assert.equal(result.sampling.includesAllScopeRecords, false);
-  assert.equal(result.keywords.find((row) => row.term === "grinder")?.contentCount, 600);
+  assert.equal(result.keywords.find((row) => row.term === "grinder")?.contentCount, 5000);
   assert.equal(result.sampling.strata.reduce((sum, row) => sum + row.scopeCount, 0), 50001);
   const { rows: [unsampled] } = await db.pool.query<{ id: string }>(
     "SELECT id FROM content WHERE external_id LIKE 'r6-large-%' AND NOT (id=ANY($1::uuid[])) LIMIT 1",
@@ -69,11 +76,13 @@ test("R6 analyzes a bounded, explicitly sampled scope above 50,000 records and d
     SELECT $1,id,NOW(),NOW() FROM content WHERE external_id LIKE 'r6-boundary-%' AND external_id <> 'r6-boundary-50000'`, [sourceId]);
   const atLimit = await runMonitorResearchDiscovery(db.pool, actor, monitorId, {}, executor());
   assert.equal(atLimit.sampling.totalInScope, 100000);
-  assert.equal(atLimit.sampling.sampledCount, 600);
+  assert.equal(atLimit.sampling.sampledCount, 5000);
   await db.pool.query(`INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
     SELECT $1,id,NOW(),NOW() FROM content WHERE external_id='r6-boundary-50000'`, [sourceId]);
-  await assert.rejects(runMonitorResearchDiscovery(db.pool, actor, monitorId, {}, executor()), { statusCode: 422 });
-  await assert.rejects(runResearchDiscovery(db.pool, actor, projectId, {}, executor()), {
-    statusCode: 422, message: /limited to 100000 scoped records/,
-  });
+  const aboveOldLimit = await runMonitorResearchDiscovery(db.pool, actor, monitorId, { scope: { timeBasis: "published" } }, executor());
+  assert.equal(aboveOldLimit.statistics.totalCount, 100001);
+  assert.equal(aboveOldLimit.sampling.sampledCount, 5000);
+  const projectResult = await runResearchDiscovery(db.pool, actor, projectId, {}, executor());
+  assert.deepEqual(projectResult.statistics, aboveOldLimit.statistics);
+  assert.equal(projectResult.sampling.sampledCount, 5000);
 });
