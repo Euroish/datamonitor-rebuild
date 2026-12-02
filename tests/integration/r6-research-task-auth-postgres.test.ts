@@ -1,10 +1,33 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import type { Pool } from "pg";
 import type { Actor } from "../../packages/contracts/src/access";
 import { cancelResearchTask, createResearchTask, createResearchTaskRuntime, deleteResearchTask, retryResearchTask, type ResearchTaskRuntime } from "../../src/modules/research/tasks";
 import type { CpuExecutor } from "../../src/platform/cpu-executor";
 import { testDatabase } from "../helpers/database";
+
+function withCommitHook(pool: Pool, hook: (commit: () => Promise<unknown>) => Promise<unknown>): Pool {
+  return new Proxy(pool, {
+    get(target, property) {
+      if (property === "connect") return async () => {
+        const client = await target.connect();
+        return new Proxy(client, {
+          get(inner, key) {
+            if (key === "query") return (...args: unknown[]) => {
+              const query = () => Reflect.apply(inner.query, inner, args) as Promise<unknown>;
+              return args[0] === "COMMIT" ? hook(query) : query();
+            };
+            const value: unknown = Reflect.get(inner, key, inner);
+            return typeof value === "function" ? value.bind(inner) : value;
+          },
+        });
+      };
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
 
 test("research task cancellation and deletion cannot signal a task from another project", async (t) => {
   const db = await testDatabase();
@@ -24,6 +47,11 @@ test("research task cancellation and deletion cannot signal a task from another 
   await assert.rejects(cancelResearchTask(db.pool, actor, projectA, taskId, runtime), { statusCode: 404 });
   await assert.rejects(deleteResearchTask(db.pool, actor, projectA, taskId, runtime), { statusCode: 404 });
   assert.deepEqual(signalled, []);
+  const failingCommit = withCommitHook(db.pool, async () => { throw new Error("fixture commit failure"); });
+  await assert.rejects(cancelResearchTask(failingCommit, actor, projectB, taskId, runtime), /fixture commit failure/);
+  await assert.rejects(deleteResearchTask(failingCommit, actor, projectB, taskId, runtime), /fixture commit failure/);
+  assert.deepEqual(signalled, [], "rolled-back changes must not cancel or remove runtime work");
+  assert.equal((await db.pool.query("SELECT status FROM intel_research_task WHERE id=$1", [taskId])).rows[0].status, "running");
   const cancelled = await cancelResearchTask(db.pool, actor, projectB, taskId, runtime);
   assert.equal(cancelled.status, "cancelled");
   assert.deepEqual(signalled, [taskId]);
@@ -100,8 +128,23 @@ test("a cancelled execution cannot cancel or publish over its retry", async (t) 
   try {
     const task = await createResearchTask(db.pool, actor, projectId, { taskType: "sentiment", scope: {}, config: {} }, cpu, runtime);
     await started;
-    await cancelResearchTask(db.pool, actor, projectId, task.id, runtime);
-    await retryResearchTask(db.pool, actor, projectId, task.id, cpu, runtime);
+    let commitDone!: () => void, continueCancel!: () => void;
+    const committed = new Promise<void>((resolve) => { commitDone = resolve; });
+    const cancelGate = new Promise<void>((resolve) => { continueCancel = resolve; });
+    const delayedCancelPool = withCommitHook(db.pool, async (commit) => {
+      const result = await commit();
+      commitDone();
+      await cancelGate;
+      return result;
+    });
+    const cancel = cancelResearchTask(delayedCancelPool, actor, projectId, task.id, runtime);
+    await committed;
+    try {
+      await retryResearchTask(db.pool, actor, projectId, task.id, cpu, runtime);
+    } finally {
+      continueCancel();
+    }
+    await cancel;
     await new Promise((resolve) => setTimeout(resolve, 150));
     assert.equal(calls, 1, "the retry must wait for the previous execution to exit");
     release();

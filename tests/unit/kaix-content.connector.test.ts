@@ -105,6 +105,7 @@ test("small search jobs without comments (and account jobs) stay single-run", as
     });
     assert.equal(page.nextCheckpoint, null);
     assert.equal(page.items.length, 1);
+    assert.equal(page.exhausted, false, "a bounded response without a cursor cannot prove historical exhaustion");
     assert.equal(f.requests.filter(({ input }) => input).length, 1);
   }
 });
@@ -149,6 +150,7 @@ test("staged search ranks in-window communities, adds older unique posts, then h
   };
   const seed = await page([a, b, a, c, { ...tooOld, subreddit: "outside" }, { ...low, subreddit: "filtered" }], null);
   assert.deepEqual(seed.items.map(({ externalId }) => externalId), [a.fullName, b.fullName, c.fullName]);
+  assert.equal(seed.diagnostics?.duplicatesSkipped, 1);
   assert.deepEqual([seed.input.sort, seed.input.time, seed.input.includeComments], ["new", "all", false]);
   assert.deepEqual(seed.nextCheckpoint, { phase: "fanout", subreddits: ["fixture", "another"], subIndex: 0,
     seenPostIds: [a.fullName, b.fullName, c.fullName], candidates: [{ id: c.fullName, count: 9 }, { id: a.fullName, count: 3 }] });
@@ -337,6 +339,25 @@ test("kaix still enforces the exact window and both engagement thresholds on new
     seenPostIds: ["t3_atstart", "t3_recent"], candidates: [],
   });
   assert.equal(f.requests.filter((request) => request.input).length, 1);
+});
+
+test("kaix bounded post threads never claim the comments are exhausted", async () => {
+  for (const rows of [
+    [{ ...root, numComments: 20 }, comment, { ...comment, id: "second", fullName: "t1_second" }],
+    [{ ...root, numComments: 20 }, comment],
+    [{ ...root, numComments: 0 }],
+  ]) {
+    const f = fixture([receipt("SUCCEEDED"), rows]);
+    const page = await f.connector.collectPage({
+      ...bounds, source: sourceFixture({ contentKind: "comment", target: { type: "post", postId: "root123" } }),
+      limit: 20, maxCommentsPerPost: 2, checkpoint: null, execution: f.execution(),
+    });
+    assert.equal(page.items.length, rows.length);
+    assert.equal(page.nextCheckpoint, null);
+    assert.equal(page.coverage, "partial");
+    assert.equal(page.exhausted, false, "no cursor or returned-count comparison proves the thread complete");
+    assert.match(page.warning ?? "", /bounded|sample/i);
+  }
 });
 
 test("kaix root/comment hydration retains old context, long IDs and deletion markers", async () => {

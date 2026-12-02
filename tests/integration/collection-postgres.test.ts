@@ -47,7 +47,7 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
       type: "comment", id: `reply${i}`, subreddit: "fixture", createdUtc: to.getTime() / 1000 - 86400,
       linkId: id, parentId: id, body: "Fixture reply",
     }))]);
-    return Response.json(input.subreddit ? [older] : seed);
+    return Response.json(input.subreddit ? [older] : [...seed, seed[7]]);
   });
   const app = await buildApp({ pool: db.pool, sessionSecret: "staged-fixture-".repeat(3), origin, secureCookies: false, providers: [connector] });
   t.after(() => app.close());
@@ -96,6 +96,9 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
   await runStage();
   assert.equal((await job()).status, "succeeded");
   assert.equal((await job()).records_processed, 253);
+  assert.equal((await job()).result_summary.accounting.acceptedPrimary, 251);
+  assert.equal((await job()).result_summary.accounting.acceptedSecondary, 2);
+  assert.equal((await job()).result_summary.accounting.duplicatesSkipped, 1);
   assert.equal((await job()).coverage, "partial");
   assert.deepEqual((await job()).provider_state.completedRuns.map((run: { runId: string }) => run.runId), ["run1", "run2"]);
   assert.equal((await job()).provider_state.runId, "run3");
@@ -106,8 +109,15 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
 
   failHydration = true;
   await createJob("Staged interruption");
-  for (let i = 0; i < 3; i++) await runStage();
+  await runStage();
+  await db.pool.query(`UPDATE source_collection_job SET result_summary=jsonb_set(result_summary,'{accounting}',
+    (result_summary->'accounting')-'accountingVersion'-'acceptedSecondary') WHERE id=$1`, [jobId]);
+  for (let i = 0; i < 2; i++) await runStage();
   assert.equal((await job()).status, "failed");
+  assert.equal((await job()).result_summary.accounting.acceptedPrimary, null);
+  assert.equal((await job()).result_summary.accounting.acceptedSecondary, null);
+  assert.equal((await job()).result_summary.accounting.duplicatesSkipped, null);
+  assert.equal((await job()).result_summary.accounting.legacyUnclassifiedAccepted, 250);
   assert.equal((await job()).provider_state.phase, "unknown");
   assert.deepEqual((await job()).provider_state.completedRuns.map((run: { runId: string }) => run.runId), ["run4", "run5"]);
   assert.equal((await job()).pages_committed, 2);

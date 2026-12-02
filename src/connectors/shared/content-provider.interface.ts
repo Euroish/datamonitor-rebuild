@@ -55,6 +55,9 @@ export interface CollectedPageDiagnostics {
   parsedValid: number;
   inWindowMatched: number;
   filteredOutOfWindow: number;
+  /** Connector-local rejections before its page is returned to the worker. */
+  duplicatesSkipped?: number;
+  overflowCount?: number;
   timeWindowMode: TimeWindowFilterMode;
   activeSliceIndex?: number;
   sliceCount?: number;

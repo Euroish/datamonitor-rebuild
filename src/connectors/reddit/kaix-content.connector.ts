@@ -191,6 +191,8 @@ export class KaixContentConnector implements ContentProvider {
     const items: CollectedContent[] = [];
     let parsedValid = 0;
     let filteredOutOfWindow = 0;
+    let duplicatesSkipped = 0;
+    let overflowCount = 0;
     const staged = fanoutPages > 0 || hydratePosts > 0;
     const seen = new Set<string>(previous ? previous.seen as string[] : stage?.phase === "fanout" ? stage.seenPostIds : []);
     const commentThreads = new Set<string>(previous ? previous.commentThreads as string[] : []);
@@ -229,9 +231,12 @@ export class KaixContentConnector implements ContentProvider {
         if (item.kind === "comment") commentThreads.add(root);
         // Roots already passed discovery and were committed in a prior page.
         if (stage?.phase === "hydrate_comments") {
-          if (item.kind === "comment" && !seen.has(item.externalId)) {
-            seen.add(item.externalId);
-            items.push(item);
+          if (item.kind === "comment") {
+            if (seen.has(item.externalId)) duplicatesSkipped++;
+            else {
+              seen.add(item.externalId);
+              items.push(item);
+            }
           }
           continue;
         }
@@ -255,13 +260,18 @@ export class KaixContentConnector implements ContentProvider {
         continue;
       }
       if (staged) {
-        if (seen.has(item.externalId) || seen.size >= request.limit) continue;
+        if (seen.has(item.externalId)) {
+          duplicatesSkipped++;
+          continue;
+        }
+        if (seen.size >= request.limit) {
+          overflowCount++;
+          continue;
+        }
         seen.add(item.externalId);
       }
       items.push(item);
     }
-    const returnedItems = Number(previous?.returnedItems ?? 0) +
-      data.filter(row => object(row)?.type === request.source.contentKind).length;
     const reportedComments = Boolean(previous?.reportedComments) || items.some(item =>
       item.kind === "post" && (item.observation.metrics["reddit.num_comments"] ?? 0) > 0,
     );
@@ -286,7 +296,7 @@ export class KaixContentConnector implements ContentProvider {
       state: hasMore ? {
         ...base, datasetOffset,
         kaixProgress: { seen: [...seen], commentThreads: [...commentThreads], candidates,
-          density: [...density.entries()], returnedItems, reportedComments, hasComments },
+          density: [...density.entries()], reportedComments, hasComments },
       } : { ...base, datasetOffset },
     };
     const executionSpec = object(saved?.executionSpec);
@@ -307,6 +317,8 @@ export class KaixContentConnector implements ContentProvider {
       parsedValid,
       inWindowMatched: items.length,
       filteredOutOfWindow,
+      duplicatesSkipped,
+      overflowCount,
       timeWindowMode: "post_filter",
     };
     if (hasMore) return {
@@ -335,8 +347,8 @@ export class KaixContentConnector implements ContentProvider {
       diagnostics,
       nextCheckpoint,
       continueAfterLimit: nextCheckpoint?.phase === "hydrate_comments",
-      // A bounded staged sample cannot certify exhaustion of the search window.
-      exhausted: !runChunk.failure && !staged && !missingComments && (target.type === "post" || returnedItems < request.limit),
+      // Bounded datasets, including thread replies, have no cursor proving exhaustion.
+      exhausted: false,
       coverage: "partial" as const,
       warning: missingComments
         ? "Kaix returned no comment records for one or more requested threads. Check the Actor run before retrying."

@@ -336,12 +336,13 @@ const MentionReviewReference = Type.Object({
 
 export const MentionMatrixInput = Type.Object({
   scope: AnalysisScopeInput,
+  analysisMode: Type.Optional(Type.Union([Type.Literal("sampled"), Type.Literal("all")])),
   objects: Type.Array(MentionDefinition, { minItems: 1, maxItems: 6 }),
   attributes: Type.Array(MentionDefinition, { minItems: 1, maxItems: 8 }),
   evidence: Type.Optional(Type.Object({
     objectLabel: Type.String({ minLength: 1, maxLength: 80 }),
     attributeLabel: Type.String({ minLength: 1, maxLength: 80 }),
-    offset: Type.Integer({ minimum: 0, maximum: 600 }),
+    offset: Type.Integer({ minimum: 0, maximum: 5000 }),
     limit: Type.Integer({ minimum: 1, maximum: 100 }),
     expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
   }, { additionalProperties: false })),
@@ -422,7 +423,7 @@ export const MentionMatrixResponse = Type.Object({
   method: Type.Object({
     version: Type.Literal("literal-sentence-cooccurrence-v2"),
     offsetUnit: Type.Literal("utf16_code_units_half_open"),
-    projection: Type.Literal("postgres_left_title_512_body_4000_codepoints_v1"),
+    projection: Type.Union([Type.Literal("postgres_left_title_512_body_4000_codepoints_v1"), Type.Literal("postgres_full_title_body_v1")]),
     segmentationEngine: Type.String(),
     notes: Type.Array(Type.String()),
   }),
@@ -443,7 +444,7 @@ export const MentionMatrixResponse = Type.Object({
     hasMore: Type.Boolean(),
   })]),
   sampling: Type.Object({
-    strategy: Type.Literal("platform_time_engagement_stratified"),
+    strategy: Type.Union([Type.Literal("platform_time_engagement_stratified"), Type.Literal("all_scoped_records")]),
     seed: Type.String(),
     totalInScope: Type.Integer({ minimum: 0 }),
     scopeLimit: Type.Integer({ minimum: 0 }),

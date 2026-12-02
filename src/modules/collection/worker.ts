@@ -398,13 +398,18 @@ type JobSliceAccounting = {
 };
 
 type JobAccountingSummary = {
+  accountingVersion: 2;
   rawScanned: number;
   parsedValid: number;
   inWindowMatched: number;
   filteredOutOfWindow: number;
-  acceptedPrimary: number;
-  duplicatesSkipped: number;
-  overflowCount: number;
+  acceptedPrimary: number | null;
+  acceptedSecondary: number | null;
+  legacyUnclassifiedAccepted?: number;
+  legacyWorkerDuplicatesSkipped?: number;
+  legacyWorkerOverflowCount?: number;
+  duplicatesSkipped: number | null;
+  overflowCount: number | null;
   canonicalInserted: number;
   canonicalUpdated: number;
   timeWindowMode: string;
@@ -420,6 +425,7 @@ function mergeJobAccounting(
     inWindowMatched: number;
     filteredOutOfWindow: number;
     acceptedPrimary: number;
+    acceptedSecondary: number;
     duplicatesSkipped: number;
     overflowCount: number;
     canonicalInserted: number;
@@ -435,6 +441,12 @@ function mergeJobAccounting(
   const prevAcc = prevObj.accounting && typeof prevObj.accounting === "object" && !Array.isArray(prevObj.accounting)
     ? (prevObj.accounting as Record<string, unknown>)
     : {};
+  const legacyCounts = prevAcc.acceptedPrimary !== undefined && prevAcc.accountingVersion !== 2;
+  const primaryUnknown = legacyCounts || prevAcc.acceptedPrimary === null;
+  const secondaryUnknown = legacyCounts || prevAcc.acceptedSecondary === null;
+  const legacyUnclassifiedAccepted = legacyCounts ? Number(prevAcc.acceptedPrimary) : prevAcc.legacyUnclassifiedAccepted;
+  const legacyWorkerDuplicatesSkipped = legacyCounts ? Number(prevAcc.duplicatesSkipped ?? 0) : prevAcc.legacyWorkerDuplicatesSkipped;
+  const legacyWorkerOverflowCount = legacyCounts ? Number(prevAcc.overflowCount ?? 0) : prevAcc.legacyWorkerOverflowCount;
   const prevIds = Array.isArray(prevAcc.rawChunkIds)
     ? prevAcc.rawChunkIds.filter((v): v is string => typeof v === "string")
     : [];
@@ -461,13 +473,18 @@ function mergeJobAccounting(
     timeSlices = { total, earlierPagesUnknown: previousSlices?.earlierPagesUnknown ?? earlierPages > 0, queried };
   }
   return {
+    accountingVersion: 2,
     rawScanned: Number(prevAcc.rawScanned ?? 0) + delta.rawScanned,
     parsedValid: Number(prevAcc.parsedValid ?? 0) + delta.parsedValid,
     inWindowMatched: Number(prevAcc.inWindowMatched ?? 0) + delta.inWindowMatched,
     filteredOutOfWindow: Number(prevAcc.filteredOutOfWindow ?? 0) + delta.filteredOutOfWindow,
-    acceptedPrimary: Number(prevAcc.acceptedPrimary ?? 0) + delta.acceptedPrimary,
-    duplicatesSkipped: Number(prevAcc.duplicatesSkipped ?? 0) + delta.duplicatesSkipped,
-    overflowCount: Number(prevAcc.overflowCount ?? 0) + delta.overflowCount,
+    acceptedPrimary: primaryUnknown ? null : Number(prevAcc.acceptedPrimary ?? 0) + delta.acceptedPrimary,
+    acceptedSecondary: secondaryUnknown ? null : Number(prevAcc.acceptedSecondary ?? 0) + delta.acceptedSecondary,
+    ...(typeof legacyUnclassifiedAccepted === "number" ? { legacyUnclassifiedAccepted } : {}),
+    ...(typeof legacyWorkerDuplicatesSkipped === "number" ? { legacyWorkerDuplicatesSkipped } : {}),
+    ...(typeof legacyWorkerOverflowCount === "number" ? { legacyWorkerOverflowCount } : {}),
+    duplicatesSkipped: legacyCounts || prevAcc.duplicatesSkipped === null ? null : Number(prevAcc.duplicatesSkipped ?? 0) + delta.duplicatesSkipped,
+    overflowCount: legacyCounts || prevAcc.overflowCount === null ? null : Number(prevAcc.overflowCount ?? 0) + delta.overflowCount,
     canonicalInserted: Number(prevAcc.canonicalInserted ?? 0) + delta.canonicalInserted,
     canonicalUpdated: Number(prevAcc.canonicalUpdated ?? 0) + delta.canonicalUpdated,
     timeWindowMode: delta.timeWindowMode,
@@ -588,14 +605,16 @@ async function commitCollectedPage(
     });
   }
   const diag = page.diagnostics;
+  const primaryAccepted = acceptedItems.filter((item) => item.kind === source.content_kind).length;
   const accounting = mergeJobAccounting(current.result_summary, {
     rawScanned: diag?.rawScanned ?? page.items.length,
     parsedValid: diag?.parsedValid ?? page.items.length,
     inWindowMatched: diag?.inWindowMatched ?? page.items.length,
     filteredOutOfWindow: diag?.filteredOutOfWindow ?? 0,
-    acceptedPrimary: acceptedItems.length,
-    duplicatesSkipped,
-    overflowCount,
+    acceptedPrimary: primaryAccepted,
+    acceptedSecondary: acceptedItems.length - primaryAccepted,
+    duplicatesSkipped: duplicatesSkipped + (diag?.duplicatesSkipped ?? 0),
+    overflowCount: overflowCount + (diag?.overflowCount ?? 0),
     canonicalInserted: counts.added,
     canonicalUpdated: counts.updated,
     timeWindowMode: diag?.timeWindowMode ?? providerTimeWindowFilterMode(job.provider, providers),

@@ -31,6 +31,7 @@ async function mentionMatrix(
   input: MentionMatrixRequest | MonitorMentionMatrixRequest, cpuExecutor: CpuExecutor,
 ): Promise<Omit<MonitorMentionMatrixResponse, "monitorId">> {
   const scope = input.scope ?? {};
+  const selection = input.analysisMode ?? "sampled";
   const objects = normalizeMentionDefinitions(input.objects);
   const attributes = normalizeMentionDefinitions(input.attributes);
   const evidencePage = input.evidence ? {
@@ -59,7 +60,7 @@ async function mentionMatrix(
   let snapshot: ResearchTextSample | undefined;
   const cells = await cpuExecutor.run<MentionMatrixResponse["cells"]>(async () => {
     if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
-    snapshot = await transaction(pool, (client) => loadResearchSample(client, actor, source, scope));
+    snapshot = await transaction(pool, (client) => loadResearchSample(client, actor, source, scope, selection));
     const remaining = RESEARCH_SAMPLE_BUDGET_MS - (Date.now() - started);
     if (remaining <= 1_000) fail(503, "Research analysis timed out");
     return {
@@ -78,6 +79,7 @@ async function mentionMatrix(
   const segmentationEngine = `Intl.Segmenter/ICU ${process.versions.icu ?? "unknown"}`;
   const analysisFingerprint = createHash("sha256").update(JSON.stringify({
     method: "literal-sentence-cooccurrence-v2", segmentationEngine, scope: snapshot.ctx.scope, scopeFingerprint: snapshot.scopeFingerprint,
+    ...(selection === "all" ? { projection: "postgres_full_title_body_v1" } : {}),
     objects, attributes, seed: snapshot.seed, strata: snapshot.strata,
     earliestSampleAt: snapshot.earliestSampleAt, latestSampleAt: snapshot.latestSampleAt,
     undatedSampleCount: snapshot.undatedSampleCount,
@@ -106,7 +108,7 @@ async function mentionMatrix(
     method: {
       version: "literal-sentence-cooccurrence-v2",
       offsetUnit: "utf16_code_units_half_open",
-      projection: "postgres_left_title_512_body_4000_codepoints_v1",
+      projection: selection === "all" ? "postgres_full_title_body_v1" : "postgres_left_title_512_body_4000_codepoints_v1",
       segmentationEngine,
       notes: [
         "Candidate co-mentions only: non-overlapping literal aliases in one sentence within 400 UTF-16 units; not verified sentiment, claims, product performance, or needs.",
@@ -115,7 +117,9 @@ async function mentionMatrix(
         "Comparisons rank exact literal co-mention fractions, although displayed percentages are rounded to two decimals. They do not establish product quality, statistical significance, people, or market prevalence. Objects can overlap; detected shared aliases suppress leaders but other ambiguity can remain.",
         "Sensitivity removes one largest known author or explicit thread from both object denominator and co-mention numerator; ties give the full range. Unknown identities stay in the remaining sample.",
         "Handles are platform-scoped; only explicit thread_root references count as threads. Missing identities and roots remain unknown.",
-        "Time tier 0 means undated; other time and engagement tiers are relative within each platform. Sampling is deterministic, not random or representative.",
+        selection === "all"
+          ? "All currently authorized scoped records and their stored title/body participate; this does not establish complete upstream or platform coverage."
+          : "Time tier 0 means undated; other time and engagement tiers are relative within each platform. Sampling is deterministic, not random or representative.",
         "Evidence offsets and hashes address the original projected field, not a translation or the current edited version. The default is four excerpts per cell; a selected cell can be paged.",
         "Review verdicts and the claim are supplied by the requesting user, not verified conclusions. Unreviewed counts cover candidate content-cell pairs, not all relevant evidence; reviews are not persisted.",
         "The read is a snapshot, not a frozen corpus; changed inputs may prevent exact reproduction even when the sampling seed is unchanged.",
