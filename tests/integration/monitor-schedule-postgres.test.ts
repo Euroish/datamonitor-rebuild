@@ -151,6 +151,10 @@ test("monitor scheduling respects cadence, revocation, daily budget and due-only
   )).rows[0];
   assert.equal(src168Row.schedule.cadenceSeconds, 168 * 3600);
 
+  // An operator can close auto-scheduling even though new seed plans allow it.
+  await db.pool.query(`UPDATE plan_collection_policy SET allow_auto_schedule=false,
+    max_scheduled_tasks=0,min_schedule_interval_hours=24 WHERE plan_tier='pro'`);
+
   // Register Viewer on pro tier
   const regV = await app.inject({
     method: "POST", url: "/v1/auth/register", headers: { origin: ORIGIN },
@@ -188,7 +192,7 @@ test("monitor scheduling respects cadence, revocation, daily budget and due-only
     payload: { name: "Viewer Auto Project", datasetMode: "batch", sourceIds: [] },
   })).json();
 
-  // Default pro plan has allowAutoSchedule=false -> viewer 403
+  // The operator-disabled Pro policy denies scheduling to viewers.
   const deniedMon = await app.inject({
     method: "POST", url: "/v1/intelligence/monitors", headers: vHeaders,
     payload: { kind: "keyword", name: "Too soon", config: { platforms: ["reddit"], keywords: ["vllm"] }, projectId: vProj.id },

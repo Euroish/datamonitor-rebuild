@@ -203,9 +203,47 @@ test("PG16 upgrades the committed 073 migration before adding monitor evidence",
     "077_content_translations.sql",
     "078_open_topics.sql",
     "079_retire_ai_industry.sql",
+    "080_self_service_plan_defaults.sql",
   ]);
   assert.equal((await db.pool.query("SELECT count(*)::int AS count FROM intel_open_topic")).rows[0].count, 0);
   assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, before.length), before);
+  assert.deepEqual(await runMigrations({ pool: db.pool }), []);
+});
+
+test("PG16 self-service defaults upgrade untouched seeds without reopening operator policies or resetting usage", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "monitor-schema079-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const schema = join(process.cwd(), "src/storage/schema");
+  const files = (await readdir(schema)).filter(file => /^\d{3}_.+\.sql$/.test(file) && Number(file.slice(0, 3)) <= 79);
+  await Promise.all(files.map(file => copyFile(join(schema, file), join(directory, file))));
+  const db = await testDatabase(directory);
+  t.after(db.close);
+  await bootstrapOwner(db.pool, "fixture-password-123", "plans@example.test");
+  const ownerId = (await db.pool.query("SELECT id FROM app_user WHERE email='plans@example.test'")).rows[0].id;
+  // An explicit operator decision to keep the old closed policy must survive, even with identical limits.
+  await db.pool.query("UPDATE plan_collection_policy SET updated_by=$1,revision=revision+1 WHERE plan_tier='pro'", [ownerId]);
+  const proBefore = (await db.pool.query("SELECT * FROM plan_collection_policy WHERE plan_tier='pro'")).rows;
+  const userId = randomUUID();
+  const override = { manualCollectEnabled: false, dailyResources: 0, maxProjects: 1 };
+  await db.pool.query("INSERT INTO app_user(id,email,role,status,quota_override) VALUES($1,'retained@example.test','viewer','active',$2)", [userId, override]);
+  await db.pool.query(`INSERT INTO user_provider_usage(user_id,provider,day,requests_reserved,resources_reserved)
+    VALUES($1,'kaix',CURRENT_DATE,2,100)`, [userId]);
+  const budgetsBefore = (await db.pool.query("SELECT * FROM source_provider_budget ORDER BY provider")).rows;
+  const globalBefore = (await db.pool.query("SELECT * FROM source_global_budget")).rows;
+  const ledgerBefore = (await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows;
+
+  assert.deepEqual(await runMigrations({ pool: db.pool }), ["080_self_service_plan_defaults.sql"]);
+  assert.deepEqual((await db.pool.query(
+    "SELECT manual_collect_enabled,max_projects,daily_resources FROM plan_collection_policy WHERE plan_tier='free'",
+  )).rows, [{ manual_collect_enabled: true, max_projects: 10, daily_resources: 5000 }]);
+  assert.deepEqual((await db.pool.query("SELECT * FROM plan_collection_policy WHERE plan_tier='pro'")).rows, proBefore);
+  assert.deepEqual((await db.pool.query("SELECT plan_tier,quota_override FROM app_user WHERE id=$1", [userId])).rows,
+    [{ plan_tier: "free", quota_override: override }]);
+  assert.deepEqual((await db.pool.query("SELECT requests_reserved,resources_reserved FROM user_provider_usage WHERE user_id=$1", [userId])).rows,
+    [{ requests_reserved: 2, resources_reserved: 100 }]);
+  assert.deepEqual((await db.pool.query("SELECT * FROM source_provider_budget ORDER BY provider")).rows, budgetsBefore);
+  assert.deepEqual((await db.pool.query("SELECT * FROM source_global_budget")).rows, globalBefore);
+  assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, ledgerBefore.length), ledgerBefore);
   assert.deepEqual(await runMigrations({ pool: db.pool }), []);
 });
 

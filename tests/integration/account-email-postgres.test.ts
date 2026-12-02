@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildApp } from "../../apps/api/src/app";
 import { bootstrapOwner } from "../../src/modules/access/sql";
+import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
+import { redCrawler } from "../../src/connectors/reddit/red-crawler";
 import { testDatabase } from "../helpers/database";
 
 const origin = "https://accounts.example.test";
@@ -76,4 +78,82 @@ test("PG16 email ownership, password reset, invitation binding, and atomic chall
   assert.equal(auth.statusCode, 200);
   const viewerAudit = await db.pool.query("SELECT action FROM app_audit_log WHERE actor_user_id=$1", [auth.json().user.userId]);
   assert.ok(viewerAudit.rows.some((entry) => entry.action === "auth.password_reset"));
+});
+
+test("PG16 public email signup grants bounded self-service without granting operations access", async (t) => {
+  const db = await testDatabase();
+  t.after(db.close);
+  const sent = new Map<string, string>();
+  const kaix = new KaixContentConnector({ networkEnabled: true, apiToken: "fixture-only" }, async () => {
+    throw new Error("This signup fixture must not contact a supplier");
+  });
+  const app = await buildApp({
+    pool: db.pool, sessionSecret: secret, origin, providers: [kaix, redCrawler({ SOURCE_NETWORK_ENABLED: "false" })],
+    accountEmail: {
+      publicRegistration: true,
+      provider: {
+        siteKey: "fixture-site-key",
+        verify: async (proof) => proof === "fixture-register",
+        send: async (email, _purpose, token) => { sent.set(email, token); return true; },
+      },
+    },
+  });
+  t.after(() => app.close());
+  const post = (url: string, payload: object, cookie?: string) => app.inject({
+    method: "POST", url, payload, headers: { origin, ...(cookie ? { cookie } : {}) },
+  });
+  const session = await app.inject({ url: "/v1/auth/session" });
+  assert.equal(session.json().publicRegistration, true);
+  const email = "self-service@example.test";
+  const start = await post("/v1/auth/email/register/start", { email, proof: "fixture-register" });
+  assert.equal(start.statusCode, 200, start.body);
+  assert.ok(sent.has(email));
+  assert.equal((await db.pool.query("SELECT id FROM app_user WHERE email=$1", [email])).rowCount, 0);
+  const finish = await post("/v1/auth/email/register/finish", { token: sent.get(email), password: initialPassword });
+  assert.equal(finish.statusCode, 200, finish.body);
+  const login = await post("/v1/auth/login", { email, password: initialPassword });
+  assert.equal(login.statusCode, 200, login.body);
+  const { user } = login.json();
+  assert.equal(user.role, "viewer");
+  assert.equal(user.planTier, "free");
+  assert.equal((await db.pool.query("SELECT email_verified_at IS NOT NULL AS verified FROM app_user WHERE id=$1", [user.userId])).rows[0].verified, true);
+  const cookie = String(login.headers["set-cookie"]).split(";")[0];
+  const quotas = await app.inject({ url: "/v1/quotas/summary", headers: { cookie } });
+  assert.equal(quotas.json().effectivePolicy.manualCollectEnabled, true);
+  assert.equal(quotas.json().effectivePolicy.hasOverride, false);
+  assert.equal(quotas.json().effectiveCapabilities.canManageSources, false);
+  for (const url of ["/v1/access/users", "/v1/sources/budgets"]) {
+    assert.equal((await app.inject({ url, headers: { cookie } })).statusCode, 403, url);
+  }
+  const project = await post("/v1/projects", { name: "My research", datasetMode: "batch", sourceIds: [] }, cookie);
+  assert.equal(project.statusCode, 200, project.body);
+  assert.equal(project.json().visibility, "private");
+  for (let i = 0; i < 3; i++) {
+    const monitor = await post("/v1/intelligence/monitors", {
+      kind: "keyword", name: `My monitor ${i}`, config: { platforms: ["reddit"], keywords: [`email-signup-${i}`] },
+    }, cookie);
+    assert.equal(monitor.statusCode, i < 2 ? 200 : 403, monitor.body);
+    if (i < 2) assert.equal(monitor.json().monitor.scheduleIntervalHours, 24);
+  }
+  assert.equal((await db.pool.query("SELECT id FROM source_collection_job")).rowCount, 0);
+  await db.pool.query("UPDATE source_provider_budget SET enabled=true WHERE provider='kaix'");
+  const collect = () => app.inject({
+    method: "POST", url: "/v1/research/collection-plans/collect",
+    headers: { origin, cookie, "idempotency-key": "email-signup-collect" },
+    payload: { platform: "reddit", targetType: "search", targetValue: "email-self-service",
+      from: "2026-11-01T00:00:00Z", to: "2026-11-02T00:00:00Z", limit: 10,
+      includeComments: true, maxCommentsPerPost: 10 },
+  });
+  const collected = await collect();
+  assert.equal(collected.statusCode, 200, collected.body);
+  const replay = await collect();
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.equal(replay.json().jobId, collected.json().jobId);
+  const usage = (await db.pool.query(
+    "SELECT requests_reserved,resources_reserved FROM user_provider_usage WHERE user_id=$1", [user.userId],
+  )).rows;
+  assert.equal(usage.length, 1);
+  assert.equal(usage[0].requests_reserved, 1);
+  assert.ok(usage[0].resources_reserved > 10, "Attached comments also consume the personal resource budget");
+  assert.equal((await db.pool.query("SELECT id FROM source_collection_job WHERE requested_by_user_id=$1", [user.userId])).rowCount, 1);
 });

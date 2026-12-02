@@ -384,6 +384,7 @@ test("on-demand collection preserves project and batch visibility through publis
   assert.equal(ownerQuota.json().bypassPlanLimits, true);
 
   await t.test("keyword analysis and confirmed collection need no project; samples stay private", async () => {
+    await db.pool.query("UPDATE plan_collection_policy SET manual_collect_enabled=false WHERE plan_tier='free'");
     const registration = await app.inject({ method: "POST", url: "/v1/auth/register", headers: { origin: ORIGIN },
       payload: { email: "viewerb@stage2.test", password } });
     assert.equal(registration.statusCode, 200, registration.body);

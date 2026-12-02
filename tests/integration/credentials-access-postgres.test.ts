@@ -136,7 +136,26 @@ test("PG16 provider credentials, Apify aggregation, dynamic Free/Pro policies, q
     payload: collectBody,
   })).statusCode, 401);
 
-  // Default-deny: both free and pro are initially disabled for manual collect
+  const defaultPlans = (await db.pool.query(
+    `SELECT plan_tier, manual_collect_enabled, daily_requests, daily_resources, max_batch_limit,
+       max_comments_per_post, max_projects, max_lookback_days, allow_provider_choice, export_enabled,
+       allow_auto_schedule, max_scheduled_tasks, min_schedule_interval_hours
+     FROM plan_collection_policy ORDER BY plan_tier`,
+  )).rows;
+  assert.deepEqual(defaultPlans, [
+    { plan_tier: "free", manual_collect_enabled: true, daily_requests: 20, daily_resources: 5000,
+      max_batch_limit: 2000, max_comments_per_post: 50, max_projects: 10, max_lookback_days: 30,
+      allow_provider_choice: true, export_enabled: true, allow_auto_schedule: true,
+      max_scheduled_tasks: 2, min_schedule_interval_hours: 24 },
+    { plan_tier: "pro", manual_collect_enabled: true, daily_requests: 100, daily_resources: 10000,
+      max_batch_limit: 5000, max_comments_per_post: 200, max_projects: 50, max_lookback_days: 180,
+      allow_provider_choice: true, export_enabled: true, allow_auto_schedule: true,
+      max_scheduled_tasks: 10, min_schedule_interval_hours: 6 },
+  ]);
+
+  // An operator can still disable either tier; being Pro must not bypass that decision.
+  await db.pool.query(`UPDATE plan_collection_policy SET manual_collect_enabled=false,
+    allowed_providers='{}', daily_requests=0, daily_resources=0, max_comments_per_post=0`);
   assert.equal((await app.inject({
     method: "POST",
     url: `/v1/sources/${sourceId}/collect`,

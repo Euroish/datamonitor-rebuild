@@ -330,7 +330,9 @@ test("empty batch projects, viewer ownership isolation, and batch enable/disable
     2,
   );
 
-  // 7. Free tier max_projects=3 enforcement (Viewer A already has 2; 3rd succeeds, 4th returns 403)
+  // 7. An explicitly restricted Free policy still caps projects and collection windows.
+  await db.pool.query("UPDATE plan_collection_policy SET max_projects=3,max_lookback_days=7 WHERE plan_tier='free'");
+  // Viewer A already has 2; the 3rd succeeds and the 4th returns 403.
   const projA3 = await app.inject({
     method: "POST",
     url: "/v1/projects",
