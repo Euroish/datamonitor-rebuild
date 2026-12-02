@@ -959,6 +959,136 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
     process.env.KAIX_MAX_CONCURRENT_JOBS = "2";
   });
 
+  await t.test("cancellation and lease expiry cannot settle a paused paid dispatch", async () => {
+    const id = await enqueue(await createSource("Paused before provider"));
+    const original = kaix.collectPage;
+    let release!: () => void;
+    let entered!: () => void;
+    const paused = new Promise<void>(resolve => { release = resolve; });
+    const ready = new Promise<void>(resolve => { entered = resolve; });
+    kaix.collectPage = async (request) => original.call(kaix, {
+      ...request,
+      execution: request.execution && {
+        ...request.execution,
+        saveState: async (state) => {
+          await request.execution!.saveState(state);
+          entered();
+          await paused;
+        },
+      },
+    });
+    startFailure = () => new Response(null, { status: 502 });
+    const before = starts.length;
+    const work = tick();
+    try {
+      await ready;
+      assert.equal((await job(id)).provider_state.phase, "starting");
+      assert.equal((await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/cancel`, headers, payload: {} })).statusCode, 200);
+      await db.pool.query("UPDATE source_collection_job SET lease_until=now()-interval '1 day' WHERE id=$1", [id]);
+      const response = await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/reconcile`, headers,
+        payload: { confirmedRemoteRunAbsent: true } });
+      assert.equal(response.statusCode, 409);
+      assert.equal(starts.length, before);
+    } finally {
+      release();
+      await work;
+      kaix.collectPage = original;
+      startFailure = undefined;
+    }
+    assert.equal(starts.length, before + 1, "a suspended connector can issue its POST after cancellation");
+    assert.equal((await job(id)).provider_state.dispatchSettled, true);
+    const resolved = await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/reconcile`, headers,
+      payload: { confirmedRemoteRunAbsent: true } });
+    assert.equal(resolved.statusCode, 200, resolved.body);
+  });
+
+  await t.test("expired running unknown receipt on blocked paused source retains existing reconciliation", async () => {
+    const sourceId = await createSource("Expired paused unknown");
+    const id = await enqueue(sourceId);
+    await db.pool.query("UPDATE collection_source SET state='paused',automatic_collection_blocked=true WHERE id=$1", [sourceId]);
+    await db.pool.query(`UPDATE source_collection_job SET status='running',lease_token=$2,
+      lease_until=now()-interval '1 minute',provider_state='{"phase":"unknown"}' WHERE id=$1`, [id, randomUUID()]);
+    assert.equal(await tick(), false);
+    const response = await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/reconcile`, headers,
+      payload: { confirmedRemoteTerminal: true } });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal((await job(id)).provider_state.resolution, "remote_terminal_confirmed");
+  });
+
+  await t.test("explicit absent and known terminal receipts resolve without replay or receipt loss", async () => {
+    const absentId = await enqueue(await createSource("Absent receipt"));
+    const knownId = await enqueue(await createSource("Known terminal receipt"));
+    const reconcile = (id: string, payload: object, requestHeaders = headers) => app.inject({
+      method: "POST", url: `/v1/source-jobs/${id}/reconcile`, headers: requestHeaders, payload,
+    });
+    const before = starts.length;
+    const receipt = { phase: "unknown", dispatchSettled: true, executionSpec: { inputHash: "fixture" }, completedRuns: [{ runId: "earlier" }] };
+    await db.pool.query("UPDATE source_collection_job SET status='failed',provider_state=$2 WHERE id=$1", [absentId, receipt]);
+    assert.equal((await reconcile(absentId, { confirmedRemoteRunAbsent: true }, { cookie: "", origin })).statusCode, 401);
+    const machine = await app.inject({ method: "POST", url: "/v1/access/keys", headers,
+      payload: { label: "Reconcile forbidden", scopes: ["read", "collect"], allowedSourceIds: [(await job(absentId)).collection_source_id], expiresInDays: 7 } });
+    assert.equal(machine.statusCode, 200, machine.body);
+    const machineResponse = await app.inject({ method: "POST", url: `/v1/source-jobs/${absentId}/reconcile`,
+      headers: { authorization: `Bearer ${machine.json().token}` }, payload: { confirmedRemoteRunAbsent: true } });
+    assert.equal(machineResponse.statusCode, 403);
+    assert.equal((await reconcile(absentId, { confirmedRemoteRunAbsent: true, confirmedRemoteTerminal: true })).statusCode, 400);
+    await db.pool.query("UPDATE source_collection_job SET lease_until=now()+interval '1 minute' WHERE id=$1", [absentId]);
+    assert.equal((await reconcile(absentId, { confirmedRemoteRunAbsent: true })).statusCode, 409);
+    await db.pool.query("UPDATE source_collection_job SET lease_until=NULL,status='failed',provider_state=provider_state-'dispatchSettled' WHERE id=$1", [absentId]);
+    assert.equal((await reconcile(absentId, { confirmedRemoteRunAbsent: true })).statusCode, 409, "legacy receipts do not prove dispatch settled");
+    await db.pool.query("UPDATE source_collection_job SET provider_state=$2 WHERE id=$1", [absentId, receipt]);
+    assert.equal((await reconcile(absentId, { confirmedRemoteRunAbsent: true })).statusCode, 200);
+    let row = await job(absentId);
+    assert.equal(row.provider_state.resolution, "remote_run_absent_confirmed");
+    assert.deepEqual(row.provider_state.completedRuns, receipt.completedRuns);
+    assert.deepEqual(row.provider_state.executionSpec, receipt.executionSpec);
+    assert.equal((await reconcile(absentId, { confirmedRemoteRunAbsent: true })).statusCode, 409);
+    assert.equal((await app.inject({ method: "POST", url: `/v1/source-jobs/${absentId}/retry`, headers, payload: {} })).statusCode, 409);
+
+    const knownReceipt = { phase: "running", runId: "knownRun", datasetId: "knownDataset", completedRuns: receipt.completedRuns };
+    await db.pool.query("UPDATE source_collection_job SET status='cancelled',provider_run_id='knownRun',provider_state=$2 WHERE id=$1", [knownId, knownReceipt]);
+    assert.equal((await reconcile(knownId, { confirmedRemoteRunAbsent: true })).statusCode, 409);
+    assert.equal((await reconcile(knownId, { runId: "replacement", verifiedRunBelongsToJob: true })).statusCode, 409);
+    await db.pool.query("UPDATE source_collection_job SET provider_state=jsonb_set(provider_state,'{phase}', '\"reading\"') WHERE id=$1", [knownId]);
+    assert.equal((await reconcile(knownId, { confirmedRemoteTerminal: true })).statusCode, 409);
+    await db.pool.query("UPDATE source_collection_job SET provider_state=$2,status='queued' WHERE id=$1", [knownId, knownReceipt]);
+    assert.equal((await reconcile(knownId, { confirmedRemoteTerminal: true })).statusCode, 409);
+    await db.pool.query("UPDATE source_collection_job SET status='cancelled' WHERE id=$1", [knownId]);
+    assert.equal((await reconcile(knownId, { confirmedRemoteTerminal: true })).statusCode, 200);
+    row = await job(knownId);
+    assert.equal(row.status, "cancelled");
+    assert.equal(row.provider_run_id, "knownRun");
+    assert.equal(row.provider_state.runId, "knownRun");
+    assert.equal(row.provider_state.datasetId, "knownDataset");
+    assert.deepEqual(row.provider_state.completedRuns, receipt.completedRuns);
+    assert.equal(row.provider_state.resolution, "remote_terminal_confirmed");
+    assert.equal((await reconcile(knownId, { confirmedRemoteTerminal: true })).statusCode, 409);
+    assert.equal((await app.inject({ method: "POST", url: `/v1/source-jobs/${knownId}/retry`, headers, payload: {} })).statusCode, 409);
+    assert.equal(await tick(), false);
+    assert.equal(starts.length, before);
+    const audits = await db.pool.query("SELECT action,resource_id FROM app_audit_log WHERE resource_id=ANY($1::text[]) AND action LIKE 'collection.reconcile_%' ORDER BY action", [[absentId, knownId]]);
+    assert.deepEqual(audits.rows, [
+      { action: "collection.reconcile_absent", resource_id: absentId },
+      { action: "collection.reconcile_terminal", resource_id: knownId },
+    ]);
+
+    process.env.KAIX_MAX_CONCURRENT_JOBS = "1";
+    const failedId = await enqueue(await createSource("Failed terminal slot"));
+    await db.pool.query("UPDATE source_collection_job SET status='failed',provider_run_id='failedRun',provider_state=$2 WHERE id=$1",
+      [failedId, { ...knownReceipt, runId: "failedRun" }]);
+    const waitingId = await enqueue(await createSource("Waiting for terminal slot"));
+    assert.equal(await tick(), false);
+    assert.equal((await reconcile(failedId, { confirmedRemoteTerminal: true })).statusCode, 200);
+    assert.equal((await job(failedId)).status, "failed");
+    assert.equal(await tick(), true);
+    assert.equal(starts.length, before + 1, "only the separately authorized waiting job starts");
+    await wake(waitingId);
+    assert.equal(await tick(), true);
+    await wake(waitingId);
+    assert.equal(await tick(), true);
+    process.env.KAIX_MAX_CONCURRENT_JOBS = "2";
+  });
+
   await t.test("raw offsets and content memberships commit together and resume the same paid run", async () => {
     startFailure = undefined;
     datasetRows = Array.from({ length: 501 }, (_, i) => ({

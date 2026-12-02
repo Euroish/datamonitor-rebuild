@@ -306,24 +306,27 @@ export function buildXTimeSlices(fromMs: number, toMs: number): Array<{ from: nu
   return slices;
 }
 
-type XSliceProgress = { cursor: string | null; exhausted: boolean; pages: number };
+type XSliceProgress = { cursor: string | null; exhausted: boolean; stopped: boolean; pages: number };
 
 function parseXSliceCheckpoint(
   cp: Record<string, unknown>,
   sliceCount: number,
-): { sliceIndex: number; slices: XSliceProgress[] } {
+): { sliceIndex: number; slices: XSliceProgress[]; incomplete: boolean } {
   if (cp.mode === "round_robin" && Array.isArray(cp.slices) && cp.slices.length === sliceCount) {
     const slices: XSliceProgress[] = cp.slices.map((entry) => {
       const s = object(entry);
       return {
         cursor: string(s.cursor),
         exhausted: s.exhausted === true,
+        stopped: s.stopped === true,
         pages: typeof s.pages === "number" && Number.isInteger(s.pages) && s.pages >= 0 ? s.pages : 0,
       };
     });
     const rawIdx = typeof cp.sliceIndex === "number" && Number.isInteger(cp.sliceIndex) ? cp.sliceIndex : 0;
     const sliceIndex = Math.max(0, Math.min(rawIdx, sliceCount - 1));
-    return { sliceIndex, slices };
+    // Older checkpoints marked budget-capped slices as exhausted, so their completion is unknown.
+    const incomplete = cp.version === 2 || cp.version === 3 ? cp.incomplete === true : slices.some((s) => s.exhausted);
+    return { sliceIndex, slices, incomplete };
   }
   // Backward compatibility with legacy sequential checkpoints { sliceIndex, slicePage, cursor }.
   const rawIdx = typeof cp.sliceIndex === "number" && Number.isInteger(cp.sliceIndex) ? cp.sliceIndex : 0;
@@ -332,46 +335,66 @@ function parseXSliceCheckpoint(
   const slices: XSliceProgress[] = Array.from({ length: sliceCount }, (_, idx) => ({
     cursor: idx === sliceIndex ? string(cp.cursor) : null,
     exhausted: idx < sliceIndex,
+    stopped: false,
     pages: idx === sliceIndex ? slicePage : 0,
   }));
-  return { sliceIndex, slices };
+  return { sliceIndex, slices, incomplete: sliceIndex > 0 };
+}
+
+function xSliceOrder(sliceCount: number, maxPages?: number): number[] {
+  const firstPass = Math.min(sliceCount, Math.max(1, maxPages ?? sliceCount));
+  if (firstPass === 1) return Array.from({ length: sliceCount }, (_, index) => index);
+  const spread = Array.from({ length: firstPass }, (_, index) =>
+    Math.round(index * (sliceCount - 1) / (firstPass - 1)));
+  const chosen = new Set(spread);
+  return [...spread, ...Array.from({ length: sliceCount }, (_, index) => index).filter((index) => !chosen.has(index))];
+}
+
+function xPageWarning(body: Record<string, unknown>, rawCount: number, matchedCount: number, limit: number, cursor: string | null) {
+  const next = string(body.next_cursor);
+  const truncated = rawCount > 20 || matchedCount > limit;
+  const stalled = body.has_more !== false &&
+    ((next !== null && next === cursor) || (body.has_more === true && next === null));
+  const uncertain = (body.has_more !== true && body.has_more !== false && next === null) ||
+    (body.has_more === false && next !== null);
+  return body.partial === true ? "TwitterAPIs returned a partial page"
+    : truncated ? "TwitterAPIs page exceeded the accepted limit; raw response retained"
+      : stalled ? "TwitterAPIs pagination cursor is missing or did not advance"
+        : uncertain ? "TwitterAPIs pagination completion is unknown or inconsistent" : null;
 }
 
 function formatXPage(
   matched: CollectedContent[],
-  rawCount: number,
   limit: number,
-  cursor: string | null,
   body: Record<string, unknown>,
-  sliceState?: { sliceIndex: number; slices: XSliceProgress[]; maxPagesPerSlice: number },
+  warning: string | null,
+  sliceState?: { sliceIndex: number; slices: XSliceProgress[]; incomplete: boolean; maxPages?: number },
 ): CollectedPage {
   const next = string(body.next_cursor);
-  const truncated = rawCount > 20 || matched.length > limit;
-  const partial = body.partial === true;
-  const hasNextInSlice = rawCount > 0 && next !== null && next !== cursor && body.has_more !== false;
+  const hasNextInSlice = next !== null && body.has_more !== false;
 
   if (sliceState && sliceState.slices.length > 1) {
     const sliceCount = sliceState.slices.length;
     const updatedSlices: XSliceProgress[] = sliceState.slices.map((s, idx) => {
       if (idx !== sliceState.sliceIndex) return { ...s };
       const nextPages = s.pages + 1;
-      const sliceCanContinue = !truncated && !partial && hasNextInSlice && nextPages < sliceState.maxPagesPerSlice;
       return {
-        cursor: sliceCanContinue ? next : null,
-        exhausted: !sliceCanContinue,
+        cursor: !warning && hasNextInSlice ? next : null,
+        exhausted: !warning && !hasNextInSlice,
+        stopped: Boolean(warning),
         pages: nextPages,
       };
     });
 
-    // Round-robin: advance to the next non-exhausted slice so older slices are never starved.
+    // Visit the full window before returning to a dense slice; the worker enforces the total budget.
+    const order = xSliceOrder(sliceCount, sliceState.maxPages);
+    const position = order.indexOf(sliceState.sliceIndex);
     let nextSliceIndex = -1;
-    if (!partial) {
-      for (let step = 1; step <= sliceCount; step++) {
-        const candidate = (sliceState.sliceIndex + step) % sliceCount;
-        if (!updatedSlices[candidate]!.exhausted) {
-          nextSliceIndex = candidate;
-          break;
-        }
+    for (let step = 1; step <= sliceCount; step++) {
+      const candidate = order[(position + step) % sliceCount];
+      if (!updatedSlices[candidate]!.exhausted && !updatedSlices[candidate]!.stopped) {
+        nextSliceIndex = candidate;
+        break;
       }
     }
 
@@ -380,30 +403,33 @@ function formatXPage(
         items: matched.slice(0, limit),
         nextCheckpoint: {
           mode: "round_robin",
+          version: 3,
+          incomplete: sliceState.incomplete || Boolean(warning),
           sliceIndex: nextSliceIndex,
           slices: updatedSlices,
         },
         exhausted: false,
         coverage: "partial" as const,
-        warning: null,
+        warning,
       };
     }
 
+    const incomplete = sliceState.incomplete || Boolean(warning);
     return {
       items: matched.slice(0, limit),
       nextCheckpoint: null,
-      exhausted: !partial && !truncated && !hasNextInSlice && updatedSlices.every((s) => s.exhausted),
+      exhausted: !incomplete && updatedSlices.every((s) => s.exhausted),
       coverage: "partial" as const,
-      warning: partial ? "TwitterAPIs returned a partial page" : null,
+      warning: warning ?? (incomplete ? "Earlier slice completion is unknown or incomplete" : null),
     };
   }
 
   return {
     items: matched.slice(0, limit),
-    nextCheckpoint: !truncated && !partial && hasNextInSlice ? { cursor: next } : null,
-    exhausted: !partial && !truncated && !hasNextInSlice,
+    nextCheckpoint: !warning && hasNextInSlice ? { cursor: next } : null,
+    exhausted: !warning && !hasNextInSlice,
     coverage: "partial" as const,
-    warning: partial ? "TwitterAPIs returned a partial page" : null,
+    warning,
   };
 }
 
@@ -464,10 +490,6 @@ export function twitterApis(
       const sliceIndex = parsedSlices?.sliceIndex ?? 0;
       const activeSlice = slices[sliceIndex] ?? { from, to };
       const cursor = parsedSlices ? parsedSlices.slices[sliceIndex]!.cursor : string(cp.cursor);
-      const maxPagesPerSlice = multiSlice
-        ? Math.max(1, Math.min(25, request.maxPages ? Math.ceil(request.maxPages / sliceCount) : Math.ceil(100 / sliceCount)))
-        : 0;
-
       const compiled = validateXCompiledQuery(target, activeSlice.from, activeSlice.to);
       if (compiled.error) {
         throw new ContentProviderError(compiled.error, false);
@@ -494,13 +516,13 @@ export function twitterApis(
         : null;
       // Enforce exact per-slice half-open bounds locally after second-level query expansion.
       const matched = tweets.filter((tweet) => isTweetInScope(tweet, activeSlice.from, activeSlice.to, allowedHandles));
+      const sliceWarning = xPageWarning(body, body.tweets.length, matched.length, limit, cursor);
       const formatted = formatXPage(
         matched,
-        body.tweets.length,
         limit,
-        cursor,
         body,
-        parsedSlices ? { sliceIndex, slices: parsedSlices.slices, maxPagesPerSlice } : undefined,
+        sliceWarning,
+        parsedSlices ? { ...parsedSlices, maxPages: request.maxPages } : undefined,
       );
       const slicePageNumber = parsedSlices ? parsedSlices.slices[sliceIndex]!.pages : 0;
       const queryHash = createHash("sha256").update(compiled.query).digest("hex").slice(0, 16);
@@ -513,10 +535,10 @@ export function twitterApis(
           actorBuild: null,
           executionSpecHash: queryHash,
           rowOffset: 0,
-          rowCount: rawTweets.length,
+          rowCount: body.tweets.length,
           normalizerVersion: X_NORMALIZER_VERSION,
           fetchedAt,
-          payload: rawTweets as JsonValue,
+          payload: body.tweets as JsonValue,
         },
         diagnostics: {
           rawScanned: body.tweets.length,
@@ -526,6 +548,9 @@ export function twitterApis(
           timeWindowMode: "native",
           activeSliceIndex: sliceIndex,
           sliceCount,
+          sliceFrom: new Date(activeSlice.from).toISOString(),
+          sliceTo: new Date(activeSlice.to).toISOString(),
+          ...(sliceWarning ? { sliceWarning } : {}),
         },
       };
     },

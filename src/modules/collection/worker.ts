@@ -317,8 +317,8 @@ async function admitJobDispatch(
       monitorAuthorized = true;
     }
     const completedRuns = Array.isArray(job.provider_state?.completedRuns) ? job.provider_state.completedRuns : [];
-    const startingState = { phase: "starting", ...(monitorAuthorized ? { monitorAuthorized } : {}),
-      ...(completedRuns.length ? { completedRuns } : {}) };
+    const startingState = { phase: "starting", ...(isApifyProvider(job.provider, providers) ? { dispatchId: randomUUID() } : {}),
+      ...(monitorAuthorized ? { monitorAuthorized } : {}), ...(completedRuns.length ? { completedRuns } : {}) };
     const updated = await client.query(
       `UPDATE source_collection_job SET provider_state=$4,error=NULL,
         request_count=request_count+1,page_request_attempts=page_request_attempts+1,lease_until=NOW()+make_interval(secs=>$3)
@@ -385,6 +385,18 @@ function prepareContentBatches(items: CollectedPage["items"]): Array<ReturnType<
   return batches;
 }
 
+type JobSliceAccounting = {
+  index: number;
+  from: string;
+  to: string;
+  pages: number;
+  rawScanned: number;
+  inWindowMatched: number;
+  acceptedPrimary: number;
+  duplicatesSkipped: number;
+  warning?: string;
+};
+
 type JobAccountingSummary = {
   rawScanned: number;
   parsedValid: number;
@@ -397,6 +409,7 @@ type JobAccountingSummary = {
   canonicalUpdated: number;
   timeWindowMode: string;
   rawChunkIds: string[];
+  timeSlices?: { total: number; earlierPagesUnknown: boolean; queried: JobSliceAccounting[] };
 };
 
 function mergeJobAccounting(
@@ -413,6 +426,7 @@ function mergeJobAccounting(
     canonicalUpdated: number;
     timeWindowMode: string;
     rawChunkId?: string;
+    slice?: { index: number; total: number; from: string; to: string; earlierPages: number; warning?: string };
   },
 ): JobAccountingSummary {
   const prevObj = previous && typeof previous === "object" && !Array.isArray(previous)
@@ -427,6 +441,25 @@ function mergeJobAccounting(
   const rawChunkIds = delta.rawChunkId && !prevIds.includes(delta.rawChunkId)
     ? [...prevIds, delta.rawChunkId]
     : prevIds;
+  const previousSlices = prevAcc.timeSlices as JobAccountingSummary["timeSlices"];
+  let timeSlices = previousSlices;
+  if (delta.slice) {
+    const { index, total, from, to, earlierPages } = delta.slice;
+    const queried = [...(previousSlices?.queried ?? [])];
+    const existing = queried.find((entry) => entry.index === index);
+    const updated: JobSliceAccounting = {
+      index, from, to, pages: (existing?.pages ?? 0) + 1,
+      rawScanned: (existing?.rawScanned ?? 0) + delta.rawScanned,
+      inWindowMatched: (existing?.inWindowMatched ?? 0) + delta.inWindowMatched,
+      acceptedPrimary: (existing?.acceptedPrimary ?? 0) + delta.acceptedPrimary,
+      duplicatesSkipped: (existing?.duplicatesSkipped ?? 0) + delta.duplicatesSkipped,
+      ...(delta.slice.warning || existing?.warning ? { warning: delta.slice.warning ?? existing?.warning } : {}),
+    };
+    if (existing) queried[queried.indexOf(existing)] = updated;
+    else queried.push(updated);
+    queried.sort((a, b) => a.index - b.index);
+    timeSlices = { total, earlierPagesUnknown: previousSlices?.earlierPagesUnknown ?? earlierPages > 0, queried };
+  }
   return {
     rawScanned: Number(prevAcc.rawScanned ?? 0) + delta.rawScanned,
     parsedValid: Number(prevAcc.parsedValid ?? 0) + delta.parsedValid,
@@ -439,6 +472,7 @@ function mergeJobAccounting(
     canonicalUpdated: Number(prevAcc.canonicalUpdated ?? 0) + delta.canonicalUpdated,
     timeWindowMode: delta.timeWindowMode,
     rawChunkIds,
+    ...(timeSlices ? { timeSlices } : {}),
   };
 }
 
@@ -491,15 +525,20 @@ async function commitCollectedPage(
   let effectiveBatches = batches;
 
   if (capsPrimary) {
-    const { rows: existingMembers } = await client.query<{ kind: string; external_id: string }>(
-      `SELECT c.kind, c.external_id
+    const { rows: existingMembers } = await client.query<{ item_count: number; kind: string | null; external_id: string | null }>(
+      `SELECT cb.item_count, found.kind, found.external_id
        FROM collection_batch cb
-       JOIN collection_batch_item cbi ON cbi.batch_id = cb.id
-       JOIN content c ON c.id = cbi.content_id
-       WHERE cb.job_id = $1`,
-      [job.id],
+       LEFT JOIN LATERAL (
+         SELECT c.kind, c.external_id
+         FROM unnest($3::text[], $4::text[]) AS input(kind, external_id)
+         JOIN content c ON c.source_id=$2 AND c.kind=input.kind AND c.external_id=input.external_id
+         JOIN collection_batch_item cbi ON cbi.batch_id=cb.id AND cbi.content_id=c.id
+       ) found ON true
+       WHERE cb.job_id=$1`,
+      [job.id, source.platform_id, page.items.map((item) => item.kind), page.items.map((item) => item.externalId)],
     );
-    const seenKeys = new Set(existingMembers.map((r) => `${r.kind}:${r.external_id}`));
+    const seenKeys = new Set(existingMembers.filter((r) => r.kind !== null).map((r) => `${r.kind}:${r.external_id}`));
+    let primaryCount = Number(existingMembers[0]?.item_count ?? 0);
     const filtered: CollectedPage["items"] = [];
     for (const item of page.items) {
       const key = `${item.kind}:${item.externalId}`;
@@ -507,15 +546,16 @@ async function commitCollectedPage(
         duplicatesSkipped++;
         continue;
       }
-      if (seenKeys.size >= targetLimit) {
+      if (primaryCount >= targetLimit) {
         overflowCount++;
         continue;
       }
       seenKeys.add(key);
+      primaryCount++;
       filtered.push(item);
     }
     acceptedItems = filtered;
-    totalJobPrimaryAccepted = seenKeys.size;
+    totalJobPrimaryAccepted = primaryCount;
     if (acceptedItems.length !== page.items.length) {
       effectiveBatches = acceptedItems.length > 0 ? prepareContentBatches(acceptedItems) : [];
     }
@@ -560,6 +600,10 @@ async function commitCollectedPage(
     canonicalUpdated: counts.updated,
     timeWindowMode: diag?.timeWindowMode ?? providerTimeWindowFilterMode(job.provider, providers),
     rawChunkId,
+    ...(diag?.activeSliceIndex !== undefined && diag.sliceCount !== undefined && diag.sliceFrom && diag.sliceTo ? {
+      slice: { index: diag.activeSliceIndex, total: diag.sliceCount, from: diag.sliceFrom, to: diag.sliceTo,
+        earlierPages: Number(current.pages_committed), ...(diag.sliceWarning ? { warning: diag.sliceWarning } : {}) },
+    } : {}),
   });
 
   const chunkState = page.runChunk?.state;
@@ -940,9 +984,17 @@ export async function workOnce(
     const reqStart = performance.now();
     if (feedHost && hostCooldown) hostCooldown.set(feedHost, Date.now() + hostCooldownMs);
     let page: CollectedPage;
+    const dispatchId = phase !== "running" && phase !== "reading" ? job.provider_state.dispatchId : undefined;
     try {
       page = await fetchProviderPage(pool, job, source, provider, saveState, providers, signal);
     } finally {
+      if (dispatchId) {
+        await pool.query(
+          `UPDATE source_collection_job SET provider_state=provider_state||'{"dispatchSettled":true}'::jsonb
+           WHERE id=$1 AND provider_state->>'dispatchId'=$2 AND provider_state->>'phase' IN ('starting','unknown')`,
+          [job.id, dispatchId],
+        );
+      }
       elapsedMs = Math.max(0, Math.round((performance.now() - reqStart) * 10) / 10);
       if (feedHost && hostCooldown) hostCooldown.set(feedHost, Date.now() + hostCooldownMs);
     }

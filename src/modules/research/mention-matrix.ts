@@ -77,7 +77,7 @@ async function mentionMatrix(
   if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
   const segmentationEngine = `Intl.Segmenter/ICU ${process.versions.icu ?? "unknown"}`;
   const analysisFingerprint = createHash("sha256").update(JSON.stringify({
-    method: "literal-sentence-cooccurrence-v2", segmentationEngine, scope: snapshot.ctx.scope, ids: snapshot.ids,
+    method: "literal-sentence-cooccurrence-v2", segmentationEngine, scope: snapshot.ctx.scope, scopeFingerprint: snapshot.scopeFingerprint,
     objects, attributes, seed: snapshot.seed, strata: snapshot.strata,
     earliestSampleAt: snapshot.earliestSampleAt, latestSampleAt: snapshot.latestSampleAt,
     undatedSampleCount: snapshot.undatedSampleCount,

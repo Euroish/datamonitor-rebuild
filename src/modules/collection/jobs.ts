@@ -133,6 +133,7 @@ export async function jobRoutes(
         body: Type.Union([
           Type.Object({ runId: Type.String({ pattern: "^[A-Za-z0-9]{1,64}$" }), verifiedRunBelongsToJob: Type.Literal(true) }, { additionalProperties: false }),
           Type.Object({ confirmedRemoteTerminal: Type.Literal(true) }, { additionalProperties: false }),
+          Type.Object({ confirmedRemoteRunAbsent: Type.Literal(true) }, { additionalProperties: false }),
         ]),
       },
     },
@@ -144,10 +145,15 @@ export async function jobRoutes(
         const { rows: [job] } = await client.query(
           "SELECT *,lease_until>now() AS leased FROM source_collection_job WHERE id=$1 FOR UPDATE", [request.params.id],
         );
-        if (!job || !providerSupportsRunReconcile(job.provider, providers) ||
-            !["starting", "unknown"].includes(job.provider_state.phase) || job.provider_state.runId || job.provider_run_id ||
-            (job.status === "running" && job.leased))
-          fail(409, "Job has no reconcilable unknown Apify start");
+        const unknownStart = job && ["starting", "unknown"].includes(job.provider_state.phase) &&
+          !job.provider_state.runId && !job.provider_run_id;
+        const terminalKnownRun = job && "confirmedRemoteTerminal" in request.body &&
+          ["failed", "cancelled"].includes(job.status) && job.provider_state.phase === "running" &&
+          (job.provider_state.runId || job.provider_run_id);
+        if (!job || !providerSupportsRunReconcile(job.provider, providers) || job.leased ||
+            ("confirmedRemoteRunAbsent" in request.body && job.provider_state.dispatchSettled !== true) ||
+            (!unknownStart && !terminalKnownRun))
+          fail(409, "Job has no reconcilable Apify receipt");
         if ("runId" in request.body) {
           await client.query(
             `UPDATE source_collection_job SET status='queued',provider_run_id=$2,
@@ -157,13 +163,14 @@ export async function jobRoutes(
           );
           await audit(client, request.actor!, "collection.reconcile_run", job.id);
         } else {
+          const absent = "confirmedRemoteRunAbsent" in request.body;
           await client.query(
             `UPDATE source_collection_job SET status=CASE WHEN status='cancelled' THEN 'cancelled' ELSE 'failed' END,
-              provider_state=provider_state||jsonb_build_object('phase','resolved','resolution','remote_terminal_confirmed','resolvedAt',now()),
+              provider_state=provider_state||jsonb_build_object('phase','resolved','resolution',$2::text,'resolvedAt',now()),
               lease_token=NULL,lease_until=NULL,finished_at=COALESCE(finished_at,now()) WHERE id=$1`,
-            [job.id],
+            [job.id, absent ? "remote_run_absent_confirmed" : "remote_terminal_confirmed"],
           );
-          await audit(client, request.actor!, "collection.reconcile_terminal", job.id);
+          await audit(client, request.actor!, absent ? "collection.reconcile_absent" : "collection.reconcile_terminal", job.id);
         }
         return { jobId: job.id, recoveryQueued: "runId" in request.body };
       });

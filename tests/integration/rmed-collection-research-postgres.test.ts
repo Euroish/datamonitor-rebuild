@@ -126,6 +126,11 @@ test("PG16 M1+M2: X limit=30 caps deduplicated primary members, preserves full p
     { acceptedPrimary: 30, duplicatesSkipped: 5, overflowCount: 5, rawScanned: 40 },
   );
   assert.equal(job.result_summary.accounting.rawChunkIds.length, 2);
+  assert.deepEqual(job.result_summary.accounting.timeSlices, {
+    total: 1, earlierPagesUnknown: false,
+    queried: [{ index: 0, from: fromIso, to: toIso, pages: 2, rawScanned: 40,
+      inWindowMatched: 40, acceptedPrimary: 30, duplicatesSkipped: 5 }],
+  });
 
   // Batch visibility must contain ONLY the 30 accepted primary members (overflow 31..35 excluded)
   const { rows: [batch] } = await db.pool.query(
@@ -173,6 +178,46 @@ test("PG16 M1+M2: X limit=30 caps deduplicated primary members, preserves full p
     () => readAndVerifyRawChunk(db.pool, chunkIds[1]!),
     (err: unknown) => (err as { statusCode?: number }).statusCode === 410,
   );
+});
+
+test("PG16 X records an incomplete slice while continuing other historical slices", async (t) => {
+  const db = await testDatabase();
+  t.after(db.close);
+  await bootstrapOwner(db.pool, "fixture-password-123", "rmed-slices@example.test");
+  const { rows: [owner] } = await db.pool.query<{ id: string }>("SELECT id FROM app_user WHERE email='rmed-slices@example.test'");
+  const { rows: [platform] } = await db.pool.query<{ id: string }>("SELECT id FROM source WHERE code='x'");
+  await db.pool.query(`UPDATE source_provider_budget SET enabled=true, daily_requests=50, monthly_requests=50,
+    daily_resources=5000, monthly_resources=5000 WHERE provider='twitterapis'`);
+  const sourceId = randomUUID();
+  await db.pool.query(`INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,usage_domain,state,created_at,updated_at)
+    VALUES($1,$2,'twitterapis','X slices','{"type":"search","query":"slice"}','post','pull','research','active',NOW(),NOW())`, [sourceId, platform.id]);
+  const actor: Actor = { sessionId: randomUUID(), userId: owner.id, email: "rmed-slices@example.test", role: "owner",
+    clientKind: "browser", scopes: [], allowedSourceIds: null };
+  let calls = 0;
+  const provider = twitterApis({ SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "synthetic-x-key" }, async () =>
+    Response.json(++calls === 1 ? { tweets: [], partial: true, has_more: true } : { tweets: [], has_more: false }));
+  const client = await db.pool.connect();
+  let jobId: string;
+  try {
+    await client.query("BEGIN");
+    ({ jobId } = await enqueueCollectionForSource(client, actor, [provider], { sourceId,
+      from: "2026-11-01T00:00:00.000Z", to: "2026-11-22T00:00:00.000Z", limit: 80, requestKey: "rmed-incomplete-slice" }));
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+  while (await workOnce(db.pool, [provider])) { /* drain */ }
+  const { rows: [job] } = await db.pool.query("SELECT status,exhausted,pages_committed,result_summary FROM source_collection_job WHERE id=$1", [jobId]);
+  assert.equal(calls, 3);
+  assert.equal(job.status, "succeeded");
+  assert.equal(job.exhausted, false);
+  assert.equal(job.pages_committed, 3);
+  assert.equal(job.result_summary.stopReason, "partial_or_unknown");
+  assert.match(job.result_summary.accounting.timeSlices.queried[0].warning, /partial page/);
+  assert.equal(job.result_summary.accounting.timeSlices.queried.length, 3);
 });
 
 test("PG16 M3: L2 computes full-scope SQL window/daily stats alongside deterministic stratified sampling and gap-day unknown tracking", async (t) => {

@@ -95,7 +95,7 @@ export function compiledQueryRestriction(
       ? ({ ...target, ...hints } as SourceTarget)
       : target;
     const normalized = normalizeXTarget(merged, contentKind);
-    const slices = buildXTimeSlices(fromMs, toMs);
+    const slices = provider === "twitterapis" ? buildXTimeSlices(fromMs, toMs) : [];
     const sampleSlice = slices[0] ?? { from: fromMs, to: toMs };
     return validateXCompiledQuery(normalized, sampleSlice.from, sampleSlice.to).error;
   } catch {
@@ -123,13 +123,13 @@ export function computePlanCoverageGuidance(input: {
   const nowMs = input.nowMs ?? Date.now();
   const warnings: string[] = [];
 
-  if (input.provider === "twitterapis" || input.provider === "scrapebadger") {
+  if (input.provider === "twitterapis") {
     const slices = buildXTimeSlices(fromMs, toMs);
     const sliceCount = Math.max(1, slices.length);
     const coveredSliceCount = Math.min(sliceCount, Math.max(0, input.maxPages));
     if (input.maxPages < sliceCount) {
       warnings.push(
-        `Page budget (${input.maxPages}) is smaller than the ${sliceCount} seven-day slices in this window; only ${coveredSliceCount}/${sliceCount} slices can be queried unless limit is raised or the window is narrowed.`,
+        `Page budget (${input.maxPages}) is smaller than the ${sliceCount} seven-day slices in this window; only ${coveredSliceCount}/${sliceCount} slices can be queried at most. Multiple pages are spread across the window; raise the limit or narrow the window.`,
       );
     }
     return { timeWindowFilterMode: mode, sliceCount, coveredSliceCount, warnings };

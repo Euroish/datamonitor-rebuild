@@ -110,6 +110,9 @@ test("M1: preview/submit rules enforce X 511-byte limit, slice-budget warnings, 
   assert.equal(xGuidance.coveredSliceCount, 1);
   assert.equal(xGuidance.warnings.length, 1);
   assert.match(xGuidance.warnings[0]!, /only 1\/3 slices/i);
+  const fallbackGuidance = computePlanCoverageGuidance({ provider: "scrapebadger", fromIso, toIso, maxPages: 1 });
+  assert.equal(fallbackGuidance.sliceCount, 1, "ScrapeBadger queries the whole window rather than seven-day slices");
+  assert.deepEqual(fallbackGuidance.warnings, []);
 
   const kaixGuidance = computePlanCoverageGuidance({
     provider: "kaix",

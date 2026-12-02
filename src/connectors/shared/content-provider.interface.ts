@@ -58,6 +58,9 @@ export interface CollectedPageDiagnostics {
   timeWindowMode: TimeWindowFilterMode;
   activeSliceIndex?: number;
   sliceCount?: number;
+  sliceFrom?: string;
+  sliceTo?: string;
+  sliceWarning?: string;
 }
 
 export interface CollectedPage {

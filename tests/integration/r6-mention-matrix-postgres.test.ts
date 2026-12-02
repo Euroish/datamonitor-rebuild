@@ -86,7 +86,7 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
   assert.equal(discovery.keywords.find((row) => row.term === "cursor")?.contentCount, discovery.sampling.sampledCount);
   assert.deepEqual(new Set(discovery.keywords.find((row) => row.term === "cursor")?.byPlatform.map((row) => row.platform)), new Set(["reddit", "x"]));
 
-  for (let start = 1; start <= 49_281; start += 5_000) {
+  for (let start = 1; start <= 99_280; start += 5_000) {
     await db.pool.query(
       `WITH inserted AS (
          INSERT INTO content(id,source_id,kind,external_id,created_at_source,first_seen_at,last_seen_at,
@@ -96,12 +96,22 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
          FROM generate_series($3::int,$4::int) AS n RETURNING id
        )
        INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
-       SELECT $2,id,NOW(),NOW() FROM inserted`, [reddit, srcA, start, Math.min(start + 4_999, 49_281)]);
+       SELECT $2,id,NOW(),NOW() FROM inserted`, [reddit, srcA, start, Math.min(start + 4_999, 99_280)]);
   }
+  const atLimit = await runResearchDiscovery(db.pool, actor, projectId, {}, cpu);
+  assert.equal(atLimit.sampling.totalInScope, 100_000);
+  assert.equal(atLimit.sampling.scopeLimit, 100_000);
+  assert.equal(atLimit.sampling.includesAllScopeRecords, false);
+  await db.pool.query(`WITH inserted AS (
+    INSERT INTO content(id,source_id,kind,external_id,created_at_source,first_seen_at,last_seen_at,
+      availability,engagement_score,content_evidence_key,content_version_fetched_at)
+    VALUES(gen_random_uuid(),$1,'post','r6-limit-over',NOW(),NOW(),NOW(),'available',0,'r6-limit-over',NOW()) RETURNING id
+  ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
+    SELECT $2,id,NOW(),NOW() FROM inserted`, [reddit, srcA]);
   await assert.rejects(runMentionMatrix(db.pool, actor, projectId, input, cpu), {
-    statusCode: 422, message: /limited to 50000 scoped records/,
+    statusCode: 422, message: /limited to 100000 scoped records/,
   });
   await assert.rejects(runResearchDiscovery(db.pool, actor, projectId, {}, cpu), {
-    statusCode: 422, message: /limited to 50000 scoped records/,
+    statusCode: 422, message: /limited to 100000 scoped records/,
   });
 });

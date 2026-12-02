@@ -127,6 +127,138 @@ test("twitterApis round-robins >7d windows across 7-day slices even when newest 
   assert.notEqual(seenQueries[0], seenQueries[2]);
 });
 
+test("twitterApis reuses unused page budget when most 90-day slices are empty", async () => {
+  const from = "2026-08-24T00:00:00.000Z";
+  const to = "2026-11-22T00:00:00.000Z";
+  let densePages = 0;
+  const provider = twitterApis(
+    { SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "test-key" },
+    async (raw) => {
+      const url = new URL(String(raw));
+      const query = url.searchParams.get("query")!;
+      const upper = Number(/until_time:(\d+)/.exec(query)![1]) * 1000;
+      if (upper !== Date.parse(to)) return Response.json({ tweets: [], has_more: false });
+      densePages++;
+      return Response.json({
+        tweets: [{ id: String(densePages), text: "historical result", created_at: "2026-11-20T12:00:00.000Z" }],
+        has_more: densePages < 30,
+        next_cursor: densePages < 30 ? `cursor_${densePages}` : null,
+      });
+    },
+  );
+  const source = xSource();
+  let checkpoint: JsonValue | null = null;
+  let pages = 0;
+  let last;
+  do {
+    last = await provider.collectPage({ source, from, to, limit: 20, maxPages: 50, checkpoint });
+    checkpoint = last.nextCheckpoint;
+    pages++;
+  } while (checkpoint && pages < 50);
+  assert.equal(densePages, 30, "empty slices must not strand the page budget of a dense slice");
+  assert.equal(pages, 42);
+  assert.equal(last?.exhausted, true);
+});
+
+test("twitterApis spreads a small page budget over the entire historical window", async () => {
+  const from = "2026-10-18T00:00:00.000Z";
+  const to = "2026-11-22T00:00:00.000Z";
+  const queries: string[] = [];
+  const provider = twitterApis(
+    { SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "test-key" },
+    async (raw) => {
+      queries.push(new URL(String(raw)).searchParams.get("query")!);
+      return Response.json({ tweets: [], has_more: false });
+    },
+  );
+  const source = xSource();
+  const first = await provider.collectPage({ source, from, to, limit: 20, maxPages: 2, checkpoint: null });
+  const second = await provider.collectPage({ source, from, to, limit: 20, maxPages: 2, checkpoint: first.nextCheckpoint });
+  assert.equal(first.diagnostics?.activeSliceIndex, 0);
+  assert.equal(second.diagnostics?.activeSliceIndex, 4);
+  assert.match(queries[1], new RegExp(`since_time:${Date.parse(from) / 1000}\\b`));
+  assert.equal(second.exhausted, false, "unqueried slices cannot be marked exhausted");
+});
+
+test("twitterApis does not declare exhaustion when the upstream cursor stalls or a page is truncated", async () => {
+  const source = xSource();
+  const from = "2026-11-01T00:00:00.000Z";
+  const to = "2026-11-22T00:00:00.000Z";
+  const row = { id: "123", text: "result", created_at: "2026-11-20T12:00:00.000Z" };
+  for (const body of [
+    { tweets: [row], has_more: true, next_cursor: "same" },
+    { tweets: [row], has_more: true, next_cursor: null },
+    { tweets: [], has_more: true, next_cursor: null },
+    { tweets: [] },
+    { tweets: [], has_more: false, next_cursor: "contradictory" },
+    { tweets: Array.from({ length: 21 }, () => row), has_more: false },
+  ]) {
+    const provider = twitterApis({ SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "test-key" }, async () => Response.json(body));
+    const checkpoint: JsonValue = { mode: "round_robin", sliceIndex: 0, slices: [
+      { cursor: "same", exhausted: false, pages: 1 },
+      { cursor: null, exhausted: true, pages: 1 },
+      { cursor: null, exhausted: true, pages: 1 },
+    ] };
+    const result = await provider.collectPage({ source, from, to, limit: 20, maxPages: 3, checkpoint });
+    assert.equal(result.exhausted, false);
+    assert.equal(result.nextCheckpoint, null);
+    assert.ok(result.warning);
+    if (body.tweets.length === 21) assert.equal(result.rawCapture?.rowCount, 21, "retain the entire purchased page");
+  }
+});
+
+test("twitterApis follows an advancing cursor on an empty page", async () => {
+  const provider = twitterApis(
+    { SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "test-key" },
+    async () => Response.json({ tweets: [], has_more: true, next_cursor: "next" }),
+  );
+  const page = await provider.collectPage({ source: xSource(), from: "2026-11-15T00:00:00.000Z",
+    to: "2026-11-22T00:00:00.000Z", limit: 20, checkpoint: null });
+  assert.deepEqual(page.nextCheckpoint, { cursor: "next" });
+  assert.equal(page.exhausted, false);
+});
+
+test("twitterApis continues other historical slices after an incomplete page without replaying it", async () => {
+  const source = xSource();
+  const from = "2026-11-01T00:00:00.000Z";
+  const to = "2026-11-22T00:00:00.000Z";
+  const queries: string[] = [];
+  const provider = twitterApis(
+    { SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "test-key" },
+    async (raw) => {
+      queries.push(new URL(String(raw)).searchParams.get("query")!);
+      if (queries.length === 1) return Response.json({ tweets: [], partial: true, has_more: true });
+      return Response.json({ tweets: [], has_more: false });
+    },
+  );
+  let checkpoint: JsonValue | null = null;
+  let last;
+  do {
+    last = await provider.collectPage({ source, from, to, limit: 20, maxPages: 5, checkpoint });
+    checkpoint = last.nextCheckpoint;
+  } while (checkpoint && queries.length < 5);
+  assert.equal(queries.length, 3);
+  assert.equal(new Set(queries).size, 3, "the anomalous slice must not be replayed");
+  assert.equal(last?.exhausted, false);
+  assert.match(last?.warning ?? "", /incomplete|unknown/i);
+});
+
+test("twitterApis does not claim old capped checkpoints were exhausted", async () => {
+  const source = xSource();
+  const provider = twitterApis(
+    { SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "test-key" },
+    async () => Response.json({ tweets: [], has_more: false }),
+  );
+  const checkpoint: JsonValue = { mode: "round_robin", sliceIndex: 1, slices: [
+    { cursor: null, exhausted: true, pages: 1 }, { cursor: null, exhausted: false, pages: 0 },
+  ] };
+  const result = await provider.collectPage({ source, from: "2026-11-08T00:00:00.000Z", to: "2026-11-22T00:00:00.000Z",
+    limit: 20, maxPages: 2, checkpoint });
+  assert.equal(result.nextCheckpoint, null);
+  assert.equal(result.exhausted, false);
+  assert.match(result.warning ?? "", /earlier slice completion is unknown/i);
+});
+
 test("twitterApis rejects compiled queries exceeding 511 UTF-8 bytes and oversized streaming responses", async () => {
   const from = "2026-11-15T00:00:00.000Z";
   const to = "2026-11-22T00:00:00.000Z";

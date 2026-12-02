@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type {
   CreateResearchTaskRequest,
@@ -27,6 +27,7 @@ import {
 
 interface QueuedResearchTask {
   taskId: string;
+  retryCount: number;
   pool: Pool;
   actor: Actor;
   projectId: string;
@@ -50,7 +51,9 @@ export function createResearchTaskRuntime(): ResearchTaskRuntime {
 
   const pump = () => {
     while (!stopping && runningCount < maxConcurrent && pendingQueue.length > 0) {
-      const next = pendingQueue.shift()!;
+      const index = pendingQueue.findIndex((entry) => !activeControllers.has(entry.taskId));
+      if (index < 0) break;
+      const [next] = pendingQueue.splice(index, 1);
       runningCount++;
       const run = executeQueuedTask(next, activeControllers).finally(() => {
         activeRuns.delete(run);
@@ -69,12 +72,14 @@ export function createResearchTaskRuntime(): ResearchTaskRuntime {
     },
     cancel(taskId) {
       activeControllers.get(taskId)?.abort();
-      const index = pendingQueue.findIndex((entry) => entry.taskId === taskId);
-      if (index >= 0) pendingQueue.splice(index, 1);
+      for (let i = pendingQueue.length - 1; i >= 0; i--) {
+        if (pendingQueue[i].taskId === taskId) pendingQueue.splice(i, 1);
+      }
     },
     removeQueued(taskId) {
-      const index = pendingQueue.findIndex((entry) => entry.taskId === taskId);
-      if (index >= 0) pendingQueue.splice(index, 1);
+      for (let i = pendingQueue.length - 1; i >= 0; i--) {
+        if (pendingQueue[i].taskId === taskId) pendingQueue.splice(i, 1);
+      }
     },
     async stop() {
       if (stopping) return;
@@ -151,7 +156,7 @@ async function executeQueuedTask(
   entry: QueuedResearchTask,
   activeControllers: Map<string, AbortController>,
 ) {
-  const { taskId, pool, actor, projectId, cpuExecutor } = entry;
+  const { taskId, retryCount, pool, actor, projectId, cpuExecutor } = entry;
   const controller = new AbortController();
   activeControllers.set(taskId, controller);
 
@@ -164,9 +169,9 @@ async function executeQueuedTask(
            progress_stage = 'loading_samples',
            started_at = COALESCE(started_at, NOW()),
            updated_at = NOW()
-       WHERE id = $1 AND project_id = $2 AND status = 'queued'
+       WHERE id = $1 AND project_id = $2 AND status = 'queued' AND retry_count = $3
        RETURNING *`,
-      [taskId, projectId],
+      [taskId, projectId, retryCount],
     );
     if (!claimed) return;
 
@@ -194,8 +199,8 @@ async function executeQueuedTask(
       await pool.query(
         `UPDATE intel_research_task
          SET status = 'failed', error_message = 'Selected scope contains 0 targets or batches', finished_at = NOW(), updated_at = NOW()
-         WHERE id = $1`,
-        [taskId],
+         WHERE id = $1 AND status = 'running' AND retry_count = $2`,
+        [taskId, retryCount],
       );
       return;
     }
@@ -262,8 +267,8 @@ async function executeQueuedTask(
       await pool.query(
         `UPDATE intel_research_task
          SET progress_pct = 20, progress_stage = 'analyzing', updated_at = NOW()
-         WHERE id = $1 AND status = 'running'`,
-        [taskId],
+         WHERE id = $1 AND status = 'running' AND retry_count = $2`,
+        [taskId, retryCount],
       );
       sampleCount = docs.length;
       byteBudgetReached = docsRes.rows[0]?.byte_budget_reached ?? false;
@@ -301,11 +306,11 @@ async function executeQueuedTask(
 
     // Persist items and summary atomically
     await transaction(pool, async (client) => {
-      const { rows: [curRow] } = await client.query<{ status: string }>(
-        `SELECT status FROM intel_research_task WHERE id = $1 FOR UPDATE`,
+      const { rows: [curRow] } = await client.query<{ status: string; retry_count: number }>(
+        `SELECT status, retry_count FROM intel_research_task WHERE id = $1 FOR UPDATE`,
         [taskId],
       );
-      if (!curRow || curRow.status === "cancelled") {
+      if (!curRow || curRow.status !== "running" || curRow.retry_count !== retryCount || controller.signal.aborted) {
         return;
       }
 
@@ -333,6 +338,7 @@ async function executeQueuedTask(
         );
       }
 
+      if (controller.signal.aborted) throw new Error("Task cancelled");
       await client.query(
         `UPDATE intel_research_task
          SET status = 'succeeded',
@@ -342,8 +348,8 @@ async function executeQueuedTask(
              summary_json = $3::jsonb,
              finished_at = NOW(),
              updated_at = NOW()
-         WHERE id = $1 AND status = 'running'`,
-        [taskId, sampleCount, JSON.stringify({ ...result.summary, inputLimits: { byteBudgetReached, maxTitleChars: 512, maxBodyChars: 4000 } })],
+         WHERE id = $1 AND status = 'running' AND retry_count = $4`,
+        [taskId, sampleCount, JSON.stringify({ ...result.summary, inputLimits: { byteBudgetReached, maxTitleChars: 512, maxBodyChars: 4000 } }), retryCount],
       );
     });
   } catch (err) {
@@ -352,20 +358,20 @@ async function executeQueuedTask(
       await pool.query(
         `UPDATE intel_research_task
          SET status = 'cancelled', progress_stage = 'cancelled', finished_at = NOW(), updated_at = NOW()
-         WHERE id = $1 AND status IN ('queued', 'running')`,
-        [taskId],
+         WHERE id = $1 AND status IN ('queued', 'running') AND retry_count = $2`,
+        [taskId, retryCount],
       ).catch(() => undefined);
     } else {
       const msg = err instanceof Error ? err.message : "Unknown task execution failure";
       await pool.query(
         `UPDATE intel_research_task
          SET status = 'failed', progress_stage = 'failed', error_message = $2, finished_at = NOW(), updated_at = NOW()
-         WHERE id = $1 AND status IN ('queued', 'running')`,
-        [taskId, msg.slice(0, 400)],
+         WHERE id = $1 AND status IN ('queued', 'running') AND retry_count = $3`,
+        [taskId, msg.slice(0, 400), retryCount],
       ).catch(() => undefined);
     }
   } finally {
-    activeControllers.delete(taskId);
+    if (activeControllers.get(taskId) === controller) activeControllers.delete(taskId);
   }
 }
 
@@ -425,6 +431,23 @@ export async function getResearchTaskResult(
   };
 }
 
+async function lockTaskProject(client: PoolClient, actor: Actor, projectId: string) {
+  const locked = await client.query("SELECT id FROM monitor_project WHERE id=$1 FOR UPDATE", [projectId]);
+  if (!locked.rowCount) fail(404, "Project not found");
+  return loadProjectAccess(client, actor, projectId);
+}
+
+async function requireTaskCapacity(client: PoolClient, projectId: string) {
+  const { rows: [activeCnt] } = await client.query<{ cnt: number }>(
+    `SELECT COUNT(*)::int AS cnt FROM intel_research_task
+     WHERE project_id = $1 AND status IN ('queued', 'running')`,
+    [projectId],
+  );
+  if ((activeCnt?.cnt ?? 0) >= 5) {
+    fail(429, "当前项目同时排队的深入分析任务较多，请等待部分完成后再发起新任务。");
+  }
+}
+
 export async function createResearchTask(
   pool: Pool,
   actor: Actor,
@@ -436,16 +459,6 @@ export async function createResearchTask(
   const ctx = await resolveResearchContext(pool, actor, projectId, input.scope);
   if (ctx.scope.emptySelection) {
     fail(422, "请至少选择一个关键词或数据批次后再启动深入分析任务。");
-  }
-
-  // Guard per-project active task backlog (max 5 active queued/running)
-  const { rows: [activeCnt] } = await pool.query<{ cnt: number }>(
-    `SELECT COUNT(*)::int AS cnt FROM intel_research_task
-     WHERE project_id = $1 AND status IN ('queued', 'running')`,
-    [projectId],
-  );
-  if ((activeCnt?.cnt ?? 0) >= 5) {
-    fail(429, "当前项目同时排队的深入分析任务较多，请等待部分完成后再发起新任务。");
   }
 
   const taskId = randomUUID();
@@ -460,27 +473,23 @@ export async function createResearchTask(
     .digest("hex")
     .slice(0, 32);
 
-  const { rows: [inserted] } = await pool.query<TaskStatusRow>(
-    `INSERT INTO intel_research_task(
-       id, project_id, created_by_user_id, task_type, status, scope_hash, scope_json,
-       config_json, data_version, algorithm_version, sample_limit, progress_pct, progress_stage
-     ) VALUES ($1, $2, $3, $4, 'queued', $5, $6::jsonb, $7::jsonb, $8, $9, $10, 0, 'queued')
-     RETURNING ${TASK_STATUS_COLUMNS}`,
-    [
-      taskId,
-      projectId,
-      actor.userId ?? null,
-      input.taskType,
-      scopeHash,
-      JSON.stringify(ctx.scope),
-      JSON.stringify(configJson),
-      ctx.dataVersion,
-      algorithmVersion,
-      sampleLimit,
-    ],
-  );
+  const inserted = await transaction(pool, async (client) => {
+    const currentProject = await lockTaskProject(client, actor, projectId);
+    if (currentProject.revision !== ctx.revision) fail(409, "Project changed during task admission; retry");
+    await requireTaskCapacity(client, projectId);
+    const { rows: [row] } = await client.query<TaskStatusRow>(
+      `INSERT INTO intel_research_task(
+         id, project_id, created_by_user_id, task_type, status, scope_hash, scope_json,
+         config_json, data_version, algorithm_version, sample_limit, progress_pct, progress_stage
+       ) VALUES ($1, $2, $3, $4, 'queued', $5, $6::jsonb, $7::jsonb, $8, $9, $10, 0, 'queued')
+       RETURNING ${TASK_STATUS_COLUMNS}`,
+      [taskId, projectId, actor.userId ?? null, input.taskType, scopeHash, JSON.stringify(ctx.scope),
+        JSON.stringify(configJson), ctx.dataVersion, algorithmVersion, sampleLimit],
+    );
+    return row;
+  });
 
-  runtime.enqueue({ taskId, pool, actor, projectId, cpuExecutor });
+  runtime.enqueue({ taskId, retryCount: inserted.retry_count, pool, actor, projectId, cpuExecutor });
 
   return rowToTaskStatus(inserted, ctx.dataVersion);
 }
@@ -493,19 +502,25 @@ export async function cancelResearchTask(
   runtime: ResearchTaskRuntime,
 ): Promise<ResearchTaskStatusRecord> {
   const { dataVersion } = await loadResearchDataVersion(pool, actor, projectId);
-  runtime.cancel(taskId);
 
-  const { rows: [updated] } = await pool.query<TaskStatusRow>(
-    `UPDATE intel_research_task
-     SET status = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE status END,
-         progress_stage = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE progress_stage END,
-         finished_at = CASE WHEN status IN ('queued', 'running') THEN NOW() ELSE finished_at END,
-         updated_at = NOW()
-     WHERE id = $1 AND project_id = $2
-     RETURNING ${TASK_STATUS_COLUMNS}`,
-    [taskId, projectId],
-  );
-  if (!updated) fail(404, "Research task not found");
+  const updated = await transaction(pool, async (client) => {
+    await lockTaskProject(client, actor, projectId);
+    const exists = await client.query("SELECT id FROM intel_research_task WHERE id=$1 AND project_id=$2", [taskId, projectId]);
+    if (!exists.rowCount) fail(404, "Research task not found");
+    runtime.cancel(taskId);
+    const { rows: [row] } = await client.query<TaskStatusRow>(
+      `UPDATE intel_research_task
+       SET status = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE status END,
+           progress_stage = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE progress_stage END,
+           finished_at = CASE WHEN status IN ('queued', 'running') THEN NOW() ELSE finished_at END,
+           updated_at = NOW()
+       WHERE id = $1 AND project_id = $2
+       RETURNING ${TASK_STATUS_COLUMNS}`,
+      [taskId, projectId],
+    );
+    if (!row) fail(404, "Research task not found");
+    return row;
+  });
   return rowToTaskStatus(updated, dataVersion);
 }
 
@@ -517,35 +532,30 @@ export async function retryResearchTask(
   cpuExecutor: CpuExecutor,
   runtime: ResearchTaskRuntime,
 ): Promise<ResearchTaskStatusRecord> {
-  const { dataVersion } = await loadResearchDataVersion(pool, actor, projectId);
-  const { rows: [existing] } = await pool.query<TaskStatusRow>(
-    `SELECT ${TASK_STATUS_COLUMNS} FROM intel_research_task WHERE id = $1 AND project_id = $2`,
-    [taskId, projectId],
-  );
-  if (!existing) fail(404, "Research task not found");
-  if (existing.status === "queued" || existing.status === "running") {
-    return rowToTaskStatus(existing, dataVersion);
-  }
-
-  const { rows: [updated] } = await pool.query<TaskStatusRow>(
-    `UPDATE intel_research_task
-     SET status = 'queued',
-         progress_pct = 0,
-         progress_stage = 'queued',
-         error_message = NULL,
-         summary_json = NULL,
-         data_version = $3,
-         retry_count = retry_count + 1,
-         started_at = NULL,
-         finished_at = NULL,
-         updated_at = NOW()
-     WHERE id = $1 AND project_id = $2
-     RETURNING ${TASK_STATUS_COLUMNS}`,
-    [taskId, projectId, dataVersion],
-  );
-
-  runtime.enqueue({ taskId, pool, actor, projectId, cpuExecutor });
-  return rowToTaskStatus(updated, dataVersion);
+  const ctx = await loadResearchDataVersion(pool, actor, projectId);
+  const result = await transaction(pool, async (client) => {
+    const currentProject = await lockTaskProject(client, actor, projectId);
+    if (currentProject.revision !== ctx.project.revision) fail(409, "Project changed during task admission; retry");
+    const { rows: [existing] } = await client.query<TaskStatusRow>(
+      `SELECT ${TASK_STATUS_COLUMNS} FROM intel_research_task WHERE id = $1 AND project_id = $2 FOR UPDATE`,
+      [taskId, projectId],
+    );
+    if (!existing) fail(404, "Research task not found");
+    if (existing.status === "queued" || existing.status === "running") return { row: existing, enqueue: false };
+    await requireTaskCapacity(client, projectId);
+    const { rows: [row] } = await client.query<TaskStatusRow>(
+      `UPDATE intel_research_task
+       SET status = 'queued', progress_pct = 0, progress_stage = 'queued', error_message = NULL,
+           summary_json = NULL, data_version = $3, retry_count = retry_count + 1,
+           started_at = NULL, finished_at = NULL, updated_at = NOW()
+       WHERE id = $1 AND project_id = $2
+       RETURNING ${TASK_STATUS_COLUMNS}`,
+      [taskId, projectId, ctx.dataVersion],
+    );
+    return { row, enqueue: true };
+  });
+  if (result.enqueue) runtime.enqueue({ taskId, retryCount: result.row.retry_count, pool, actor, projectId, cpuExecutor });
+  return rowToTaskStatus(result.row, ctx.dataVersion);
 }
 
 export async function deleteResearchTask(
@@ -556,13 +566,15 @@ export async function deleteResearchTask(
   runtime: ResearchTaskRuntime,
 ): Promise<{ deleted: true; taskId: string }> {
   await loadProjectAccess(pool, actor, projectId);
-  runtime.cancel(taskId);
-
-  const { rowCount } = await pool.query(
-    `DELETE FROM intel_research_task WHERE id = $1 AND project_id = $2`,
-    [taskId, projectId],
-  );
-  if (!rowCount) fail(404, "Research task not found");
+  await transaction(pool, async (client) => {
+    await lockTaskProject(client, actor, projectId);
+    const { rowCount } = await client.query(
+      `DELETE FROM intel_research_task WHERE id = $1 AND project_id = $2`,
+      [taskId, projectId],
+    );
+    if (!rowCount) fail(404, "Research task not found");
+    runtime.cancel(taskId);
+  });
   return { deleted: true, taskId };
 }
 
