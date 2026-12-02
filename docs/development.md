@@ -42,7 +42,7 @@ npm run build && npm run smoke:compiled
 docker stop pg16-dev-test
 ```
 
-先确认 PG 已就绪。PowerShell 环境变量写作 `$env:TEST_SOURCE_DATABASE_URL = 'postgres://…'`。本机能启动 PG16 的方式不止 Docker；仍须用独立实例和 Unicode 字符分类。冒烟进程只接收 fixture 配置；Windows 验证启动和 HTTP，不声称验证信号触发的优雅关闭。
+先确认 PG 已就绪。使用本机已有端口时，先核对目标确属本轮隔离实例；不要复用其他工作区的测试容器。结束后删除本轮容器、卷和网络。PowerShell 环境变量写作 `$env:TEST_SOURCE_DATABASE_URL = 'postgres://…'`。本机能启动 PG16 的方式不止 Docker；仍须用独立实例和 Unicode 字符分类。冒烟进程只接收 fixture 配置；Windows 验证启动和 HTTP，不声称验证信号触发的优雅关闭。
 
 迁移静态检查默认比对工作区与本地 `HEAD`；多提交改动设 `MIGRATION_BASE_SHA` 为改动前的本支线提交。CI 对推送/PR 用事件基线。新迁移顺延，已应用文件不改路径/内容；涉及大表或不可逆数据变更时在隔离副本上验证锁等待、升级和兼容性。未改迁移且开发环境卡住时，只重建可丢弃库。
 

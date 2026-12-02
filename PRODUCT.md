@@ -28,7 +28,7 @@ SIFTLINE 从外部来源收集可追溯证据，让用户读信息、跟踪变�
 
 - 后端是业务数据、对象权限、采集、费用和持久任务的真源；客户端不得直连 PG 或持有供应商密钥。
 - 不为新 UI 恢复其他分支旧前端，也不让后端检查依赖客户端构建、浏览器或桌面运行时。
-- 保留已推进的 R4，Web 作为主计划 R7，与 R5 的实际采集/监控链路优化衔接；不机械返工整轮 R2/R3，也不等全部 R6 复杂模型后再做界面。确需长任务时补相应恢复能力。
+- R7 Web 可继续对接独立阅读与监测读；收藏、稳定研究结果及长任务恢复依赖 [R Fix](docs/plans/r-fix.md)。先修现有链路，再深化 R6；不为旧轮次返工，也不让基础阅读等待复杂分析。
 - 桌面、本机批量语料协议、WASM/Arrow/GPU 均不作为 Web 首发前置；无本地业务副本或离线同步承诺。
 - AI 行业情报的目录、同步、发现、审核已移出仓库与部署；主题、情感、通用分析和翻译仍属主链。
 
@@ -38,7 +38,7 @@ SIFTLINE 从外部来源收集可追溯证据，让用户读信息、跟踪变�
 
 ## Evidence on Hand
 
-现有后端源码（含 R4 阅读读模型、R5.A 监测计划预览、R5.B 采集恢复、`211a045` 分析证据增强及 `05b237e` 已提交的 R5.C）、TypeBox 契约、测试和文档；尚未实施 `apps/web` 可发布 UI 与客户端实测性能。2026-12-01 已完成视觉平衡基准、前端基线技术栈、RSS/信息流与数据分析字段缺口及 4 类 AI 前端顽疾防腐门禁的文档收敛，公开标杆与选型证据见[参考研究](docs/plans/frontend-reference-research.md)。
+后端已有阅读、监测、采集、探索与候选矩阵；代码、独立 Web 工作区、验证与实际部署分别见[当前状态](docs/status.md)。原型及合成负载不代表生产交付或用户决策收益。前端选型依据见[参考研究](docs/plans/frontend-reference-research.md)。
 
 ## Product Principles
 
@@ -50,4 +50,4 @@ SIFTLINE 从外部来源收集可追溯证据，让用户读信息、跟踪变�
 
 ## Design Documents
 
-[二开重构主计划](docs/plans/v2-reconstruction.md)拥有总体开发顺序；[R7](docs/plans/web-productization-r7.md)拥有独立 worktree 并行开发、前置字段补齐与联合切片验收计划；[Web 产品与可视化设计](docs/plans/client-product-design.md)拥有锁定的平衡视觉基线、三大核心屏、证据焦点与动效规范；[Web 技术设计](docs/plans/web-desktop-architecture.md)拥有基线技术栈、RSS/信息流与分析全字段契约、高并发同步/异步调用、三层可扩展图表架构与 AI 防腐门禁；[分析契约](docs/plans/analysis-and-client-contract.md)拥有结果/证据与可选工作集的 API 语义。
+[二开重构主计划](docs/plans/v2-reconstruction.md)拥有总体开发顺序；[R7](docs/plans/web-productization-r7.md)拥有独立 worktree、实际接口消费与联合切片验收计划；[Web 产品与可视化设计](docs/plans/client-product-design.md)拥有锁定的平衡视觉基线、三大核心屏、证据焦点与动效规范；[Web 技术设计](docs/plans/web-desktop-architecture.md)拥有基线技术栈、RSS/信息流与分析全字段契约、高并发同步/异步调用、三层可扩展图表架构与 AI 防腐门禁；[分析契约](docs/plans/analysis-and-client-contract.md)拥有结果/证据与可选工作集的 API 语义。

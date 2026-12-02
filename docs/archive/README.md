@@ -1,6 +1,6 @@
 # 历史归档
 
-不作为默认项目上下文、现行能力说明或待办来源。当前入口是[状态](../status.md)、[主计划](../plans/v2-reconstruction.md)与[后端收尾](../plans/backend-followups-r1-r5.md)。
+不作为默认项目上下文、现行能力说明或待办来源。当前入口是[状态](../status.md)、[主计划](../plans/v2-reconstruction.md)与[R Fix](../plans/r-fix.md)。
 
 ## R1–R5 交接前快照
 

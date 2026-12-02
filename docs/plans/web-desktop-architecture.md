@@ -1,6 +1,6 @@
 # Web 技术架构、字段契约与反腐工程规范（SIFTLINE · R7）
 
-> **状态：R7 锁定工程技术规格（2026-12-01 更新，基于 `main` 提交 `05b237e` 核对，R5.C 已提交）。** 桌面客户端暂缓，沿用原文件路径以保持仓内链接稳定。本页定义前端基线框架、信息流/RSS 与数据分析全字段契约、高性能高并发同步/异步调用规范、可扩展图表架构、根治 4 类 AI 前端顽疾的硬门禁，以及与后端的实际对接清单。产品视觉规范见[产品设计](client-product-design.md)，实施计划见[R7 开发计划](web-productization-r7.md)，分析域补充语义见[分析契约](analysis-and-client-contract.md)。
+> **状态：R7 工程技术规格；接口发布情况见状态页，分析扩面等 R Fix 退出。** 桌面客户端暂缓，沿用原文件路径以保持仓内链接稳定。本页定义前端基线框架、信息流/RSS 与数据分析全字段契约、高性能高并发同步/异步调用规范、可扩展图表架构、根治 4 类 AI 前端顽疾的硬门禁，以及与后端的实际对接清单。产品视觉规范见[产品设计](client-product-design.md)，实施计划见[R7 开发计划](web-productization-r7.md)，分析域补充语义见[分析契约](analysis-and-client-contract.md)。
 
 ---
 
@@ -121,17 +121,17 @@ apps/web/
 
 ## 5. 与当前后端的实际对接缺口
 
-> 后端事实已同步到 `main` / `05b237e`（R5.C 已提交）；区分**已就绪 / 仍需联合补齐**，前端严禁用假交互掩盖未落地能力。完整能力与实际验证见[当前状态](../status.md)，R1–R5 剩余可靠性/资源项见[后端收尾](backend-followups-r1-r5.md)。
+> 这里区分**已有实现 / 待联验设计**。接入以[部署状态](../status.md)和[现行契约](../contracts.md)为准；现有链路缺陷由 [R Fix](r-fix.md) 维护，不用示例或前端逻辑掩盖。
 
 | 模块与代码事实 | 现状与对接缺口 | 落点与处理策略 |
 |---|---|---|
-| [`sources.ts`](../../src/connectors/web/sources.ts)（RSS/Web 采集） | 普通 RSS/Atom 未提取 `<media:content>`/`<media:thumbnail>`/`<enclosure>`/正文首图，时间仅读 `isoDate`，Bilibili 漏 `row.pic`；`Media`/`FeedCard` 缺 `width`/`height` 与 `fetchedAt`。 | **R7.1 前置切片**在 `web/sources.ts` 与 `feed` 投影补齐（保持 SSRF 与 URL 校验不变）。 |
+| [`sources.ts`](../../src/connectors/web/sources.ts)（RSS/Web 采集） | RSS/Atom 已支持媒体字段、enclosure、正文首图和多格式时间，已有 Bilibili 封面与 `FeedCard.fetchedAt`，媒体尺寸可空。 | R7.1 验证已实现字段的真实消费和空态，不重复实施或逐行补查。 |
 | [`feed.ts`](../../packages/contracts/src/feed.ts)（推荐流） | 已有 `foryou/hot/following/explore`、`reason`、`events`、`preferences`；**Stream 仍无 continuation cursor**（`excludeIds` 硬上限 120）。 | R7.1 前端先按 120 条诚实展示“本轮已看完”；在 `feed` 模块补轻量续读游标与耗尽协议后直接替换 `getNextPageParam`。 |
-| [`workspace/sql.ts`](../../src/modules/workspace/sql.ts) 与 `feed/sql.ts`（收藏态） | `content_annotation.favorite` 与 `feed_user_event(bookmark)` 仍为两套状态。 | R7.1 收敛为 **`workspace favorite` 为唯一当前真源**，Feed 事件仅记行为事实并读同值，前端绝不双写兜底。 |
+| [`workspace/sql.ts`](../../src/modules/workspace/sql.ts) 与 `feed/sql.ts`（收藏态） | `content_annotation.favorite` 与 `feed_user_event(bookmark)` 仍为两套状态。 | 等 R Fix 收敛 workspace 为唯一现态；不把 Feed 历史 bookmark 当当前状态，也不双写。 |
 | [`story-routes.ts`](../../src/modules/feed/story-routes.ts)（R4 已就绪） | Stories 与 `202` 异步洞察、共享 CPU Worker、drilldown 过滤均已就绪。 | R7.1 直接对接；洞察面板仅在可见时有界续查，不阻塞故事阅读。 |
 | [`intelligence/sql.ts`](../../src/modules/intelligence/sql.ts)（R5.A 已就绪） | `POST /v1/intelligence/monitors/preview` 已落地无副作用计划编译、能力标记与日估算；但尚未返回 `planHash`/存量预览数，`POST /monitors` 尚未接入 `Idempotency-Key` 与计划变更 `409`。 | R7.2 前端已可直接接入 `preview`；联合在 `intelligence` 补 `Idempotency-Key` 与 `planHash` 校验。 |
-| [`analytics.ts`](../../src/modules/intelligence/analytics.ts)（R5.C 已就绪） | `05b237e` 已发布 `overview`/`posts` 显式 `from`/`to`（左闭右开、≤90 天）、`MonitorOverview` 响应 schema、`freshness`、`metricSamples` 及独立刷新循环。overview 仍允许实时 SQL/准确窗口边界，不等于无查询成本。 | R7.2 对齐 `05b237e` 即可直接消费；不再等待 R5.C 合入或重复实施刷新。 |
-| [`research/routes.ts`](../../src/modules/research/routes.ts)（`211a045` 已增强） | L1/L2/L3 已有 `summaryText`/`methodology`/`coverage`、词项漂移证据 ID、50k 采样与字节上限；但所有路由仍强依赖 `:id (projectId)`，L3 队列仍在内存，`/tasks` 缺 `Idempotency-Key`。 | R7.3 落地拟议 `POST /v1/research/prepare`（见 §5.2）；前端先对带 `projectId` 的监测/项目完整打通，再挂无项目入口。 |
+| [`analytics.ts`](../../src/modules/intelligence/analytics.ts) | `overview`/`posts` 已有显式 `from`/`to`（左闭右开、≤90 天）、`MonitorOverview` schema、`freshness`、`metricSamples` 及独立刷新。准确窗口仍可能实时查询。 | R7.2 用运行版本核对同窗口、缺测和证据，不重复实施刷新。 |
+| [分析契约](analysis-and-client-contract.md) | L1/L2/L3 走项目；监测探索/矩阵已支持无项目入口。现有短路径证据重算，长任务不跨进程恢复。 | R7.3 等 R Fix 后再接实际发布的结果与证据链；无手工创建项目。 |
 | [`Caddyfile`](../../deploy/Caddyfile) | `/api/*` 反代且 `no-store`，其余当前 `404`。 | R7.5 增补静态 hash 资产（`immutable`）、`index.html` 协商缓存与非 `/api/*` SPA fallback。 |
 
 ### 5.1 无副作用的监测计划预览与确认绑定
@@ -139,18 +139,9 @@ R5.A 已交付只读 `POST /v1/intelligence/monitors/preview`（返回规范化 
 1. 预览补充有界存量命中估算（明确标识估计）与绑定主体/策略版本的短周期 `planHash`；
 2. 确认创建 `POST /v1/intelligence/monitors` 支持 `Idempotency-Key` 与可选 `planHash`，若配置/预算发生实质变化返回 `409` 供用户重确认，避免弱网重试重复建监测或静默漂移。
 
-### 5.2 无手工项目创建：两种后端方案与裁决
+### 5.2 分析入口不要求创建项目
 
-| 方案 | 变化与收益 | 代价 / 判断 |
-|---|---|---|
-| **A：显式分析命令中准备内部 project（锁定方案）** | 复用现有 project 权限/成员、research 路由、任务/证据链；用户不见任何创建项目表单 | 需定义主体内幂等、归属与清理语义，绝不是前端悄悄串 POST |
-| B：让 research 原生接受 monitor/query 等多种父级 | 领域模型直接挂接不同父级 | 改动任务 FK、权限、缓存与证据面过大，不作首发前提 |
-
-按方案 A，R7.3 落地 `POST /v1/research/prepare`：
-1. 仅接受具名来源意图（`monitor` / `saved_query`）与已校验范围；匿名公开观察走公域接口，不调用此命令。
-2. 由 `research` 编排、`projects` 拥有内部项目写入、`intelligence` 经公开入口提供目标解析，保持模块依赖无环。
-3. 仅在用户明确“深入分析 / 保留发现”时携 `Idempotency-Key` 调用；仅当主体、范围与权限完全匹配时复用监测既有 `projectId`，绝不修改共享项目或扩大可见范围。
-4. 缺承载时幂等创建主体归属的内部项目并返回 `projectId` 与规范化范围，后续全部复用现有 `l1`/`l2`/`tasks`/`result`/`evidence`，不新建第二套 `analysis_session` 或任务表。
+监测探索/矩阵复用既有监测授权，不需要准备项目。已保存筛选如何承载持久结果，等具体消费者与 R Fix 契约决定；不预建 `research/prepare` 或另一套会话。若确需内部项目，必须是服务端明确归属的命令，不由前端隐式建项目、修改共享范围或扩大权限。
 
 ---
 

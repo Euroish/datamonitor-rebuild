@@ -1,6 +1,6 @@
 # 采集、监测与算力：现行边界
 
-**状态：R1–R5 后端交接后的领域边界，代码基线 `05b237e`。** 本页不再维护旧 A–F/C1/C2 施工路线。已实现项和验证从[状态页](../status.md)进入，剩余任务只在[后端收尾](backend-followups-r1-r5.md)维护；总体决策以[主计划](v2-reconstruction.md)为准。旧诊断、Actor/算法实验和完整历史规格已[归档](../archive/README.md)。
+**状态：现行采集、监测与算力边界。** 不恢复旧 A–F/C1/C2 施工路线。源码与运行快照见[状态页](../status.md)，现有故障和收口由 [R Fix](r-fix.md) 维护；总体决策以[主计划](v2-reconstruction.md)为准。旧诊断、Actor/算法实验和完整历史规格已[归档](../archive/README.md)。
 
 ## 1. 产品与事实
 
@@ -29,7 +29,7 @@
 
 - intelligence 编译具名监测意图；collection 负责来源、能力/授权、预算、持久任务及恢复；手动/自动评论使用统一 collection 命令，监测只选帖和定额度。
 - 新持续发现优先 new；板块关键词通过显式 scope 编译，旧配置不静默改变范围/费用。预览与保存共用规则，预览不是预算预扣或未来价格承诺。
-- 本地过滤不改变 raw offset。块内容/批次成员与 offset/checkpoint 同事务，事务前做有界纯准备；已付费读取不重复预留 Run start。
+- 本地过滤不改变 raw offset。块内容/批次成员与 offset/checkpoint 同事务。部分准备已在锁外，raw 编码压缩仍在锁内；已付费读取不重复预留 Run start。
 - 持久化远端终态后回收不占远端 Run 槽；回收仍有本地准入，积压反压新启动。来源暂停/归档、供给预算停用不阻断已知回执的受控续读，也不抹掉 Run/unknown；adapter 的网络/凭证不可用仍阻断读取，不能把关预算与断网/删凭证混为一谈。
 - 非空块在事务内保守推进 evidence/discovery 版本，包括正文已存在但归属新增；通知仅唤醒。刷新/自动选帖分别记完成位置，失败退避并补扫，不建立通用事件总线。
 - rollup 计算与原子发布分开，发布重验实际输入；GET 不写刷新，但允许授权范围内实时 SQL/准确窗口边界。不能把“独立刷新”宣传成 overview 无 SQL 或全局重查询已受控。
@@ -58,7 +58,7 @@
 
 精确 from/to、去重分母、指标实际样本数和权限范围随结果提供；监测前窗 coverage 无证据仍为 unknown。overview/posts 使用相同窗口下钻，不能以当前页重建总体或伪造缺桶零值；具体语义见[现行契约](../contracts.md)。
 
-完整规范化正文、搜索投影、模型工作集与客户端卡片是不同层。未映射字段的长期保留还未交付，Dataset 引用不等于永久归档；保真/重映射按[主计划数据边界](v2-reconstruction.md#56-数据资产与复杂分析限制工作集不提前裁掉能力)及后端收尾实施。新特征/模型与图表见[分析契约](analysis-and-client-contract.md)、[R6](deep-analysis-r6.md)和[R7](web-productization-r7.md)。
+完整规范化正文、搜索投影、模型工作集与客户端卡片是不同层。Apify/X 已保存有界 raw 块并支持本地重映射，现有到期标记未接完整读取/清理生命周期；Dataset 引用不等于永久归档；保真/重映射按[主计划数据边界](v2-reconstruction.md#56-数据资产与复杂分析限制工作集不提前裁掉能力)与 [R Fix](r-fix.md) 执行。新特征/模型与图表见[分析契约](analysis-and-client-contract.md)、[R6](deep-analysis-r6.md)和[R7](web-productization-r7.md)。
 
 ## 6. 验收口径
 
