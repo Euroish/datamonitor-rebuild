@@ -35,11 +35,12 @@ async function discover(
   input: ResearchDiscoveryRequest | MonitorResearchDiscoveryRequest, cpuExecutor: CpuExecutor,
 ): Promise<Omit<MonitorResearchDiscoveryResponse, "monitorId">> {
   const scope = input.scope ?? {};
+  const selection = input.analysisMode ?? "sampled";
   const started = Date.now();
   let snapshot: ResearchTextSample | undefined;
   const result = await cpuExecutor.run<DiscoveryResult>(async () => {
     if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
-    snapshot = await transaction(pool, (client) => loadResearchSample(client, actor, source, scope));
+    snapshot = await transaction(pool, (client) => loadResearchSample(client, actor, source, scope, selection));
     const remaining = RESEARCH_SAMPLE_BUDGET_MS - (Date.now() - started);
     if (remaining <= 1_000) fail(503, "Research analysis timed out");
     return {
@@ -56,6 +57,7 @@ async function discover(
   const segmentationEngine = `Intl.Segmenter/ICU ${process.versions.icu ?? "unknown"}`;
   const analysisFingerprint = createHash("sha256").update(JSON.stringify({
     method: METHOD, segmentationEngine, scope: snapshot.ctx.scope, scopeFingerprint: snapshot.scopeFingerprint,
+    ...(selection === "all" ? { projection: "postgres_full_title_body_v1" } : {}),
     seed: snapshot.seed, strata: snapshot.strata,
     earliestSampleAt: snapshot.earliestSampleAt, latestSampleAt: snapshot.latestSampleAt,
     undatedSampleCount: snapshot.undatedSampleCount,
@@ -78,7 +80,7 @@ async function discover(
     method: {
       version: METHOD,
       offsetUnit: "utf16_code_units_half_open",
-      projection: "postgres_left_title_512_body_4000_codepoints_v1",
+      projection: selection === "all" ? "postgres_full_title_body_v1" : "postgres_left_title_512_body_4000_codepoints_v1",
       segmentationEngine,
       tokenLimitPerContent: DISCOVERY_TOKEN_LIMIT,
       notes: [
@@ -86,9 +88,12 @@ async function discover(
         "The tokenizer primarily supports English and Chinese; other languages, names, inflections, and one-character CJK words can be missed or split. Counts include text without recognized tokens in the denominator.",
         "Stopword removal and inflection/stem normalization can combine forms and make phrase tokens non-adjacent in the original sentence. Evidence is the original sentence, not a literal phrase match.",
         "Only the first 240 recognized tokens per content are considered, title before body; a reached limit can hide later mentions. Projection and missing-text counts are reported separately.",
-        "Document counts deduplicate canonical content and use sampled nonempty projected texts as the denominator; platform shares use nonempty sampled texts on that platform. Shares do not represent people or market prevalence.",
+        "Document counts deduplicate canonical content and use participating nonempty projected texts as the denominator; platform shares use nonempty participating texts on that platform. Shares do not represent people or market prevalence.",
         "Author handles are platform-scoped and only explicit thread_root references count as threads; missing authors and roots remain unknown.",
-        "Sampling is deterministic and stratified, not random or representative. Evidence offsets and hashes refer to the original projected field, not a translation or an edited version.",
+        selection === "all"
+          ? "All currently authorized scoped records are included, but the token limit still applies to each record; this is not complete text or upstream coverage."
+          : "Sampling is deterministic and stratified, not random or representative.",
+        "Evidence is an original sentence and can include words beyond the token limit; its offsets and hash refer to the original projected field, not a translation or an edited version.",
       ],
     },
     ...result,

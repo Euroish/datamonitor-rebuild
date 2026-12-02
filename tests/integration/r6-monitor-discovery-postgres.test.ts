@@ -102,6 +102,23 @@ test("monitor discovery and matrix use the authorized stored scope without creat
   assert.equal(page.statusCode, 200, page.body);
   assert.equal(page.json().keywords.find((row: { term: string }) => row.term === "coffee").evidence[0].contentId, coffee.evidence[1].contentId);
   assert.equal(page.json().evidencePage.hasMore, true);
+  const allResponse = await post({ analysisMode: "all" });
+  assert.equal(allResponse.statusCode, 200, allResponse.body);
+  const all = allResponse.json();
+  assert.equal(all.sampling.strategy, "all_scoped_records");
+  assert.equal(all.sampling.totalInScope, 4);
+  assert.equal(all.method.projection, "postgres_full_title_body_v1");
+  assert.deepEqual(new Set(all.sampling.sampledContentIds), new Set([contents[0], contents[2], contents[3], contents[5]]));
+  assert.ok(!allResponse.body.includes("hiddenprivate") && !allResponse.body.includes("outsidemonitor"));
+  assert.notEqual(all.analysisFingerprint, result.analysisFingerprint);
+  assert.equal((await post({ analysisMode: "all" }, otherHeaders)).statusCode, 404);
+  assert.equal((await post({ analysisMode: "all" }, headers(restrictedSession.token))).statusCode, 404);
+  const allPageRequest = { analysisMode: "all", evidence: { kind: "keyword", key: "coffee", offset: 1, limit: 1,
+    expectedFingerprint: all.analysisFingerprint } };
+  const allPage = await post(allPageRequest);
+  assert.equal(allPage.statusCode, 200, allPage.body);
+  assert.equal(allPage.json().evidencePage.hasMore, true);
+  assert.equal((await post({ ...allPageRequest, analysisMode: "sampled" })).statusCode, 409);
 
   const push = await post({ scope: { sourceIds: [sources[1]] } });
   assert.equal(push.statusCode, 200, push.body);
@@ -194,9 +211,11 @@ test("monitor discovery and matrix use the authorized stored scope without creat
 
   // An old evidence cursor cannot recover material after its batch is no longer shared.
   await db.pool.query("UPDATE collection_batch SET visibility='private', created_by_user_id=$2 WHERE id=$1", [batches[2], otherId]);
-  const revokedPage = await post(pageRequest);
-  assert.equal(revokedPage.statusCode, 409, revokedPage.body);
-  assert.ok(!revokedPage.body.includes(texts[2]));
+  for (const payload of [pageRequest, allPageRequest]) {
+    const revokedPage = await post(payload);
+    assert.equal(revokedPage.statusCode, 409, revokedPage.body);
+    assert.ok(!revokedPage.body.includes(texts[2]));
+  }
   for (const payload of [pageMatrixInput, reviewInput]) {
     const revokedMatrix = await matrixPost(payload);
     assert.equal(revokedMatrix.statusCode, 409, revokedMatrix.body);
@@ -242,6 +261,12 @@ test("monitor discovery and matrix use the authorized stored scope without creat
   }
   try {
     await assert.rejects(runMonitorResearchDiscovery(db.pool, actor, monitorId, {}, executor(() =>
+      db.pool.query("UPDATE collection_batch SET visibility='private', created_by_user_id=$2 WHERE id=$1", [batches[2], otherId]))), { statusCode: 409 });
+  } finally {
+    await db.pool.query("UPDATE collection_batch SET visibility='shared', created_by_user_id=$2 WHERE id=$1", [batches[2], viewerId]);
+  }
+  try {
+    await assert.rejects(runMonitorResearchDiscovery(db.pool, actor, monitorId, { analysisMode: "all" }, executor(() =>
       db.pool.query("UPDATE collection_batch SET visibility='private', created_by_user_id=$2 WHERE id=$1", [batches[2], otherId]))), { statusCode: 409 });
   } finally {
     await db.pool.query("UPDATE collection_batch SET visibility='shared', created_by_user_id=$2 WHERE id=$1", [batches[2], viewerId]);

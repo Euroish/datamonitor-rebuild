@@ -158,6 +158,31 @@ test("object-normalized comparisons and concentration checks use the same sample
   assert.equal(b.sensitivity.withoutLargestKnownAuthor?.tiedLargestGroups, 2);
 });
 
+test("author and thread identities stay platform-scoped across overlapping matrix cells", () => {
+  const job: MentionAnalysisJob = {
+    objects: [object, { label: "Alternate", aliases: ["Model A"] }],
+    attributes: [attribute, { label: "watertight", aliases: ["leak"] }],
+    documents: [
+      document(1, "Model A leak.", { author_handle: "alice", thread_kind: "post", thread_external_id: "same" }),
+      document(2, "Model A leak.", { author_handle: "alice", thread_kind: "post", thread_external_id: "same" }),
+      document(3, "Model A leak.", { platform: "x", author_handle: "alice", thread_kind: "post", thread_external_id: "same" }),
+      document(4, "Model A leak.", { author_handle: " ", thread_kind: "post", thread_external_id: null }),
+    ],
+  };
+  const cells = analyzeMentionMatrix(job);
+  assert.equal(cells.length, 4);
+  for (const cell of cells) {
+    assert.equal(cell.contentCount, 4);
+    assert.equal(cell.distinctPlatformHandles, 2);
+    assert.equal(cell.distinctExplicitThreads, 2);
+    assert.equal(cell.unknownAuthorCount, 1);
+    assert.equal(cell.unknownThreadCount, 1);
+    assert.equal(cell.largestAuthorContentCount, 2);
+    assert.equal(cell.largestThreadContentCount, 2);
+    assert.equal(cell.sensitivity.withoutLargestKnownAuthor?.remainingCoMentionCountMin, 2);
+  }
+});
+
 test("tied largest groups return the full sensitivity range and unknown groups stay unknown", () => {
   const docs = [
     document(1, "Model A leak.", { author_handle: "alice" }),

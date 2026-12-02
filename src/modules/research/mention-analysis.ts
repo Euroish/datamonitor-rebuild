@@ -198,6 +198,9 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] {
     const found = new Set<number>();
     const foundObjects = new Set<number>();
     const ambiguousObjects = new Set<number>();
+    const authorKey = doc.author_handle?.trim() ? JSON.stringify([doc.platform, doc.author_handle]) : null;
+    const threadKey = doc.thread_kind && doc.thread_external_id
+      ? JSON.stringify([doc.platform, doc.thread_kind, doc.thread_external_id]) : null;
     for (const [field, text, fieldTruncated] of [
       ["title", doc.title, doc.title_truncated],
       ["body_text", doc.body_text, doc.body_truncated],
@@ -221,14 +224,10 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] {
             const count = counts[cellIndex];
             cell.contentCount++;
             if (pair[0].ambiguous || pair[1].ambiguous) cell.ambiguousEvidenceCount++;
-            if (doc.author_handle?.trim()) {
-              const key = JSON.stringify([doc.platform, doc.author_handle]);
-              count.authors.set(key, (count.authors.get(key) ?? 0) + 1);
-            } else cell.unknownAuthorCount++;
-            if (doc.thread_kind && doc.thread_external_id) {
-              const key = JSON.stringify([doc.platform, doc.thread_kind, doc.thread_external_id]);
-              count.threads.set(key, (count.threads.get(key) ?? 0) + 1);
-            } else cell.unknownThreadCount++;
+            if (authorKey) count.authors.set(authorKey, (count.authors.get(authorKey) ?? 0) + 1);
+            else cell.unknownAuthorCount++;
+            if (threadKey) count.threads.set(threadKey, (count.threads.get(threadKey) ?? 0) + 1);
+            else cell.unknownThreadCount++;
             const selected = job.evidencePage?.objectIndex === oi && job.evidencePage.attributeIndex === ai
               ? job.evidencePage : undefined;
             const offset = selected?.offset ?? 0;
@@ -264,14 +263,10 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] {
       total.total++;
       if (ambiguousObjects.has(oi)) total.ambiguous++;
       if (foundObjects.size > 1) total.overlapping++;
-      if (doc.author_handle?.trim()) {
-        const key = JSON.stringify([doc.platform, doc.author_handle]);
-        total.authors.set(key, (total.authors.get(key) ?? 0) + 1);
-      } else total.unknownAuthors++;
-      if (doc.thread_kind && doc.thread_external_id) {
-        const key = JSON.stringify([doc.platform, doc.thread_kind, doc.thread_external_id]);
-        total.threads.set(key, (total.threads.get(key) ?? 0) + 1);
-      } else total.unknownThreads++;
+      if (authorKey) total.authors.set(authorKey, (total.authors.get(authorKey) ?? 0) + 1);
+      else total.unknownAuthors++;
+      if (threadKey) total.threads.set(threadKey, (total.threads.get(threadKey) ?? 0) + 1);
+      else total.unknownThreads++;
     }
   }
 

@@ -180,6 +180,21 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 0, limit: 5, expectedFingerprint: result.analysisFingerprint },
   }, cpu), { statusCode: 409 });
 
+  const captureLarge: CpuExecutor = {
+    async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
+      const ready = typeof job === "function" ? await job() : job;
+      assert.equal((ready.workerData as MentionAnalysisJob).documents.length, 2405);
+      return [] as T;
+    },
+    async stop() {},
+  };
+  await db.pool.query("UPDATE content SET body_text=repeat('x',100000) WHERE external_id=ANY($1::text[])",
+    [Array.from({ length: 100 }, (_, i) => `r6-full-${i + 1}`)]);
+  const largerInput = await runMentionMatrix(db.pool, actor, projectId, input, captureLarge);
+  assert.ok(largerInput.sampling.estimatedInputBytes > 8 * 1024 * 1024);
+  assert.ok(largerInput.sampling.estimatedInputBytes <= 16 * 1024 * 1024);
+  assert.equal(largerInput.sampling.includesAllScopeRecords, true);
+
   let executions = 0;
   const noWorker: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
@@ -193,10 +208,10 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   await assert.rejects(runMentionMatrix(db.pool, actor, projectId, input, noWorker), { statusCode: 422, message: /262144 bytes per document/ });
   await db.pool.query("UPDATE content SET body_text=repeat('x',200000) WHERE external_id=ANY($1::text[])",
     [Array.from({ length: 100 }, (_, i) => `r6-full-${i + 1}`)]);
-  await assert.rejects(runMentionMatrix(db.pool, actor, projectId, input, noWorker), { statusCode: 422, message: /8388608 input bytes/ });
-  await db.pool.query("UPDATE content SET body_text=repeat(chr(10),50000) WHERE external_id=ANY($1::text[])",
+  await assert.rejects(runMentionMatrix(db.pool, actor, projectId, input, noWorker), { statusCode: 422, message: /16777216 input bytes/ });
+  await db.pool.query("UPDATE content SET body_text=repeat(chr(10),90000) WHERE external_id=ANY($1::text[])",
     [Array.from({ length: 100 }, (_, i) => `r6-full-${i + 1}`)]);
-  await assert.rejects(runMentionMatrix(db.pool, actor, projectId, input, noWorker), { statusCode: 422, message: /8388608 input bytes/ });
+  await assert.rejects(runMentionMatrix(db.pool, actor, projectId, input, noWorker), { statusCode: 422, message: /16777216 input bytes/ });
   assert.equal(executions, 0);
   await db.pool.query("UPDATE content SET body_text='Jackery support was responsive.' WHERE external_id=ANY($1::text[])",
     [Array.from({ length: 100 }, (_, i) => `r6-full-${i + 1}`)]);
@@ -204,13 +219,28 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
       availability,engagement_score,content_evidence_key,content_version_fetched_at)
     SELECT gen_random_uuid(),$1,'post','r6-full-extra-' || n,'Jackery support',NOW(),NOW(),NOW(),'available',0,'fixture',NOW()
-    FROM generate_series(1,2596) n RETURNING id,external_id
+    FROM generate_series(1,7596) n RETURNING id,external_id
   ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
-    SELECT $2,id,NOW(),NOW() FROM inserted WHERE external_id <> 'r6-full-extra-2596'`, [platform.id, sourceId]);
+    SELECT $2,id,NOW(),NOW() FROM inserted WHERE external_id <> 'r6-full-extra-7596'`, [platform.id, sourceId]);
+  await db.pool.query(`UPDATE content SET author_handle=external_id,
+    content_references=jsonb_build_array(jsonb_build_object('kind','post','externalId',external_id,'relation','thread_root'))
+    WHERE external_id LIKE 'r6-full-%'`);
   const atLimit = await runMentionMatrix(db.pool, actor, projectId, input, cpu);
-  assert.equal(atLimit.sampling.totalInScope, 5000);
-  assert.equal(atLimit.sampling.sampledCount, 5000);
+  assert.equal(atLimit.sampling.totalInScope, 10000);
+  assert.equal(atLimit.sampling.sampledCount, 10000);
+  const dense = await runMentionMatrix(db.pool, actor, projectId, { ...input,
+    objects: Array.from({ length: 6 }, (_, i) => ({ label: `object${i}`, aliases: ["Jackery"] })),
+    attributes: Array.from({ length: 8 }, (_, i) => ({ label: `attribute${i}`, aliases: ["support"] })),
+  }, cpu);
+  assert.equal(dense.cells.length, 48);
+  assert.ok(dense.cells.every((cell) => cell.objectMentionCount === 10000 && cell.contentCount === atLimit.cells[0].contentCount));
+  assert.ok(dense.cells.every((cell) => cell.unknownAuthorCount === 0 && cell.unknownThreadCount === 0));
+  const deepPage = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
+    payload: { ...input, evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 9000, limit: 5,
+      expectedFingerprint: atLimit.analysisFingerprint } } });
+  assert.equal(deepPage.statusCode, 200, deepPage.body);
+  assert.equal(deepPage.json().cells[0].evidence.length, 5);
   await db.pool.query(`INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
-    SELECT $1,id,NOW(),NOW() FROM content WHERE external_id='r6-full-extra-2596'`, [sourceId]);
-  await assert.rejects(runMentionMatrix(db.pool, actor, projectId, input, noWorker), { statusCode: 422, message: /limited to 5000 scoped records/ });
+    SELECT $1,id,NOW(),NOW() FROM content WHERE external_id='r6-full-extra-7596'`, [sourceId]);
+  await assert.rejects(runMentionMatrix(db.pool, actor, projectId, input, noWorker), { statusCode: 422, message: /limited to 10000 scoped records/ });
 });

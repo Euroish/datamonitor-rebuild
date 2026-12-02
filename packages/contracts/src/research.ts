@@ -342,7 +342,7 @@ export const MentionMatrixInput = Type.Object({
   evidence: Type.Optional(Type.Object({
     objectLabel: Type.String({ minLength: 1, maxLength: 80 }),
     attributeLabel: Type.String({ minLength: 1, maxLength: 80 }),
-    offset: Type.Integer({ minimum: 0, maximum: 5000 }),
+    offset: Type.Integer({ minimum: 0, maximum: 10000 }),
     limit: Type.Integer({ minimum: 1, maximum: 100 }),
     expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
   }, { additionalProperties: false })),
@@ -527,10 +527,11 @@ export type MonitorMentionMatrixResponse = Static<typeof MonitorMentionMatrixRes
 const DiscoveryEvidenceKind = Type.Union([Type.Literal("keyword"), Type.Literal("phrase")]);
 export const ResearchDiscoveryInput = Type.Object({
   scope: Type.Optional(AnalysisScopeInput),
+  analysisMode: MentionMatrixInput.properties.analysisMode,
   evidence: Type.Optional(Type.Object({
     kind: DiscoveryEvidenceKind,
     key: Type.String({ minLength: 1, maxLength: 200 }),
-    offset: Type.Integer({ minimum: 0, maximum: 600 }),
+    offset: Type.Integer({ minimum: 0, maximum: 10000 }),
     limit: Type.Integer({ minimum: 1, maximum: 20 }),
     expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
   }, { additionalProperties: false })),
@@ -539,6 +540,7 @@ export type ResearchDiscoveryRequest = Static<typeof ResearchDiscoveryInput>;
 
 export const MonitorResearchDiscoveryInput = Type.Object({
   scope: Type.Optional(MonitorResearchScopeInput),
+  analysisMode: ResearchDiscoveryInput.properties.analysisMode,
   evidence: ResearchDiscoveryInput.properties.evidence,
 }, { additionalProperties: false });
 export type MonitorResearchDiscoveryRequest = Static<typeof MonitorResearchDiscoveryInput>;
@@ -584,7 +586,7 @@ const DiscoveryResponseFields = {
   method: Type.Object({
     version: Type.Literal("en-zh-keyword-discovery-v1"),
     offsetUnit: Type.Literal("utf16_code_units_half_open"),
-    projection: Type.Literal("postgres_left_title_512_body_4000_codepoints_v1"),
+    projection: MentionMatrixResponse.properties.method.properties.projection,
     segmentationEngine: Type.String(),
     tokenLimitPerContent: Type.Integer({ minimum: 1 }),
     notes: Type.Array(Type.String()),
