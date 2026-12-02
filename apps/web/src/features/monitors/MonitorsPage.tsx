@@ -57,10 +57,9 @@ interface EvidenceFocus {
 }
 
 /**
- * Lazy-loaded Dub.co × Evidence.dev Monitors & Analytics Workspace.
- * - Sole owner of ECharts canvas chunks (Reading stays 0 KB ECharts).
- * - Uses real `/v1/intelligence/monitors` `{ monitors }` DTO and TanStack Table for Chart <-> Table.
- * - Never silently mixes live monitor names with fake curves: demo mode is explicitly labeled.
+ * Lazy-loaded Monitors & Topic Comparison Workspace.
+ * - Sole owner of monitor ECharts canvas chunks (Reading stays 0 KB ECharts).
+ * - Plain Chinese copy: 帖子就是帖子，评论就是评论.
  */
 export default function MonitorsPage() {
   const { isAuthenticated, authGeneration } = useAuthSession();
@@ -108,454 +107,514 @@ export default function MonitorsPage() {
     );
   }, [focus]);
 
-  const selectEvidenceFocus = (next: Omit<EvidenceFocus, "scopeGeneration">) => {
-    setScopeGeneration((gen) => {
-      const nextGen = gen + 1;
-      setFocus({ ...next, scopeGeneration: nextGen });
-      return nextGen;
-    });
-    setDrawerOpen(true);
-  };
-
-  const clearFocus = () => {
-    setFocus(null);
-    setScopeGeneration((gen) => gen + 1);
-  };
-
   const tableColumns = useMemo<EditorialColumnDef<TrendBucketPoint>[]>(
     () => [
       {
         accessorKey: "label",
-        header: "时间桶",
+        header: "日期",
+        cell: ({ row }) => (
+          <span className="font-medium text-[var(--color-ink)]">
+            {row.original.label}
+            {row.original.isPartial ? (
+              <span className="ml-2 rounded-full bg-[var(--color-caution-soft)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--color-caution)]">
+                统计中
+              </span>
+            ) : null}
+          </span>
+        ),
       },
       {
         accessorKey: "value",
-        header: metric.label,
+        header: `${metric.label}（${metric.unitLabel}）`,
         meta: { align: "right" },
-        cell: ({ row }) => {
-          const val = row.original.value;
-          return val === null
-            ? "未收录"
-            : `${val.toLocaleString("zh-CN")} ${metric.unitLabel}`;
-        },
+        cell: ({ row }) =>
+          row.original.value === null ? (
+            <span className="text-[var(--color-ink-muted)]">当天无记录</span>
+          ) : (
+            <span className="font-semibold text-[var(--color-ink)]">
+              {row.original.value.toLocaleString("zh-CN")}
+            </span>
+          ),
       },
       {
         accessorKey: "previousValue",
-        header: "上期对照",
+        header: "上一周期",
         meta: { align: "right" },
-        cell: ({ row }) => {
-          const prev = row.original.previousValue;
-          return (
+        cell: ({ row }) =>
+          row.original.previousValue !== undefined && row.original.previousValue !== null ? (
             <span className="text-[var(--color-ink-secondary)]">
-              {prev != null ? `${prev.toLocaleString("zh-CN")} ${metric.unitLabel}` : "—"}
+              {row.original.previousValue.toLocaleString("zh-CN")}
+            </span>
+          ) : (
+            <span className="text-[var(--color-ink-muted)]">—</span>
+          ),
+      },
+      {
+        id: "delta",
+        header: "变化",
+        meta: { align: "right" },
+        enableSorting: false,
+        cell: ({ row }) => {
+          const cur = row.original.value;
+          const prev = row.original.previousValue;
+          if (cur === null || prev === undefined || prev === null || prev === 0) {
+            return <span className="text-[var(--color-ink-muted)]">—</span>;
+          }
+          const pct = ((cur - prev) / prev) * 100;
+          const positive = pct >= 0;
+          return (
+            <span
+              className={
+                positive
+                  ? "font-medium text-[var(--color-positive)]"
+                  : "font-medium text-[var(--color-danger)]"
+              }
+            >
+              {positive ? "+" : ""}
+              {pct.toFixed(1)}%
             </span>
           );
         },
       },
-      {
-        id: "status",
-        header: "口径状态",
-        enableSorting: false,
-        meta: { align: "right" },
-        cell: ({ row }) => {
-          const pt = row.original;
-          if (pt.value === null) return <Badge variant="outline">缺测</Badge>;
-          if (pt.isPartial) return <Badge variant="caution">进行中</Badge>;
-          return <Badge variant="neutral">已完整</Badge>;
-        },
-      },
     ],
-    [metric.label, metric.unitLabel],
+    [metric],
   );
 
+  const handleWindowChange = (next: WindowRange) => {
+    setWindowRange(next);
+    setFocus(null);
+    setScopeGeneration((g) => g + 1);
+  };
+
+  const handleSelectBucket = (bucketAt: string, label: string) => {
+    setFocus({ kind: "bucket", key: bucketAt, label, scopeGeneration });
+    setDrawerOpen(true);
+  };
+
+  const handleSelectDimension = (key: string, label: string) => {
+    setFocus((prev) =>
+      prev?.kind === "dimension" && prev.key === key
+        ? null
+        : { kind: "dimension", key, label, scopeGeneration },
+    );
+  };
+
+  const clearFocus = () => setFocus(null);
+
+  const leftItems =
+    leftTab === "sov"
+      ? DEMO_SOV_ROWS.map((r) => ({ ...r, icon: <Hash className="size-3.5" /> }))
+      : DEMO_TERM_ROWS.map((r) => ({ ...r, icon: <TrendingUp className="size-3.5" /> }));
+
+  const rightItems =
+    rightTab === "platform"
+      ? DEMO_PLATFORM_ROWS.map((r) => ({ ...r, icon: <Globe className="size-3.5" /> }))
+      : DEMO_AUTHOR_ROWS.map((r) => ({ ...r, icon: <Users className="size-3.5" /> }));
+
   return (
-    <div data-slot="monitors-workspace" className="h-full overflow-y-auto bg-[var(--color-canvas)]">
-      <div className="mx-auto max-w-[1120px] space-y-6 px-5 py-6 sm:px-7 lg:px-10 lg:py-8">
-        <header className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-[21px] font-semibold tracking-[-0.025em] text-[var(--color-ink)]">
-              端到端低延迟架构
-            </h1>
-            <Badge variant="positive">
-              <span className="size-1.5 rounded-full bg-[var(--color-positive)]" />
-              调度运行中 · 12 分钟前入库
-            </Badge>
-            <Badge variant="accent">
-              {liveMonitorCount > 0 ? `已连 ${liveMonitorCount} 项真实监测 · 曲线演示` : "演示预览"}
-            </Badge>
+    <div
+      data-slot="monitors-workspace"
+      className="h-full w-full overflow-y-auto bg-[var(--color-canvas)]"
+    >
+      <div className="mx-auto max-w-[1160px] space-y-5 px-5 pt-6 pb-16 sm:px-8">
+        {/* Clean Editorial Header */}
+        <header className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--color-ink)]">
+                {activeLiveMonitor ? activeLiveMonitor.name : "大模型低延迟推理"}
+              </h1>
+              <Badge variant="positive">
+                <span className="size-1.5 rounded-full bg-[var(--color-positive)]" />
+                {activeLiveMonitor
+                  ? activeLiveMonitor.enabled
+                    ? "自动追踪中"
+                    : "已暂停抓取"
+                  : "运行中 · 12 分钟前更新"}
+              </Badge>
+              {isAuthenticated && liveMonitorCount > 0 ? (
+                <Badge variant="neutral">已关联 {liveMonitorCount} 个监测</Badge>
+              ) : (
+                <Badge variant="accent">演示数据</Badge>
+              )}
+            </div>
+            <p className="text-[13px] text-[var(--color-ink-secondary)]">
+              {workspaceView === "compare"
+                ? "把热议词加进矩阵，点任意格子查看原帖并做人工标记。"
+                : "点曲线上任意一天或下方来源条，右侧抽屉直接打开对应原帖。"}
+            </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
             <Button
               variant="secondary"
               size="sm"
               onClick={() => setWizardState({ open: true, tab: "collect" })}
               icon={<Download className="size-3.5" />}
             >
-              补充采集
+              补抓历史帖子
             </Button>
-            <Button
-              variant={workspaceView === "compare" ? "secondary" : "primary"}
-              size="sm"
-              onClick={() =>
-                setWorkspaceView((prev) => (prev === "compare" ? "overview" : "compare"))
-              }
-            >
-              {workspaceView === "compare" ? (
-                <>
-                  <ArrowLeft className="size-3.5" />
-                  <span>返回监测总览</span>
-                </>
-              ) : (
-                <>
-                  <span>比较对象</span>
-                  <ArrowRight className="size-3.5" />
-                </>
-              )}
-            </Button>
+            {workspaceView === "compare" ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setWorkspaceView("overview")}
+                icon={<ArrowLeft className="size-3.5" />}
+              >
+                返回趋势总览
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setWorkspaceView("compare")}
+                icon={<ArrowRight className="size-3.5" />}
+              >
+                话题对比
+              </Button>
+            )}
           </div>
         </header>
 
         {workspaceView === "compare" ? (
           <R6DiscoveryMatrixView
             monitorId={activeLiveMonitor?.id ?? null}
-            projectId={activeLiveMonitor?.projectId ?? null}
             windowRange={windowRange}
           />
         ) : (
           <>
-
-        {/* Soft Tonal Filter Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-0.5 rounded-[10px] bg-[var(--color-inset)] p-0.5">
-              <span className="inline-flex items-center px-2 text-[var(--color-ink-muted)]">
-                <Calendar className="size-3.5" />
-              </span>
-              {(["7d", "14d", "30d"] as const).map((range) => (
-                <button
-                  key={range}
-                  type="button"
-                  onClick={() => {
-                    setWindowRange(range);
-                    clearFocus();
-                  }}
-                  className={`h-7 cursor-pointer rounded-[8px] px-2.5 text-[12.5px] font-medium transition-all tabular-nums ${
-                    windowRange === range
-                      ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-tile)]"
-                      : "text-[var(--color-ink-secondary)] hover:text-[var(--color-ink)]"
-                  }`}
+            {/* Compact Filter Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div
+                  role="group"
+                  aria-label="选择统计天数"
+                  className="inline-flex h-8.5 items-center rounded-[var(--radius-control)] bg-[var(--color-paper)] p-0.5 shadow-[var(--shadow-xs)] ring-1 ring-[var(--color-border)]"
                 >
-                  {range === "7d" ? "7天" : range === "14d" ? "14天" : "30天"}
-                </button>
-              ))}
-            </div>
+                  <Calendar className="mx-2 size-3.5 text-[var(--color-ink-muted)]" />
+                  {(["7d", "14d", "30d"] as const).map((range) => (
+                    <button
+                      key={range}
+                      type="button"
+                      onClick={() => handleWindowChange(range)}
+                      className={`h-7 cursor-pointer rounded-[7px] px-2.5 text-[12.5px] font-medium transition-colors ${
+                        windowRange === range
+                          ? "bg-[var(--color-inset)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
+                          : "text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"
+                      }`}
+                    >
+                      {range === "7d" ? "近 7 天" : range === "14d" ? "近 14 天" : "近 30 天"}
+                    </button>
+                  ))}
+                </div>
 
-            <PopoverMenu
-              align="start"
-              trigger={
-                <Button variant="secondary" size="sm" icon={<Filter className="size-3.5" />}>
-                  全部平台 (3)
-                </Button>
-              }
-            >
-              <div className="space-y-2.5">
-                <p className="font-semibold text-[var(--color-ink)]">样本平台范围</p>
-                <p className="text-[12px] leading-relaxed text-[var(--color-ink-secondary)]">
-                  跨平台互动数始终分面展示，不做失真简单相加；时间窗与筛选参数与下方主图、拆解条及证据抽屉严格同步。
-                </p>
+                <PopoverMenu
+                  align="start"
+                  trigger={
+                    <Button variant="secondary" size="sm" icon={<Filter className="size-3.5" />}>
+                      全部平台 (3)
+                    </Button>
+                  }
+                >
+                  <div className="space-y-2">
+                    <p className="font-semibold text-[var(--color-ink)]">统计范围说明</p>
+                    <p className="text-[12px] leading-relaxed text-[var(--color-ink-secondary)]">
+                      不同平台的点赞和评论数在下方分开展示，不做混算；上方时间范围与图表、来源分布和原帖抽屉保持完全一致。
+                    </p>
+                  </div>
+                </PopoverMenu>
+
+                <span className="hidden items-center gap-1.5 px-1.5 text-[12px] text-[var(--color-ink-muted)] sm:inline-flex">
+                  <SlidersHorizontal className="size-3" />
+                  仅统计已收录帖子
+                </span>
+
+                {focus ? (
+                  <span
+                    data-slot="evidence-focus-chip"
+                    className="inline-flex h-7.5 items-center gap-1.5 rounded-full bg-[var(--color-primary)] px-3 text-[12px] font-medium text-[var(--color-primary-foreground)] shadow-[var(--shadow-xs)]"
+                  >
+                    <span>已筛选：{focus.label}</span>
+                    <button
+                      type="button"
+                      onClick={clearFocus}
+                      aria-label="清除当前筛选"
+                      className="ml-0.5 cursor-pointer rounded-full p-0.5 hover:bg-white/15"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  </span>
+                ) : null}
               </div>
-            </PopoverMenu>
 
-            <span className="hidden items-center gap-1.5 px-1.5 text-[12px] text-[var(--color-ink-muted)] sm:inline-flex">
-              <SlidersHorizontal className="size-3" />
-              口径: stored_sample
-            </span>
-
-            {focus ? (
-              <span
-                data-slot="evidence-focus-chip"
-                className="inline-flex h-7.5 items-center gap-1.5 rounded-full bg-[var(--color-primary)] px-3 text-[12px] font-medium text-[var(--color-primary-foreground)] shadow-[var(--shadow-xs)]"
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setDrawerOpen(true)}
+                icon={<MessageSquare className="size-3.5" />}
               >
-                <span>焦点: {focus.label}</span>
-                <button
-                  type="button"
-                  onClick={clearFocus}
-                  aria-label="清除证据焦点"
-                  className="ml-0.5 cursor-pointer rounded-full p-0.5 hover:bg-white/15"
-                >
-                  <X className="size-3" />
-                </button>
-              </span>
-            ) : null}
-          </div>
+                相关帖子 ({scopedEvidence.length})
+              </Button>
+            </div>
 
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => setDrawerOpen(true)}
-            icon={<MessageSquare className="size-3.5" />}
-          >
-            同范围原文 ({scopedEvidence.length})
-          </Button>
-        </div>
-
-        {/* Dub.co × Evidence.dev Soft Floating Analytics Sheet */}
-        <section
-          data-slot="dub-primary-chart-card"
-          className="overflow-hidden rounded-[var(--radius-sheet)] bg-[var(--color-surface)] shadow-[var(--shadow-sheet)] ring-1 ring-[var(--color-border)]"
-        >
-          <div
-            role="tablist"
-            aria-label="核心监测指标切换"
-            className="grid grid-cols-3 divide-x divide-[var(--color-border-subtle)] border-b border-[var(--color-border-subtle)]"
-          >
-            {(["volume", "engagement", "authors"] as const).map((id) => {
-              const spec = DEMO_KPI_METRICS[id];
-              const isActive = activeMetric === id;
-              return (
-                <button
-                  key={id}
-                  role="tab"
-                  type="button"
-                  aria-selected={isActive}
-                  onClick={() => setActiveMetric(id)}
-                  className={`relative flex cursor-pointer flex-col gap-1 px-3.5 py-4 text-left transition-colors outline-none sm:px-6 sm:py-5 ${
-                    isActive
-                      ? "bg-[var(--color-surface)]"
-                      : "bg-[var(--color-canvas)]/55 hover:bg-[var(--color-canvas)]/90"
-                  }`}
-                >
-                  <div className="flex items-center gap-2 text-[12px] font-medium text-[var(--color-ink-secondary)] sm:text-[12.5px]">
-                    <span className={`size-2 shrink-0 rounded-[3px] ${spec.dotClass}`} />
-                    <span className="truncate">{spec.label}</span>
-                  </div>
-                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 tabular-nums">
-                    <span className="text-[20px] font-semibold tracking-[-0.03em] text-[var(--color-ink)] sm:text-[27px]">
-                      {spec.formattedTotal}
-                    </span>
-                    <span className="text-[11.5px] font-medium text-[var(--color-positive)] sm:text-[12.5px]">
-                      {spec.deltaText}
-                    </span>
-                  </div>
-                  {isActive ? (
-                    <m.span
-                      layoutId="kpi-active-indicator"
-                      transition={SPRING_SNAPPY}
-                      aria-hidden="true"
-                      style={{ backgroundColor: spec.accentHex }}
-                      className="absolute inset-x-0 bottom-0 h-[2px]"
-                    />
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 px-6 pt-5 pb-2">
-            <p className="max-w-3xl text-[13.5px] leading-relaxed text-[var(--color-ink-secondary)]">
-              {metric.conclusion}
-            </p>
-            <CossTabs
-              ariaLabel="图表与数据表切换"
-              value={chartView}
-              onChange={setChartView}
-              options={[
-                { value: "chart", label: "趋势图", icon: <TrendingUp className="size-3.5" /> },
-                { value: "table", label: "数据表", icon: <Table2 className="size-3.5" /> },
-              ]}
-            />
-          </div>
-
-          <div className="px-4 pt-1 pb-6 sm:px-6">
-            {chartView === "chart" ? (
-              <EChartView
-                option={trendOption}
-                height={310}
-                ariaLabel={`${metric.label}趋势图`}
-                onPointClick={(ev) => {
-                  const pt = metric.points[ev.dataIndex];
-                  if (!pt) return;
-                  selectEvidenceFocus({
-                    kind: "bucket",
-                    key: pt.bucketAt,
-                    label:
-                      pt.value === null
-                        ? `${pt.label}（缺测桶）`
-                        : `${pt.label}（${pt.value.toLocaleString("zh-CN")} ${metric.unitLabel}）`,
-                  });
-                }}
-              />
-            ) : (
-              <div className="mt-2">
-                <DataTable
-                  ariaLabel={`${metric.label}时间桶数据表`}
-                  data={metric.points}
-                  columns={tableColumns}
-                  getRowId={(pt) => pt.bucketAt}
-                  activeRowId={focusedBucketAt}
-                  onRowActivate={(pt) =>
-                    selectEvidenceFocus({
-                      kind: "bucket",
-                      key: pt.bucketAt,
-                      label: `${pt.label}（${pt.value === null ? "缺测" : `${pt.value} ${metric.unitLabel}`}）`,
-                    })
-                  }
-                />
+            {/* Unified Primary Analytics Sheet */}
+            <section
+              data-slot="dub-primary-chart-card"
+              className="overflow-hidden rounded-[var(--radius-sheet)] bg-[var(--color-paper)] shadow-[var(--shadow-sheet)] ring-1 ring-[var(--color-border)]"
+            >
+              <div
+                role="tablist"
+                aria-label="切换查看的指标"
+                className="grid grid-cols-3 divide-x divide-[var(--color-border-subtle)] border-b border-[var(--color-border-subtle)]"
+              >
+                {(["volume", "engagement", "authors"] as const).map((id) => {
+                  const spec = DEMO_KPI_METRICS[id];
+                  const isActive = activeMetric === id;
+                  return (
+                    <button
+                      key={id}
+                      role="tab"
+                      type="button"
+                      aria-selected={isActive}
+                      onClick={() => setActiveMetric(id)}
+                      className={`relative flex cursor-pointer flex-col gap-1 px-3.5 py-4 text-left transition-colors outline-none sm:px-6 sm:py-5 ${
+                        isActive
+                          ? "bg-[var(--color-paper)]"
+                          : "bg-[var(--color-inset)]/45 hover:bg-[var(--color-inset)]/75"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 text-[12px] font-medium text-[var(--color-ink-secondary)] sm:text-[12.5px]">
+                        <span className={`size-2 shrink-0 rounded-[3px] ${spec.dotClass}`} />
+                        <span className="truncate">{spec.label}</span>
+                      </div>
+                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 tabular-nums">
+                        <span className="text-[20px] font-semibold tracking-[-0.03em] text-[var(--color-ink)] sm:text-[27px]">
+                          {spec.formattedTotal}
+                        </span>
+                        <span className="text-[11.5px] font-medium text-[var(--color-positive)] sm:text-[12.5px]">
+                          {spec.deltaText}
+                        </span>
+                      </div>
+                      {isActive ? (
+                        <m.span
+                          layoutId="kpi-tab-underline"
+                          transition={SPRING_SNAPPY}
+                          aria-hidden="true"
+                          style={{ backgroundColor: spec.accentHex }}
+                          className="absolute right-0 bottom-0 left-0 h-[2.5px]"
+                        />
+                      ) : null}
+                    </button>
+                  );
+                })}
               </div>
-            )}
-          </div>
-        </section>
 
-        {/* Dual Side-by-Side Soft Breakdown Cards */}
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <section
-            data-slot="dub-breakdown-left"
-            className="rounded-[var(--radius-sheet)] bg-[var(--color-surface)] shadow-[var(--shadow-sheet)] ring-1 ring-[var(--color-border)]"
-          >
-            <div className="flex items-center justify-between border-b border-[var(--color-border-subtle)] px-5">
-              <CossTabs
-                ariaLabel="主题与词频拆解"
-                value={leftTab}
-                onChange={setLeftTab}
-                variant="underline"
-                options={[
-                  { value: "sov", label: "声量对比" },
-                  { value: "terms", label: "高频词漂移" },
-                ]}
-              />
-              <span className="text-[11.5px] font-medium text-[var(--color-ink-muted)]">
-                讨论数 / 占比
-              </span>
-            </div>
+              <div className="px-6 pt-5 pb-5">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+                  <p className="max-w-[66ch] text-[13.5px] leading-[1.6] text-[var(--color-ink-body)]">
+                    {metric.conclusion}
+                  </p>
+                  <CossTabs
+                    ariaLabel="图表与明细表切换"
+                    value={chartView}
+                    onChange={setChartView}
+                    options={[
+                      { value: "chart", label: "趋势图", icon: <TrendingUp className="size-3.5" /> },
+                      { value: "table", label: "明细表", icon: <Table2 className="size-3.5" /> },
+                    ]}
+                  />
+                </div>
 
-            <div className="p-4">
-              <BarList
-                accentColor={metric.accentKey}
-                focusedKey={focusedDimension}
-                items={(leftTab === "sov" ? DEMO_SOV_ROWS : DEMO_TERM_ROWS).map((row) => ({
-                  ...row,
-                  icon: <Hash className="size-3.5 opacity-60" />,
-                }))}
-                onSelect={(key) => {
-                  const sourceList = leftTab === "sov" ? DEMO_SOV_ROWS : DEMO_TERM_ROWS;
-                  const found = sourceList.find((r) => r.key === key);
-                  if (found) {
-                    selectEvidenceFocus({
-                      kind: "dimension",
-                      key: found.key,
-                      label: `${found.label}（${found.value} 条）`,
-                    });
-                  }
-                }}
-              />
-            </div>
-          </section>
-
-          <section
-            data-slot="dub-breakdown-right"
-            className="rounded-[var(--radius-sheet)] bg-[var(--color-surface)] shadow-[var(--shadow-sheet)] ring-1 ring-[var(--color-border)]"
-          >
-            <div className="flex items-center justify-between border-b border-[var(--color-border-subtle)] px-5">
-              <CossTabs
-                ariaLabel="来源与作者拆解"
-                value={rightTab}
-                onChange={setRightTab}
-                variant="underline"
-                options={[
-                  { value: "platform", label: "平台与社区" },
-                  { value: "authors", label: "核心作者" },
-                ]}
-              />
-              <span className="text-[11.5px] font-medium text-[var(--color-ink-muted)]">
-                讨论数 / 占比
-              </span>
-            </div>
-
-            <div className="p-4">
-              <BarList
-                accentColor={metric.accentKey}
-                focusedKey={focusedDimension}
-                items={(rightTab === "platform" ? DEMO_PLATFORM_ROWS : DEMO_AUTHOR_ROWS).map(
-                  (row) => ({
-                    ...row,
-                    icon:
-                      rightTab === "platform" ? (
-                        <Globe className="size-3.5 opacity-60" />
-                      ) : (
-                        <Users className="size-3.5 opacity-60" />
-                      ),
-                  }),
+                {chartView === "chart" ? (
+                  <EChartView
+                    option={trendOption}
+                    height={276}
+                    ariaLabel={`${metric.label}趋势图`}
+                    onPointClick={(event) => {
+                      const pt = metric.points[event.dataIndex];
+                      if (pt && pt.value !== null) {
+                        handleSelectBucket(pt.bucketAt, pt.label);
+                      }
+                    }}
+                  />
+                ) : (
+                  <DataTable
+                    data={metric.points}
+                    columns={tableColumns}
+                    ariaLabel={`${metric.label}每日明细表`}
+                    getRowId={(row) => row.bucketAt}
+                    activeRowId={focusedBucketAt}
+                    onRowActivate={(row) => {
+                      if (row.value !== null) {
+                        handleSelectBucket(row.bucketAt, row.label);
+                      }
+                    }}
+                  />
                 )}
-                onSelect={(key) => {
-                  const sourceList =
-                    rightTab === "platform" ? DEMO_PLATFORM_ROWS : DEMO_AUTHOR_ROWS;
-                  const found = sourceList.find((r) => r.key === key);
-                  if (found) {
-                    selectEvidenceFocus({
-                      kind: "dimension",
-                      key: found.key,
-                      label: `${found.label}（${found.value} 条）`,
-                    });
-                  }
-                }}
-              />
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-subtle)] pt-3 text-[11.5px] text-[var(--color-ink-muted)]">
+                  <span>实线：本期数据 · 虚线：上一周期 · 空心点：当天仍在更新 · 断点：当天无记录</span>
+                  <span>点任意一天打开当天原帖</span>
+                </div>
+              </div>
+            </section>
+
+            {/* 2-Column Editorial Breakdown Sheet */}
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+              <section
+                aria-label="话题与热词分布"
+                className="rounded-[var(--radius-sheet)] bg-[var(--color-paper)] p-5 shadow-[var(--shadow-sheet)] ring-1 ring-[var(--color-border)]"
+              >
+                <div className="mb-4 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-4 text-[13.5px]">
+                    <button
+                      type="button"
+                      onClick={() => setLeftTab("sov")}
+                      className={`cursor-pointer pb-1.5 font-medium transition-colors ${
+                        leftTab === "sov"
+                          ? "border-b-2 border-[var(--color-ink)] text-[var(--color-ink)]"
+                          : "text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"
+                      }`}
+                    >
+                      子话题分布
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLeftTab("terms")}
+                      className={`cursor-pointer pb-1.5 font-medium transition-colors ${
+                        leftTab === "terms"
+                          ? "border-b-2 border-[var(--color-ink)] text-[var(--color-ink)]"
+                          : "text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"
+                      }`}
+                    >
+                      上升热词
+                    </button>
+                  </div>
+                  <span className="text-[11.5px] text-[var(--color-ink-muted)]">帖子数 / 占比</span>
+                </div>
+
+                <BarList
+                  items={leftItems}
+                  accentColor={metric.accentKey}
+                  focusedKey={focusedDimension}
+                  onSelect={(key) => {
+                    const hit = leftItems.find((i) => i.key === key);
+                    if (hit) handleSelectDimension(hit.key, hit.label);
+                  }}
+                />
+              </section>
+
+              <section
+                aria-label="平台与作者分布"
+                data-slot="dub-breakdown-right"
+                className="rounded-[var(--radius-sheet)] bg-[var(--color-paper)] p-5 shadow-[var(--shadow-sheet)] ring-1 ring-[var(--color-border)]"
+              >
+                <div className="mb-4 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-4 text-[13.5px]">
+                    <button
+                      type="button"
+                      onClick={() => setRightTab("platform")}
+                      className={`cursor-pointer pb-1.5 font-medium transition-colors ${
+                        rightTab === "platform"
+                          ? "border-b-2 border-[var(--color-ink)] text-[var(--color-ink)]"
+                          : "text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"
+                      }`}
+                    >
+                      来源平台
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRightTab("authors")}
+                      className={`cursor-pointer pb-1.5 font-medium transition-colors ${
+                        rightTab === "authors"
+                          ? "border-b-2 border-[var(--color-ink)] text-[var(--color-ink)]"
+                          : "text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"
+                      }`}
+                    >
+                      活跃作者
+                    </button>
+                  </div>
+                  <span className="text-[11.5px] text-[var(--color-ink-muted)]">帖子数 / 占比</span>
+                </div>
+
+                <BarList
+                  items={rightItems}
+                  accentColor="violet"
+                  focusedKey={focusedDimension}
+                  onSelect={(key) => {
+                    const hit = rightItems.find((i) => i.key === key);
+                    if (hit) handleSelectDimension(hit.key, hit.label);
+                  }}
+                />
+              </section>
             </div>
-          </section>
-        </div>
           </>
         )}
       </div>
 
+      {/* Related Posts Drawer */}
       <Drawer
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
-        title={focus ? `证据焦点 · ${focus.label}` : "同范围原文证据"}
-        description={`scopeGeneration #${scopeGeneration} · 与主图共享精确时间窗 (${windowRange})`}
+        title={focus ? `${focus.label} · 相关帖子` : "当前时间范围内的帖子"}
+        description="按时间范围与点击的图表条件同步筛选，可直接打开原帖核对。"
         headerMeta={
-          <Badge variant="positive">已同步 {scopedEvidence.length} 条同范围代表原文</Badge>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="neutral">
+              {windowRange === "7d" ? "近 7 天" : windowRange === "14d" ? "近 14 天" : "近 30 天"}
+            </Badge>
+            <Badge variant="neutral">{scopedEvidence.length} 篇帖子</Badge>
+            {focus ? (
+              <button
+                type="button"
+                onClick={clearFocus}
+                className="cursor-pointer rounded-full bg-[var(--color-accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--color-accent)]"
+              >
+                清除「{focus.label}」×
+              </button>
+            ) : null}
+          </div>
         }
       >
-        {scopedEvidence.length > 0 ? (
-          <div className="space-y-3">
+        {scopedEvidence.length === 0 ? (
+          <StateNotice
+            kind="empty"
+            title="这个条件下没有找到帖子"
+            description="可以清除筛选，回到当前时间范围查看全部已收录帖子。"
+            action={
+              <Button size="sm" variant="primary" onClick={clearFocus}>
+                查看全部帖子
+              </Button>
+            }
+          />
+        ) : (
+          <div className="divide-y divide-[var(--color-border-subtle)]">
             {scopedEvidence.map((item) => (
-              <article
-                key={item.id}
-                className="rounded-[var(--radius-tile)] bg-[var(--color-canvas)] p-4 transition-colors hover:bg-[var(--color-inset)]"
-              >
-                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
+              <article key={item.id} className="space-y-2 py-4 first:pt-0">
+                <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--color-ink-muted)]">
                   <span className="font-medium text-[var(--color-ink-secondary)]">
                     {item.platform}
                   </span>
-                  <span>{item.publishedAt}</span>
+                  <span className="tabular-nums">{item.publishedAt}</span>
                 </div>
-                <h3 className="text-[14px] leading-snug font-semibold text-[var(--color-ink)]">
+                <h3 className="text-[14.5px] font-semibold leading-[1.45] text-[var(--color-ink)]">
                   {item.title}
                 </h3>
-                <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--color-ink-secondary)]">
+                <p className="text-[13px] leading-[1.6] text-[var(--color-ink-secondary)]">
                   {item.snippet}
                 </p>
-                <div className="mt-3 flex items-center justify-between text-[12px] text-[var(--color-ink-muted)] tabular-nums">
-                  <span>{item.metric}</span>
-                  <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink)]">
-                    查看完整讨论串
+                <div className="flex items-center justify-between pt-1 text-[12px]">
+                  <span className="text-[var(--color-ink-muted)] tabular-nums">
+                    {item.metric}
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-medium text-[var(--color-accent)]">
+                    <span>已同步当前范围</span>
                     <ArrowUpRight className="size-3.5" />
                   </span>
                 </div>
               </article>
             ))}
           </div>
-        ) : (
-          <StateNotice
-            kind="empty"
-            title="当前焦点范围暂无匹配原文"
-            description="该时间桶或维度在当前演示样本下无对应条目，未擅自回退到无关原文。"
-            action={
-              <Button size="sm" variant="secondary" onClick={clearFocus}>
-                清除焦点查看全部
-              </Button>
-            }
-          />
         )}
       </Drawer>
 
@@ -564,7 +623,7 @@ export default function MonitorsPage() {
           <LazyMonitorWizardDrawer
             open={wizardState.open}
             initialTab={wizardState.tab}
-            onOpenChange={(nextOpen) => setWizardState((prev) => ({ ...prev, open: nextOpen }))}
+            onOpenChange={(open) => setWizardState((prev) => ({ ...prev, open }))}
           />
         </Suspense>
       ) : null}

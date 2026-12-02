@@ -1,5 +1,5 @@
 import type {
-  MentionMatrixResponse,
+  MonitorMentionMatrixResponse,
   MonitorResearchDiscoveryResponse,
 } from "@/api/contracts";
 
@@ -264,8 +264,8 @@ export const DEMO_R6_DISCOVERY: MonitorResearchDiscoveryResponse = {
   ],
 };
 
-export const DEMO_R6_MATRIX: MentionMatrixResponse = {
-  projectId: "00000000-0000-4000-8000-000000000601",
+export const DEMO_R6_MATRIX: MonitorMentionMatrixResponse = {
+  monitorId: "00000000-0000-4000-8000-000000000301",
   dataVersion: "demo-v2026-12-01",
   analysisFingerprint: "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f",
   snapshotAt: "2026-12-01T12:30:00.000Z",
@@ -277,7 +277,7 @@ export const DEMO_R6_MATRIX: MentionMatrixResponse = {
     selectedBatchIds: [],
     from: "2026-11-17T00:00:00.000Z",
     to: "2026-12-01T12:30:00.000Z",
-    timeBasis: "published",
+    timeBasis: "published_at_or_first_seen",
     platforms: ["reddit", "x"],
     kinds: ["post", "comment"],
     communities: ["LocalLLaMA", "MachineLearning"],

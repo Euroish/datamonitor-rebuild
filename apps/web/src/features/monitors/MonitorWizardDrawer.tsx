@@ -74,9 +74,9 @@ const ROLE_LABELS: Record<"primary" | "competitor" | "bundle_member", string> = 
 };
 
 const FILTER_MODE_LABELS: Record<"native" | "post_filter" | "unsupported", string> = {
-  native: "上游原生",
-  post_filter: "本地后筛",
-  unsupported: "不支持",
+  native: "直接按词抓取",
+  post_filter: "抓取后筛选",
+  unsupported: "暂不支持",
 };
 
 function buildDemoMonitorPreview(
@@ -665,35 +665,79 @@ export default function MonitorWizardDrawer({
     <Drawer
       open={open}
       onOpenChange={onOpenChange}
-      title="监测配置与免项目补采向导"
-      description="单输入框自动解析意图 → 只读估价预览 → 显式二次确认执行"
+      size="wide"
+      title="新建监测 / 补抓帖子"
+      description="先输入想追的话题、社区或博主，查看预计抓取量，确认后才会开始执行。"
       headerMeta={
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="neutral">先读后写 · 费用与缺测显式可见</Badge>
+          <Badge variant="neutral">先估量 · 确认后再执行</Badge>
           {!isAuthenticated ? (
-            <Badge variant="accent">演示预览 · 登录后接入真实额度</Badge>
+            <Badge variant="accent">演示数据 · 登录后扣真实额度</Badge>
           ) : (
-            <Badge variant="positive">已连接账号配额</Badge>
+            <Badge variant="positive">已连接账号额度</Badge>
           )}
         </div>
       }
     >
       <div data-slot="monitor-wizard-drawer" className="space-y-5">
+        {/* Visual 3-Step Flow Bar */}
+        <ol
+          aria-label="操作步骤"
+          className="grid grid-cols-3 gap-1.5 rounded-[var(--radius-tile)] bg-[var(--color-inset)]/70 p-2 text-[12px]"
+        >
+          {[
+            { num: "1", label: "输入目标", active: true },
+            {
+              num: "2",
+              label: "看预计抓取量",
+              active:
+                tab === "monitor"
+                  ? Boolean(monitorPreview.data)
+                  : Boolean(backfillPreview.data),
+            },
+            {
+              num: "3",
+              label: "确认开始",
+              active: tab === "monitor" ? monitorConfirmed : backfillConfirmed,
+            },
+          ].map((step) => (
+            <li
+              key={step.num}
+              className={`flex items-center justify-center gap-1.5 rounded-[8px] px-2 py-1.5 font-medium transition-colors ${
+                step.active
+                  ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
+                  : "text-[var(--color-ink-muted)]"
+              }`}
+            >
+              <span
+                className={`inline-flex size-4.5 items-center justify-center rounded-full text-[10.5px] font-semibold ${
+                  step.active
+                    ? "bg-[var(--color-accent)] text-white"
+                    : "bg-[#1C1917]/10 text-[var(--color-ink-muted)]"
+                }`}
+              >
+                {step.num}
+              </span>
+              <span className="truncate">{step.label}</span>
+            </li>
+          ))}
+        </ol>
+
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CossTabs
-            ariaLabel="向导模式切换"
+            ariaLabel="任务类型切换"
             value={tab}
             onChange={setTab}
             options={[
-              { value: "monitor", label: "新建监测", icon: <Radar className="size-3.5" /> },
-              { value: "collect", label: "免项目补采", icon: <Download className="size-3.5" /> },
+              { value: "monitor", label: "新建追踪", icon: <Radar className="size-3.5" /> },
+              { value: "collect", label: "补抓历史帖子", icon: <Download className="size-3.5" /> },
             ]}
           />
           {!isAuthenticated ? (
             <Button
               size="xs"
               variant="secondary"
-              onClick={() => openAuthPrompt("登录后即可校验实时配额并保存个人监测或发起私有补采。")}
+              onClick={() => openAuthPrompt("登录后可保存长期监测或补抓历史帖子。")}
             >
               登录账号
             </Button>
@@ -843,9 +887,9 @@ export default function MonitorWizardDrawer({
                       onChange={(e) => setMonitorSort(e.target.value as "new" | "top" | "hot")}
                       className="h-8.5 w-24 rounded-[8px] bg-[var(--color-surface)] px-2 text-[12.5px] text-[var(--color-ink)] ring-1 ring-[var(--color-border)] outline-none"
                     >
-                      <option value="new">最新 (new)</option>
-                      <option value="hot">热门 (hot)</option>
-                      <option value="top">高赞 (top)</option>
+                      <option value="new">最新帖子</option>
+                      <option value="hot">热门帖子</option>
+                      <option value="top">高赞帖子</option>
                     </select>
                   </div>
                 </div>
@@ -865,7 +909,7 @@ export default function MonitorWizardDrawer({
                     )
                   }
                 >
-                  估算覆盖与费用（只读预览）
+                  先看预计抓取量
                 </Button>
               </div>
             </form>
@@ -875,8 +919,8 @@ export default function MonitorWizardDrawer({
                 kind="error"
                 title={
                   monitorPreview.error.kind === "policy"
-                    ? "当前账号暂不支持创建自动监测"
-                    : "预览监测计划失败"
+                    ? "当前账号暂未开通自动追踪"
+                    : "估算失败"
                 }
                 description={monitorPreview.error.message}
               />
@@ -886,36 +930,36 @@ export default function MonitorWizardDrawer({
             {monitorPreview.data ? (
               <section
                 data-slot="monitor-preview-panel"
-                className="space-y-4 rounded-[var(--radius-panel)] bg-[var(--color-canvas)] p-4 ring-1 ring-[var(--color-border)]"
+                className="space-y-4 rounded-[var(--radius-panel)] bg-[var(--color-inset)]/65 p-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="text-[13.5px] font-semibold text-[var(--color-ink)]">
-                      计划覆盖与日耗估算
+                      预计抓取范围与每日消耗
                     </span>
-                    {monitorPreview.isDemo ? <Badge variant="accent">演示预览</Badge> : null}
+                    {monitorPreview.isDemo ? <Badge variant="accent">演示数据</Badge> : null}
                   </div>
                   <span className="text-[11.5px] text-[var(--color-ink-muted)]">
-                    只读估算 · 不建源不扣费
+                    仅估算 · 暂不执行
                   </span>
                 </div>
 
-                {/* Daily Resource Summary */}
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="rounded-[10px] bg-[var(--color-surface)] px-3 py-2.5 tabular-nums">
-                    <div className="text-[11px] text-[var(--color-ink-muted)]">规划来源数</div>
+                {/* Unified 3-column Metric Strip (zero nested cards) */}
+                <div className="grid grid-cols-3 divide-x divide-[var(--color-border-subtle)] rounded-[var(--radius-tile)] bg-[var(--color-paper)] py-3 text-center tabular-nums">
+                  <div className="px-2">
+                    <div className="text-[11.5px] text-[var(--color-ink-muted)]">追踪来源</div>
                     <div className="mt-0.5 text-[18px] font-semibold text-[var(--color-ink)]">
                       {monitorPreview.data.sources.length}
                     </div>
                   </div>
-                  <div className="rounded-[10px] bg-[var(--color-surface)] px-3 py-2.5 tabular-nums">
-                    <div className="text-[11px] text-[var(--color-ink-muted)]">预估日请求</div>
+                  <div className="px-2">
+                    <div className="text-[11.5px] text-[var(--color-ink-muted)]">每日请求</div>
                     <div className="mt-0.5 text-[18px] font-semibold text-[var(--color-ink)]">
                       {monitorPreview.data.estimatedDaily.requests}
                     </div>
                   </div>
-                  <div className="rounded-[10px] bg-[var(--color-surface)] px-3 py-2.5 tabular-nums">
-                    <div className="text-[11px] text-[var(--color-ink-muted)]">预估日资源</div>
+                  <div className="px-2">
+                    <div className="text-[11.5px] text-[var(--color-ink-muted)]">每日额度</div>
                     <div className="mt-0.5 text-[18px] font-semibold text-[var(--color-ink)]">
                       {monitorPreview.data.estimatedDaily.systemResources}
                     </div>
@@ -937,11 +981,11 @@ export default function MonitorWizardDrawer({
                 ) : null}
 
                 {/* Planned Sources List */}
-                <div className="space-y-1.5">
+                <div className="divide-y divide-[var(--color-border-subtle)] rounded-[var(--radius-tile)] bg-[var(--color-paper)] px-3.5">
                   {monitorPreview.data.sources.map((src, idx) => (
                     <div
                       key={`${src.targetLabel}-${idx}`}
-                      className="rounded-[10px] bg-[var(--color-surface)] px-3 py-2.5 text-[12px]"
+                      className="py-2.5 text-[12px]"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5">
@@ -957,14 +1001,14 @@ export default function MonitorWizardDrawer({
                           </span>
                           <Badge variant="outline">{ROLE_LABELS[src.role]}</Badge>
                         </div>
-                        <span className="text-[11px] text-[var(--color-ink-muted)] tabular-nums">
-                          {src.provider} · {src.scheduled.systemResources} 资源/次
+                        <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
+                          每次约 {src.scheduled.systemResources} 额度
                         </span>
                       </div>
-                      <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] text-[var(--color-ink-muted)]">
-                        <span>采样：{src.sampling === "recent_discovery" ? "实时发现" : "热门样本"}</span>
-                        <span>· 词过滤：{FILTER_MODE_LABELS[src.filters.query]}</span>
-                        <span>· 互动过滤：{FILTER_MODE_LABELS[src.filters.engagement]}</span>
+                      <div className="mt-1 text-[11.5px] text-[var(--color-ink-muted)]">
+                        {src.sampling === "recent_discovery" ? "按最新帖子抓取" : "按热门帖子抓取"}
+                        {" · "}
+                        关键词筛选：{FILTER_MODE_LABELS[src.filters.query]}
                       </div>
                     </div>
                   ))}
@@ -978,8 +1022,8 @@ export default function MonitorWizardDrawer({
                   </ul>
                 ) : null}
 
-                {/* Step 2 Explicit Confirmation */}
-                <label className="flex cursor-pointer items-start gap-2.5 rounded-[10px] bg-[var(--color-inset)] px-3 py-2.5 text-[12.5px] text-[var(--color-ink-body)]">
+                {/* Step 3 Explicit Confirmation */}
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-[var(--radius-tile)] bg-[var(--color-paper)] px-3.5 py-3 text-[12.5px] text-[var(--color-ink-body)] ring-1 ring-[var(--color-border)]">
                   <input
                     type="checkbox"
                     checked={monitorConfirmed}
@@ -988,7 +1032,7 @@ export default function MonitorWizardDrawer({
                     className="mt-0.5 accent-[var(--color-accent)]"
                   />
                   <span>
-                    我已核对来源范围、采样方式与每日资源估算，确认创建此监测计划（幂等键防重放）。
+                    我已确认上面的追踪范围和每日预计额度，开始自动抓取帖子。
                   </span>
                 </label>
 
@@ -1152,7 +1196,7 @@ export default function MonitorWizardDrawer({
                     )
                   }
                 >
-                  检查存量与补采估价
+                  查看已有帖子与补抓预计量
                 </Button>
               </div>
             </form>
@@ -1162,8 +1206,8 @@ export default function MonitorWizardDrawer({
                 kind="error"
                 title={
                   backfillPreview.error.kind === "policy"
-                    ? "当前账号暂未开通手动补采权限"
-                    : "补采估价失败"
+                    ? "当前账号暂未开通补抓历史帖子权限"
+                    : "估算补抓量失败"
                 }
                 description={backfillPreview.error.message}
               />
@@ -1172,17 +1216,17 @@ export default function MonitorWizardDrawer({
             {backfillPreview.data ? (
               <section
                 data-slot="backfill-preview-panel"
-                className="space-y-4 rounded-[var(--radius-panel)] bg-[var(--color-canvas)] p-4 ring-1 ring-[var(--color-border)]"
+                className="space-y-4 rounded-[var(--radius-panel)] bg-[var(--color-inset)]/65 p-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Badge variant={backfillPreview.data.executable ? "positive" : "caution"}>
-                      {backfillPreview.data.executable ? "可执行补采" : "存在权限或来源限制"}
+                      {backfillPreview.data.executable ? "可以补抓" : "暂不可补抓"}
                     </Badge>
-                    {backfillPreview.isDemo ? <Badge variant="accent">演示预览</Badge> : null}
+                    {backfillPreview.isDemo ? <Badge variant="accent">演示数据</Badge> : null}
                   </div>
-                  <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
-                    库内存量 {backfillPreview.data.coverage.existingItemCount} 条
+                  <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">
+                    库里已有 {backfillPreview.data.coverage.existingItemCount} 篇帖子
                   </span>
                 </div>
 
@@ -1194,7 +1238,7 @@ export default function MonitorWizardDrawer({
                 {backfillPreview.data.reusableBatches.length > 0 ? (
                   <div className="space-y-1.5">
                     <span className="text-[12px] font-medium text-[var(--color-positive)]">
-                      可直接复用已有授权批次（0 API 消耗）
+                      可直接看已抓好的历史帖子（不扣额度）
                     </span>
                     {backfillPreview.data.reusableBatches.map((batch) => (
                       <div

@@ -6,17 +6,22 @@ import type {
   FeedModeValue,
   FeedStreamResponseDto,
   IntelMonitorDto,
-  MentionMatrixRequest,
-  MentionMatrixResponse,
   MonitorCreateRequest,
+  MonitorMentionMatrixRequest,
+  MonitorMentionMatrixResponse,
   MonitorPlanPreviewDto,
   MonitorResearchDiscoveryRequest,
   MonitorResearchDiscoveryResponse,
   MonitorsListResponse,
+  OpenTopicListResponseDto,
+  OpenTopicQueryValue,
+  OpenTopicResponseDto,
+  OpenTopicSavedQueryValue,
   ResearchPlanCollectRequest,
   ResearchPlanCollectResponse,
   ResearchPlanPreviewRequest,
   ResearchPlanPreviewResponse,
+  SavedQueryRecord,
   UserRssPreviewRequest,
   UserRssSubscribeRequest,
   UserRssSubscribeResponseDto,
@@ -44,6 +49,60 @@ export function feedStreamQueryOptions(mode: FeedModeValue, authGeneration: numb
     staleTime: 60_000,
     retry: false,
   });
+}
+
+export function openTopicsListQueryOptions() {
+  return queryOptions({
+    queryKey: ["open", "topics", "list"] as const,
+    queryFn: async ({ signal }): Promise<OpenTopicListResponseDto> => {
+      const res = await apiRequest<OpenTopicListResponseDto>("/open/topics?limit=20", {
+        signal,
+      });
+      return res.data;
+    },
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export function openTopicDetailQueryOptions(
+  slug: string | null,
+  params: OpenTopicQueryValue,
+  enabled: boolean,
+) {
+  return queryOptions({
+    queryKey: ["open", "topics", "detail", slug, params] as const,
+    queryFn: async ({ signal }): Promise<OpenTopicResponseDto> => {
+      const qs = new URLSearchParams();
+      if (params.from) qs.set("from", params.from);
+      if (params.to) qs.set("to", params.to);
+      if (params.community) qs.set("community", params.community);
+      if (params.query) qs.set("query", params.query);
+      if (params.cursor) qs.set("cursor", params.cursor);
+      if (params.limit) qs.set("limit", String(params.limit));
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      const res = await apiRequest<OpenTopicResponseDto>(`/open/topics/${slug}${suffix}`, {
+        signal,
+      });
+      return res.data;
+    },
+    enabled: Boolean(slug) && enabled,
+    staleTime: 30_000,
+    retry: false,
+  });
+}
+
+export async function saveOpenTopicQuery(
+  name: string,
+  openTopic: OpenTopicSavedQueryValue,
+  authGeneration: number,
+): Promise<SavedQueryRecord> {
+  const res = await apiRequest<SavedQueryRecord>("/workspace/queries", {
+    method: "POST",
+    body: { name, openTopic },
+    authGeneration,
+  });
+  return res.data;
 }
 
 export function monitorsListQueryOptions(authGeneration: number, enabled: boolean) {
@@ -228,15 +287,15 @@ export async function runMonitorDiscovery(
   return res.data;
 }
 
-/** Heavy R6 Mention Matrix query guarded by HeavyQueryGate (<= 2 concurrent heavy requests). */
-export async function runProjectMentionMatrix(
-  projectId: string,
-  body: MentionMatrixRequest,
+/** Heavy R6 Monitor Mention Matrix (98d0fbf): directly runs on a monitor without project setup. */
+export async function runMonitorMentionMatrix(
+  monitorId: string,
+  body: MonitorMentionMatrixRequest,
   authGeneration: number,
   signal?: AbortSignal,
-): Promise<MentionMatrixResponse> {
-  const res = await apiRequest<MentionMatrixResponse>(
-    `/projects/${projectId}/research/mention-matrix`,
+): Promise<MonitorMentionMatrixResponse> {
+  const res = await apiRequest<MonitorMentionMatrixResponse>(
+    `/intelligence/monitors/${monitorId}/research/mention-matrix`,
     {
       method: "POST",
       body,

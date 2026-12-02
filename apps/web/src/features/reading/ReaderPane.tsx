@@ -189,7 +189,7 @@ export function ReaderPane({
               <span aria-hidden="true" className="opacity-45">
                 ·
               </span>
-              <span>{article.corroborationCount} 源印证</span>
+              <span>{article.corroborationCount} 处来源</span>
             </div>
           </header>
 
@@ -201,7 +201,7 @@ export function ReaderPane({
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-ink-secondary)]">
                 <Sparkles className="size-3.5 text-[var(--color-accent)]" />
-                <span>核心要点</span>
+                <span>摘要</span>
               </span>
               {hasBilingual ? (
                 <span className="text-[11px] text-[var(--color-ink-muted)]">

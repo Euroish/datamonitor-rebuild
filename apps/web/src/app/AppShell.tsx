@@ -1,9 +1,12 @@
 import {
   Activity,
   ArrowLeft,
+  ArrowRight,
   Bookmark,
   BookOpen,
+  Compass,
   Flame,
+  HelpCircle,
   Inbox,
   LogIn,
   Menu,
@@ -21,13 +24,14 @@ import { Link, NavLink, Outlet, useLocation } from "react-router";
 import { toast } from "sonner";
 import { useAuthSession } from "./AuthSessionProvider";
 import { AuthDialog } from "@/features/auth/AuthDialog";
+import type { MonitorWizardTab } from "@/features/monitors/MonitorWizardDrawer";
 import { Button } from "@/ui/Button";
 import { CommandPalette } from "@/ui/CommandPalette";
 import { Drawer } from "@/ui/Drawer";
+import { FloatingGuide } from "@/ui/FloatingGuide";
 import { SPRING_SNAPPY } from "@/ui/MotionShell";
 import { PopoverMenu } from "@/ui/PopoverMenu";
 import { StateNotice } from "@/ui/StateNotice";
-import type { MonitorWizardTab } from "@/features/monitors/MonitorWizardDrawer";
 
 const LazyRssSubscriptionsDrawer = lazy(
   () => import("@/features/subscriptions/RssSubscriptionsDrawer"),
@@ -35,6 +39,8 @@ const LazyRssSubscriptionsDrawer = lazy(
 const LazyMonitorWizardDrawer = lazy(
   () => import("@/features/monitors/MonitorWizardDrawer"),
 );
+
+const GUIDE_DISMISSED_KEY = "siftline-guide-dismissed:v2";
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -56,7 +62,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
         <div className="mx-auto max-w-lg px-5 py-12">
           <StateNotice
             kind="error"
-            title="当前视图暂时无法显示"
+            title="当前页面暂时无法显示"
             description={this.state.message}
             action={
               <Button
@@ -64,7 +70,7 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
                 variant="primary"
                 onClick={() => this.setState({ hasError: false, message: "" })}
               >
-                重新加载视图
+                重新加载
               </Button>
             }
           />
@@ -77,15 +83,15 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
 
 const READING_VIEWS = [
   { key: "foryou", label: "全部推荐", to: "/", icon: Sparkles, count: 24 },
-  { key: "following", label: "关注动态", to: "/?mode=following", icon: Inbox, count: 8 },
+  { key: "following", label: "我的订阅", to: "/?mode=following", icon: Inbox, count: 8 },
   { key: "hot", label: "全网热门", to: "/?mode=hot", icon: Flame, count: null },
   { key: "saved", label: "稍后读", to: "/?mode=saved", icon: Bookmark, count: 12 },
 ] as const;
 
 const MONITOR_ITEMS = [
-  { id: "latency", label: "端到端低延迟架构", active: true, volume: "1.4k", delta: "+42.8%" },
-  { id: "llama", label: "LocalLLaMA 长上下文", active: true, volume: "862", delta: "+18.4%" },
-  { id: "viz", label: "前端可视化与联动", active: false, volume: "已暂停", delta: null },
+  { id: "latency", label: "大模型低延迟推理", active: true, volume: "1.4k 篇", delta: "+42.8%" },
+  { id: "llama", label: "LocalLLaMA 长上下文", active: true, volume: "862 篇", delta: "+18.4%" },
+  { id: "viz", label: "前端数据可视化", active: false, volume: "已暂停", delta: null },
 ] as const;
 
 const SOURCE_ITEMS = [
@@ -110,119 +116,154 @@ function SiftlineMark() {
           stroke="currentColor"
           strokeWidth="1.65"
           strokeLinecap="round"
-          opacity="0.7"
+          opacity="0.58"
         />
-        <circle cx="14.2" cy="5.1" r="1.75" fill="#E06D44" />
       </svg>
     </span>
   );
 }
 
-function WorkspaceModeRail({
+type WorkspaceMode = "reading" | "topics" | "monitors";
+
+function useWorkspaceMode(): WorkspaceMode {
+  const { pathname } = useLocation();
+  if (pathname.startsWith("/topics")) return "topics";
+  if (pathname.startsWith("/monitors")) return "monitors";
+  return "reading";
+}
+
+function WorkspaceDock({
   sidebarCollapsed,
+  guideOpen,
   onToggleSidebar,
   onOpenCommand,
+  onToggleGuide,
 }: {
   sidebarCollapsed: boolean;
+  guideOpen: boolean;
   onToggleSidebar: () => void;
   onOpenCommand: () => void;
+  onToggleGuide: () => void;
 }) {
-  const { user, isAuthenticated, status, errorMessage, openAuthPrompt, signOut } = useAuthSession();
-  const location = useLocation();
-  const isMonitors = location.pathname.startsWith("/monitors");
-
-  const railItems = [
-    { id: "reading", label: "阅读", to: "/", active: !isMonitors, icon: BookOpen },
-    { id: "monitors", label: "监测", to: "/monitors", active: isMonitors, icon: Activity },
-  ] as const;
+  const mode = useWorkspaceMode();
+  const { user, status, errorMessage, isAuthenticated, openAuthPrompt, signOut } = useAuthSession();
 
   const handleSignOut = async () => {
-    const { remoteConfirmed } = await signOut();
-    if (remoteConfirmed) {
-      toast.success("已安全退出并清空本地私有缓存");
-    } else {
-      toast.warning("已清空本地私有内容，但服务端登出未确认，请稍后重试");
+    try {
+      await signOut();
+      toast.success("已退出登录");
+    } catch {
+      toast.error("退出失败，请重试");
     }
   };
 
+  const navItems: Array<{
+    key: WorkspaceMode;
+    to: string;
+    label: string;
+    icon: typeof BookOpen;
+    dot?: boolean;
+  }> = [
+    { key: "reading", to: "/", label: "阅读", icon: BookOpen },
+    { key: "topics", to: "/topics", label: "话题", icon: Compass },
+    { key: "monitors", to: "/monitors", label: "监测", icon: Activity, dot: true },
+  ];
+
   return (
     <aside
-      aria-label="主工作区切换"
-      data-slot="editorial-mode-rail"
-      className="hidden h-full w-[62px] shrink-0 flex-col items-center justify-between bg-[var(--color-shell)] py-3.5 select-none lg:flex"
+      aria-label="主功能切换"
+      data-slot="workspace-dock"
+      className="hidden h-full w-[64px] shrink-0 flex-col items-center justify-between bg-[var(--color-shell)] py-3 select-none lg:flex"
     >
-      <div className="flex flex-col items-center gap-4">
+      <div className="flex flex-col items-center gap-3.5">
         <Link
           to="/"
           aria-label="SIFTLINE 首页"
-          className="tactile-press inline-flex items-center justify-center rounded-[10px]"
+          className="tactile-press flex size-10 items-center justify-center rounded-[12px] transition-opacity hover:opacity-90"
         >
           <SiftlineMark />
         </Link>
 
-        {/* Streamlined 2-mode primary switcher with spring layoutId pill */}
-        <nav aria-label="核心模式" className="flex flex-col items-center gap-1.5">
-          {railItems.map((item) => {
+        <nav className="flex flex-col items-center gap-1.5">
+          {navItems.map((item) => {
             const Icon = item.icon;
+            const active = mode === item.key;
             return (
-              <Link
-                key={item.id}
+              <NavLink
+                key={item.key}
                 to={item.to}
-                aria-current={item.active ? "page" : undefined}
-                className={`tactile-press relative flex h-[48px] w-[48px] flex-col items-center justify-center gap-1 rounded-[12px] transition-colors ${
-                  item.active
+                end={item.key === "reading"}
+                aria-label={item.label}
+                className={`relative flex w-12 flex-col items-center gap-1 rounded-[12px] py-2 transition-colors ${
+                  active
                     ? "text-[var(--color-ink)]"
-                    : "text-[var(--color-ink-muted)] hover:bg-white/50 hover:text-[var(--color-ink)]"
+                    : "text-[var(--color-ink-muted)] hover:bg-black/[0.035] hover:text-[var(--color-ink)]"
                 }`}
               >
-                {item.active ? (
+                {active ? (
                   <m.span
-                    layoutId="rail-active-bg"
+                    layoutId="dock-active-pill"
                     transition={SPRING_SNAPPY}
                     aria-hidden="true"
                     className="absolute inset-0 rounded-[12px] bg-[var(--color-surface)] shadow-[var(--shadow-tile)]"
                   />
                 ) : null}
-                {item.active ? (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-1.5 right-1.5 z-10 size-1.5 rounded-full bg-[var(--color-accent)]"
-                  />
-                ) : null}
-                <Icon className="relative z-10 size-[17px]" strokeWidth={item.active ? 2 : 1.75} />
-                <span className="relative z-10 text-[10px] font-medium leading-none">
+                <Icon className="relative z-10 size-[17px]" strokeWidth={active ? 2 : 1.75} />
+                <span className="relative z-10 text-[10.5px] font-medium leading-none">
                   {item.label}
                 </span>
-              </Link>
+                {item.dot ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-2 right-2.5 z-10 size-1.5 rounded-full bg-[var(--color-accent)]"
+                  />
+                ) : null}
+              </NavLink>
             );
           })}
         </nav>
       </div>
 
-      {/* Bottom utilities: CmdK Search, Focus Collapse, Session Popover */}
       <div className="flex flex-col items-center gap-1.5">
         <button
           type="button"
           onClick={onOpenCommand}
-          aria-label="全局检索与命令面板 (⌘K)"
-          title="全局检索与命令面板 (⌘K)"
-          className="tactile-press inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-[var(--color-ink-muted)] transition-colors hover:bg-white/70 hover:text-[var(--color-ink)]"
+          title="搜索帖子或跳转 (⌘K)"
+          aria-label="全局搜索"
+          className="tactile-press flex size-9 cursor-pointer items-center justify-center rounded-[10px] text-[var(--color-ink-muted)] transition-colors hover:bg-black/[0.045] hover:text-[var(--color-ink)]"
         >
-          <Search className="size-4" />
+          <Search className="size-[16px]" />
         </button>
+
+        {mode !== "topics" ? (
+          <button
+            type="button"
+            onClick={onToggleSidebar}
+            title={sidebarCollapsed ? "展开左侧栏 ([)" : "收起左侧栏 ([)"}
+            aria-label={sidebarCollapsed ? "展开左侧栏" : "收起左侧栏"}
+            className="tactile-press flex size-9 cursor-pointer items-center justify-center rounded-[10px] text-[var(--color-ink-muted)] transition-colors hover:bg-black/[0.045] hover:text-[var(--color-ink)]"
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="size-[16px]" />
+            ) : (
+              <PanelLeftClose className="size-[16px]" />
+            )}
+          </button>
+        ) : null}
 
         <button
           type="button"
-          onClick={onToggleSidebar}
-          aria-label={sidebarCollapsed ? "展开上下文导航 ([)" : "折叠上下文导航 ([)"}
-          title={sidebarCollapsed ? "展开导航 ([)" : "折叠导航 ([)"}
-          className="tactile-press inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-[var(--color-ink-muted)] transition-colors hover:bg-white/70 hover:text-[var(--color-ink)]"
+          onClick={onToggleGuide}
+          title="使用引导"
+          aria-label="切换使用引导"
+          aria-pressed={guideOpen}
+          className={`tactile-press flex size-9 cursor-pointer items-center justify-center rounded-[10px] transition-colors ${
+            guideOpen
+              ? "bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
+              : "text-[var(--color-ink-muted)] hover:bg-black/[0.045] hover:text-[var(--color-ink)]"
+          }`}
         >
-          {sidebarCollapsed ? (
-            <PanelLeftOpen className="size-4" />
-          ) : (
-            <PanelLeftClose className="size-4" />
-          )}
+          <HelpCircle className="size-[16px]" />
         </button>
 
         <PopoverMenu
@@ -230,23 +271,20 @@ function WorkspaceModeRail({
           trigger={
             <button
               type="button"
-              aria-label="会话与账号"
-              title={user ? user.email : "公开浏览会话"}
-              className="tactile-press relative inline-flex size-9 cursor-pointer items-center justify-center rounded-full bg-[var(--color-surface)] text-[var(--color-ink-secondary)] shadow-[var(--shadow-tile)] transition-colors hover:text-[var(--color-ink)]"
+              aria-label="账号与登录状态"
+              className={`tactile-press flex size-9 cursor-pointer items-center justify-center rounded-full shadow-[var(--shadow-xs)] ring-1 transition-colors ${
+                isAuthenticated
+                  ? "bg-[var(--color-primary)] text-[var(--color-primary-foreground)] ring-transparent"
+                  : "bg-[var(--color-surface)] text-[var(--color-ink-secondary)] ring-[var(--color-border)] hover:text-[var(--color-ink)]"
+              }`}
             >
-              {isAuthenticated && user ? (
-                <span className="text-[12px] font-semibold text-[var(--color-ink)]">
-                  {user.email.slice(0, 1).toUpperCase()}
+              {isAuthenticated && user?.email ? (
+                <span className="text-[11.5px] font-semibold uppercase">
+                  {user.email.slice(0, 1)}
                 </span>
               ) : (
                 <User className="size-4" />
               )}
-              {status === "error" ? (
-                <span
-                  aria-hidden="true"
-                  className="absolute right-0.5 bottom-0.5 size-2 rounded-full bg-[var(--color-caution)] ring-2 ring-[var(--color-surface)]"
-                />
-              ) : null}
             </button>
           }
         >
@@ -255,15 +293,15 @@ function WorkspaceModeRail({
               {isAuthenticated
                 ? user?.email
                 : status === "error"
-                  ? "会话状态暂时不可用"
-                  : "公开浏览模式"}
+                  ? "无法连接账号服务"
+                  : "免登录浏览中"}
             </p>
             <p className="text-[12.5px] leading-relaxed text-[var(--color-ink-secondary)]">
               {isAuthenticated
-                ? "阅读、收藏、自定义 RSS 与监测分析共享同一会话。"
+                ? "你的收藏、订阅源和监测任务会自动同步。"
                 : status === "error"
-                  ? errorMessage ?? "无法连接会话服务，请确认后端 API 可达。"
-                  : "无需登录即可直接阅读公开流；收藏、订阅自定义 RSS 或新建监测时按需登录。"}
+                  ? errorMessage ?? "请确认后端服务正常运行。"
+                  : "可以直接看公开帖子和话题趋势；收藏、加订阅或建监测时再登录即可。"}
             </p>
             {isAuthenticated ? (
               <Button
@@ -272,7 +310,7 @@ function WorkspaceModeRail({
                 className="w-full"
                 onClick={() => void handleSignOut()}
               >
-                退出当前会话
+                退出登录
               </Button>
             ) : (
               <Button
@@ -304,20 +342,21 @@ function ContextNavigator({
   showModeTabs?: boolean;
 }) {
   const location = useLocation();
+  const mode = useWorkspaceMode();
   const searchParams = new URLSearchParams(location.search);
   const currentMode = searchParams.get("mode") ?? "foryou";
   const currentMonitor = searchParams.get("m") ?? "latency";
-  const isMonitors = location.pathname.startsWith("/monitors");
+  const isMonitors = mode === "monitors";
 
   return (
     <div className="flex h-full flex-col bg-[var(--color-shell)] text-[var(--color-ink)] select-none">
       <div className="flex h-13 shrink-0 items-center justify-between px-3.5">
         <div className="flex items-baseline gap-2">
           <span className="text-[14.5px] font-semibold tracking-[-0.024em] text-[var(--color-ink)]">
-            {isMonitors ? "监测工作台" : "SIFTLINE"}
+            {isMonitors ? "监测任务" : "SIFTLINE"}
           </span>
           {!isMonitors ? (
-            <span className="text-[11.5px] text-[var(--color-ink-muted)]">阅读台</span>
+            <span className="text-[11.5px] text-[var(--color-ink-muted)]">阅读</span>
           ) : null}
         </div>
 
@@ -329,7 +368,7 @@ function ContextNavigator({
               onOpenMonitorWizard?.("monitor");
             }}
             aria-label="新建监测"
-            className="tactile-press inline-flex h-6.5 cursor-pointer items-center gap-1 rounded-full bg-[var(--color-surface)] px-2.5 text-[11.5px] font-medium text-[var(--color-ink)] shadow-[var(--shadow-tile)] hover:bg-white"
+            className="tactile-press inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[var(--color-surface)] px-2.5 text-[11.5px] font-medium text-[var(--color-ink)] shadow-[var(--shadow-tile)] hover:bg-white"
           >
             <Plus className="size-3" />
             <span>新建</span>
@@ -338,98 +377,97 @@ function ContextNavigator({
       </div>
 
       {showModeTabs ? (
-        <div className="flex gap-1.5 px-3 pb-3">
-          <Link
-            to="/"
-            onClick={onNavigate}
-            className={`flex-1 rounded-[9px] py-1.5 text-center text-[12.5px] font-medium transition-colors ${
-              !isMonitors
-                ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-tile)]"
-                : "text-[var(--color-ink-secondary)] hover:bg-white/50"
-            }`}
-          >
-            阅读台
-          </Link>
-          <Link
-            to="/monitors"
-            onClick={onNavigate}
-            className={`flex-1 rounded-[9px] py-1.5 text-center text-[12.5px] font-medium transition-colors ${
-              isMonitors
-                ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-tile)]"
-                : "text-[var(--color-ink-secondary)] hover:bg-white/50"
-            }`}
-          >
-            监测分析
-          </Link>
+        <div className="grid grid-cols-3 gap-1 px-3 pb-3">
+          {[
+            { key: "reading", to: "/", label: "阅读" },
+            { key: "topics", to: "/topics", label: "话题" },
+            { key: "monitors", to: "/monitors", label: "监测" },
+          ].map((tab) => (
+            <Link
+              key={tab.key}
+              to={tab.to}
+              onClick={onNavigate}
+              className={`rounded-[9px] py-1.5 text-center text-[12.5px] font-medium transition-colors ${
+                mode === tab.key
+                  ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-tile)]"
+                  : "text-[var(--color-ink-secondary)] hover:bg-white/50"
+              }`}
+            >
+              {tab.label}
+            </Link>
+          ))}
         </div>
       ) : null}
 
-      <div className="flex-1 space-y-6 overflow-y-auto px-2.5 pb-4">
+      <div className="flex-1 space-y-5 overflow-y-auto px-2.5 pb-4">
         {isMonitors ? (
-          <nav aria-label="监测导航" className="space-y-1.5">
-            {MONITOR_ITEMS.map((mon) => {
-              const active = currentMonitor === mon.id;
+          <div className="space-y-1.5">
+            {MONITOR_ITEMS.map((item) => {
+              const selected = currentMonitor === item.id;
               return (
-                <NavLink
-                  key={mon.id}
-                  to={mon.id === "latency" ? "/monitors" : `/monitors?m=${mon.id}`}
+                <Link
+                  key={item.id}
+                  to={`/monitors?m=${item.id}`}
                   onClick={onNavigate}
-                  className={`block rounded-[11px] px-3 py-2.5 transition-all ${
-                    active
-                      ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-tile)]"
-                      : "text-[var(--color-ink-secondary)] hover:bg-white/55 hover:text-[var(--color-ink)]"
+                  className={`block rounded-[var(--radius-tile)] px-3 py-2.5 transition-all ${
+                    selected
+                      ? "bg-[var(--color-surface)] shadow-[var(--shadow-tile)]"
+                      : "hover:bg-white/55"
                   }`}
                 >
                   <div className="flex items-center gap-2">
                     <span
                       className={`size-1.5 shrink-0 rounded-full ${
-                        mon.active ? "bg-[var(--color-positive)]" : "bg-[var(--color-ink-subtle)]"
+                        item.active ? "bg-[var(--color-positive)]" : "bg-[var(--color-ink-subtle)]"
                       }`}
                     />
-                    <span className="truncate text-[13px] font-medium">{mon.label}</span>
+                    <span
+                      className={`truncate text-[13px] ${
+                        selected
+                          ? "font-semibold text-[var(--color-ink)]"
+                          : "font-medium text-[var(--color-ink-secondary)]"
+                      }`}
+                    >
+                      {item.label}
+                    </span>
                   </div>
                   <div className="mt-1 flex items-center justify-between pl-3.5 text-[11.5px] tabular-nums">
-                    <span className="text-[var(--color-ink-muted)]">{mon.volume}</span>
-                    {mon.delta ? (
-                      <span className="font-medium text-[var(--color-positive)]">{mon.delta}</span>
+                    <span className="text-[var(--color-ink-muted)]">{item.volume}</span>
+                    {item.delta ? (
+                      <span className="font-medium text-[var(--color-positive)]">{item.delta}</span>
                     ) : null}
                   </div>
-                </NavLink>
+                </Link>
               );
             })}
-          </nav>
+          </div>
         ) : (
           <>
-            <nav aria-label="阅读导航" className="space-y-0.5">
+            <nav aria-label="阅读分类" className="space-y-0.5">
               {READING_VIEWS.map((item) => {
-                const active = !isMonitors && currentMode === item.key;
                 const Icon = item.icon;
+                const active = currentMode === item.key;
                 return (
                   <Link
                     key={item.key}
                     to={item.to}
                     onClick={onNavigate}
-                    aria-current={active ? "page" : undefined}
-                    className={`flex h-8.5 items-center justify-between rounded-[10px] px-2.5 text-[13px] font-medium transition-all ${
+                    className={`flex h-9 items-center justify-between rounded-[10px] px-2.5 text-[13px] transition-all ${
                       active
-                        ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-tile)]"
+                        ? "bg-[var(--color-surface)] font-medium text-[var(--color-ink)] shadow-[var(--shadow-tile)]"
                         : "text-[var(--color-ink-secondary)] hover:bg-white/55 hover:text-[var(--color-ink)]"
                     }`}
                   >
                     <span className="flex items-center gap-2.5">
                       <Icon
-                        className={`size-4 ${active ? "text-[var(--color-accent)]" : "opacity-70"}`}
+                        className={`size-[15px] ${
+                          active ? "text-[var(--color-accent)]" : "text-[var(--color-ink-muted)]"
+                        }`}
                       />
                       <span>{item.label}</span>
                     </span>
                     {item.count !== null ? (
-                      <span
-                        className={`text-[11.5px] tabular-nums ${
-                          active
-                            ? "font-medium text-[var(--color-ink)]"
-                            : "font-normal text-[var(--color-ink-muted)]"
-                        }`}
-                      >
+                      <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
                         {item.count}
                       </span>
                     ) : null}
@@ -438,52 +476,73 @@ function ContextNavigator({
               })}
             </nav>
 
-            <div className="space-y-1">
-              <div className="flex items-center justify-between px-2.5 pb-1">
-                <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--color-ink-muted)]">
-                  <Rss className="size-3 opacity-75" />
-                  <span>订阅源</span>
+            {/* Open Topics discovery entry right inside Reading */}
+            <Link
+              to="/topics"
+              onClick={onNavigate}
+              className="group block rounded-[var(--radius-tile)] bg-[var(--color-paper)] p-3 shadow-[var(--shadow-xs)] ring-1 ring-[var(--color-border)] transition-all hover:ring-[var(--color-border-strong)]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--color-ink)]">
+                  <Compass className="size-3.5 text-[var(--color-accent)]" />
+                  公开话题趋势
+                </span>
+                <ArrowRight className="size-3.5 text-[var(--color-ink-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--color-accent)]" />
+              </div>
+              <p className="mt-1 text-[11.5px] leading-[1.45] text-[var(--color-ink-muted)]">
+                免登录看近 7 天热门讨论趋势，点图直达原帖。
+              </p>
+            </Link>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between px-2">
+                <span className="text-[11.5px] font-medium text-[var(--color-ink-muted)]">
+                  订阅源
                 </span>
                 <button
                   type="button"
-                  aria-label="添加自定义 RSS 订阅源"
                   onClick={() => {
                     onNavigate?.();
                     onOpenRssDrawer?.();
                   }}
-                  className="tactile-press inline-flex h-5.5 cursor-pointer items-center gap-0.5 rounded-full px-1.5 text-[11px] font-medium text-[var(--color-ink-muted)] transition-colors hover:bg-white/75 hover:text-[var(--color-ink)]"
+                  aria-label="管理订阅源"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-[var(--color-accent)] transition-colors hover:bg-[var(--color-accent-soft)]"
                 >
-                  <Plus className="size-3" />
-                  <span>订阅</span>
+                  <Rss className="size-3" />
+                  <span>+ 订阅</span>
                 </button>
               </div>
-
-              {SOURCE_ITEMS.map((src) => (
-                <Link
-                  key={src.label}
-                  to="/"
-                  onClick={onNavigate}
-                  className="flex h-8 items-center justify-between rounded-[9px] px-2.5 text-[12.5px] text-[var(--color-ink-secondary)] transition-colors hover:bg-white/55 hover:text-[var(--color-ink)]"
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className={`inline-flex size-5 shrink-0 items-center justify-center rounded-[6px] text-[9.5px] font-semibold ${src.tone}`}
-                    >
-                      {src.mono}
+              <div className="space-y-0.5">
+                {SOURCE_ITEMS.map((src) => (
+                  <button
+                    key={src.label}
+                    type="button"
+                    onClick={() => {
+                      onNavigate?.();
+                      onOpenRssDrawer?.();
+                    }}
+                    className="flex h-8.5 w-full cursor-pointer items-center justify-between rounded-[9px] px-2 text-left text-[12.5px] text-[var(--color-ink-secondary)] transition-colors hover:bg-white/55 hover:text-[var(--color-ink)]"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`inline-flex size-5 shrink-0 items-center justify-center rounded-[6px] text-[10px] font-semibold ${src.tone}`}
+                      >
+                        {src.mono}
+                      </span>
+                      <span className="truncate">{src.label}</span>
                     </span>
-                    <span className="truncate">{src.label}</span>
-                  </span>
-                  <span className="text-[11px] text-[var(--color-ink-muted)] tabular-nums">
-                    {src.count}
-                  </span>
-                </Link>
-              ))}
+                    <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
+                      {src.count}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           </>
         )}
       </div>
 
-      <div className="px-3.5 py-3">
+      <div className="shrink-0 px-3.5 py-3">
         {isMonitors ? (
           <Link
             to="/"
@@ -491,11 +550,11 @@ function ContextNavigator({
             className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-ink-muted)] transition-colors hover:text-[var(--color-ink)]"
           >
             <ArrowLeft className="size-3.5" />
-            <span>返回今日阅读</span>
+            <span>返回阅读</span>
           </Link>
         ) : (
           <p className="text-[11px] text-[var(--color-ink-subtle)] tabular-nums">
-            ⌘K 检索 · J/K 切换 · [ 专注
+            ⌘K 搜索 · J/K 切帖 · [ 收起栏
           </p>
         )}
       </div>
@@ -504,9 +563,9 @@ function ContextNavigator({
 }
 
 /**
- * Unified Folo × Readwise × Craft Editorial App Shell:
- * - Streamlined 2-mode 62px Visual Workspace Dock + collapsible 204px Context Navigator
- * - Global CmdK Command Palette, On-Demand AuthDialog, Floating Warm Paper Sheet
+ * Unified SIFTLINE Editorial App Shell:
+ * - 3 clear modes: 阅读 (/) · 话题 (/topics) · 监测 (/monitors)
+ * - Global CmdK search, On-Demand AuthDialog, Floating Contextual Guide, Lazy Drawers
  */
 export function AppShell() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -517,10 +576,29 @@ export function AppShell() {
     open: false,
     tab: "monitor",
   });
+  const [guideOpen, setGuideOpen] = useState(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem(GUIDE_DISMISSED_KEY) !== "1";
+    } catch {
+      return false;
+    }
+  });
+
+  const handleGuideChange = (next: boolean) => {
+    setGuideOpen(next);
+    if (!next && typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(GUIDE_DISMISSED_KEY, "1");
+      } catch {}
+    }
+  };
+
   const openMonitorWizard = (tab: MonitorWizardTab = "monitor") =>
     setMonitorWizard({ open: true, tab });
-  const location = useLocation();
-  const isMonitors = location.pathname.startsWith("/monitors");
+
+  const mode = useWorkspaceMode();
+  const showContextNav = mode !== "topics" && !sidebarCollapsed;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -557,7 +635,7 @@ export function AppShell() {
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label="打开导航栏"
+            aria-label="打开导航"
             onClick={() => setMobileNavOpen(true)}
             icon={<Menu className="size-4" />}
           />
@@ -574,48 +652,48 @@ export function AppShell() {
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label="全局检索"
+            aria-label="搜索"
             onClick={() => setCommandOpen(true)}
             icon={<Search className="size-4" />}
           />
           <nav
             aria-label="移动端模式切换"
-            className="flex items-center gap-1 rounded-full bg-white/70 p-0.5 shadow-[var(--shadow-xs)]"
+            className="flex items-center gap-0.5 rounded-full bg-white/75 p-0.5 shadow-[var(--shadow-xs)]"
           >
-            <Link
-              to="/"
-              className={`rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
-                !isMonitors
-                  ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
-                  : "text-[var(--color-ink-secondary)]"
-              }`}
-            >
-              阅读
-            </Link>
-            <Link
-              to="/monitors"
-              className={`rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
-                isMonitors
-                  ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
-                  : "text-[var(--color-ink-secondary)]"
-              }`}
-            >
-              监测
-            </Link>
+            {[
+              { key: "reading", to: "/", label: "阅读" },
+              { key: "topics", to: "/topics", label: "话题" },
+              { key: "monitors", to: "/monitors", label: "监测" },
+            ].map((tab) => (
+              <Link
+                key={tab.key}
+                to={tab.to}
+                className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                  mode === tab.key
+                    ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
+                    : "text-[var(--color-ink-secondary)]"
+                }`}
+              >
+                {tab.label}
+              </Link>
+            ))}
           </nav>
         </div>
       </header>
 
-      <WorkspaceModeRail
+      <WorkspaceDock
         sidebarCollapsed={sidebarCollapsed}
+        guideOpen={guideOpen}
         onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
         onOpenCommand={() => setCommandOpen(true)}
+        onToggleGuide={() => handleGuideChange(!guideOpen)}
       />
 
-      {!sidebarCollapsed ? (
+      {showContextNav ? (
         <aside
           aria-label="侧边导航"
-          className="hidden h-full w-[204px] shrink-0 border-l border-[var(--color-border-subtle)] lg:block"
+          data-slot="context-nav"
+          className="hidden h-full w-[210px] shrink-0 lg:block"
         >
           <ContextNavigator
             onOpenRssDrawer={() => setRssDrawerOpen(true)}
@@ -628,9 +706,9 @@ export function AppShell() {
         open={mobileNavOpen}
         onOpenChange={setMobileNavOpen}
         title="SIFTLINE"
-        description="阅读、自定义订阅与公开监测分析"
+        description="看新帖、查公开话题，或追踪关心的问题"
       >
-        <div className="-mx-6 -my-5">
+        <div className="-mx-6 -my-5 h-[72dvh]">
           <ContextNavigator
             showModeTabs
             onNavigate={() => setMobileNavOpen(false)}
@@ -640,13 +718,23 @@ export function AppShell() {
         </div>
       </Drawer>
 
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col lg:py-2 lg:pr-2 lg:pl-1">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--color-paper)] lg:rounded-[var(--radius-sheet)] lg:shadow-[var(--shadow-sheet)] lg:ring-1 lg:ring-[var(--color-border)]">
-          <AppErrorBoundary>
-            <Outlet />
-          </AppErrorBoundary>
-        </div>
+      {/* Elevated Warm Editorial Paper Workspace Sheet */}
+      <main
+        data-slot="workspace-sheet"
+        className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--color-canvas)] lg:my-2 lg:mr-2 lg:rounded-[var(--radius-sheet)] lg:shadow-[var(--shadow-sheet)] lg:ring-1 lg:ring-[var(--color-border)]"
+      >
+        <AppErrorBoundary>
+          <Outlet />
+        </AppErrorBoundary>
       </main>
+
+      <FloatingGuide
+        open={guideOpen}
+        onOpenChange={handleGuideChange}
+        onOpenCommand={() => setCommandOpen(true)}
+        onOpenRss={() => setRssDrawerOpen(true)}
+        onOpenMonitorWizard={() => openMonitorWizard("monitor")}
+      />
 
       <CommandPalette
         open={commandOpen}
@@ -654,22 +742,25 @@ export function AppShell() {
         onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
         onOpenRssDrawer={() => setRssDrawerOpen(true)}
         onOpenMonitorWizard={() => openMonitorWizard("monitor")}
+        onOpenGuide={() => handleGuideChange(true)}
       />
+      <AuthDialog />
+
       {rssDrawerOpen ? (
         <Suspense fallback={null}>
           <LazyRssSubscriptionsDrawer open={rssDrawerOpen} onOpenChange={setRssDrawerOpen} />
         </Suspense>
       ) : null}
+
       {monitorWizard.open ? (
         <Suspense fallback={null}>
           <LazyMonitorWizardDrawer
             open={monitorWizard.open}
             initialTab={monitorWizard.tab}
-            onOpenChange={(nextOpen) => setMonitorWizard((prev) => ({ ...prev, open: nextOpen }))}
+            onOpenChange={(open) => setMonitorWizard((prev) => ({ ...prev, open }))}
           />
         </Suspense>
       ) : null}
-      <AuthDialog />
     </div>
   );
 }

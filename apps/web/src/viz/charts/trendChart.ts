@@ -26,7 +26,7 @@ export function buildMonitorTrendOption(
   theme: VizTheme = VIZ_THEME,
 ): EChartsCoreOption {
   const primary = input.accentHex ?? theme.series[0];
-  const compare = "#A3A3A3";
+  const compare = "#A8A29E";
 
   const labels = input.points.map((p) => p.label);
   const focusedIndex = input.focusedBucketAt
@@ -37,18 +37,29 @@ export function buildMonitorTrendOption(
     (p) => p.previousValue !== undefined && p.previousValue !== null,
   );
 
+  // Identify peak valid point so the chart immediately draws the eye to the highest spike
+  let peakIndex = -1;
+  let peakValue = -Infinity;
+  input.points.forEach((p, idx) => {
+    if (p.value !== null && !p.isPartial && p.value > peakValue) {
+      peakValue = p.value;
+      peakIndex = idx;
+    }
+  });
+
   const mainData = input.points.map((point, index) => {
     const isFocused = index === focusedIndex;
+    const isPeak = index === peakIndex;
     if (point.value === null) return null;
     if (point.isPartial) {
       return {
         value: point.value,
         symbol: "emptyCircle",
-        symbolSize: isFocused ? 9 : 7,
+        symbolSize: isFocused ? 10 : 8,
         itemStyle: {
-          color: "#FFFFFF",
+          color: "#FDFCFA",
           borderColor: primary,
-          borderWidth: 2,
+          borderWidth: 2.2,
           borderType: "dashed" as const,
         },
       };
@@ -57,11 +68,40 @@ export function buildMonitorTrendOption(
       return {
         value: point.value,
         symbol: "circle",
-        symbolSize: 8,
+        symbolSize: 10,
         itemStyle: {
           color: primary,
-          borderColor: "#FFFFFF",
+          borderColor: "#FDFCFA",
+          borderWidth: 3,
+          shadowBlur: 10,
+          shadowColor: hexToRgba(primary, 0.35),
+        },
+      };
+    }
+    if (isPeak) {
+      return {
+        value: point.value,
+        symbol: "circle",
+        symbolSize: 8,
+        itemStyle: {
+          color: "#FDFCFA",
+          borderColor: primary,
           borderWidth: 2.5,
+        },
+        label: {
+          show: true,
+          position: "top" as const,
+          distance: 7,
+          formatter: () => `${point.value?.toLocaleString("zh-CN") ?? ""}`,
+          color: primary,
+          fontFamily: theme.fontFamily,
+          fontWeight: 600,
+          fontSize: 11.5,
+          backgroundColor: "rgba(253, 252, 250, 0.92)",
+          padding: [2, 6],
+          borderRadius: 6,
+          borderColor: hexToRgba(primary, 0.22),
+          borderWidth: 1,
         },
       };
     }
@@ -76,15 +116,19 @@ export function buildMonitorTrendOption(
     {
       name: input.seriesName,
       type: "line",
-      smooth: 0.22,
+      smooth: 0.24,
       connectNulls: false,
       showSymbol: true,
       symbol: "circle",
-      symbolSize: 6,
+      symbolSize: 7,
       lineStyle: {
         color: primary,
-        width: 2,
+        width: 2.5,
         cap: "round",
+        join: "round",
+        shadowBlur: 10,
+        shadowOffsetY: 4,
+        shadowColor: hexToRgba(primary, 0.16),
       },
       itemStyle: { color: primary },
       areaStyle: {
@@ -95,16 +139,19 @@ export function buildMonitorTrendOption(
           x2: 0,
           y2: 1,
           colorStops: [
-            { offset: 0, color: hexToRgba(primary, 0.14) },
+            { offset: 0, color: hexToRgba(primary, 0.22) },
+            { offset: 0.65, color: hexToRgba(primary, 0.06) },
             { offset: 1, color: hexToRgba(primary, 0.0) },
           ],
         },
       },
       emphasis: {
         focus: "series",
+        scale: 1.3,
         itemStyle: {
-          borderColor: "#FFFFFF",
-          borderWidth: 2,
+          color: primary,
+          borderColor: "#FDFCFA",
+          borderWidth: 2.5,
         },
       },
       data: mainData,
@@ -113,8 +160,8 @@ export function buildMonitorTrendOption(
           ? {
               silent: true,
               itemStyle: {
-                color: hexToRgba(primary, 0.08),
-                borderColor: hexToRgba(primary, 0.35),
+                color: hexToRgba(primary, 0.09),
+                borderColor: hexToRgba(primary, 0.32),
                 borderWidth: 1,
                 borderType: "dashed",
               },
@@ -126,14 +173,14 @@ export function buildMonitorTrendOption(
 
   if (hasComparison) {
     series.push({
-      name: "上期对照",
+      name: "上一周期",
       type: "line",
-      smooth: 0.22,
+      smooth: 0.24,
       connectNulls: false,
       showSymbol: false,
       lineStyle: {
         color: compare,
-        width: 1.4,
+        width: 1.5,
         type: "dashed",
       },
       itemStyle: { color: compare },
@@ -143,13 +190,13 @@ export function buildMonitorTrendOption(
 
   return {
     animation: !input.reducedMotion && input.points.length <= 120,
-    animationDuration: 260,
+    animationDuration: 320,
     animationEasing: "cubicOut",
     grid: {
-      top: 18,
+      top: 28,
       right: 18,
       bottom: 26,
-      left: 14,
+      left: 12,
       containLabel: true,
     },
     tooltip: {
@@ -158,8 +205,8 @@ export function buildMonitorTrendOption(
       axisPointer: {
         type: "line",
         lineStyle: {
-          color: "rgba(0, 0, 0, 0.16)",
-          width: 1,
+          color: hexToRgba(primary, 0.35),
+          width: 1.2,
           type: "dashed",
         },
       },
@@ -172,48 +219,74 @@ export function buildMonitorTrendOption(
 
         const unit = input.unitLabel ? ` ${input.unitLabel}` : "";
         const partialBadge = point.isPartial
-          ? `<span style="margin-left:6px;padding:1px 6px;border-radius:4px;background:rgba(217,119,6,0.1);color:#B45309;font-size:11px;">进行中</span>`
+          ? `<span style="margin-left:6px;padding:1px 6px;border-radius:99px;background:rgba(180,83,9,0.1);color:#B45309;font-size:11px;font-weight:500;">统计中</span>`
           : "";
         const valueHtml =
           point.value === null
-            ? `<span style="color:${theme.inkMuted};">未收录（缺测）</span>`
-            : `<strong style="color:${theme.ink};font-variant-numeric:tabular-nums;">${point.value.toLocaleString("zh-CN")}${unit}</strong>`;
+            ? `<span style="color:${theme.inkMuted};">当天无记录</span>`
+            : `<strong style="color:${theme.ink};font-size:15px;font-variant-numeric:tabular-nums;">${point.value.toLocaleString("zh-CN")}${unit}</strong>`;
 
-        const compareHtml =
-          point.previousValue !== undefined && point.previousValue !== null
-            ? `<div style="margin-top:3px;color:${theme.inkSecondary};font-size:11px;">上期对照：${point.previousValue.toLocaleString("zh-CN")}${unit}</div>`
+        let compareHtml = "";
+        if (point.previousValue !== undefined && point.previousValue !== null) {
+          let deltaSpan = "";
+          if (point.value !== null && point.previousValue > 0) {
+            const pct = ((point.value - point.previousValue) / point.previousValue) * 100;
+            const sign = pct >= 0 ? "+" : "";
+            const color = pct >= 0 ? "#0F766E" : "#C2410C";
+            deltaSpan = `<span style="margin-left:6px;color:${color};font-weight:600;">${sign}${pct.toFixed(0)}%</span>`;
+          }
+          compareHtml = `<div style="margin-top:4px;color:${theme.inkSecondary};font-size:11.5px;">上一周期：${point.previousValue.toLocaleString("zh-CN")}${unit}${deltaSpan}</div>`;
+        }
+
+        const hintHtml =
+          point.value !== null
+            ? `<div style="margin-top:6px;padding-top:5px;border-top:1px solid rgba(28,25,23,0.07);color:${theme.inkMuted};font-size:11px;">点一下查看当天帖子</div>`
             : "";
 
-        return `<div><div style="color:${theme.inkSecondary};margin-bottom:4px;font-weight:500;">${point.label}${partialBadge}</div><div>${input.seriesName}：${valueHtml}</div>${compareHtml}<div style="margin-top:5px;color:${theme.inkMuted};font-size:11px;">点击时间桶聚焦对应原文证据</div></div>`;
+        return `<div style="min-width:144px;">
+          <div style="color:${theme.inkSecondary};margin-bottom:4px;font-size:12px;font-weight:500;">${point.label}${partialBadge}</div>
+          <div style="display:flex;align-items:baseline;gap:6px;">
+            <span style="display:inline-block;width:7px;height:7px;border-radius:99px;background:${primary};"></span>
+            ${valueHtml}
+          </div>
+          ${compareHtml}
+          ${hintHtml}
+        </div>`;
       },
     },
     xAxis: {
       type: "category",
       boundaryGap: false,
       data: labels,
-      axisLine: { show: false },
+      axisLine: { lineStyle: { color: theme.gridLine } },
       axisTick: { show: false },
       axisLabel: {
         color: theme.inkMuted,
         fontFamily: theme.fontFamily,
-        fontSize: 11,
+        fontSize: 11.5,
         margin: 12,
       },
     },
     yAxis: {
       type: "value",
+      splitNumber: 4,
       axisLine: { show: false },
       axisTick: { show: false },
-      splitLine: {
-        lineStyle: {
-          color: theme.gridLine,
-          type: "solid",
-        },
-      },
       axisLabel: {
         color: theme.inkMuted,
         fontFamily: theme.fontFamily,
-        fontSize: 11,
+        fontSize: 11.5,
+        formatter(val: number) {
+          if (val >= 1000) return `${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k`;
+          return String(val);
+        },
+      },
+      splitLine: {
+        lineStyle: {
+          color: theme.gridLine,
+          width: 1,
+          type: "dashed",
+        },
       },
     },
     series,

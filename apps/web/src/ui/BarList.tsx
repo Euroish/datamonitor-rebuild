@@ -11,7 +11,7 @@ interface BarListItem {
 
 interface BarListProps {
   items: readonly BarListItem[];
-  accentColor?: "blue" | "violet" | "teal";
+  accentColor?: "blue" | "violet" | "teal" | "amber";
   focusedKey?: string | null;
   onSelect: (key: string) => void;
 }
@@ -28,6 +28,10 @@ const FILL_BG = {
   teal: {
     base: "bg-[#0F766E]/[0.08] group-hover:bg-[#0F766E]/[0.125]",
     active: "bg-[#0F766E]/[0.16]",
+  },
+  amber: {
+    base: "bg-[#C85A32]/[0.09] group-hover:bg-[#C85A32]/[0.14]",
+    active: "bg-[#C85A32]/[0.19]",
   },
 } as const;
 

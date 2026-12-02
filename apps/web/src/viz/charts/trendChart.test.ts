@@ -62,4 +62,22 @@ describe("viz/charts pure builders", () => {
     expect(series[0]?.data?.[1]).toEqual([1, 0, "-"]);
     expect(series[0]?.data?.[2]).toEqual([0, 1, 0]);
   });
+
+  it("builds R Open topic-daily-bar chart with peak highlight and focused day dimming", () => {
+    const option = buildChartOption("topic-daily-bar", {
+      buckets: [
+        { day: "2026-11-29", label: "11-29", count: 42 },
+        { day: "2026-11-30", label: "11-30", count: 68 },
+      ],
+      focusedDay: "2026-11-29",
+    });
+
+    const series = option.series as Array<{
+      type: string;
+      data: Array<{ value: number; itemStyle: { color: string } }>;
+    }>;
+    expect(series[0]?.type).toBe("bar");
+    expect(series[0]?.data?.[0]?.itemStyle.color).toBe(VIZ_THEME.series[3]);
+    expect(series[0]?.data?.[1]?.itemStyle.color).toContain("rgba");
+  });
 });

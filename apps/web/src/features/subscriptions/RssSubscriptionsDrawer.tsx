@@ -138,13 +138,13 @@ function buildDemoPreview(normalizedUrl: string): CollectionSourcePreview {
             url: `${normalizedUrl}#entry-1`,
             title: `${host}：低延迟流式索引与边缘缓存实战复盘`,
             publishedAt: "2026-12-01T11:20:00.000Z",
-            summary: "演示预览条目：展示真实后端 mode=\"fetched\" 返回的近期文章标题、时间与摘要结构。",
+            summary: "分享了在低内存机器上优化查询延迟的实测经验，以及缓存失效时的排查思路。",
           },
           {
             url: `${normalizedUrl}#entry-2`,
-            title: `${host}：为什么我们把批处理改成了按需增量投影`,
+            title: `${host}：为什么我们把批处理改成了按需增量更新`,
             publishedAt: "2026-11-29T08:45:00.000Z",
-            summary: "演示预览条目：确认内容更新频率与语言后再一键加入你的订阅清单。",
+            summary: "记录了从定时全量刷新迁移到增量更新后的资源变化和踩坑总结。",
           },
         ]
       : [],
@@ -604,17 +604,18 @@ export default function RssSubscriptionsDrawer({
     <Drawer
       open={open}
       onOpenChange={onOpenChange}
-      title="自定义 RSS 订阅与嗅探"
-      description="粘贴博客或 Feed 链接自动识别，支持分组管理与 OPML 批量导入"
+      size="wide"
+      title="管理订阅源"
+      description="粘贴博客或 RSS 链接，先看最近更新的文章再加入订阅；也支持导入 OPML 清单。"
       headerMeta={
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={quota.remaining <= 2 ? "caution" : "neutral"}>
-            配额 {quota.used} / {quota.limit} · 剩余 {quota.remaining}
+            已用 {quota.used} / {quota.limit} 个 · 还可加 {quota.remaining} 个
           </Badge>
           {isDemoMode ? (
-            <Badge variant="accent">演示预览 · 登录后同步到账号</Badge>
+            <Badge variant="accent">演示数据 · 登录后保存</Badge>
           ) : (
-            <Badge variant="positive">实时契约已连接</Badge>
+            <Badge variant="positive">已同步到账号</Badge>
           )}
         </div>
       }
@@ -622,31 +623,31 @@ export default function RssSubscriptionsDrawer({
       <div data-slot="rss-subscriptions-drawer" className="space-y-5">
         <div className="flex items-center justify-between gap-3">
           <CossTabs
-            ariaLabel="RSS 管理模式"
+            ariaLabel="订阅管理切换"
             value={tab}
             onChange={setTab}
             options={[
-              { value: "manage", label: "嗅探与订阅", icon: <Rss className="size-3.5" /> },
-              { value: "opml", label: "OPML 导入", icon: <FileUp className="size-3.5" /> },
+              { value: "manage", label: "添加订阅", icon: <Rss className="size-3.5" /> },
+              { value: "opml", label: "导入 OPML", icon: <FileUp className="size-3.5" /> },
             ]}
           />
           {isDemoMode ? (
             <Button
               size="xs"
               variant="secondary"
-              onClick={() => openAuthPrompt("登录后即可将自定义 RSS 与 OPML 持久同步到你的阅读流。")}
+              onClick={() => openAuthPrompt("登录后可把博客订阅和 OPML 同步保存到你的阅读列表。")}
             >
-              登录同步
+              登录保存
             </Button>
           ) : null}
         </div>
 
         {/* Quota Meter Bar */}
-        <div className="rounded-[var(--radius-tile)] bg-[var(--color-inset)] px-3.5 py-2.5">
+        <div className="rounded-[var(--radius-tile)] bg-[var(--color-inset)]/75 px-4 py-3">
           <div className="mb-1.5 flex items-center justify-between text-[12px] text-[var(--color-ink-secondary)] tabular-nums">
-            <span>个人自定义订阅额度</span>
+            <span>订阅数量额度</span>
             <span className="font-medium text-[var(--color-ink)]">
-              {quota.used} / {quota.limit}（剩余 {quota.remaining}）
+              {quota.used} / {quota.limit}（还可添加 {quota.remaining} 个）
             </span>
           </div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1C1917]/[0.08]">
@@ -709,11 +710,11 @@ export default function RssSubscriptionsDrawer({
                     )
                   }
                 >
-                  探测预览
+                  检查链接
                 </Button>
               </div>
-              <p className="text-[11.5px] text-[var(--color-ink-muted)]">
-                输完按回车或点「探测预览」触发单次嗅探（避免输入过程频繁请求）；支持区分实时抓取与安全校验结果。
+              <p className="text-[12px] text-[var(--color-ink-muted)]">
+                粘贴博客首页或 RSS 地址后按回车，先看最近文章，满意后再加入订阅。
               </p>
             </form>
 
@@ -723,45 +724,45 @@ export default function RssSubscriptionsDrawer({
                 kind={previewState.error.kind === "rate_limit" ? "rate_limited" : "error"}
                 title={
                   previewState.error.kind === "policy"
-                    ? "当前账号暂无自定义订阅写入权限"
+                    ? "当前账号暂未开通自定义订阅"
                     : previewState.error.kind === "rate_limit"
-                      ? "探测请求正在排队"
-                      : "链接探测未通过"
+                      ? "检查太频繁了，请稍候"
+                      : "无法读取这个链接"
                 }
                 description={previewState.error.message}
               />
             ) : null}
 
-            {/* Preview Result Card (distinguishes fetched vs validated) */}
+            {/* Preview Result Card */}
             {previewState.data ? (
               <section
                 data-slot="rss-preview-panel"
-                className="space-y-3.5 rounded-[var(--radius-panel)] bg-[var(--color-canvas)] p-4 ring-1 ring-[var(--color-border)]"
+                className="space-y-4 rounded-[var(--radius-panel)] bg-[var(--color-inset)]/65 p-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Badge variant={previewState.data.mode === "fetched" ? "positive" : "caution"}>
                       {previewState.data.mode === "fetched"
-                        ? "已实时抓取 (fetched)"
-                        : "已通过链接校验 (validated)"}
+                        ? "已读到最新文章"
+                        : "链接格式可用"}
                     </Badge>
-                    {previewState.isDemo ? <Badge variant="accent">演示结果</Badge> : null}
+                    {previewState.isDemo ? <Badge variant="accent">演示数据</Badge> : null}
                   </div>
-                  <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
-                    {previewState.data.items.length} 条近期样本
+                  <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">
+                    最近 {previewState.data.items.length} 篇文章
                   </span>
                 </div>
 
                 {previewState.data.mode === "validated" ? (
                   <p className="text-[12.5px] leading-relaxed text-[var(--color-ink-secondary)]">
-                    已完成 URL 规范化与安全校验（当前模式未发起实时外网抓取）。可从下方选择嗅探到的候选 Feed 地址直接订阅。
+                    已确认链接格式安全可用（当前未联网试抓）。在下面选一个订阅地址即可直接加入。
                   </p>
                 ) : null}
 
                 {previewState.data.feeds.length > 0 ? (
                   <div className="space-y-1.5">
-                    <span className="text-[11.5px] font-medium text-[var(--color-ink-secondary)]">
-                      识别到的订阅地址
+                    <span className="text-[12px] font-medium text-[var(--color-ink-secondary)]">
+                      找到的订阅地址
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {previewState.data.feeds.map((feedUrl) => {
@@ -771,13 +772,16 @@ export default function RssSubscriptionsDrawer({
                             key={feedUrl}
                             type="button"
                             onClick={() => setSelectedFeedUrl(feedUrl)}
-                            className={`max-w-full cursor-pointer truncate rounded-[8px] px-2.5 py-1 text-[12px] transition-colors ${
+                            className={`inline-flex max-w-full cursor-pointer items-center gap-1.5 truncate rounded-full px-3 py-1.5 text-[12px] transition-all ${
                               chosen
-                                ? "bg-[var(--color-primary)] text-[var(--color-primary-foreground)]"
-                                : "bg-[var(--color-surface)] text-[var(--color-ink-secondary)] ring-1 ring-[var(--color-border)] hover:text-[var(--color-ink)]"
+                                ? "bg-[var(--color-paper)] font-medium text-[var(--color-ink)] shadow-[var(--shadow-xs)] ring-1 ring-[var(--color-accent)]"
+                                : "bg-[var(--color-paper)]/70 text-[var(--color-ink-secondary)] ring-1 ring-[var(--color-border)] hover:text-[var(--color-ink)]"
                             }`}
                           >
-                            {feedUrl}
+                            {chosen ? (
+                              <Check className="size-3 shrink-0 text-[var(--color-accent)]" />
+                            ) : null}
+                            <span className="truncate">{feedUrl}</span>
                           </button>
                         );
                       })}
@@ -786,11 +790,11 @@ export default function RssSubscriptionsDrawer({
                 ) : null}
 
                 {previewState.data.items.length > 0 ? (
-                  <div className="space-y-2">
+                  <div className="divide-y divide-[var(--color-border-subtle)] rounded-[var(--radius-tile)] bg-[var(--color-paper)] px-3.5">
                     {previewState.data.items.slice(0, 3).map((entry, idx) => (
                       <div
                         key={entry.url ?? `${idx}`}
-                        className="rounded-[10px] bg-[var(--color-surface)] px-3 py-2.5"
+                        className="py-2.5"
                       >
                         <div className="flex items-baseline justify-between gap-2">
                           <p className="truncate text-[13px] font-medium text-[var(--color-ink)]">

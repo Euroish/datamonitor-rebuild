@@ -18,15 +18,15 @@ interface KpiMetricSpec {
 export const DEMO_KPI_METRICS: Record<KpiMetricId, KpiMetricSpec> = {
   volume: {
     id: "volume",
-    label: "讨论声量",
+    label: "帖子数",
     formattedTotal: "1,482",
     deltaText: "+42.8%",
-    unitLabel: "条",
+    unitLabel: "篇",
     accentHex: "#2557D6",
     accentKey: "blue",
     dotClass: "bg-[#2557D6]",
     conclusion:
-      "11-29 起讨论声量连续两日抬升（+42.8%）；11-24 为上游未收录缺测桶已诚实断线，12-01 当前桶尚未结束。",
+      "11 月 29 日起新帖子连续两天增多（+42.8%）；11 月 24 日当天无记录已断线留白，12 月 1 日仍在统计中。",
     points: [
       { bucketAt: "2026-11-22", label: "11-22", value: 44, previousValue: 38 },
       { bucketAt: "2026-11-23", label: "11-23", value: 52, previousValue: 41 },
@@ -42,7 +42,7 @@ export const DEMO_KPI_METRICS: Record<KpiMetricId, KpiMetricSpec> = {
   },
   engagement: {
     id: "engagement",
-    label: "总互动量",
+    label: "点赞与评论",
     formattedTotal: "38.4K",
     deltaText: "+19.2%",
     unitLabel: "次",
@@ -50,7 +50,7 @@ export const DEMO_KPI_METRICS: Record<KpiMetricId, KpiMetricSpec> = {
     accentKey: "violet",
     dotClass: "bg-[#6D4AFF]",
     conclusion:
-      "互动高峰与 11-30 的 Reddit 长讨论帖高度重合，跨平台互动在右侧拆解中按各自口径分面展示。",
+      "互动高峰与 11 月 30 日的 Reddit 长帖重合，不同平台的点赞和评论在下方面板分开展示。",
     points: [
       { bucketAt: "2026-11-22", label: "11-22", value: 2100, previousValue: 1850 },
       { bucketAt: "2026-11-23", label: "11-23", value: 2480, previousValue: 2010 },
@@ -66,7 +66,7 @@ export const DEMO_KPI_METRICS: Record<KpiMetricId, KpiMetricSpec> = {
   },
   authors: {
     id: "authors",
-    label: "活跃作者",
+    label: "发帖作者",
     formattedTotal: "316",
     deltaText: "+11.4%",
     unitLabel: "人",
@@ -74,7 +74,7 @@ export const DEMO_KPI_METRICS: Record<KpiMetricId, KpiMetricSpec> = {
     accentKey: "teal",
     dotClass: "bg-[#0F766E]",
     conclusion:
-      "独立发声作者数同步扩张，前 3 位核心作者贡献占比保持在 19% 以下，讨论非单一账号刷屏驱动。",
+      "参与讨论的独立作者数同步上升，前 3 位作者发帖占比低于 19%，不是少数账号刷屏。",
     points: [
       { bucketAt: "2026-11-22", label: "11-22", value: 24, previousValue: 21 },
       { bucketAt: "2026-11-23", label: "11-23", value: 28, previousValue: 23 },

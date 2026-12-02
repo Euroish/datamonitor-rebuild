@@ -1,4 +1,4 @@
-import type { MentionMatrixResponse } from "@/api/contracts";
+import type { MonitorMentionMatrixResponse } from "@/api/contracts";
 import type { MatrixCellDatum, MentionMatrixChartInput } from "@/viz/charts/matrixChart";
 
 type HighlightSegmentKind = "text" | "object" | "attribute" | "overlap";
@@ -57,12 +57,12 @@ export function sliceMentionExcerpt(params: {
 }
 
 /**
- * Maps a real `MentionMatrixResponse` into `MentionMatrixChartInput` for `viz/charts/matrixChart.ts`.
- * Returns both the chart input and the ordered cell lookup array matching `EChartView` `dataIndex`.
+ * Maps a `MonitorMentionMatrixResponse` into `MentionMatrixChartInput` for `viz/charts/matrixChart.ts`.
+ * Passes `sharePct` so the heatmap displays dual-line post counts + share percentages.
  */
-export function buildMentionMatrixChartData(matrix: MentionMatrixResponse): {
+export function buildMentionMatrixChartData(matrix: MonitorMentionMatrixResponse): {
   chartInput: MentionMatrixChartInput;
-  orderedCells: MentionMatrixResponse["cells"];
+  orderedCells: MonitorMentionMatrixResponse["cells"];
 } {
   const objectLabels = matrix.objects.map((o) => o.label);
   const attributeLabels = matrix.attributes.map((a) => a.label);
@@ -70,7 +70,7 @@ export function buildMentionMatrixChartData(matrix: MentionMatrixResponse): {
   const attrIndexMap = new Map(attributeLabels.map((label, idx) => [label, idx]));
 
   const cells: MatrixCellDatum[] = [];
-  const orderedCells: MentionMatrixResponse["cells"] = [];
+  const orderedCells: MonitorMentionMatrixResponse["cells"] = [];
 
   for (const cell of matrix.cells) {
     const objectIndex = objIndexMap.get(cell.objectLabel);
@@ -83,6 +83,7 @@ export function buildMentionMatrixChartData(matrix: MentionMatrixResponse): {
       attributeIndex,
       // When object has 0 mentions in scope, preserve honest `null` (unmeasured) vs `0` co-mentions
       count: cell.objectMentionCount === 0 ? null : cell.contentCount,
+      sharePct: cell.shareOfObjectMentionsPct,
     });
   }
 
@@ -100,7 +101,7 @@ export function buildMentionMatrixChartData(matrix: MentionMatrixResponse): {
 export function buildEvidenceVerdictKey(
   objectLabel: string,
   attributeLabel: string,
-  evidence: MentionMatrixResponse["cells"][number]["evidence"][number],
+  evidence: MonitorMentionMatrixResponse["cells"][number]["evidence"][number],
 ): string {
   return [
     objectLabel,
@@ -111,5 +112,5 @@ export function buildEvidenceVerdictKey(
     evidence.objectMatch.end,
     evidence.attributeMatch.start,
     evidence.attributeMatch.end,
-  ].join("::");
+  ].join("|");
 }

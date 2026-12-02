@@ -29,8 +29,14 @@ import type {
   MonitorPlanPreview,
 } from "@contracts/intelligence";
 import type {
-  MentionMatrixRequest,
-  MentionMatrixResponse,
+  OpenTopicListResponse,
+  OpenTopicQueryValue,
+  OpenTopicResponse,
+  OpenTopicSavedQueryValue,
+} from "@contracts/open-topics";
+import type {
+  MonitorMentionMatrixRequest,
+  MonitorMentionMatrixResponse,
   MonitorResearchDiscoveryRequest,
   MonitorResearchDiscoveryResponse,
 } from "@contracts/research";
@@ -41,12 +47,14 @@ export type {
   FeedCardDto,
   FeedModeValue,
   IntelMonitorDto,
-  MentionMatrixRequest,
-  MentionMatrixResponse,
   MonitorConfigValue,
   MonitorKindValue,
+  MonitorMentionMatrixRequest,
+  MonitorMentionMatrixResponse,
   MonitorResearchDiscoveryRequest,
   MonitorResearchDiscoveryResponse,
+  OpenTopicQueryValue,
+  OpenTopicSavedQueryValue,
   ResearchCollectionRestriction,
   ResearchPlanCollectRequest,
   ResearchPlanPreviewRequest,
@@ -56,6 +64,8 @@ export type {
 
 export type FeedStreamResponseDto = Static<typeof FeedStreamResponse>;
 export type ContentRecordDto = Static<typeof Content>;
+export type OpenTopicListResponseDto = Static<typeof OpenTopicListResponse>;
+export type OpenTopicResponseDto = Static<typeof OpenTopicResponse>;
 export type UserRssPreviewRequest = Static<typeof UserRssPreviewInput>;
 export type UserRssSubscribeRequest = Static<typeof UserRssSubscribeInput>;
 export type UserRssSubscribeResponseDto = Static<typeof UserRssSubscribeResponse>;
@@ -155,4 +165,11 @@ export interface LoginChallengeResponse {
   mfaRequired?: boolean;
   challenge?: string;
   user?: Actor;
+}
+
+/** Exact response payload of POST /v1/workspace/queries */
+export interface SavedQueryRecord {
+  id: string;
+  name: string;
+  createdAt?: string;
 }

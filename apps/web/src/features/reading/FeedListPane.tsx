@@ -84,7 +84,7 @@ export function FeedListPane({
           <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">
             {items.length}
           </span>
-          {isDemoPreview ? <Badge variant="accent">演示预览</Badge> : null}
+          {isDemoPreview ? <Badge variant="accent">演示数据</Badge> : null}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -94,8 +94,8 @@ export function FeedListPane({
             onChange={onLaneChange}
             options={[
               { value: "all", label: "全部" },
-              { value: "info", label: "资讯" },
-              { value: "social", label: "讨论" },
+              { value: "info", label: "文章" },
+              { value: "social", label: "帖子" },
             ]}
           />
           <Button
