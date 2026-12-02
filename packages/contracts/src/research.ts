@@ -342,12 +342,14 @@ export const MentionMatrixInput = Type.Object({
   evidence: Type.Optional(Type.Object({
     objectLabel: Type.String({ minLength: 1, maxLength: 80 }),
     attributeLabel: Type.String({ minLength: 1, maxLength: 80 }),
+    resultId: Id,
     offset: Type.Integer({ minimum: 0, maximum: 10000 }),
     limit: Type.Integer({ minimum: 1, maximum: 100 }),
     expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
   }, { additionalProperties: false })),
   review: Type.Optional(Type.Object({
     claim: Type.String({ minLength: 1, maxLength: 500 }),
+    resultId: Id,
     expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
     entries: Type.Array(Type.Object({
       objectLabel: Type.String({ minLength: 1, maxLength: 80 }),
@@ -399,6 +401,8 @@ const MentionEvidence = Type.Object({
 
 export const MentionMatrixResponse = Type.Object({
   projectId: Id,
+  resultId: Id,
+  expiresAt: DateTime,
   dataVersion: Type.String(),
   analysisFingerprint: Type.String(),
   snapshotAt: DateTime,
@@ -531,6 +535,7 @@ export const ResearchDiscoveryInput = Type.Object({
   evidence: Type.Optional(Type.Object({
     kind: DiscoveryEvidenceKind,
     key: Type.String({ minLength: 1, maxLength: 200 }),
+    resultId: Id,
     offset: Type.Integer({ minimum: 0, maximum: 10000 }),
     limit: Type.Integer({ minimum: 1, maximum: 20 }),
     expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
@@ -551,9 +556,12 @@ const DiscoveryEvidence = Type.Object({
   field: Type.Union([Type.Literal("title"), Type.Literal("body_text")]),
   projectionSha256: Type.String(),
   fieldTruncated: Type.Boolean(),
-  excerpt: Type.String(),
+  excerpt: Type.String({ maxLength: 512 }),
   excerptStart: Type.Integer({ minimum: 0 }),
   excerptEnd: Type.Integer({ minimum: 0 }),
+  sentenceStart: Type.Integer({ minimum: 0 }),
+  sentenceEnd: Type.Integer({ minimum: 0 }),
+  excerptTruncated: Type.Boolean(),
 });
 const DiscoveryCounts = {
   contentCount: Type.Integer({ minimum: 0 }),
@@ -575,6 +583,8 @@ const DiscoveryCounts = {
   evidenceTruncated: Type.Boolean(),
 };
 const DiscoveryResponseFields = {
+  resultId: Id,
+  expiresAt: DateTime,
   dataVersion: Type.String(),
   analysisFingerprint: Type.String(),
   snapshotAt: DateTime,
@@ -904,7 +914,7 @@ export interface ResearchTaskStatusRecord {
   isStale: boolean;
   algorithmVersion: string;
   sampleLimit: number;
-  sampleCount: number;
+  sampleCount: number | null;
   progressPct: number;
   progressStage: string;
   resultAvailable: boolean;

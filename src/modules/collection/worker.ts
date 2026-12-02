@@ -6,8 +6,9 @@ import type { JsonValue } from "../../../packages/contracts/src/common";
 import { kaixPageScope } from "../../connectors/reddit/kaix-pages";
 import { providerResourceReservation } from "../../../packages/contracts/src/collection-budget";
 import { ContentProviderError, type CollectedPage, type ContentProvider } from "../../connectors/shared/content-provider.interface";
+import { createCpuExecutor, CpuExecutorBusyError, type CpuExecutor } from "../../platform/cpu-executor";
 import { createPgNotifier } from "../../platform/pg-notify";
-import { fail } from "../../shared/errors";
+import { AppError, fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { commitContentBatch, prepareContentBatch } from "../content/index";
 import { cancelHydrationOutsideBudget, deferSocialCollectionOutsideBudget, lockSocialDispatchBudget } from "./automatic-hydration";
@@ -21,6 +22,7 @@ import {
   providerTimeWindowFilterMode,
   providerUsesDeferredDataset,
 } from "./provider-registry";
+import type { PreparePageJob, PreparePageReply, PreparedPage } from "./prepare-page-worker";
 import { persistRawChunk } from "./raw-archive";
 import { scheduleDueSourcesOnce } from "./schedule";
 import { recordCommittedBatch, type BatchCommittedHook } from "./batches";
@@ -360,29 +362,59 @@ function resolveCommittedBatchVisibility(rawProjectVis: unknown, projectId: unkn
   return typeof projectId === "string" ? "private" : undefined;
 }
 
-function prepareContentBatches(items: CollectedPage["items"]): Array<ReturnType<typeof prepareContentBatch>> {
-  if (items.length <= 1500 && Buffer.byteLength(JSON.stringify(items), "utf8") <= 10 * 1024 * 1024) {
-    return [prepareContentBatch(items)];
+function capsPrimaryItems(job: QueryResultRow, providers: readonly ContentProvider[]) {
+  return job.purpose === "collect" && job.operation !== "hydrate" &&
+    !Array.isArray(job.request_json?.externalIds) && providerCapsPrimaryTargets(job.provider, providers);
+}
+
+async function selectCappedItems(db: Pool | PoolClient, job: QueryResultRow, source: QueryResultRow, page: CollectedPage) {
+  const { rows: existingMembers } = await db.query<{ item_count: number; kind: string | null; external_id: string | null }>(
+    `SELECT cb.item_count, found.kind, found.external_id
+     FROM collection_batch cb
+     LEFT JOIN LATERAL (
+       SELECT c.kind, c.external_id
+       FROM unnest($3::text[], $4::text[]) AS input(kind, external_id)
+       JOIN content c ON c.source_id=$2 AND c.kind=input.kind AND c.external_id=input.external_id
+       JOIN collection_batch_item cbi ON cbi.batch_id=cb.id AND cbi.content_id=c.id
+     ) found ON true
+     WHERE cb.job_id=$1`,
+    [job.id, source.platform_id, page.items.map((item) => item.kind), page.items.map((item) => item.externalId)],
+  );
+  const seenKeys = new Set(existingMembers.filter((row) => row.kind !== null).map((row) => `${row.kind}:${row.external_id}`));
+  const targetLimit = typeof job.request_json?.limit === "number" ? job.request_json.limit : job.page_size * job.max_pages;
+  let primaryCount = Number(existingMembers[0]?.item_count ?? 0), duplicatesSkipped = 0, overflowCount = 0;
+  const acceptedItems: CollectedPage["items"] = [];
+  for (const item of page.items) {
+    const key = `${item.kind}:${item.externalId}`;
+    if (seenKeys.has(key)) { duplicatesSkipped++; continue; }
+    if (primaryCount >= targetLimit) { overflowCount++; continue; }
+    seenKeys.add(key);
+    primaryCount++;
+    acceptedItems.push(item);
   }
-  const ordered = [
-    ...items.filter((item) => item.kind !== "comment"),
-    ...items.filter((item) => item.kind === "comment"),
-  ];
-  const batches: Array<ReturnType<typeof prepareContentBatch>> = [];
-  let chunk: CollectedPage["items"] = [];
-  let chunkBytes = 2;
-  for (const item of ordered) {
-    const itemBytes = Buffer.byteLength(JSON.stringify(item), "utf8") + 1;
-    if (chunk.length > 0 && (chunk.length >= 1500 || chunkBytes + itemBytes > 10 * 1024 * 1024)) {
-      batches.push(prepareContentBatch(chunk));
-      chunk = [];
-      chunkBytes = 2;
+  return { acceptedItems, primaryCount, duplicatesSkipped, overflowCount };
+}
+
+class CollectionSelectionChanged extends Error {}
+
+async function preparePage(executor: CpuExecutor, job: PreparePageJob, leaseSignal: AbortSignal): Promise<PreparedPage> {
+  for (;;) {
+    if (leaseSignal.aborted) fail(409, "Collection lease lost");
+    try {
+      const reply = await executor.run<PreparePageReply>({
+        sourceEntry: "src/modules/collection/prepare-page-worker.ts",
+        compiledEntry: "dist/src/modules/collection/prepare-page-worker.js",
+        workerData: job, timeoutMs: 10_000, memoryMb: 256, preAdmitted: true,
+      }, leaseSignal);
+      if (!reply.ok) throw new AppError(reply.statusCode, reply.message);
+      if (reply.page.raw) reply.page.raw.compressed = Buffer.from(reply.page.raw.compressed);
+      return reply.page;
+    } catch (error) {
+      if (leaseSignal.aborted) fail(409, "Collection lease lost");
+      if (!(error instanceof CpuExecutorBusyError)) throw error;
+      await sleep(250);
     }
-    chunk.push(item);
-    chunkBytes += itemBytes;
   }
-  if (chunk.length > 0) batches.push(prepareContentBatch(chunk));
-  return batches;
 }
 
 type JobSliceAccounting = {
@@ -501,6 +533,8 @@ async function commitCollectedPage(
   token: string,
   page: CollectedPage,
   batches: Array<ReturnType<typeof prepareContentBatch>>,
+  preparedItems: CollectedPage["items"],
+  raw: PreparedPage["raw"],
   elapsedMs: number,
   providers: readonly ContentProvider[],
   onBatchCommitted?: BatchCommittedHook,
@@ -514,68 +548,26 @@ async function commitCollectedPage(
   ).rows[0];
   if (!current) fail(409, "Collection lease lost");
 
-  // M2: Persist full purchased raw payload BEFORE any local primary-target capping.
+  // Recheck the exact prepared membership after taking the source/job locks.
+  const targetLimit = typeof job.request_json?.limit === "number" ? job.request_json.limit : job.page_size * job.max_pages;
+  const capsPrimary = capsPrimaryItems(job, providers);
+  const selected = capsPrimary ? await selectCappedItems(client, job, source, page) : null;
+  const acceptedItems = selected?.acceptedItems ?? page.items;
+  if (acceptedItems.length !== preparedItems.length || acceptedItems.some((item, index) =>
+    item.kind !== preparedItems[index].kind || item.externalId !== preparedItems[index].externalId)) {
+    throw new CollectionSelectionChanged();
+  }
+  const duplicatesSkipped = selected?.duplicatesSkipped ?? 0;
+  const overflowCount = selected?.overflowCount ?? 0;
+  const totalJobPrimaryAccepted = selected?.primaryCount ?? Number(current.records_processed ?? 0) + page.items.length;
+
+  // Persist the full purchased raw payload, even when only part is admitted as members.
   let rawChunkId: string | undefined;
-  if (page.rawCapture) {
+  if (page.rawCapture && raw) {
     const persisted = await persistRawChunk(client, {
-      jobId: job.id,
-      sourceId: source.id,
-      provider: job.provider,
-      capture: page.rawCapture,
+      jobId: job.id, sourceId: source.id, provider: job.provider, capture: page.rawCapture, prepared: raw,
     });
     rawChunkId = persisted.id;
-  }
-
-  // M1: Enforce deduplicated primary-target limit for capped manual collect jobs
-  // without discarding purchased overflow from raw retention.
-  const targetLimit = typeof job.request_json?.limit === "number" ? job.request_json.limit : job.page_size * job.max_pages;
-  const capsPrimary =
-    job.purpose === "collect" &&
-    job.operation !== "hydrate" &&
-    !Array.isArray(job.request_json?.externalIds) &&
-    providerCapsPrimaryTargets(job.provider, providers);
-
-  let acceptedItems = page.items;
-  let duplicatesSkipped = 0;
-  let overflowCount = 0;
-  let totalJobPrimaryAccepted = Number(current.records_processed ?? 0) + page.items.length;
-  let effectiveBatches = batches;
-
-  if (capsPrimary) {
-    const { rows: existingMembers } = await client.query<{ item_count: number; kind: string | null; external_id: string | null }>(
-      `SELECT cb.item_count, found.kind, found.external_id
-       FROM collection_batch cb
-       LEFT JOIN LATERAL (
-         SELECT c.kind, c.external_id
-         FROM unnest($3::text[], $4::text[]) AS input(kind, external_id)
-         JOIN content c ON c.source_id=$2 AND c.kind=input.kind AND c.external_id=input.external_id
-         JOIN collection_batch_item cbi ON cbi.batch_id=cb.id AND cbi.content_id=c.id
-       ) found ON true
-       WHERE cb.job_id=$1`,
-      [job.id, source.platform_id, page.items.map((item) => item.kind), page.items.map((item) => item.externalId)],
-    );
-    const seenKeys = new Set(existingMembers.filter((r) => r.kind !== null).map((r) => `${r.kind}:${r.external_id}`));
-    let primaryCount = Number(existingMembers[0]?.item_count ?? 0);
-    const filtered: CollectedPage["items"] = [];
-    for (const item of page.items) {
-      const key = `${item.kind}:${item.externalId}`;
-      if (seenKeys.has(key)) {
-        duplicatesSkipped++;
-        continue;
-      }
-      if (primaryCount >= targetLimit) {
-        overflowCount++;
-        continue;
-      }
-      seenKeys.add(key);
-      primaryCount++;
-      filtered.push(item);
-    }
-    acceptedItems = filtered;
-    totalJobPrimaryAccepted = primaryCount;
-    if (acceptedItems.length !== page.items.length) {
-      effectiveBatches = acceptedItems.length > 0 ? prepareContentBatches(acceptedItems) : [];
-    }
   }
 
   const committedAt = new Date().toISOString();
@@ -583,7 +575,7 @@ async function commitCollectedPage(
   let added = 0;
   let updated = 0;
   const contentIds: string[] = [];
-  for (const batch of effectiveBatches) {
+  for (const batch of batches) {
     const part = await commitContentBatch(client, sourceMeta, batch, committedAt);
     added += part.added;
     updated += part.updated;
@@ -962,6 +954,7 @@ export type WorkerHooks = {
   ) => Promise<{ admitted: boolean; deferReason?: string; deferUntilIso?: string }>;
   // Runs after commit: failures must never replay an already charged collection.
   onSourceContentCommitted?: (sourceId: string, result: { changed: boolean; hydration: boolean }) => void | Promise<void>;
+  cpuExecutor?: CpuExecutor;
 };
 
 export async function workOnce(
@@ -1024,8 +1017,40 @@ export async function workOnce(
       );
       return true;
     }
-    const batches = prepareContentBatches(page.items);
-    const dirty = await transaction(pool, (client) => commitCollectedPage(client, job, source, provider, token, page, batches, elapsedMs, providers, hooks.onProjectBatchCommitted));
+    const executor = hooks.cpuExecutor ?? createCpuExecutor({ concurrency: 1, maxQueued: 2 });
+    const leaseController = new AbortController();
+    let renewal: Promise<void> | undefined;
+    const renew = () => pool.query(
+      `UPDATE source_collection_job SET lease_until=clock_timestamp()+make_interval(secs=>$3)
+       WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp() RETURNING id`,
+      [job.id, token, jobLeaseSeconds],
+    ).then((result) => { if (!result.rowCount) leaseController.abort(); });
+    await renew();
+    if (leaseController.signal.aborted) fail(409, "Collection lease lost");
+    const heartbeat = setInterval(() => {
+      if (!renewal) renewal = renew().catch(() => {}).finally(() => { renewal = undefined; });
+    }, 15_000);
+    heartbeat.unref();
+    let dirty: boolean | undefined;
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const acceptedItems = capsPrimaryItems(job, providers) ? (await selectCappedItems(pool, job, source, page)).acceptedItems : page.items;
+        const prepared = await preparePage(executor, { items: page.items, acceptedItems, rawCapture: page.rawCapture }, leaseController.signal);
+        if (leaseController.signal.aborted) fail(409, "Collection lease lost");
+        try {
+          dirty = await transaction(pool, (client) => commitCollectedPage(client, job, source, provider, token, page,
+            prepared.batches, acceptedItems, prepared.raw, elapsedMs, providers, hooks.onProjectBatchCommitted));
+          break;
+        } catch (error) {
+          if (!(error instanceof CollectionSelectionChanged) || attempt === 2 || signal?.aborted) throw error;
+        }
+      }
+    } finally {
+      clearInterval(heartbeat);
+      await renewal;
+      if (!hooks.cpuExecutor) await executor.stop();
+    }
+    if (dirty === undefined) fail(409, "Collection membership changed during preparation");
     const onSourceContentCommitted = hooks.onSourceContentCommitted;
     if (onSourceContentCommitted && (dirty || source.target.type === "community")) {
       await Promise.resolve().then(() => onSourceContentCommitted(source.id, {
@@ -1060,6 +1085,8 @@ async function computeIdleWaitMs(pool: Pool): Promise<number> {
 
 export function startWorker(pool: Pool, providers: ContentProvider[], onError?: (error: unknown) => void, hooks: WorkerHooks = {}) {
   const controller = new AbortController();
+  const executor = hooks.cpuExecutor ?? createCpuExecutor({ concurrency: 1, maxQueued: 2 });
+  const workerHooks = { ...hooks, cpuExecutor: executor };
   const startedAt = new Date();
   const hostCooldown = new Map<string, number>();
   const concurrency = Math.min(12, Math.max(1, Number(process.env.WORKER_CONCURRENCY ?? 6) || 6));
@@ -1147,7 +1174,7 @@ export function startWorker(pool: Pool, providers: ContentProvider[], onError?: 
         });
         if (scheduled.enqueuedCount > 0) wakeAll();
       }
-      const worked = await workOnce(pool, providers, controller.signal, hostCooldown, hooks).catch((error) => {
+      const worked = await workOnce(pool, providers, controller.signal, hostCooldown, workerHooks).catch((error) => {
         onError?.(error);
         return false;
       });
@@ -1165,6 +1192,7 @@ export function startWorker(pool: Pool, providers: ContentProvider[], onError?: 
       wakeAll();
       await notifier.close();
       await active;
+      if (!hooks.cpuExecutor) await executor.stop();
       await heartbeat("stopped");
     },
   };

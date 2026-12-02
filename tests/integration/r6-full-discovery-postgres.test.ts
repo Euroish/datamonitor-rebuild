@@ -68,11 +68,13 @@ test("R6 full discovery uses all authorized records while reporting the per-cont
   const unique = full.keywords.find((row: { term: string }) => row.term === "uniquequartz");
   assert.equal(unique.contentCount, 1);
   assert.equal(unique.evidence[0].fieldTruncated, false);
-  assert.ok(unique.evidence[0].excerptEnd > 4000);
+  assert.ok(unique.evidence[0].sentenceEnd > 4000);
+  assert.ok(unique.evidence[0].excerptEnd - unique.evidence[0].excerptStart <= 512);
+  assert.equal(unique.evidence[0].excerptTruncated, true);
   assert.notEqual(full.analysisFingerprint, sampled.analysisFingerprint);
 
   const pageRequest = { analysisMode: "all", evidence: { kind: "keyword", key: "coffee", offset: 650, limit: 20,
-    expectedFingerprint: full.analysisFingerprint } };
+    resultId: full.resultId, expectedFingerprint: full.analysisFingerprint } };
   const page = await post(pageRequest);
   assert.equal(page.statusCode, 200, page.body);
   assert.equal(page.json().evidencePage.hasMore, true);

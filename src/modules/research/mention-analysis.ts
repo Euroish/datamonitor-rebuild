@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { parentPort, workerData } from "node:worker_threads";
 import type { MentionMatrixRequest, MentionMatrixResponse } from "../../../packages/contracts/src/research";
 import { fail } from "../../shared/errors";
+import { EvidenceIndexWriter } from "./evidence-index";
 import { hasResearchText, type ResearchTextDocument } from "./text-sample";
 
 type Definition = MentionMatrixRequest["objects"][number];
@@ -12,10 +13,7 @@ export interface MentionAnalysisJob {
   objects: Definition[];
   attributes: Definition[];
   documents: ResearchTextDocument[];
-  evidencePage?: { objectIndex: number; attributeIndex: number; offset: number; limit: number };
-  reviewEntries?: Array<Omit<NonNullable<MentionMatrixRequest["review"]>["entries"][number], "objectLabel" | "attributeLabel"> & {
-    objectIndex: number; attributeIndex: number;
-  }>;
+  collectEvidenceIndex?: boolean;
 }
 
 export function normalizeMentionDefinitions(definitions: Definition[]): Definition[] {
@@ -158,7 +156,7 @@ export function summarizeMentionComparisons(
   });
 }
 
-export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] {
+export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] & { evidenceIndex?: string[] } {
   const objects = compileDefinitions(job.objects);
   const attributes = compileDefinitions(job.attributes);
   const cells: Cell[] = job.objects.flatMap((object) => job.attributes.map((attribute) => ({
@@ -174,7 +172,7 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] {
     sampleSharePct: null,
     shareOfObjectMentionsPct: null,
     sensitivity: { withoutLargestKnownAuthor: null, withoutLargestExplicitThread: null },
-    review: job.reviewEntries ? { supports: 0, contradicts: 0, uncertain: 0, irrelevant: 0, unreviewed: 0, evidence: [] } : null,
+    review: null,
     distinctPlatformHandles: 0,
     unknownAuthorCount: 0,
     largestAuthorContentCount: 0,
@@ -184,17 +182,16 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] {
     evidence: [],
     evidenceTruncated: false,
   })));
+  const evidenceIndex = job.collectEvidenceIndex ? new EvidenceIndexWriter(cells.length, 9) : undefined;
   const counts = cells.map(() => ({ authors: new Map<string, number>(), threads: new Map<string, number>() }));
   const objectCounts = objects.map(() => ({
     total: 0, ambiguous: 0, overlapping: 0, unknownAuthors: 0, unknownThreads: 0,
     authors: new Map<string, number>(), threads: new Map<string, number>(),
   }));
-  const reviewEntries = new Map(job.reviewEntries?.map((entry) =>
-    [`${entry.reference.contentId}:${entry.objectIndex}:${entry.attributeIndex}`, entry]));
   const withTextCount = job.documents.filter(hasResearchText).length;
   const segmenter = new Intl.Segmenter("und", { granularity: "sentence" });
 
-  for (const doc of job.documents) {
+  for (const [docIndex, doc] of job.documents.entries()) {
     const found = new Set<number>();
     const foundObjects = new Set<number>();
     const ambiguousObjects = new Set<number>();
@@ -220,6 +217,9 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] {
             const pair = nearbyPair(objectMatches[oi], attributeMatches[ai]);
             if (!pair) continue;
             found.add(cellIndex);
+            evidenceIndex?.append(cellIndex, docIndex, field === "title" ? 0 : 1, sentence.index,
+              sentence.index + sentence.segment.length, pair[0].start, pair[0].end, pair[1].start, pair[1].end,
+              Number(pair[0].ambiguous) | (Number(pair[1].ambiguous) << 1));
             const cell = cells[cellIndex];
             const count = counts[cellIndex];
             cell.contentCount++;
@@ -228,19 +228,8 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] {
             else cell.unknownAuthorCount++;
             if (threadKey) count.threads.set(threadKey, (count.threads.get(threadKey) ?? 0) + 1);
             else cell.unknownThreadCount++;
-            const selected = job.evidencePage?.objectIndex === oi && job.evidencePage.attributeIndex === ai
-              ? job.evidencePage : undefined;
-            const offset = selected?.offset ?? 0;
-            const limit = selected?.limit ?? 4;
-            const inPage = cell.contentCount > offset && cell.contentCount <= offset + limit;
-            const assessment = reviewEntries.get(`${doc.id}:${oi}:${ai}`);
-            if (!inPage && !assessment) continue;
+            if (cell.evidence.length >= 4) continue;
             hash ??= createHash("sha256").update(text, "utf8").digest("hex");
-            const reference = assessment?.reference;
-            const validReference = reference && reference.field === field && reference.projectionSha256 === hash
-              && reference.objectStart === pair[0].start && reference.objectEnd === pair[0].end
-              && reference.attributeStart === pair[1].start && reference.attributeEnd === pair[1].end;
-            if (!inPage && !validReference) continue;
             const start = safeBoundary(text, Math.max(sentence.index, Math.min(pair[0].start, pair[1].start) - 60), "before");
             const end = safeBoundary(text, Math.min(sentence.index + sentence.segment.length, Math.max(pair[0].end, pair[1].end) + 60), "after");
             const evidence = {
@@ -249,11 +238,7 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] {
               excerptTruncated: start > sentence.index || end < sentence.index + sentence.segment.length,
               objectMatch: pair[0], attributeMatch: pair[1],
             };
-            if (inPage) cell.evidence.push(evidence);
-            if (assessment && validReference && cell.review) {
-              cell.review[assessment.verdict]++;
-              cell.review.evidence.push({ verdict: assessment.verdict, evidence });
-            }
+            cell.evidence.push(evidence);
           }
         }
       }
@@ -284,13 +269,12 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] {
     cell.shareOfObjectMentionsPct = percentage(cell.contentCount, object.total);
     cell.sensitivity.withoutLargestKnownAuthor = excludeLargestGroup(object.authors, authors, object.total, cell.contentCount);
     cell.sensitivity.withoutLargestExplicitThread = excludeLargestGroup(object.threads, threads, object.total, cell.contentCount);
-    if (cell.review) cell.review.unreviewed = cell.contentCount - cell.review.evidence.length;
     cell.distinctPlatformHandles = authors.size;
     cell.largestAuthorContentCount = Math.max(0, ...authors.values());
     cell.distinctExplicitThreads = threads.size;
     cell.largestThreadContentCount = Math.max(0, ...threads.values());
   }
-  return cells;
+  return evidenceIndex ? Object.assign(cells, { evidenceIndex: evidenceIndex.encode() }) : cells;
 }
 
 if (parentPort) parentPort.postMessage(analyzeMentionMatrix(workerData as MentionAnalysisJob));

@@ -3,16 +3,18 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import type { Actor } from "../../packages/contracts/src/access";
 import { twitterApis } from "../../src/connectors/x/twitterapis";
-import { bootstrapOwner } from "../../src/modules/access/sql";
+import { bootstrapOwner, createSession } from "../../src/modules/access/sql";
 import {
   enqueueCollectionForSource,
+  purgeExpiredRawChunks,
   purgeRawChunk,
   readAndVerifyRawChunk,
   remapRawChunk,
 } from "../../src/modules/collection/index";
 import { workOnce } from "../../src/modules/collection/worker";
-import { createCpuExecutor } from "../../src/platform/cpu-executor";
-import { clearL2ResearchCacheForTests, runL2ResearchComparison } from "../../src/modules/research/index";
+import { createCpuExecutor, type CpuExecutor } from "../../src/platform/cpu-executor";
+import { transaction } from "../../src/storage/db";
+import { runL2ResearchComparison } from "../../src/modules/research/index";
 import { testDatabase } from "../helpers/database";
 
 test("PG16 M1+M2: X limit=30 caps deduplicated primary members, preserves full paid raw pages, remaps without resurrecting deleted rows, and purges cleanly", async (t) => {
@@ -172,12 +174,63 @@ test("PG16 M1+M2: X limit=30 caps deduplicated primary members, preserves full p
   assert.equal(afterVictim.availability, "deleted");
   assert.equal(afterVictim.body_text, null);
 
+  // Expiration is enforced before the cleanup job runs, including local remapping.
+  await db.pool.query("UPDATE source_collection_raw_chunk SET retention_until=NOW() - interval '1 second' WHERE id=$1", [chunkIds[0]]);
+  for (const read of [() => readAndVerifyRawChunk(db.pool, chunkIds[0]!), () => remapRawChunk(db.pool, chunkIds[0]!, [xProvider])]) {
+    await assert.rejects(read, (err: unknown) => (err as { statusCode?: number }).statusCode === 410);
+  }
+
+  await db.pool.query(`INSERT INTO source_collection_raw_chunk(
+      id,job_id,collection_source_id,provider,capture_kind,request_key,row_offset,row_count,
+      uncompressed_bytes,compressed_bytes,payload_sha256,normalizer_version,fetched_at,retention_until,payload_gzip)
+    SELECT gen_random_uuid(),job_id,collection_source_id,provider,capture_kind,'expired-' || n,row_offset,row_count,
+      uncompressed_bytes,compressed_bytes,payload_sha256,normalizer_version,fetched_at,retention_until,payload_gzip
+    FROM source_collection_raw_chunk CROSS JOIN generate_series(1,100) n WHERE id=$1`, [chunkIds[0]]);
+  assert.equal(await purgeExpiredRawChunks(db.pool), 100);
+  assert.equal(await purgeExpiredRawChunks(db.pool), 1);
+  assert.equal(await purgeExpiredRawChunks(db.pool), 0);
+  assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM source_collection_raw_chunk WHERE purged_at IS NOT NULL AND payload_gzip IS NULL")).rows[0].n, 101);
+
   // M2: Purge removes payload cleanly and subsequent verification fails with 410
   assert.equal(await purgeRawChunk(db.pool, chunkIds[1]!), true);
   await assert.rejects(
     () => readAndVerifyRawChunk(db.pool, chunkIds[1]!),
     (err: unknown) => (err as { statusCode?: number }).statusCode === 410,
   );
+
+  // A membership change between preparation and the locked commit must reprepare locally, not refetch a paid page.
+  fetchCalls = 0;
+  const raceJob = await transaction(db.pool, (connection) => enqueueCollectionForSource(connection, actor, [xProvider], {
+    sourceId, from: fromIso, to: toIso, limit: 30, requestKey: "rmed-x-membership-race",
+  }));
+  const cpu = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
+  t.after(() => cpu.stop());
+  let preparations = 0;
+  const interleaving: CpuExecutor = {
+    async run<T>(job: Parameters<CpuExecutor["run"]>[0], signal?: AbortSignal): Promise<T> {
+      const result = await cpu.run<T>(job, signal);
+      if (++preparations === 2) await transaction(db.pool, async (connection) => {
+        const { rows: [raceBatch] } = await connection.query<{ id: string }>("SELECT id FROM collection_batch WHERE job_id=$1 FOR UPDATE", [raceJob.jobId]);
+        const removed = await connection.query(
+          `DELETE FROM collection_batch_item WHERE batch_id=$1 AND content_id=(SELECT id FROM content WHERE external_id=$2)`,
+          [raceBatch.id, String(2000000000000000016n)],
+        );
+        assert.equal(removed.rowCount, 1);
+        await connection.query("UPDATE collection_batch SET item_count=item_count-1 WHERE id=$1", [raceBatch.id]);
+      });
+      return result;
+    },
+    async stop() {},
+  };
+  assert.equal(await workOnce(db.pool, [xProvider], undefined, undefined, { cpuExecutor: interleaving }), true);
+  assert.equal(await workOnce(db.pool, [xProvider], undefined, undefined, { cpuExecutor: interleaving }), true);
+  const { rows: [raced] } = await db.pool.query<{ status: string; pages_committed: number; item_count: number; raw_count: string }>(
+    `SELECT j.status,j.pages_committed,b.item_count,(SELECT count(*) FROM source_collection_raw_chunk r WHERE r.job_id=j.id) AS raw_count
+     FROM source_collection_job j JOIN collection_batch b ON b.job_id=j.id WHERE j.id=$1`, [raceJob.jobId],
+  );
+  assert.deepEqual([raced.status, raced.pages_committed, raced.item_count, Number(raced.raw_count)], ["succeeded", 2, 30, 2]);
+  assert.equal(preparations, 3);
+  assert.equal(fetchCalls, 2);
 });
 
 test("PG16 X records an incomplete slice while continuing other historical slices", async (t) => {
@@ -223,7 +276,6 @@ test("PG16 X records an incomplete slice while continuing other historical slice
 test("PG16 M3: L2 computes full-scope SQL window/daily stats alongside deterministic stratified sampling and gap-day unknown tracking", async (t) => {
   const db = await testDatabase();
   t.after(db.close);
-  clearL2ResearchCacheForTests();
   const cpuExecutor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
   t.after(() => cpuExecutor.stop());
 
@@ -285,8 +337,9 @@ test("PG16 M3: L2 computes full-scope SQL window/daily stats alongside determini
     );
   }
 
+  const session = await createSession(db.pool, owner.id, "browser", [], null, 1);
   const actor: Actor = {
-    sessionId: randomUUID(),
+    sessionId: session.id,
     userId: owner.id,
     email: "m3@example.test",
     role: "owner",

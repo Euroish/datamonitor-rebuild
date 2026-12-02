@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { AnalysisScopeRequest, MentionMatrixResponse, MonitorResearchScopeRequest } from "../../../packages/contracts/src/research";
+import { canonical } from "../../shared/canonical";
 import { fail } from "../../shared/errors";
 import { refreshBrowserActor } from "../access/index";
 import { buildScopedSql, resolveMonitorResearchContext, resolveResearchContext, type ScopedResearchContext } from "./scope";
@@ -18,7 +19,7 @@ export const RESEARCH_SAMPLE_BUDGET_MS = 22_000;
 type Stratum = MentionMatrixResponse["sampling"]["strata"][number];
 export type ResearchSampleSource = string | { monitorId: string };
 type ResearchSampleScope = AnalysisScopeRequest | MonitorResearchScopeRequest;
-type ResearchSelection = "sampled" | "all";
+export type ResearchSelection = "sampled" | "all";
 export type ResearchTextSample = {
   ctx: ScopedResearchContext;
   selection: ResearchSelection;
@@ -38,6 +39,19 @@ export type ResearchTextSample = {
   latestSampleAt: string | null;
   undatedSampleCount: number;
 };
+
+export type ResearchSampleDependencies = Pick<ResearchTextSample, "selection" | "scopeLimit" | "totalInScope" | "scopeFingerprint"> & {
+  ctx: Pick<ScopedResearchContext, "revision" | "scope">;
+  documents: Array<Pick<ResearchTextDocument, "id" | "fingerprint">>;
+};
+
+export function researchSampleDependencies(snapshot: ResearchTextSample): ResearchSampleDependencies {
+  return {
+    selection: snapshot.selection, scopeLimit: snapshot.scopeLimit, totalInScope: snapshot.totalInScope,
+    scopeFingerprint: snapshot.scopeFingerprint, ctx: { revision: snapshot.ctx.revision, scope: snapshot.ctx.scope },
+    documents: snapshot.documents.map(({ id, fingerprint }) => ({ id, fingerprint })),
+  };
+}
 
 const oversizedDocument = `(COALESCE(octet_length(c.title), 0)::bigint + COALESCE(octet_length(c.body_text), 0) > ${FULL_DOCUMENT_BYTES})`;
 function documentFingerprint(selection: ResearchSelection) {
@@ -77,7 +91,7 @@ function sampleTimeColumn(ctx: ScopedResearchContext) {
 
 async function readScopeIdentity(client: PoolClient, actor: Actor, ctx: ScopedResearchContext, scopeLimit: number) {
   if (ctx.scope.emptySelection) return { scope_count: 0, scope_fingerprint: emptyScopeFingerprint };
-  const { cteSql, values } = buildScopedSql(actor, ctx);
+  const { cteSql, values } = buildScopedSql(actor, ctx, { limit: scopeLimit + 1 });
   const { rows: [identity] } = await client.query<{ scope_count: number; scope_fingerprint: string }>(
     `${cteSql} SELECT ${scopeIdentity} FROM (
       SELECT d.id, d.platform, ${sampleTimeColumn(ctx)} AS ts, d.engagement_score
@@ -110,7 +124,7 @@ export async function loadResearchSample(
     documents: [], strata: [], candidateCount: 0, inputBytes: 0,
     truncatedByByteBudget: false, earliestSampleAt: null, latestSampleAt: null, undatedSampleCount: 0 };
 
-  const { cteSql, values } = buildScopedSql(actor, ctx);
+  const { cteSql, values } = buildScopedSql(actor, ctx, { limit: scopeLimit + 1 });
   const seedParam = `$${values.length + 1}`;
   const timeColumn = sampleTimeColumn(ctx);
   const { rows: [row] } = await client.query<{
@@ -198,14 +212,19 @@ export async function loadResearchSample(
   };
 }
 
-export async function validateResearchSample(client: PoolClient, actor: Actor, source: ResearchSampleSource, scope: ResearchSampleScope, snapshot: ResearchTextSample) {
-  await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+export async function configureResearchSampleRead(client: PoolClient, readOnly = true) {
+  await client.query(`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ ${readOnly ? "READ ONLY" : "READ WRITE"}`);
   await client.query("SET LOCAL statement_timeout = '8000'");
+}
+
+export async function validateResearchSample(client: PoolClient, actor: Actor, source: ResearchSampleSource, scope: ResearchSampleScope,
+  snapshot: ResearchSampleDependencies, configured = false) {
+  if (!configured) await configureResearchSampleRead(client);
   const currentActor = await refreshBrowserActor(client, actor);
   const ctx = await resolveSampleContext(client, currentActor, source, scope);
   const identity = await readScopeIdentity(client, currentActor, ctx, snapshot.scopeLimit);
   if (ctx.revision !== snapshot.ctx.revision ||
-      JSON.stringify(ctx.scope) !== JSON.stringify(snapshot.ctx.scope) ||
+      canonical(ctx.scope) !== canonical(snapshot.ctx.scope) ||
       identity.scope_count !== snapshot.totalInScope || identity.scope_fingerprint !== snapshot.scopeFingerprint) {
     fail(409, "Research scope changed during analysis; retry");
   }
@@ -219,6 +238,15 @@ export async function validateResearchSample(client: PoolClient, actor: Actor, s
   if (snapshot.documents.some((document) => fingerprints.get(document.id) !== document.fingerprint)) {
     fail(409, "Research input changed during analysis; retry");
   }
+}
+
+export async function readResearchSampleDocuments(client: PoolClient, selection: ResearchSelection, ids: string[]) {
+  if (!ids.length) return new Map<string, ResearchTextDocument>();
+  const { rows } = await client.query<ResearchTextDocument>(
+    `SELECT ${documentProjection(selection)} FROM content c JOIN source p ON p.id=c.source_id
+     ${referenceJoin} WHERE c.id=ANY($1::uuid[])`, [ids],
+  );
+  return new Map(rows.map((document) => [document.id, document]));
 }
 
 export function describeResearchSample(snapshot: ResearchTextSample): MentionMatrixResponse["sampling"] {

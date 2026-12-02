@@ -1,34 +1,39 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { MentionMatrixRequest, MentionMatrixResponse, MonitorMentionMatrixRequest, MonitorMentionMatrixResponse } from "../../../packages/contracts/src/research";
 import type { CpuExecutor } from "../../platform/cpu-executor";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
+import { analysisRequestHash, publishAnalysisResult, readAnalysisResult, readEvidenceBuckets } from "./analysis-result";
+import { evidenceForDocument, evidenceRecords } from "./evidence-index";
+import { materializeMentionEvidence } from "./materialize-evidence";
 import { normalizeMentionDefinitions, summarizeMentionComparisons, type MentionAnalysisJob } from "./mention-analysis";
-import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, validateResearchSample, type ResearchSampleSource, type ResearchTextSample } from "./sample-snapshot";
+import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, type ResearchSampleSource, type ResearchTextSample } from "./sample-snapshot";
+
+type MatrixResponse = Omit<MonitorMentionMatrixResponse, "monitorId">;
 
 export async function runMentionMatrix(
-  pool: Pool, actor: Actor, projectId: string, input: MentionMatrixRequest, cpuExecutor: CpuExecutor,
+  pool: Pool, actor: Actor, projectId: string, input: MentionMatrixRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<MentionMatrixResponse> {
-  return { projectId, ...await mentionMatrix(pool, actor, projectId, input, cpuExecutor) };
+  return { projectId, ...await mentionMatrix(pool, actor, projectId, input, cpuExecutor, signal) };
 }
 
 export async function runMonitorMentionMatrix(
-  pool: Pool, actor: Actor, monitorId: string, input: MonitorMentionMatrixRequest, cpuExecutor: CpuExecutor,
+  pool: Pool, actor: Actor, monitorId: string, input: MonitorMentionMatrixRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<MonitorMentionMatrixResponse> {
-  return { monitorId, ...await mentionMatrix(pool, actor, { monitorId }, input, cpuExecutor) };
+  return { monitorId, ...await mentionMatrix(pool, actor, { monitorId }, input, cpuExecutor, signal) };
 }
 
 async function mentionMatrix(
-  pool: Pool, actor: Actor, source: string, input: MentionMatrixRequest, cpuExecutor: CpuExecutor,
+  pool: Pool, actor: Actor, source: string, input: MentionMatrixRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<Omit<MentionMatrixResponse, "projectId">>;
 async function mentionMatrix(
-  pool: Pool, actor: Actor, source: { monitorId: string }, input: MonitorMentionMatrixRequest, cpuExecutor: CpuExecutor,
+  pool: Pool, actor: Actor, source: { monitorId: string }, input: MonitorMentionMatrixRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<Omit<MonitorMentionMatrixResponse, "monitorId">>;
 async function mentionMatrix(
   pool: Pool, actor: Actor, source: ResearchSampleSource,
-  input: MentionMatrixRequest | MonitorMentionMatrixRequest, cpuExecutor: CpuExecutor,
+  input: MentionMatrixRequest | MonitorMentionMatrixRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<Omit<MonitorMentionMatrixResponse, "monitorId">> {
   const scope = input.scope ?? {};
   const selection = input.analysisMode ?? "sampled";
@@ -56,25 +61,88 @@ async function mentionMatrix(
     reviewKeys.add(key);
     return { objectIndex, attributeIndex, verdict, reference: normalizedReference };
   });
+  const requestHash = analysisRequestHash({ scope, selection, objects, attributes });
+  const expectedFingerprint = input.evidence?.expectedFingerprint ?? input.review?.expectedFingerprint;
+  const expectedResultId = input.evidence?.resultId ?? input.review?.resultId;
+  if (input.evidence && input.review && (input.evidence.expectedFingerprint !== input.review.expectedFingerprint ||
+      input.evidence.resultId !== input.review.resultId)) {
+    fail(409, "Evidence and review must refer to the same research result");
+  }
+  if (expectedFingerprint && expectedResultId) {
+    return readAnalysisResult<MatrixResponse, MatrixResponse>(pool, actor, source, "mention_matrix", expectedResultId, expectedFingerprint, requestHash, signal,
+      async (client, saved) => {
+        const pageBucket = evidencePage && evidencePage.objectIndex * attributes.length + evidencePage.attributeIndex;
+        const reviewBuckets = reviewEntries?.map((entry) => entry.objectIndex * attributes.length + entry.attributeIndex) ?? [];
+        const buckets = await readEvidenceBuckets(client, saved.id, [...reviewBuckets, ...(pageBucket === undefined ? [] : [pageBucket])]);
+        const pageRecords = evidencePage && pageBucket !== undefined
+          ? evidenceRecords(buckets.get(pageBucket) ?? Buffer.alloc(0), 9, evidencePage.offset, evidencePage.limit) : [];
+        const documentIndexes = new Map(saved.dependencies.documents.map((document, index) => [document.id, index]));
+        const reviewRecords = reviewEntries?.map((entry, index) => {
+          const bucket = reviewBuckets[index];
+          const documentIndex = documentIndexes.get(entry.reference.contentId);
+          const record = evidenceForDocument(buckets.get(bucket) ?? Buffer.alloc(0), 9, documentIndex);
+          if (!record || record[1] !== (entry.reference.field === "title" ? 0 : 1) ||
+              record[4] !== entry.reference.objectStart || record[5] !== entry.reference.objectEnd ||
+              record[6] !== entry.reference.attributeStart || record[7] !== entry.reference.attributeEnd) {
+            fail(422, "Review evidence does not match this analysis");
+          }
+          return record;
+        }) ?? [];
+        const materialized = await materializeMentionEvidence(client, saved.dependencies, [...pageRecords, ...reviewRecords]);
+        if (evidencePage && pageBucket !== undefined) {
+          const cell = saved.response.cells[pageBucket];
+          cell.evidence = materialized.slice(0, pageRecords.length);
+          cell.evidenceTruncated = cell.contentCount > cell.evidence.length;
+          saved.response.evidencePage = { objectLabel: objects[evidencePage.objectIndex].label,
+            attributeLabel: attributes[evidencePage.attributeIndex].label, offset: evidencePage.offset, limit: evidencePage.limit,
+            hasMore: cell.contentCount > evidencePage.offset + evidencePage.limit };
+        }
+        if (reviewEntries && claim) {
+          for (const cell of saved.response.cells) {
+            cell.review = { supports: 0, contradicts: 0, uncertain: 0, irrelevant: 0, unreviewed: cell.contentCount, evidence: [] };
+          }
+          for (const [index, entry] of reviewEntries.entries()) {
+            const evidence = materialized[pageRecords.length + index];
+            if (evidence.projectionSha256 !== entry.reference.projectionSha256) fail(422, "Review evidence does not match this analysis");
+            const review = saved.response.cells[reviewBuckets[index]].review!;
+            review[entry.verdict]++;
+            review.unreviewed--;
+            review.evidence.push({ verdict: entry.verdict, evidence });
+          }
+          const reviewFingerprint = createHash("sha256").update(JSON.stringify({
+            resultId: expectedResultId, analysisFingerprint: expectedFingerprint, reviewer: actor.userId, claim,
+            entries: reviewEntries.map(({ objectIndex, attributeIndex, verdict, reference }) => JSON.stringify([
+              objectIndex, attributeIndex, verdict, reference.contentId, reference.field, reference.projectionSha256,
+              reference.objectStart, reference.objectEnd, reference.attributeStart, reference.attributeEnd,
+            ])).sort(),
+          })).digest("hex");
+          saved.response.review = { claim, method: "user_provided_assessments", reviewFingerprint,
+            reviewedCount: reviewEntries.length,
+            unreviewedCandidateCount: saved.response.cells.reduce((total, cell) => total + (cell.review?.unreviewed ?? 0), 0) };
+        }
+        return saved.response;
+      });
+  }
   const started = Date.now();
   let snapshot: ResearchTextSample | undefined;
-  const cells = await cpuExecutor.run<MentionMatrixResponse["cells"]>(async () => {
+  const cells = await cpuExecutor.run<MentionMatrixResponse["cells"] & { evidenceIndex?: string[] }>(async () => {
     if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
-    snapshot = await transaction(pool, (client) => loadResearchSample(client, actor, source, scope, selection));
+    snapshot = await transaction(pool, (client) => loadResearchSample(client, actor, source, scope, selection), signal);
     const remaining = RESEARCH_SAMPLE_BUDGET_MS - (Date.now() - started);
     if (remaining <= 1_000) fail(503, "Research analysis timed out");
     return {
       sourceEntry: "src/modules/research/mention-analysis.ts",
       compiledEntry: "dist/src/modules/research/mention-analysis.js",
-      workerData: { objects, attributes, documents: snapshot.documents, evidencePage, reviewEntries } satisfies MentionAnalysisJob,
+      workerData: { objects, attributes, documents: snapshot.documents, collectEvidenceIndex: true } satisfies MentionAnalysisJob,
       timeoutMs: Math.min(12_000, remaining),
       memoryMb: 192,
     };
-  });
+  }, signal);
   if (!snapshot) fail(503, "Research analysis did not load its input");
   if (typeof source === "string" && snapshot.ctx.scope.timeBasis === "published_at_or_first_seen") fail(422, "Unsupported project time basis");
-  const finished = snapshot;
-  await transaction(pool, (client) => validateResearchSample(client, actor, source, scope, finished));
+  const evidenceIndex = cells.evidenceIndex;
+  if (!evidenceIndex) fail(503, "Research evidence index was not produced");
+  delete cells.evidenceIndex;
   if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
   const segmentationEngine = `Intl.Segmenter/ICU ${process.versions.icu ?? "unknown"}`;
   const analysisFingerprint = createHash("sha256").update(JSON.stringify({
@@ -85,22 +153,10 @@ async function mentionMatrix(
     undatedSampleCount: snapshot.undatedSampleCount,
     documents: snapshot.documents.map(({ id, fingerprint: hash }) => [id, hash]),
   })).digest("hex");
-  if ((input.evidence && input.evidence.expectedFingerprint !== analysisFingerprint) ||
-      (input.review && input.review.expectedFingerprint !== analysisFingerprint)) {
-    fail(409, "Research input changed since the evidence request; rerun the matrix");
-  }
-  const reviewedCount = cells.reduce((total, cell) => total + (cell.review?.evidence.length ?? 0), 0);
-  if (reviewEntries && reviewedCount !== reviewEntries.length) fail(422, "Review evidence does not match this analysis");
-  const reviewFingerprint = reviewEntries && createHash("sha256").update(JSON.stringify({
-    analysisFingerprint, reviewer: actor.userId, claim,
-    entries: reviewEntries.map(({ objectIndex, attributeIndex, verdict, reference }) => JSON.stringify([
-      objectIndex, attributeIndex, verdict, reference.contentId, reference.field, reference.projectionSha256,
-      reference.objectStart, reference.objectEnd, reference.attributeStart, reference.attributeEnd,
-    ])).sort(),
-  })).digest("hex");
-
-  return {
-    dataVersion: snapshot.ctx.dataVersion,
+  const resultId = randomUUID();
+  const expiresAt = new Date(Date.parse(snapshot.snapshotAt) + 60 * 60 * 1000).toISOString();
+  const response: MatrixResponse = {
+    resultId, expiresAt, dataVersion: snapshot.ctx.dataVersion,
     analysisFingerprint,
     snapshotAt: snapshot.snapshotAt,
     generatedAt: new Date().toISOString(),
@@ -126,19 +182,13 @@ async function mentionMatrix(
       ],
     },
     objects, attributes,
-    review: reviewEntries && claim && reviewFingerprint ? {
-      claim, method: "user_provided_assessments", reviewFingerprint, reviewedCount,
-      unreviewedCandidateCount: cells.reduce((total, cell) => total + (cell.review?.unreviewed ?? 0), 0),
-    } : null,
-    evidencePage: evidencePage ? {
-      objectLabel: objects[evidencePage.objectIndex].label,
-      attributeLabel: attributes[evidencePage.attributeIndex].label,
-      offset: evidencePage.offset,
-      limit: evidencePage.limit,
-      hasMore: cells[evidencePage.objectIndex * attributes.length + evidencePage.attributeIndex].contentCount > evidencePage.offset + evidencePage.limit,
-    } : null,
+    review: null,
+    evidencePage: null,
     sampling: describeResearchSample(snapshot),
     comparisons: summarizeMentionComparisons(attributes, cells),
     cells,
   };
+  await publishAnalysisResult(pool, actor, source, "mention_matrix", resultId, expiresAt, analysisFingerprint, requestHash, scope, snapshot, response, evidenceIndex, signal);
+  if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
+  return response;
 }

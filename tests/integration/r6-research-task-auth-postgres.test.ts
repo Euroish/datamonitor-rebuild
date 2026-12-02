@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { Pool } from "pg";
 import type { Actor } from "../../packages/contracts/src/access";
-import { cancelResearchTask, createResearchTask, createResearchTaskRuntime, deleteResearchTask, retryResearchTask, type ResearchTaskRuntime } from "../../src/modules/research/tasks";
+import { createSession } from "../../src/modules/access/sql";
+import { cancelResearchTask, createResearchTask, createResearchTaskRuntime, deleteResearchTask, pruneResearchArtifacts, retryResearchTask, type ResearchTaskRuntime } from "../../src/modules/research/tasks";
 import type { CpuExecutor } from "../../src/platform/cpu-executor";
 import { testDatabase } from "../helpers/database";
 
@@ -42,7 +43,7 @@ test("research task cancellation and deletion cannot signal a task from another 
   const actor: Actor = { sessionId: randomUUID(), userId, email: "r6-task-auth@example.test", role: "owner",
     clientKind: "browser", scopes: [], allowedSourceIds: null };
   const signalled: string[] = [];
-  const runtime: ResearchTaskRuntime = { enqueue() {}, cancel(id) { signalled.push(id); }, removeQueued() {}, async stop() {} };
+  const runtime: ResearchTaskRuntime = { start() {}, wake() {}, cancel(id) { signalled.push(id); }, async stop() {} };
 
   await assert.rejects(cancelResearchTask(db.pool, actor, projectA, taskId, runtime), { statusCode: 404 });
   await assert.rejects(deleteResearchTask(db.pool, actor, projectA, taskId, runtime), { statusCode: 404 });
@@ -59,6 +60,27 @@ test("research task cancellation and deletion cannot signal a task from another 
   assert.deepEqual(signalled, [taskId, taskId]);
 });
 
+test("research cleanup removes expired terminal tasks and caches but not active or unexpired work", async (t) => {
+  const db = await testDatabase();
+  t.after(db.close);
+  const userId = randomUUID(), projectId = randomUUID();
+  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'cleanup@example.test','owner','active')", [userId]);
+  await db.pool.query("INSERT INTO monitor_project(id,name,owner_user_id,visibility,dataset_mode) VALUES($1,'cleanup',$2,'private','batch')", [projectId, userId]);
+  const expired = randomUUID(), active = randomUUID(), current = randomUUID();
+  await db.pool.query(`INSERT INTO intel_research_task(id,project_id,created_by_user_id,task_type,status,scope_hash,scope_json,data_version,algorithm_version,expires_at)
+    VALUES($1,$4,$5,'sentiment','succeeded','fixture','{}','v','v',NOW()-interval '1 second'),
+          ($2,$4,$5,'sentiment','running','fixture','{}','v','v',NOW()-interval '1 second'),
+          ($3,$4,$5,'sentiment','succeeded','fixture','{}','v','v',NOW()+interval '1 day')`,
+  [expired, active, current, projectId, userId]);
+  await db.pool.query(`INSERT INTO intel_research_cache(cache_key,project_id,layer,actor_scope_hash,data_version,scope_hash,lang,payload_json,expires_at)
+    VALUES('old',$1,'l2','a','v','s','en','{}',NOW()-interval '1 second'),
+          ('fresh',$1,'l2','a','v','s','en','{}',NOW()+interval '1 day')`, [projectId]);
+  assert.deepEqual(await pruneResearchArtifacts(db.pool), { tasks: 1, cache: 1, analyses: 0 });
+  assert.deepEqual((await db.pool.query("SELECT id FROM intel_research_task ORDER BY id")).rows.map(row => row.id), [active, current].sort());
+  assert.deepEqual((await db.pool.query("SELECT cache_key FROM intel_research_cache")).rows, [{ cache_key: "fresh" }]);
+  assert.deepEqual(await pruneResearchArtifacts(db.pool), { tasks: 0, cache: 0, analyses: 0 });
+});
+
 test("research task backlog admission is atomic under concurrent requests", async (t) => {
   const db = await testDatabase();
   t.after(db.close);
@@ -72,25 +94,25 @@ test("research task backlog admission is atomic under concurrent requests", asyn
   await db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2)", [projectId, sourceId]);
   const actor: Actor = { sessionId: randomUUID(), userId, email: "r6-backlog@example.test", role: "owner",
     clientKind: "browser", scopes: [], allowedSourceIds: null };
-  const queued: string[] = [];
-  const runtime: ResearchTaskRuntime = { enqueue(entry) { queued.push(entry.taskId); }, cancel() {}, removeQueued() {}, async stop() {} };
-  const cpu: CpuExecutor = { async run() { throw new Error("not executed"); }, async stop() {} };
+  let wakes = 0;
+  const runtime: ResearchTaskRuntime = { start() {}, wake() { wakes++; }, cancel() {}, async stop() {} };
   const attempts = await Promise.allSettled(Array.from({ length: 12 }, () => createResearchTask(db.pool, actor, projectId,
-    { taskType: "sentiment", scope: {}, config: {} }, cpu, runtime)));
+    { taskType: "sentiment", scope: {}, config: {} }, randomUUID(), runtime)));
   assert.equal(attempts.filter((result) => result.status === "fulfilled").length, 5);
   assert.equal(attempts.filter((result) => result.status === "rejected" && result.reason.statusCode === 429).length, 7);
-  assert.equal(queued.length, 5);
+  assert.equal(wakes, 5);
+  const queued = attempts.flatMap(result => result.status === "fulfilled" ? [result.value.id] : []);
   const { rows: [count] } = await db.pool.query<{ count: number }>("SELECT COUNT(*)::int AS count FROM intel_research_task WHERE project_id=$1", [projectId]);
   assert.equal(count.count, 5);
 
   const failedId = randomUUID();
   await db.pool.query(`INSERT INTO intel_research_task(id,project_id,created_by_user_id,task_type,status,scope_hash,scope_json,data_version,algorithm_version)
     VALUES($1,$2,$3,'sentiment','failed','fixture','{}','fixture','fixture')`, [failedId, projectId, userId]);
-  await assert.rejects(retryResearchTask(db.pool, actor, projectId, failedId, cpu, runtime), { statusCode: 429 });
+  await assert.rejects(retryResearchTask(db.pool, actor, projectId, failedId, runtime), { statusCode: 429 });
   await db.pool.query("UPDATE intel_research_task SET status='cancelled' WHERE id=$1", [queued[0]]);
-  const retries = await Promise.all(Array.from({ length: 12 }, () => retryResearchTask(db.pool, actor, projectId, failedId, cpu, runtime)));
+  const retries = await Promise.all(Array.from({ length: 12 }, () => retryResearchTask(db.pool, actor, projectId, failedId, runtime)));
   assert.ok(retries.every((result) => result.status === "queued"));
-  assert.equal(queued.filter((id) => id === failedId).length, 1);
+  assert.equal(wakes, 6);
   const { rows: [retried] } = await db.pool.query<{ retry_count: number }>("SELECT retry_count FROM intel_research_task WHERE id=$1", [failedId]);
   assert.equal(retried.retry_count, 1);
 });
@@ -106,9 +128,9 @@ test("a cancelled execution cannot cancel or publish over its retry", async (t) 
   await db.pool.query(`INSERT INTO monitor_project(id,name,owner_user_id,visibility,dataset_mode,created_at,updated_at)
     VALUES($1,'Retry',$2,'private','source_filter',NOW(),NOW())`, [projectId, userId]);
   await db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2)", [projectId, sourceId]);
-  const actor: Actor = { sessionId: randomUUID(), userId, email: "r6-retry@example.test", role: "owner",
+  const session = await createSession(db.pool, userId, "browser", [], null, 1);
+  const actor: Actor = { sessionId: session.id, userId, email: "r6-retry@example.test", role: "owner",
     clientKind: "browser", scopes: [], allowedSourceIds: null };
-  const runtime = createResearchTaskRuntime();
   let release!: () => void, firstStarted!: () => void;
   const firstGate = new Promise<void>((resolve) => { release = resolve; });
   const started = new Promise<void>((resolve) => { firstStarted = resolve; });
@@ -125,8 +147,10 @@ test("a cancelled execution cannot cancel or publish over its retry", async (t) 
     },
     async stop() {},
   };
+  const runtime = createResearchTaskRuntime(db.pool, cpu);
+  runtime.start();
   try {
-    const task = await createResearchTask(db.pool, actor, projectId, { taskType: "sentiment", scope: {}, config: {} }, cpu, runtime);
+    const task = await createResearchTask(db.pool, actor, projectId, { taskType: "sentiment", scope: {}, config: {} }, randomUUID(), runtime);
     await started;
     let commitDone!: () => void, continueCancel!: () => void;
     const committed = new Promise<void>((resolve) => { commitDone = resolve; });
@@ -140,7 +164,7 @@ test("a cancelled execution cannot cancel or publish over its retry", async (t) 
     const cancel = cancelResearchTask(delayedCancelPool, actor, projectId, task.id, runtime);
     await committed;
     try {
-      await retryResearchTask(db.pool, actor, projectId, task.id, cpu, runtime);
+      await retryResearchTask(db.pool, actor, projectId, task.id, runtime);
     } finally {
       continueCancel();
     }
@@ -157,37 +181,36 @@ test("a cancelled execution cannot cancel or publish over its retry", async (t) 
     assert.equal(calls, 2);
     assert.equal(status, "succeeded");
 
-    let failClaim = true;
-    const flakyPool = new Proxy(db.pool, {
-      get(target, property) {
-        if (property === "query") return (...args: unknown[]) => {
-          if (failClaim && typeof args[0] === "string" && args[0].includes("progress_stage = 'loading_samples'")) {
-            failClaim = false;
-            return Promise.reject(new Error("fixture claim failure"));
-          }
-          return Reflect.apply(target.query, target, args);
-        };
-        const value: unknown = Reflect.get(target, property, target);
-        return typeof value === "function" ? value.bind(target) : value;
+    await runtime.stop();
+    let releaseRevoked!: () => void, markLoaded!: () => void;
+    const revokedGate = new Promise<void>((resolve) => { releaseRevoked = resolve; });
+    const loaded = new Promise<void>((resolve) => { markLoaded = resolve; });
+    const pausedCpu: CpuExecutor = {
+      async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
+        if (typeof job === "function") await job();
+        markLoaded();
+        await revokedGate;
+        return { summary: { sensitive: "must not publish" }, items: [] } as T;
       },
-    });
-    const interrupted = await createResearchTask(flakyPool, actor, projectId,
-      { taskType: "sentiment", scope: {}, config: {} }, cpu, runtime);
-    let failure = "";
+      async stop() {},
+    };
+    const pausedRuntime = createResearchTaskRuntime(db.pool, pausedCpu);
+    pausedRuntime.start();
+    t.after(() => { releaseRevoked(); return pausedRuntime.stop(); });
+    const revoked = await createResearchTask(db.pool, actor, projectId,
+      { taskType: "sentiment", scope: {}, config: {} }, randomUUID(), pausedRuntime);
+    await loaded;
+    await db.pool.query("DELETE FROM app_session WHERE id=$1", [session.id]);
+    releaseRevoked();
+    let revokedRow: { status: string; summary_json: unknown } | undefined;
     for (let i = 0; i < 100; i++) {
-      failure = (await db.pool.query<{ status: string }>("SELECT status FROM intel_research_task WHERE id=$1", [interrupted.id])).rows[0].status;
-      if (failure === "failed") break;
+      revokedRow = (await db.pool.query<{ status: string; summary_json: unknown }>(
+        "SELECT status,summary_json FROM intel_research_task WHERE id=$1", [revoked.id])).rows[0];
+      if (revokedRow.status === "failed") break;
       await new Promise((resolve) => setTimeout(resolve, 30));
     }
-    assert.equal(failure, "failed", "a failed claim must not strand a queued task");
-    await retryResearchTask(flakyPool, actor, projectId, interrupted.id, cpu, runtime);
-    let recovered = "";
-    for (let i = 0; i < 100; i++) {
-      recovered = (await db.pool.query<{ status: string }>("SELECT status FROM intel_research_task WHERE id=$1", [interrupted.id])).rows[0].status;
-      if (recovered === "succeeded" || recovered === "failed") break;
-      await new Promise((resolve) => setTimeout(resolve, 30));
-    }
-    assert.equal(recovered, "succeeded");
+    assert.equal(revokedRow?.status, "failed");
+    assert.equal(revokedRow?.summary_json, null, "a revoked session must not publish its old result");
   } finally {
     release();
     await runtime.stop();

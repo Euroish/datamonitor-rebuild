@@ -5,33 +5,16 @@ import type { L2ComparisonRequest, L2ComparisonResponse } from "../../../package
 import { fail } from "../../shared/errors";
 import type { CpuExecutor } from "../../platform/cpu-executor";
 import { transaction } from "../../storage/db";
-import { loadResearchAggregationScope, resolveResearchContext, type ResolvedResearchContext } from "./scope";
-import { analyzeL2, type L2AnalysisJob, type L2Inputs } from "./comparison-analysis";
+import { buildScopedSql, resolveResearchContext, type ResolvedResearchContext } from "./scope";
+import type { L2AnalysisJob, L2Inputs } from "./comparison-analysis";
+import { prepareSynchronousGuard, validateSynchronousGuard } from "./synchronous-guard";
 
 const L2_TEXT_SAMPLE_LIMIT = 5000;
 const L2_BODY_CHAR_LIMIT = 4000;
 export const L2_MAX_INPUT_BYTES = 6 * 1024 * 1024;
-const L2_CACHE_TTL_MS = 180_000;
 const L2_TOTAL_BUDGET_MS = 22_000;
 const L2_WORKER_MAX_MS = 12_000;
 const L2_WORKER_MEMORY_MB = 256;
-const L2_CACHE_VERSION = "l2:v3";
-const l2MemCache = new Map<string, { expiresAt: number; value: L2ComparisonResponse }>();
-
-function cacheKeyForL2(
-  actor: Actor,
-  projectId: string,
-  dataVersion: string,
-  input: Record<string, unknown>,
-): { cacheKey: string; actorScopeHash: string; scopeHash: string } {
-  const actorScopeHash = createHash("sha256")
-    .update(JSON.stringify([actor.role, actor.userId ?? "", actor.allowedSourceIds ?? null]))
-    .digest("hex")
-    .slice(0, 24);
-  const scopeHash = createHash("sha256").update(JSON.stringify(input)).digest("hex").slice(0, 32);
-  const cacheKey = `${L2_CACHE_VERSION}:${projectId}:${dataVersion}:${actorScopeHash}:${scopeHash}`;
-  return { cacheKey, actorScopeHash, scopeHash };
-}
 
 function resolveWindowSplitPlan(
   ctx: ResolvedResearchContext,
@@ -51,15 +34,6 @@ function resolveWindowSplitPlan(
   return { splitAtIso: null, splitBasis: "observed_midpoint" };
 }
 
-function isRecoverableCacheError(error: unknown): boolean {
-  const code = typeof error === "object" && error !== null && "code" in error
-    ? String((error as { code?: unknown }).code)
-    : "";
-  // Only allow non-fatal cache degradation for transient PG availability/lock errors,
-  // never silently masking application bugs or contract violations.
-  return ["57014", "55P03", "53300", "08000", "08003", "08006"].includes(code);
-}
-
 async function loadL2Inputs(
   client: PoolClient,
   actor: Actor,
@@ -67,7 +41,7 @@ async function loadL2Inputs(
   request: L2ComparisonRequest,
 ): Promise<L2Inputs> {
   await client.query("SET LOCAL statement_timeout = '8000'");
-  const { cteSql, values } = await loadResearchAggregationScope(client, actor, ctx);
+  const { cteSql, values } = buildScopedSql(actor, ctx);
   const tsExpr = ctx.scope.timeBasis === "collected" ? "dc.first_seen_at" : "dc.created_at_source";
   const compareMode = request.compareMode ?? "target";
   const samplingStrategy = request.samplingStrategy ?? "stratified";
@@ -306,126 +280,43 @@ async function loadL2Inputs(
   return inputs;
 }
 
-// Identical requests share the same promise before entering the bounded CPU executor.
-const inFlight = new Map<string, Promise<L2ComparisonResponse>>();
-
 export async function runL2ResearchComparison(
   pool: Pool,
   actor: Actor,
   projectId: string,
   input: L2ComparisonRequest,
   cpuExecutor: CpuExecutor,
+  signal?: AbortSignal,
 ): Promise<L2ComparisonResponse> {
-  const ctx = await resolveResearchContext(pool, actor, projectId, input);
-  const lang = input.lang ?? "zh";
-  const compareMode = input.compareMode ?? "target";
-  const samplingStrategy = input.samplingStrategy ?? "stratified";
-  const topN = Math.max(8, Math.min(40, input.topN ?? 20));
-  const sensitivity = input.anomalySensitivity ?? "medium";
-
-  if (ctx.scope.emptySelection) {
-    return analyzeL2({
-      ctx: { project: { id: ctx.project.id, name: ctx.project.name }, scope: ctx.scope, dataVersion: ctx.dataVersion },
-      request: input,
-      inputs: {
-        total: [],
-        window_stats: [],
-        daily_stats: [],
-        sampling_meta: [],
-        object_stats: [],
-        object_trends: [],
-        object_platforms: [],
-        object_communities: [],
-        overlaps: [],
-        text_docs: "[]",
-      },
-    });
-  }
-
-  const { cacheKey, actorScopeHash, scopeHash } = cacheKeyForL2(actor, projectId, ctx.dataVersion, {
-    scope: ctx.scope,
-    compareMode,
-    samplingStrategy,
-    topN,
-    windowSplitAt: input.windowSplitAt ?? null,
-    sensitivity,
-    lang,
-  });
-
-  // 1. Hot in-memory cache check
-  const mem = l2MemCache.get(cacheKey);
-  if (mem && mem.expiresAt > Date.now()) {
-    return { ...mem.value, cacheStatus: "hit" };
-  }
-
-  const existing = inFlight.get(cacheKey);
-  if (existing) return existing;
-
-  const pending = calculate().finally(() => {
-    if (inFlight.get(cacheKey) === pending) inFlight.delete(cacheKey);
-  });
-  inFlight.set(cacheKey, pending);
-  return pending;
-
-  async function calculate(): Promise<L2ComparisonResponse> {
-    // 2. Durable PostgreSQL cache check
-    try {
-      const { rows } = await pool.query<{ payload_json: L2ComparisonResponse }>(
-        `SELECT payload_json FROM intel_research_cache
-         WHERE cache_key = $1 AND expires_at > NOW()`,
-        [cacheKey],
-      );
-      if (rows[0]?.payload_json) {
-        const hitPayload: L2ComparisonResponse = { ...rows[0].payload_json, cacheStatus: "hit" };
-        return hitPayload;
-      }
-    } catch (error) {
-      if (!isRecoverableCacheError(error)) throw error;
-    }
-
-    // Allow durable-cache hits even while a cold computation is running.
-    const startedAt = Date.now();
-    // 3. Enter bounded admission before fetching the text sample, then run CPU work in a Worker.
-    const computed = await cpuExecutor.run<L2ComparisonResponse>(async () => {
-      const jobCtx = { project: { id: ctx.project.id, name: ctx.project.name }, scope: ctx.scope, dataVersion: ctx.dataVersion };
-      const inputs = await transaction(pool, async (client) => {
-        await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-        return loadL2Inputs(client, actor, ctx, input);
-      });
-      const remainingMs = L2_TOTAL_BUDGET_MS - (Date.now() - startedAt);
-      if (remainingMs <= 1_000) fail(503, "Research analysis timed out");
-      return {
-        sourceEntry: "src/modules/research/comparison-analysis.ts",
-        compiledEntry: "dist/src/modules/research/comparison-analysis.js",
-        workerData: { ctx: jobCtx, request: input, inputs } satisfies L2AnalysisJob,
-        timeoutMs: Math.min(L2_WORKER_MAX_MS, remainingMs),
-        memoryMb: L2_WORKER_MEMORY_MB,
-      };
-    });
-
-    if (l2MemCache.size >= 32) {
-      const oldest = l2MemCache.keys().next().value;
-      if (oldest !== undefined) l2MemCache.delete(oldest);
-    }
-    l2MemCache.set(cacheKey, { expiresAt: Date.now() + L2_CACHE_TTL_MS, value: computed });
-
-    // Best-effort durable cache persistence; degrade only on transient DB errors.
-    try {
-      await pool.query(
-        `INSERT INTO intel_research_cache(
-           cache_key, project_id, layer, actor_scope_hash, data_version, scope_hash, lang, payload_json, expires_at
-         ) VALUES ($1, $2, 'l2', $3, $4, $5, $6, $7::jsonb, NOW() + INTERVAL '15 minutes')
-         ON CONFLICT (cache_key) DO UPDATE SET payload_json = EXCLUDED.payload_json, expires_at = EXCLUDED.expires_at`,
-        [cacheKey, projectId, actorScopeHash, ctx.dataVersion, scopeHash, lang, JSON.stringify(computed)],
-      );
-    } catch (error) {
-      if (!isRecoverableCacheError(error)) throw error;
-    }
-
-    return computed;
-  }
-}
-
-export function clearL2ResearchCacheForTests(): void {
-  l2MemCache.clear();
+  const startedAt = Date.now();
+  // Admit before resolving the potentially expensive scope or reading text.
+  let guard: Awaited<ReturnType<typeof prepareSynchronousGuard>> | undefined;
+  const response = await cpuExecutor.run<L2ComparisonResponse>(async () => {
+    if (Date.now() - startedAt >= L2_TOTAL_BUDGET_MS) fail(503, "Research analysis timed out");
+    const { ctx, inputs } = await transaction(pool, async (client) => {
+      await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const ctx = await resolveResearchContext(client, actor, projectId, input);
+      const inputs = ctx.scope.emptySelection ? {
+        total: [], window_stats: [], daily_stats: [], sampling_meta: [], object_stats: [], object_trends: [],
+        object_platforms: [], object_communities: [], overlaps: [], text_docs: "[]",
+      } : await loadL2Inputs(client, actor, ctx, input);
+      const textIds = (JSON.parse(inputs.text_docs) as Array<{ id: string }>).map((document) => document.id);
+      guard = await prepareSynchronousGuard(client, actor, ctx, "l2", textIds);
+      return { ctx, inputs };
+    }, signal);
+    const jobCtx = { project: { id: ctx.project.id, name: ctx.project.name }, scope: ctx.scope, dataVersion: ctx.dataVersion };
+    const remainingMs = L2_TOTAL_BUDGET_MS - (Date.now() - startedAt);
+    if (remainingMs <= 1_000) fail(503, "Research analysis timed out");
+    return {
+      sourceEntry: "src/modules/research/comparison-analysis.ts",
+      compiledEntry: "dist/src/modules/research/comparison-analysis.js",
+      workerData: { ctx: jobCtx, request: input, inputs } satisfies L2AnalysisJob,
+      timeoutMs: Math.min(L2_WORKER_MAX_MS, remainingMs),
+      memoryMb: L2_WORKER_MEMORY_MB,
+    };
+  }, signal);
+  if (!guard) fail(503, "Research analysis did not load its input");
+  await validateSynchronousGuard(pool, actor, projectId, input, "l2", guard, signal);
+  if (Date.now() - startedAt >= L2_TOTAL_BUDGET_MS) fail(503, "Research analysis timed out");
+  return response;
 }

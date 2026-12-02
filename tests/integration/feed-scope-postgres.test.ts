@@ -55,7 +55,19 @@ test("feed baselines, comment previews and warm stories honor source scope and m
   const event = await app.inject({ method: "POST", url: "/v1/feed/events", headers,
     payload: { events: [{ contentId: guest.id, eventType: "bookmark" }] } });
   assert.equal(event.statusCode, 200, event.body);
+  assert.equal((await hot(headers)).viewerState.bookmarked, false, "an event is not current favorite state");
+  const annotate = (favorite: boolean, revision: number) => app.inject({ method: "PUT",
+    url: `/v1/workspace/annotations/${guest.id}`, headers, payload: { favorite, note: "", revision } });
+  const favorite = await annotate(true, 0);
+  assert.equal(favorite.statusCode, 200, favorite.body);
   assert.equal((await hot(headers)).viewerState.bookmarked, true);
+  const unfavorite = await annotate(false, favorite.json().revision);
+  assert.equal(unfavorite.statusCode, 200, unfavorite.body);
+  assert.equal((await hot(headers)).viewerState.bookmarked, false);
+  const repeated = await app.inject({ method: "POST", url: "/v1/feed/events", headers,
+    payload: { events: [{ contentId: guest.id, eventType: "bookmark" }] } });
+  assert.equal(repeated.statusCode, 200, repeated.body);
+  assert.equal((await hot(headers)).viewerState.bookmarked, false, "historical events cannot restore a canceled favorite");
   assert.equal((await hot()).viewerState.bookmarked, false, "guest must not inherit another user's state");
 
   const readInsights = async () => {

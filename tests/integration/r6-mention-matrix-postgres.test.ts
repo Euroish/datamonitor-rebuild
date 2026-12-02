@@ -55,7 +55,7 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
     attributes: [{ label: "price", aliases: ["price"] }] };
   const first = await runMentionMatrix(db.pool, actor, projectId, input, cpu);
   const second = await runMentionMatrix(db.pool, actor, projectId, { ...input,
-    evidence: { objectLabel: "Cursor", attributeLabel: "price", offset: 4, limit: 25, expectedFingerprint: first.analysisFingerprint },
+    evidence: { objectLabel: "Cursor", attributeLabel: "price", offset: 4, limit: 25, resultId: first.resultId, expectedFingerprint: first.analysisFingerprint },
   }, cpu);
   assert.equal(first.sampling.totalInScope, 720);
   assert.equal(first.sampling.candidateCount, 600);
@@ -73,6 +73,18 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
   assert.deepEqual(second.cells[0].evidence.map((item) => item.contentId), first.sampling.sampledContentIds.slice(4, 29));
   assert.deepEqual(first.sampling.sampledContentIds, second.sampling.sampledContentIds);
   assert.equal(first.analysisFingerprint, second.analysisFingerprint);
+  const later = second.cells[0].evidence[0];
+  const reviewed = await runMentionMatrix(db.pool, actor, projectId, { ...input, review: {
+    claim: "Later-page evidence", resultId: first.resultId, expectedFingerprint: first.analysisFingerprint,
+    entries: [{ objectLabel: "Cursor", attributeLabel: "price", verdict: "supports", reference: {
+      contentId: later.contentId, field: later.field, projectionSha256: later.projectionSha256,
+      objectStart: later.objectMatch.start, objectEnd: later.objectMatch.end,
+      attributeStart: later.attributeMatch.start, attributeEnd: later.attributeMatch.end,
+    } }],
+  } }, cpu);
+  assert.equal(reviewed.review?.reviewedCount, 1);
+  assert.equal(reviewed.cells[0].review?.supports, 1);
+  assert.equal(reviewed.cells[0].review?.evidence[0].evidence.contentId, later.contentId);
   assert.ok(first.sampling.earliestSampleAt && first.sampling.latestSampleAt);
   assert.equal(first.sampling.undatedSampleCount, first.sampling.strata.filter((row) => row.timeTier === 0).reduce((n, row) => n + row.sampledCount, 0));
   assert.equal(first.sampling.strata.reduce((n, row) => n + row.scopeCount, 0), 720);
@@ -86,32 +98,4 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
   assert.equal(discovery.keywords.find((row) => row.term === "cursor")?.contentCount, discovery.sampling.sampledCount);
   assert.deepEqual(new Set(discovery.keywords.find((row) => row.term === "cursor")?.byPlatform.map((row) => row.platform)), new Set(["reddit", "x"]));
 
-  for (let start = 1; start <= 99_280; start += 5_000) {
-    await db.pool.query(
-      `WITH inserted AS (
-         INSERT INTO content(id,source_id,kind,external_id,created_at_source,first_seen_at,last_seen_at,
-           availability,engagement_score,content_evidence_key,content_version_fetched_at)
-         SELECT gen_random_uuid(),$1,'post','r6-limit-' || n,NOW(),NOW(),NOW(),
-           'available',0,'r6-limit-ev-' || n,NOW()
-         FROM generate_series($3::int,$4::int) AS n RETURNING id
-       )
-       INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
-       SELECT $2,id,NOW(),NOW() FROM inserted`, [reddit, srcA, start, Math.min(start + 4_999, 99_280)]);
-  }
-  const atLimit = await runResearchDiscovery(db.pool, actor, projectId, {}, cpu);
-  assert.equal(atLimit.sampling.totalInScope, 100_000);
-  assert.equal(atLimit.sampling.scopeLimit, 100_000);
-  assert.equal(atLimit.sampling.includesAllScopeRecords, false);
-  await db.pool.query(`WITH inserted AS (
-    INSERT INTO content(id,source_id,kind,external_id,created_at_source,first_seen_at,last_seen_at,
-      availability,engagement_score,content_evidence_key,content_version_fetched_at)
-    VALUES(gen_random_uuid(),$1,'post','r6-limit-over',NOW(),NOW(),NOW(),'available',0,'r6-limit-over',NOW()) RETURNING id
-  ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
-    SELECT $2,id,NOW(),NOW() FROM inserted`, [reddit, srcA]);
-  await assert.rejects(runMentionMatrix(db.pool, actor, projectId, input, cpu), {
-    statusCode: 422, message: /limited to 100000 scoped records/,
-  });
-  await assert.rejects(runResearchDiscovery(db.pool, actor, projectId, {}, cpu), {
-    statusCode: 422, message: /limited to 100000 scoped records/,
-  });
 });

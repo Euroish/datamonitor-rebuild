@@ -101,10 +101,11 @@ async function loadViewerBookmarkState(pool: Pool, actor: Actor, contentIds: rea
   const out = new Map<string, { bookmarked: boolean; useful: boolean }>();
   if (!isAuthenticatedUser(actor) || !contentIds.length) return out;
   const { rows } = await pool.query<{ content_id: string; bookmarked: boolean; useful: boolean }>(
-    `SELECT content_id, BOOL_OR(event_type='bookmark') AS bookmarked, BOOL_OR(event_type='useful') AS useful
-     FROM feed_user_event
-     WHERE user_id=$1 AND content_id=ANY($2::uuid[]) AND event_type IN ('bookmark','useful')
-     GROUP BY content_id`,
+    `SELECT requested.content_id, COALESCE(annotation.favorite, false) AS bookmarked,
+            EXISTS (SELECT 1 FROM feed_user_event event
+                    WHERE event.user_id=$1 AND event.content_id=requested.content_id AND event.event_type='useful') AS useful
+     FROM UNNEST($2::uuid[]) AS requested(content_id)
+     LEFT JOIN content_annotation annotation ON annotation.user_id=$1 AND annotation.content_id=requested.content_id`,
     [actor.userId, contentIds],
   );
   for (const r of rows) out.set(r.content_id, { bookmarked: Boolean(r.bookmarked), useful: Boolean(r.useful) });

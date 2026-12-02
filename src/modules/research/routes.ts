@@ -1,7 +1,7 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool } from "pg";
-import { ParamsId } from "../../../packages/contracts/src/common";
+import { IdempotencyHeaders, ParamsId } from "../../../packages/contracts/src/common";
 import {
   AnalysisScopeInput,
   CreateResearchTaskInput,
@@ -18,6 +18,7 @@ import {
   ResearchTaskParams,
 } from "../../../packages/contracts/src/research";
 import type { CpuExecutor } from "../../platform/cpu-executor";
+import { AppError } from "../../shared/errors";
 import { runL2ResearchComparison } from "./comparison";
 import { runMonitorResearchDiscovery, runResearchDiscovery } from "./discovery";
 import { runMentionMatrix, runMonitorMentionMatrix } from "./mention-matrix";
@@ -44,52 +45,69 @@ export async function researchRoutes(
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
   const readAuth = { auth: { access: "authenticated" as const, machineScope: "read" as const } };
   const browserAuth = { auth: { access: "authenticated" as const, browserOnly: true as const } };
+  // The response close, unlike IncomingMessage close, distinguishes disconnect from a fully received request body.
+  const signals = new WeakMap<FastifyRequest, AbortSignal>();
+  const startDeadline = (request: FastifyRequest, reply: FastifyReply, done: () => void) => {
+    const controller = new AbortController();
+    signals.set(request, controller.signal);
+    const timer = setTimeout(() => {
+      controller.abort();
+      if (!reply.sent) reply.send(new AppError(503, "Research request timed out"));
+    }, 25_000);
+    const close = () => {
+      clearTimeout(timer);
+      if (!reply.raw.writableEnded) controller.abort();
+    };
+    reply.raw.once("close", close);
+    reply.raw.once("finish", () => { clearTimeout(timer); reply.raw.off("close", close); });
+    done();
+  };
 
   api.get("/v1/projects/:id/research/scope",
-    { config: readAuth, schema: { params: ParamsId } },
-    (request) => getProjectResearchScopeTree(pool, request.actor!, request.params.id));
+    { onRequest: startDeadline, config: readAuth, schema: { params: ParamsId } },
+    (request) => getProjectResearchScopeTree(pool, request.actor!, request.params.id, signals.get(request)));
 
   api.post("/v1/projects/:id/research/l1",
-    { handlerTimeout: 25_000, config: browserAuth, schema: { params: ParamsId, body: AnalysisScopeInput } },
-    (request) => runL1ResearchOverview(pool, request.actor!, request.params.id, request.body));
+    { onRequest: startDeadline, config: browserAuth, schema: { params: ParamsId, body: AnalysisScopeInput } },
+    (request) => runL1ResearchOverview(pool, request.actor!, request.params.id, request.body, signals.get(request)));
 
   api.post("/v1/projects/:id/research/l2",
-    { handlerTimeout: 25_000, config: browserAuth, schema: { params: ParamsId, body: L2ComparisonInput } },
-    (request) => runL2ResearchComparison(pool, request.actor!, request.params.id, request.body, cpuExecutor));
+    { onRequest: startDeadline, config: browserAuth, schema: { params: ParamsId, body: L2ComparisonInput } },
+    (request) => runL2ResearchComparison(pool, request.actor!, request.params.id, request.body, cpuExecutor, signals.get(request)));
 
   api.post("/v1/projects/:id/research/discovery",
-    { handlerTimeout: 25_000, config: browserAuth, schema: { params: ParamsId, body: ResearchDiscoveryInput, response: { 200: ResearchDiscoveryResponse } } },
-    (request) => runResearchDiscovery(pool, request.actor!, request.params.id, request.body, cpuExecutor));
+    { onRequest: startDeadline, config: browserAuth, schema: { params: ParamsId, body: ResearchDiscoveryInput, response: { 200: ResearchDiscoveryResponse } } },
+    (request) => runResearchDiscovery(pool, request.actor!, request.params.id, request.body, cpuExecutor, signals.get(request)));
 
   api.post("/v1/intelligence/monitors/:id/research/discovery",
-    { handlerTimeout: 25_000, config: browserAuth, schema: { params: ParamsId, body: MonitorResearchDiscoveryInput, response: { 200: MonitorResearchDiscoveryResponse } } },
-    (request) => runMonitorResearchDiscovery(pool, request.actor!, request.params.id, request.body, cpuExecutor));
+    { onRequest: startDeadline, config: browserAuth, schema: { params: ParamsId, body: MonitorResearchDiscoveryInput, response: { 200: MonitorResearchDiscoveryResponse } } },
+    (request) => runMonitorResearchDiscovery(pool, request.actor!, request.params.id, request.body, cpuExecutor, signals.get(request)));
 
   api.post("/v1/projects/:id/research/mention-matrix",
-    { handlerTimeout: 25_000, config: browserAuth, schema: { params: ParamsId, body: MentionMatrixInput, response: { 200: MentionMatrixResponse } } },
-    (request) => runMentionMatrix(pool, request.actor!, request.params.id, request.body, cpuExecutor));
+    { onRequest: startDeadline, config: browserAuth, schema: { params: ParamsId, body: MentionMatrixInput, response: { 200: MentionMatrixResponse } } },
+    (request) => runMentionMatrix(pool, request.actor!, request.params.id, request.body, cpuExecutor, signals.get(request)));
 
   api.post("/v1/intelligence/monitors/:id/research/mention-matrix",
-    { handlerTimeout: 25_000, config: browserAuth, schema: { params: ParamsId, body: MonitorMentionMatrixInput, response: { 200: MonitorMentionMatrixResponse } } },
-    (request) => runMonitorMentionMatrix(pool, request.actor!, request.params.id, request.body, cpuExecutor));
+    { onRequest: startDeadline, config: browserAuth, schema: { params: ParamsId, body: MonitorMentionMatrixInput, response: { 200: MonitorMentionMatrixResponse } } },
+    (request) => runMonitorMentionMatrix(pool, request.actor!, request.params.id, request.body, cpuExecutor, signals.get(request)));
 
   api.get("/v1/projects/:id/research/tasks",
-    { config: readAuth, schema: { params: ParamsId } },
-    (request) => listResearchTasks(pool, request.actor!, request.params.id));
+    { onRequest: startDeadline, config: readAuth, schema: { params: ParamsId } },
+    (request) => listResearchTasks(pool, request.actor!, request.params.id, signals.get(request)));
 
   api.post("/v1/projects/:id/research/tasks",
-    { config: browserAuth, schema: { params: ParamsId, body: CreateResearchTaskInput } },
+    { config: browserAuth, schema: { params: ParamsId, headers: IdempotencyHeaders, body: CreateResearchTaskInput } },
     async (request, reply) => reply.code(202).send({
-      task: await createResearchTask(pool, request.actor!, request.params.id, request.body, cpuExecutor, runtime),
+      task: await createResearchTask(pool, request.actor!, request.params.id, request.body, request.headers["idempotency-key"], runtime),
     }));
 
   api.get("/v1/projects/:id/research/tasks/:taskId",
-    { config: readAuth, schema: { params: ResearchTaskParams } },
-    async (request) => ({ task: await getResearchTask(pool, request.actor!, request.params.id, request.params.taskId) }));
+    { onRequest: startDeadline, config: readAuth, schema: { params: ResearchTaskParams } },
+    async (request) => ({ task: await getResearchTask(pool, request.actor!, request.params.id, request.params.taskId, signals.get(request)) }));
 
   api.get("/v1/projects/:id/research/tasks/:taskId/result",
-    { config: readAuth, schema: { params: ResearchTaskParams } },
-    async (request) => ({ result: await getResearchTaskResult(pool, request.actor!, request.params.id, request.params.taskId) }));
+    { onRequest: startDeadline, config: readAuth, schema: { params: ResearchTaskParams } },
+    async (request) => ({ result: await getResearchTaskResult(pool, request.actor!, request.params.id, request.params.taskId, signals.get(request)) }));
 
   api.post("/v1/projects/:id/research/tasks/:taskId/cancel",
     { config: browserAuth, schema: { params: ResearchTaskParams } },
@@ -98,7 +116,7 @@ export async function researchRoutes(
   api.post("/v1/projects/:id/research/tasks/:taskId/retry",
     { config: browserAuth, schema: { params: ResearchTaskParams } },
     async (request) => ({
-      task: await retryResearchTask(pool, request.actor!, request.params.id, request.params.taskId, cpuExecutor, runtime),
+      task: await retryResearchTask(pool, request.actor!, request.params.id, request.params.taskId, runtime),
     }));
 
   api.delete("/v1/projects/:id/research/tasks/:taskId",
@@ -106,6 +124,6 @@ export async function researchRoutes(
     (request) => deleteResearchTask(pool, request.actor!, request.params.id, request.params.taskId, runtime));
 
   api.get("/v1/projects/:id/research/tasks/:taskId/evidence",
-    { config: readAuth, schema: { params: ResearchTaskParams, querystring: ResearchTaskEvidenceQuery } },
-    (request) => getResearchTaskEvidence(pool, request.actor!, request.params.id, request.params.taskId, request.query));
+    { onRequest: startDeadline, config: readAuth, schema: { params: ResearchTaskParams, querystring: ResearchTaskEvidenceQuery } },
+    (request) => getResearchTaskEvidence(pool, request.actor!, request.params.id, request.params.taskId, request.query, signals.get(request)));
 }

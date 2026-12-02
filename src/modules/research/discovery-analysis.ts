@@ -1,15 +1,17 @@
 import { createHash } from "node:crypto";
 import { parentPort, workerData } from "node:worker_threads";
-import type { ResearchDiscoveryRequest, ResearchDiscoveryResponse } from "../../../packages/contracts/src/research";
+import type { ResearchDiscoveryResponse } from "../../../packages/contracts/src/research";
 import { buildStemCanonicalMap, extractNgrams, tokenizeClauses } from "../../shared/text/analysis";
+import { EvidenceIndexWriter } from "./evidence-index";
 import { DISCOVERY_TOKEN_LIMIT, hasResearchText, type ResearchTextDocument } from "./text-sample";
 
-type EvidenceSelection = NonNullable<ResearchDiscoveryRequest["evidence"]>;
 export interface DiscoveryAnalysisJob {
   documents: ResearchTextDocument[];
-  evidence?: Pick<EvidenceSelection, "kind" | "key" | "offset" | "limit">;
+  collectEvidenceIndex?: boolean;
 }
-type Result = Pick<ResearchDiscoveryResponse, "recognizedTextCount" | "unrecognizedTextCount" | "tokenLimitReachedCount" | "keywords" | "phrases">;
+type Result = Pick<ResearchDiscoveryResponse, "recognizedTextCount" | "unrecognizedTextCount" | "tokenLimitReachedCount" | "keywords" | "phrases"> & { evidenceIndex?: string[] };
+const MAX_EXCERPT_CODE_UNITS = 512;
+const MAX_RESULT_BYTES = 1024 * 1024;
 type Sentence = {
   field: "title" | "body_text";
   fieldTruncated: boolean;
@@ -67,8 +69,9 @@ export function analyzeResearchDiscovery(job: DiscoveryAnalysisJob): Result {
   }));
   const keywordRows = new Map(keywords.map((row) => [row.term, row]));
   const phraseRows = new Map(phrases.map((row) => [row.phrase, row]));
-  const keywordSeen = new Map<string, number>();
-  const phraseSeen = new Map<string, number>();
+  const index = job.collectEvidenceIndex ? new EvidenceIndexWriter(keywords.length + phrases.length, 4) : undefined;
+  const positions = index ? new Map(job.documents.map((doc, i) => [doc.id, i])) : undefined;
+  const buckets = index ? new Map([...keywords, ...phrases].map((row, i) => [row, i])) : undefined;
   const platformTotals = new Map<ResearchTextDocument["platform"], number>();
   for (const { doc } of documents) platformTotals.set(doc.platform, (platformTotals.get(doc.platform) ?? 0) + 1);
   const details = new Map([...keywords, ...phrases].map((row) => [row, {
@@ -92,15 +95,14 @@ export function analyzeResearchDiscovery(job: DiscoveryAnalysisJob): Result {
           if (phraseRows.has(phrase) && !docPhrases.has(phrase)) matchedPhrases.add(phrase);
         }
       }
-      for (const [kind, matched, seenInDoc, rows, totals] of [
-        ["keyword", matchedKeywords, docKeywords, keywordRows, keywordSeen],
-        ["phrase", matchedPhrases, docPhrases, phraseRows, phraseSeen],
+      for (const [matched, seenInDoc, rows] of [
+        [matchedKeywords, docKeywords, keywordRows],
+        [matchedPhrases, docPhrases, phraseRows],
       ] as const) {
         for (const key of matched) {
           seenInDoc.add(key);
-          const ordinal = (totals.get(key) ?? 0) + 1;
-          totals.set(key, ordinal);
           const row = rows.get(key)!;
+          index?.append(buckets!.get(row)!, positions!.get(doc.id)!, sentence.field === "title" ? 0 : 1, sentence.start, sentence.end);
           const detail = details.get(row)!;
           detail.platforms.set(doc.platform, (detail.platforms.get(doc.platform) ?? 0) + 1);
           if (doc.author_handle?.trim()) {
@@ -111,19 +113,20 @@ export function analyzeResearchDiscovery(job: DiscoveryAnalysisJob): Result {
             const thread = JSON.stringify([doc.platform, doc.thread_kind, doc.thread_external_id]);
             detail.threads.set(thread, (detail.threads.get(thread) ?? 0) + 1);
           } else row.unknownThreadCount++;
-          const selected = job.evidence?.kind === kind && job.evidence.key === key ? job.evidence : undefined;
-          const offset = selected?.offset ?? 0;
-          const limit = selected?.limit ?? 2;
-          if (ordinal <= offset || ordinal > offset + limit) continue;
+          if (row.evidence.length >= 2) continue;
           let hash = hashes.get(sentence.field);
           if (!hash) {
             hash = createHash("sha256").update(sentence.text, "utf8").digest("hex");
             hashes.set(sentence.field, hash);
           }
+          let excerptEnd = Math.min(sentence.end, sentence.start + MAX_EXCERPT_CODE_UNITS);
+          const last = sentence.text.charCodeAt(excerptEnd - 1);
+          if (excerptEnd < sentence.end && last >= 0xd800 && last <= 0xdbff) excerptEnd--;
           row.evidence.push({
             contentId: doc.id, platform: doc.platform, field: sentence.field, projectionSha256: hash,
-            fieldTruncated: sentence.fieldTruncated, excerpt: sentence.text.slice(sentence.start, sentence.end),
-            excerptStart: sentence.start, excerptEnd: sentence.end,
+            fieldTruncated: sentence.fieldTruncated, excerpt: sentence.text.slice(sentence.start, excerptEnd),
+            excerptStart: sentence.start, excerptEnd, sentenceStart: sentence.start, sentenceEnd: sentence.end,
+            excerptTruncated: excerptEnd < sentence.end,
           });
         }
       }
@@ -142,10 +145,14 @@ export function analyzeResearchDiscovery(job: DiscoveryAnalysisJob): Result {
     row.evidenceTruncated = row.contentCount > row.evidence.length;
   }
   const recognizedTextCount = documents.filter(({ sentences }) => sentences.length > 0).length;
-  return {
+  const result = {
     recognizedTextCount, unrecognizedTextCount: documents.length - recognizedTextCount, tokenLimitReachedCount,
     keywords, phrases,
   };
+  if (Buffer.byteLength(JSON.stringify(result), "utf8") > MAX_RESULT_BYTES) {
+    throw new Error("Discovery result exceeds output byte budget");
+  }
+  return index ? { ...result, evidenceIndex: index.encode() } : result;
 }
 
 if (parentPort) parentPort.postMessage(analyzeResearchDiscovery(workerData as DiscoveryAnalysisJob));

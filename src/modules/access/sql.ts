@@ -82,6 +82,28 @@ export async function refreshBrowserActor(db: Pool | PoolClient, actor: Actor): 
   };
 }
 
+// Revalidate the read capability and source restrictions of an existing machine session.
+export async function refreshMachineReadActor(db: Pool | PoolClient, actor: Actor): Promise<Actor> {
+  if (actor.clientKind !== "machine") fail(401, "Machine session required");
+  const { rows: [row] } = await db.query<{
+    id: string; user_id: string; email: string; role: Actor["role"]; plan_tier: Actor["planTier"];
+    scopes: string[]; allowed_source_ids: string[] | null;
+  }>(
+    `SELECT s.id, u.id AS user_id, u.email, u.role, u.plan_tier, s.scopes, s.allowed_source_ids
+     FROM app_session s JOIN app_user u ON u.id=s.user_id
+     WHERE s.id=$1 AND u.id=$2 AND u.role=$3 AND s.client_kind='machine'
+       AND s.expires_at>NOW() AND u.status='active' AND s.credential_version=u.credential_version
+       AND 'read'=ANY(s.scopes)`,
+    [actor.sessionId, actor.userId, actor.role],
+  );
+  if (!row) fail(401, "Session no longer valid");
+  return {
+    sessionId: row.id, userId: row.user_id, email: row.email, role: row.role,
+    planTier: row.plan_tier ?? "free", clientKind: "machine", scopes: row.scopes,
+    allowedSourceIds: row.allowed_source_ids,
+  };
+}
+
 export async function createSession(
   client: Pool | PoolClient,
   userId: string,

@@ -44,7 +44,7 @@ import {
   resolveProjectScope,
 } from "../../../src/modules/projects/index";
 import { registerWorkspaceModule } from "../../../src/modules/workspace/index";
-import { createCpuExecutor } from "../../../src/platform/cpu-executor";
+import { createCpuExecutor, type CpuExecutor } from "../../../src/platform/cpu-executor";
 import type { DeclarativeRouteAuth } from "../../../src/platform/route-auth";
 import { createTranslatorFromEnv, type TextTranslator } from "../../../src/platform/text-translator";
 import { fail } from "../../../src/shared/errors";
@@ -68,7 +68,6 @@ const PUBLIC_GUEST_ACTOR: Actor = {
 };
 
 function mapErrorStatus(code?: string, statusCode?: number) {
-  if (code === "FST_ERR_HANDLER_TIMEOUT") return 503;
   if (statusCode !== undefined) return statusCode;
   if (code === "23505" || code === "23503") return 409;
   if (["57014", "55P03", "53300", "08006", "57P01"].includes(code ?? "")) return 503;
@@ -114,6 +113,8 @@ async function authorizeAuthenticatedRequest(
 
 export async function buildApp(options: {
   pool: Pool;
+  researchPool?: Pool;
+  cpuExecutor?: CpuExecutor;
   sessionSecret: string;
   origin: string;
   secureCookies?: boolean;
@@ -203,7 +204,7 @@ export async function buildApp(options: {
     const message =
       statusCode === 500
         ? "Internal server error"
-        : failure.statusCode !== undefined && failure.code !== "FST_ERR_HANDLER_TIMEOUT"
+        : failure.statusCode !== undefined
           ? failure.message
           : statusCode === 409
             ? "Resource conflict"
@@ -302,12 +303,14 @@ export async function buildApp(options: {
 
   const shutdown = new AbortController();
   const translator = options.translator ?? createTranslatorFromEnv();
-  const cpuExecutor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
-  const researchRuntime = createResearchTaskRuntime();
+  const cpuExecutor = options.cpuExecutor ?? createCpuExecutor({ concurrency: 1, maxQueued: 2 });
+  const researchRuntime = createResearchTaskRuntime(options.researchPool ?? options.pool, cpuExecutor,
+    (error) => app.log.error({ err: error }, "Research task dispatch failed"));
+  app.addHook("onReady", async () => { researchRuntime.start(); });
   app.addHook("preClose", async () => {
     shutdown.abort();
     await researchRuntime.stop();
-    await cpuExecutor.stop();
+    if (!options.cpuExecutor) await cpuExecutor.stop();
   });
   await registerContentModule(app, options.pool, shutdown.signal,
     actor => assertBrowserExportAllowed(options.pool, actor), resolveProjectScope, contentVisibility, translator);

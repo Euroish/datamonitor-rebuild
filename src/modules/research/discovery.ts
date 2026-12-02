@@ -1,58 +1,81 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { MonitorResearchDiscoveryRequest, MonitorResearchDiscoveryResponse, ResearchDiscoveryRequest, ResearchDiscoveryResponse } from "../../../packages/contracts/src/research";
 import type { CpuExecutor } from "../../platform/cpu-executor";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
+import { analysisRequestHash, publishAnalysisResult, readAnalysisResult, readEvidenceBuckets } from "./analysis-result";
 import type { DiscoveryAnalysisJob } from "./discovery-analysis";
-import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, validateResearchSample, type ResearchSampleSource, type ResearchTextSample } from "./sample-snapshot";
+import { evidenceRecords } from "./evidence-index";
+import { materializeDiscoveryEvidence } from "./materialize-evidence";
+import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, type ResearchSampleSource, type ResearchTextSample } from "./sample-snapshot";
 import { DISCOVERY_TOKEN_LIMIT } from "./text-sample";
 
 const METHOD = "en-zh-keyword-discovery-v1";
-type DiscoveryResult = Pick<ResearchDiscoveryResponse, "recognizedTextCount" | "unrecognizedTextCount" | "tokenLimitReachedCount" | "keywords" | "phrases">;
+type DiscoveryResult = Pick<ResearchDiscoveryResponse, "recognizedTextCount" | "unrecognizedTextCount" | "tokenLimitReachedCount" | "keywords" | "phrases"> & { evidenceIndex?: string[] };
+type DiscoveryResponse = Omit<MonitorResearchDiscoveryResponse, "monitorId">;
 
 export async function runResearchDiscovery(
-  pool: Pool, actor: Actor, projectId: string, input: ResearchDiscoveryRequest, cpuExecutor: CpuExecutor,
+  pool: Pool, actor: Actor, projectId: string, input: ResearchDiscoveryRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<ResearchDiscoveryResponse> {
-  return { projectId, ...await discover(pool, actor, projectId, input, cpuExecutor) };
+  return { projectId, ...await discover(pool, actor, projectId, input, cpuExecutor, signal) };
 }
 
 export async function runMonitorResearchDiscovery(
-  pool: Pool, actor: Actor, monitorId: string, input: MonitorResearchDiscoveryRequest, cpuExecutor: CpuExecutor,
+  pool: Pool, actor: Actor, monitorId: string, input: MonitorResearchDiscoveryRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<MonitorResearchDiscoveryResponse> {
-  return { monitorId, ...await discover(pool, actor, { monitorId }, input, cpuExecutor) };
+  return { monitorId, ...await discover(pool, actor, { monitorId }, input, cpuExecutor, signal) };
 }
 
 async function discover(
-  pool: Pool, actor: Actor, source: string, input: ResearchDiscoveryRequest, cpuExecutor: CpuExecutor,
+  pool: Pool, actor: Actor, source: string, input: ResearchDiscoveryRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<Omit<ResearchDiscoveryResponse, "projectId">>;
 async function discover(
-  pool: Pool, actor: Actor, source: { monitorId: string }, input: MonitorResearchDiscoveryRequest, cpuExecutor: CpuExecutor,
+  pool: Pool, actor: Actor, source: { monitorId: string }, input: MonitorResearchDiscoveryRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<Omit<MonitorResearchDiscoveryResponse, "monitorId">>;
 async function discover(
   pool: Pool, actor: Actor, source: ResearchSampleSource,
-  input: ResearchDiscoveryRequest | MonitorResearchDiscoveryRequest, cpuExecutor: CpuExecutor,
+  input: ResearchDiscoveryRequest | MonitorResearchDiscoveryRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<Omit<MonitorResearchDiscoveryResponse, "monitorId">> {
   const scope = input.scope ?? {};
   const selection = input.analysisMode ?? "sampled";
+  const requestHash = analysisRequestHash({ scope, selection });
+  if (input.evidence) {
+    const page = input.evidence;
+    return readAnalysisResult<DiscoveryResponse, DiscoveryResponse>(pool, actor, source, "discovery", page.resultId, page.expectedFingerprint, requestHash, signal,
+      async (client, saved) => {
+        const rows = page.kind === "keyword" ? saved.response.keywords : saved.response.phrases;
+        const index = rows.findIndex((row) => ("term" in row ? row.term : row.phrase) === page.key);
+        if (index < 0) fail(422, "Evidence must select a discovered keyword or phrase");
+        const bucket = page.kind === "keyword" ? index : saved.response.keywords.length + index;
+        const indexes = await readEvidenceBuckets(client, saved.id, [bucket]);
+        const records = evidenceRecords(indexes.get(bucket) ?? Buffer.alloc(0), 4, page.offset, page.limit);
+        const selected = rows[index];
+        selected.evidence = await materializeDiscoveryEvidence(client, saved.dependencies, records);
+        selected.evidenceTruncated = selected.contentCount > selected.evidence.length;
+        saved.response.evidencePage = { kind: page.kind, key: page.key, offset: page.offset, limit: page.limit,
+          hasMore: selected.contentCount > page.offset + page.limit };
+        return saved.response;
+      });
+  }
   const started = Date.now();
   let snapshot: ResearchTextSample | undefined;
-  const result = await cpuExecutor.run<DiscoveryResult>(async () => {
+  const analyzed = await cpuExecutor.run<DiscoveryResult>(async () => {
     if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
-    snapshot = await transaction(pool, (client) => loadResearchSample(client, actor, source, scope, selection));
+    snapshot = await transaction(pool, (client) => loadResearchSample(client, actor, source, scope, selection), signal);
     const remaining = RESEARCH_SAMPLE_BUDGET_MS - (Date.now() - started);
     if (remaining <= 1_000) fail(503, "Research analysis timed out");
     return {
       sourceEntry: "src/modules/research/discovery-analysis.ts",
       compiledEntry: "dist/src/modules/research/discovery-analysis.js",
-      workerData: { documents: snapshot.documents, evidence: input.evidence } satisfies DiscoveryAnalysisJob,
+      workerData: { documents: snapshot.documents, collectEvidenceIndex: true } satisfies DiscoveryAnalysisJob,
       timeoutMs: Math.min(12_000, remaining), memoryMb: 192,
     };
-  });
+  }, signal);
   if (!snapshot) fail(503, "Research analysis did not load its input");
-  const finished = snapshot;
-  await transaction(pool, (client) => validateResearchSample(client, actor, source, scope, finished));
+  const { evidenceIndex, ...result } = analyzed;
+  if (!evidenceIndex) fail(503, "Research evidence index was not produced");
   if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
   const segmentationEngine = `Intl.Segmenter/ICU ${process.versions.icu ?? "unknown"}`;
   const analysisFingerprint = createHash("sha256").update(JSON.stringify({
@@ -63,19 +86,14 @@ async function discover(
     undatedSampleCount: snapshot.undatedSampleCount,
     documents: snapshot.documents.map(({ id, fingerprint }) => [id, fingerprint]),
   })).digest("hex");
-  if (input.evidence && input.evidence.expectedFingerprint !== analysisFingerprint) {
-    fail(409, "Research input changed since the evidence request; rerun discovery");
-  }
-  const selected = input.evidence && (input.evidence.kind === "keyword"
-    ? result.keywords.find((row) => row.term === input.evidence!.key)
-    : result.phrases.find((row) => row.phrase === input.evidence!.key));
-  if (input.evidence && !selected) fail(422, "Evidence must select a discovered keyword or phrase");
   const sampling = describeResearchSample(snapshot);
   const status = !sampling.sampledCount ? "empty_scope" : !sampling.sampledWithTextCount ? "no_text"
     : !result.recognizedTextCount ? "no_recognized_tokens" : "ready";
 
-  return {
-    dataVersion: snapshot.ctx.dataVersion, analysisFingerprint, snapshotAt: snapshot.snapshotAt,
+  const resultId = randomUUID();
+  const expiresAt = new Date(Date.parse(snapshot.snapshotAt) + 60 * 60 * 1000).toISOString();
+  const response: DiscoveryResponse = {
+    resultId, expiresAt, dataVersion: snapshot.ctx.dataVersion, analysisFingerprint, snapshotAt: snapshot.snapshotAt,
     generatedAt: new Date().toISOString(), scope: snapshot.ctx.scope, sampling, status,
     method: {
       version: METHOD,
@@ -93,13 +111,13 @@ async function discover(
         selection === "all"
           ? "All currently authorized scoped records are included, but the token limit still applies to each record; this is not complete text or upstream coverage."
           : "Sampling is deterministic and stratified, not random or representative.",
-        "Evidence is an original sentence and can include words beyond the token limit; its offsets and hash refer to the original projected field, not a translation or an edited version.",
+        "Evidence identifies an original sentence and can include words beyond the token limit; excerpts longer than 512 UTF-16 units are truncated at the start of the sentence and may not contain the matched term. Sentence and excerpt offsets and hash refer to the original projected field, not a translation or an edited version.",
       ],
     },
     ...result,
-    evidencePage: input.evidence && selected ? {
-      kind: input.evidence.kind, key: input.evidence.key, offset: input.evidence.offset, limit: input.evidence.limit,
-      hasMore: selected.contentCount > input.evidence.offset + input.evidence.limit,
-    } : null,
+    evidencePage: null,
   };
+  await publishAnalysisResult(pool, actor, source, "discovery", resultId, expiresAt, analysisFingerprint, requestHash, scope, snapshot, response, evidenceIndex, signal);
+  if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
+  return response;
 }

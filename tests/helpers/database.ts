@@ -49,6 +49,28 @@ export async function createTestDatabase(template?: string) {
   };
 }
 
+// Interleave a real committed read and its subsequent publication/authorization check.
+export function afterFirstCommit(pool: Pool, hook: () => Promise<unknown>, onQuery?: (sql: string) => void): Pool {
+  let fired = false;
+  return new Proxy(pool, { get(target, property) {
+    if (property === "connect") return async () => {
+      const client = await target.connect();
+      return new Proxy(client, { get(inner, key) {
+        if (key === "query") return async (...args: unknown[]) => {
+          if (typeof args[0] === "string") onQuery?.(args[0]);
+          const result = await Reflect.apply(inner.query, inner, args);
+          if (!fired && args[0] === "COMMIT") { fired = true; await hook(); }
+          return result;
+        };
+        const value: unknown = Reflect.get(inner, key, inner);
+        return typeof value === "function" ? value.bind(inner) : value;
+      } });
+    };
+    const value: unknown = Reflect.get(target, property, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  } });
+}
+
 export async function testDatabase(schemaDir?: string) {
   const template = schemaDir === undefined ? process.env.TEST_SOURCE_DATABASE_TEMPLATE : undefined;
   const db = await createTestDatabase(template);

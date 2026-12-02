@@ -49,7 +49,7 @@ services:
       context: .
       target: runtime
     init: true
-    stop_grace_period: 20s
+    stop_grace_period: 155s
     environment:
       DATABASE_URL: postgres://monitoring:${POSTGRES_PASSWORD:?required}@db:5432/monitoring
       SESSION_SECRET: ${SESSION_SECRET:?required}

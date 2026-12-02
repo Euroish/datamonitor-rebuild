@@ -7,6 +7,9 @@ import { randomUUID } from "node:crypto";
 import { testDatabase } from "../helpers/database";
 import { runMigrations } from "../../src/storage/schema/run-migrations";
 import { bootstrapOwner } from "../../src/modules/access/sql";
+import { commitContentBatch, prepareContentBatch } from "../../src/modules/content/index";
+import { transaction } from "../../src/storage/db";
+import { batchItem } from "../helpers/content-batch-fixtures";
 
 test("PG16 forward migration failure rolls back DDL/ledger and retired schema stays removed", async (t) => {
   const db = await testDatabase();
@@ -204,6 +207,10 @@ test("PG16 upgrades the committed 073 migration before adding monitor evidence",
     "078_open_topics.sql",
     "079_retire_ai_industry.sql",
     "080_self_service_plan_defaults.sql",
+    "081_workspace_favorite_backfill.sql",
+    "082_research_task_input_fingerprint.sql",
+    "083_research_task_recovery.sql",
+    "084_research_analysis_results.sql",
   ]);
   assert.equal((await db.pool.query("SELECT count(*)::int AS count FROM intel_open_topic")).rows[0].count, 0);
   assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, before.length), before);
@@ -231,8 +238,25 @@ test("PG16 self-service defaults upgrade untouched seeds without reopening opera
   const budgetsBefore = (await db.pool.query("SELECT * FROM source_provider_budget ORDER BY provider")).rows;
   const globalBefore = (await db.pool.query("SELECT * FROM source_global_budget")).rows;
   const ledgerBefore = (await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows;
+  const { rows: [source] } = await db.pool.query<{ id: string; platform_id: string }>(
+    `INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,created_at,updated_at)
+     SELECT gen_random_uuid(),id,'kaix','favorite migration','{"type":"search","query":"favorite"}','post','pull',NOW(),NOW()
+     FROM source WHERE code='reddit' RETURNING id,platform_id`,
+  );
+  const legacy = batchItem(source.id, { externalId: "t3_legacyfav" });
+  const cancelled = batchItem(source.id, { externalId: "t3_cancelledfav" });
+  await transaction(db.pool, client => commitContentBatch(client,
+    { id: source.id, platformId: source.platform_id, platform: "reddit", provider: "kaix", contentKinds: ["post"] },
+    prepareContentBatch([legacy, cancelled]), legacy.fetchedAt));
+  await db.pool.query(`INSERT INTO feed_user_event(user_id,content_id,event_type) VALUES($1,$2,'bookmark'),($1,$3,'bookmark')`,
+    [ownerId, legacy.id, cancelled.id]);
+  await db.pool.query(`INSERT INTO content_annotation(user_id,content_id,favorite,note,revision,created_at,updated_at)
+    VALUES($1,$2,false,'keep',3,NOW(),NOW())`, [ownerId, cancelled.id]);
 
-  assert.deepEqual(await runMigrations({ pool: db.pool }), ["080_self_service_plan_defaults.sql"]);
+  assert.deepEqual(await runMigrations({ pool: db.pool }), ["080_self_service_plan_defaults.sql", "081_workspace_favorite_backfill.sql", "082_research_task_input_fingerprint.sql", "083_research_task_recovery.sql", "084_research_analysis_results.sql"]);
+  assert.deepEqual((await db.pool.query("SELECT content_id,favorite,note,revision FROM content_annotation WHERE user_id=$1 ORDER BY content_id", [ownerId])).rows,
+    [{ content_id: legacy.id, favorite: true, note: "", revision: 1 },
+      { content_id: cancelled.id, favorite: false, note: "keep", revision: 3 }].sort((a, b) => a.content_id.localeCompare(b.content_id)));
   assert.deepEqual((await db.pool.query(
     "SELECT manual_collect_enabled,max_projects,daily_resources FROM plan_collection_policy WHERE plan_tier='free'",
   )).rows, [{ manual_collect_enabled: true, max_projects: 10, daily_resources: 5000 }]);

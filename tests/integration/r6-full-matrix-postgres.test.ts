@@ -7,7 +7,7 @@ import { createSession } from "../../src/modules/access/sql";
 import { analyzeMentionMatrix, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
 import { runMentionMatrix, runMonitorMentionMatrix } from "../../src/modules/research/mention-matrix";
 import { createCpuExecutor, type CpuExecutor } from "../../src/platform/cpu-executor";
-import { testDatabase } from "../helpers/database";
+import { afterFirstCommit, testDatabase } from "../helpers/database";
 
 test("R6 can analyze all records and full stored text within explicit bounds", async (t) => {
   const db = await testDatabase();
@@ -52,14 +52,11 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   assert.equal(result.cells[0].objectMentionCount, 2405);
   assert.equal(result.cells[0].contentCount, 1804, "same sentence is a candidate, not an attribution or verdict");
   const page = await runMentionMatrix(db.pool, actor, projectId, { ...input,
-    evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 700, limit: 50, expectedFingerprint: result.analysisFingerprint },
+    evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 700, limit: 50, resultId: result.resultId, expectedFingerprint: result.analysisFingerprint },
   }, cpu);
   assert.equal(page.cells[0].evidence.length, 50);
   assert.equal(page.evidencePage?.hasMore, true);
   assert.equal(page.analysisFingerprint, result.analysisFingerprint);
-  const monitor = await runMonitorMentionMatrix(db.pool, actor, monitorId, input, cpu);
-  assert.equal(monitor.sampling.sampledCount, 2405);
-  assert.equal(monitor.cells[0].contentCount, 1804);
   const origin = "http://r6-full.test", sessionSecret = "r6-full-session-secret-".repeat(2);
   const app = await buildApp({ pool: db.pool, sessionSecret, origin, secureCookies: false });
   t.after(() => app.close());
@@ -67,7 +64,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   const headers = { origin, cookie: `app_session=${session.token}.${signature}` };
   const projectApi = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`,
     headers, payload: { ...input, evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 700, limit: 5,
-      expectedFingerprint: result.analysisFingerprint } } });
+      resultId: result.resultId, expectedFingerprint: result.analysisFingerprint } } });
   assert.equal(projectApi.statusCode, 200, projectApi.body);
   assert.equal(projectApi.json().cells[0].evidence.length, 5);
   assert.equal(projectApi.json().method.projection, "postgres_full_title_body_v1");
@@ -75,6 +72,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     headers, payload: input });
   assert.equal(monitorApi.statusCode, 200, monitorApi.body);
   assert.equal(monitorApi.json().sampling.sampledCount, 2405);
+  assert.equal(monitorApi.json().cells[0].contentCount, 1804);
 
   const changing: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
@@ -106,21 +104,26 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     }
   };
   const projectEvidence = { ...input, evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 700, limit: 50,
-    expectedFingerprint: result.analysisFingerprint } };
-  await rejectAfter(
+    resultId: result.resultId, expectedFingerprint: result.analysisFingerprint } };
+  const noAnalysis: CpuExecutor = { async run() { throw new Error("Evidence must not rerun the analysis"); }, async stop() {} };
+  const rejectSaved = async (change: () => Promise<unknown>, restore: () => Promise<unknown>, statusCode: number) => {
+    try {
+      await assert.rejects(runMentionMatrix(afterFirstCommit(db.pool, change), actor, projectId, projectEvidence, noAnalysis), { statusCode });
+    } finally {
+      await restore();
+    }
+  };
+  await rejectSaved(
     () => db.pool.query("UPDATE app_session SET expires_at=NOW()-interval '1 minute' WHERE id=$1", [session.id]),
-    () => db.pool.query("UPDATE app_session SET expires_at=NOW()+interval '1 day' WHERE id=$1", [session.id]),
-    (executor) => runMentionMatrix(db.pool, actor, projectId, projectEvidence, executor), 401,
+    () => db.pool.query("UPDATE app_session SET expires_at=NOW()+interval '1 day' WHERE id=$1", [session.id]), 401,
   );
-  await rejectAfter(
+  await rejectSaved(
     () => db.pool.query("UPDATE app_session SET allowed_source_ids='{}' WHERE id=$1", [session.id]),
-    () => db.pool.query("UPDATE app_session SET allowed_source_ids=NULL WHERE id=$1", [session.id]),
-    (executor) => runMentionMatrix(db.pool, actor, projectId, projectEvidence, executor), 404,
+    () => db.pool.query("UPDATE app_session SET allowed_source_ids=NULL WHERE id=$1", [session.id]), 404,
   );
-  await rejectAfter(
+  await rejectSaved(
     () => db.pool.query("DELETE FROM monitor_project_source WHERE project_id=$1 AND collection_source_id=$2", [projectId, sourceId]),
-    () => db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2)", [projectId, sourceId]),
-    (executor) => runMentionMatrix(db.pool, actor, projectId, projectEvidence, executor), 409,
+    () => db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2)", [projectId, sourceId]), 409,
   );
   await rejectAfter(
     () => db.pool.query("DELETE FROM intel_monitor_source WHERE monitor_id=$1 AND collection_source_id=$2", [monitorId, sourceId]),
@@ -177,14 +180,14 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     await db.pool.query("UPDATE content SET engagement_score=$2 WHERE id=$1", [outside.id, outside.engagement_score]);
   }
   await assert.rejects(runMentionMatrix(db.pool, actor, projectId, { ...input, analysisMode: "sampled",
-    evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 0, limit: 5, expectedFingerprint: result.analysisFingerprint },
+    evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 0, limit: 5, resultId: result.resultId, expectedFingerprint: result.analysisFingerprint },
   }, cpu), { statusCode: 409 });
 
   const captureLarge: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
       const ready = typeof job === "function" ? await job() : job;
       assert.equal((ready.workerData as MentionAnalysisJob).documents.length, 2405);
-      return [] as T;
+      return Object.assign([], { evidenceIndex: [] }) as T;
     },
     async stop() {},
   };
@@ -225,19 +228,20 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   await db.pool.query(`UPDATE content SET author_handle=external_id,
     content_references=jsonb_build_array(jsonb_build_object('kind','post','externalId',external_id,'relation','thread_root'))
     WHERE external_id LIKE 'r6-full-%'`);
-  const atLimit = await runMentionMatrix(db.pool, actor, projectId, input, cpu);
-  assert.equal(atLimit.sampling.totalInScope, 10000);
-  assert.equal(atLimit.sampling.sampledCount, 10000);
-  const dense = await runMentionMatrix(db.pool, actor, projectId, { ...input,
+  const denseInput = { ...input,
     objects: Array.from({ length: 6 }, (_, i) => ({ label: `object${i}`, aliases: ["Jackery"] })),
     attributes: Array.from({ length: 8 }, (_, i) => ({ label: `attribute${i}`, aliases: ["support"] })),
-  }, cpu);
-  assert.equal(dense.cells.length, 48);
-  assert.ok(dense.cells.every((cell) => cell.objectMentionCount === 10000 && cell.contentCount === atLimit.cells[0].contentCount));
-  assert.ok(dense.cells.every((cell) => cell.unknownAuthorCount === 0 && cell.unknownThreadCount === 0));
+  };
+  const atLimit = await runMentionMatrix(db.pool, actor, projectId, denseInput, cpu);
+  assert.equal(atLimit.sampling.totalInScope, 10000);
+  assert.equal(atLimit.sampling.sampledCount, 10000);
+  assert.equal(atLimit.cells.length, 48);
+  // The first 100 updates add 25 matches to the original 1,804, followed by 7,595 matching records.
+  assert.ok(atLimit.cells.every((cell) => cell.objectMentionCount === 10000 && cell.contentCount === 9424));
+  assert.ok(atLimit.cells.every((cell) => cell.unknownAuthorCount === 0 && cell.unknownThreadCount === 0));
   const deepPage = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
-    payload: { ...input, evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 9000, limit: 5,
-      expectedFingerprint: atLimit.analysisFingerprint } } });
+    payload: { ...denseInput, evidence: { objectLabel: "object0", attributeLabel: "attribute0", offset: 9000, limit: 5,
+      resultId: atLimit.resultId, expectedFingerprint: atLimit.analysisFingerprint } } });
   assert.equal(deepPage.statusCode, 200, deepPage.body);
   assert.equal(deepPage.json().cells[0].evidence.length, 5);
   await db.pool.query(`INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)

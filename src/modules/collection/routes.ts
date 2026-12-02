@@ -113,6 +113,7 @@ async function applySourcePatch(
       [source.id],
     );
   }
+  if (body.schedule) await audit(client, actor, "source.schedule.updated", source.id);
   return { updated: true };
 }
 
@@ -294,7 +295,11 @@ export async function collectionRoutes(
     async (request) => {
       if (request.actor!.clientKind !== "browser") fail(403, "Create sources from a browser administrator session");
       const { target } = validateSource(providers, request.body);
-      return { source: await insertSource(pool, request.body, target) };
+      return transaction(pool, async (client) => {
+        const source = await insertSource(client, request.body, target);
+        if (request.body.schedule) await audit(client, request.actor!, "source.schedule.updated", source.id);
+        return { source };
+      });
     },
   );
   api.patch(

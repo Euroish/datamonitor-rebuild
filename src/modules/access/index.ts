@@ -19,6 +19,7 @@ export {
   listUsersForQuotaSummary,
   pruneExpiredBrowserSessions,
   refreshBrowserActor,
+  refreshMachineReadActor,
   updateUserQuotaOverride,
   writeAuditLog,
 } from "./sql";

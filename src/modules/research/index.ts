@@ -1,13 +1,12 @@
 export { researchRoutes, researchRoutes as registerResearchModule } from "./routes";
 export { runL1ResearchOverview } from "./overview";
-export { runL2ResearchComparison, clearL2ResearchCacheForTests } from "./comparison";
+export { runL2ResearchComparison } from "./comparison";
 export { runResearchDiscovery } from "./discovery";
 export { runMentionMatrix } from "./mention-matrix";
 export {
   buildScopedSql,
   deriveTargetIdentity,
   getProjectResearchScopeTree,
-  loadResearchAggregationScope,
   resolveResearchContext,
   type ResolvedResearchContext,
 } from "./scope";
@@ -25,5 +24,6 @@ export {
   getResearchTaskEvidence,
   getResearchTaskResult,
   listResearchTasks,
+  pruneResearchArtifacts,
   retryResearchTask,
 } from "./tasks";

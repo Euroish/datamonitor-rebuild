@@ -10,7 +10,8 @@ import {
   startMonitorRefreshWorker,
 } from "../../../src/modules/intelligence/index";
 import { attachBatchToProjectInTx } from "../../../src/modules/projects/index";
-import { createCredentialVault, startWorker } from "../../../src/modules/collection/index";
+import { createCredentialVault, purgeExpiredRawChunks, startWorker } from "../../../src/modules/collection/index";
+import { pruneResearchArtifacts } from "../../../src/modules/research/index";
 import { BlueskyAppViewContentConnector } from "../../../src/connectors/bluesky/bluesky-appview-content.connector";
 import { createApifyFetch } from "../../../src/connectors/apify/apify-fetch";
 import { resolveKaixConfig } from "../../../src/connectors/reddit/kaix.config";
@@ -19,6 +20,7 @@ import { redCrawler } from "../../../src/connectors/reddit/red-crawler";
 import { webSource } from "../../../src/connectors/web/sources";
 import { scrapeBadger } from "../../../src/connectors/x/scrapebadger";
 import { twitterApis } from "../../../src/connectors/x/twitterapis";
+import { createCpuExecutor } from "../../../src/platform/cpu-executor";
 import { createTranslatorFromEnv } from "../../../src/platform/text-translator";
 import { createPool } from "../../../src/storage/db";
 import { buildApp } from "./app";
@@ -36,6 +38,8 @@ export async function main() {
   if (mfa && new URL(origin).protocol !== "https:") throw new Error("Administrator MFA requires HTTPS");
   const pool = createPool(undefined, 8);
   const workerPool = createPool(undefined, 4);
+  const cpuExecutor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
+  const started: Array<() => Promise<void>> = [() => cpuExecutor.stop()];
   try {
     const sessionSecret = process.env.SESSION_SECRET ?? "";
     const authThrottleKey = process.env.AUTH_THROTTLE_KEY || undefined;
@@ -74,6 +78,8 @@ export async function main() {
     const translator = createTranslatorFromEnv(process.env);
     const app = await buildApp({
       pool,
+      researchPool: workerPool,
+      cpuExecutor,
       providers,
       translator,
       credentialVault: vault,
@@ -96,6 +102,7 @@ export async function main() {
           }
         : undefined,
     });
+    started.push(() => app.close());
     await app.listen({
       host: process.env.HOST ?? "127.0.0.1",
       port: Number(process.env.PORT ?? 3000),
@@ -103,16 +110,19 @@ export async function main() {
     const monitorWorker = startMonitorRefreshWorker(
       workerPool, providers, (error) => app.log.error({ err: error }, "Monitor refresh failed"),
     );
+    started.push(() => monitorWorker.stop());
     const translationPrewarmer = startFeedTranslationPrewarmer(
       workerPool,
       translator,
       (error) => app.log.error({ err: error }, "Feed translation prewarm failed"),
     );
+    started.push(() => translationPrewarmer.stop());
     const worker = startWorker(
       workerPool,
       providers,
       (error) => app.log.error({ err: error }, "Collection worker failed"),
       {
+        cpuExecutor,
         onProjectBatchCommitted: attachBatchToProjectInTx,
         authorizeScheduledSourceDispatch,
         onSourceContentCommitted: () => {
@@ -121,23 +131,39 @@ export async function main() {
         },
       },
     );
+    started.push(() => worker.stop());
+    let sessionCleanupRun: Promise<void> | undefined;
     const sessionCleanup = setInterval(() => {
-      void pruneAccessArtifacts(workerPool).catch(() =>
-        app.log.error("Access challenge and session cleanup failed"),
-      );
-      void pruneFeedArtifacts(workerPool).catch(() =>
-        app.log.error("Feed seen/event artifact cleanup failed"),
-      );
+      if (sessionCleanupRun) return;
+      sessionCleanupRun = Promise.all([
+        pruneAccessArtifacts(workerPool).catch(() => app.log.error("Access challenge and session cleanup failed")),
+        pruneFeedArtifacts(workerPool).catch(() => app.log.error("Feed seen/event artifact cleanup failed")),
+      ]).then(() => undefined).finally(() => { sessionCleanupRun = undefined; });
     }, 60 * 60 * 1000);
     sessionCleanup.unref();
+    let rawCleanupRun: Promise<void> | undefined;
+    const cleanRaw = () => {
+      if (rawCleanupRun) return;
+      rawCleanupRun = Promise.all([
+        purgeExpiredRawChunks(workerPool).catch((error) => app.log.error({ err: error }, "Raw archive cleanup failed")),
+        pruneResearchArtifacts(workerPool).catch((error) => app.log.error({ err: error }, "Research artifact cleanup failed")),
+      ])
+        .then(() => undefined)
+        .finally(() => { rawCleanupRun = undefined; });
+    };
+    cleanRaw();
+    const rawCleanup = setInterval(cleanRaw, 60 * 1000);
+    rawCleanup.unref();
     let stopping = false;
     const stop = async () => {
       if (stopping) return;
       stopping = true;
-      const deadline = setTimeout(() => process.exit(1), 15000);
+      const deadline = setTimeout(() => process.exit(1), 150_000);
       deadline.unref();
       clearInterval(sessionCleanup);
-      await Promise.all([app.close(), worker.stop(), monitorWorker.stop(), translationPrewarmer.stop()]);
+      clearInterval(rawCleanup);
+      await Promise.all([app.close(), worker.stop(), monitorWorker.stop(), translationPrewarmer.stop(), sessionCleanupRun, rawCleanupRun]);
+      await cpuExecutor.stop();
       await Promise.all([pool.end(), workerPool.end()]);
       clearTimeout(deadline);
     };
@@ -148,6 +174,7 @@ export async function main() {
       void stop();
     });
   } catch (error) {
+    for (const close of started.reverse()) await close().catch(() => {});
     await Promise.all([pool.end(), workerPool.end()]);
     throw error;
   }

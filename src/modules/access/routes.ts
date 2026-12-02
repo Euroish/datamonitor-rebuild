@@ -309,15 +309,23 @@ export async function accessRoutes(
       if (scopes.includes("ingest") && !allowedSourceIds.length) fail(422, "Ingest keys require allowed sources");
       if (!(await options.validateSourceIds(pool, allowedSourceIds)))
         fail(422, "Unknown allowed source");
-      return createSession(
-        pool,
-        actor.userId,
-        "machine",
-        scopes,
-        allowedSourceIds,
-        expiresInDays,
-        label,
-      );
+      return transaction(pool, async (client) => {
+        const session = await createSession(
+          client,
+          actor.userId,
+          "machine",
+          scopes,
+          allowedSourceIds,
+          expiresInDays,
+          label,
+        );
+        await client.query(
+          `INSERT INTO app_audit_log(id,actor_user_id,action,resource_type,resource_id,request_id,completed_at)
+           VALUES($1,$2,'auth.machine_key.created','session',$3,$4,NOW())`,
+          [randomUUID(), actor.userId, session.id, request.id],
+        );
+        return session;
+      });
     },
   );
   api.delete(
@@ -326,10 +334,19 @@ export async function accessRoutes(
     async (request) => {
       if (request.actor!.clientKind !== "browser")
         fail(403, "Browser session required");
-      await pool.query(
-        "DELETE FROM app_session WHERE id=$1 AND user_id=$2 AND client_kind='machine'",
-        [request.params.id, request.actor!.userId],
-      );
+      await transaction(pool, async (client) => {
+        const result = await client.query(
+          "DELETE FROM app_session WHERE id=$1 AND user_id=$2 AND client_kind='machine'",
+          [request.params.id, request.actor!.userId],
+        );
+        if (result.rowCount) {
+          await client.query(
+            `INSERT INTO app_audit_log(id,actor_user_id,action,resource_type,resource_id,request_id,completed_at)
+             VALUES($1,$2,'auth.machine_key.revoked','session',$3,$4,NOW())`,
+            [randomUUID(), request.actor!.userId, request.params.id, request.id],
+          );
+        }
+      });
       return { revoked: true };
     },
   );

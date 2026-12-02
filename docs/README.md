@@ -9,7 +9,7 @@ SIFTLINE 是以采集与持续监控为核心的公开数据分析产品：用�
 
 ## 当前入口
 
-先读[当前状态](status.md) → [主计划](plans/v2-reconstruction.md) → [R Fix](plans/r-fix.md) 或任务所在领域。R6 暂停新开发，R7 可独立消费无阻塞的已发布能力。
+先读[当前状态](status.md) → [主计划](plans/v2-reconstruction.md) → 当前任务所在领域。[R Fix](plans/r-fix.md) 已完成源码与隔离验证收口，可继续 R6；R7 只消费实际已发布的能力。
 
 | 文档 | 用途 |
 |---|---|

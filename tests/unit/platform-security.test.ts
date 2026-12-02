@@ -12,7 +12,11 @@ const machine = "Bearer " + "a".repeat(43);
 
 test("auth validates browser identity, origin, payload size and cookie format before DB access", async (t) => {
   let queries = 0;
-  const pool = { async query() { queries++; throw new Error("unexpected DB query"); } } as unknown as Pool;
+  const pool = { async query(sql: string) {
+    if (sql.includes("UPDATE intel_research_task task") && sql.includes("FOR UPDATE SKIP LOCKED")) return { rows: [] };
+    queries++;
+    throw new Error("unexpected DB query");
+  } } as unknown as Pool;
   const app = await buildApp({ pool, origin, sessionSecret });
   t.after(() => app.close());
   const bad = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { authorization: machine }, payload: login });

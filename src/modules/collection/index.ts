@@ -48,7 +48,6 @@ export {
   resolveProviderMeta,
 } from "./provider-registry";
 export {
-  persistRawChunk,
   purgeExpiredRawChunks,
   purgeRawChunk,
   readAndVerifyRawChunk,

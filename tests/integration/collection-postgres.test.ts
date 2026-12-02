@@ -685,7 +685,10 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
     let dbQueries = 0;
     const origQuery = db.pool.query.bind(db.pool);
     const spyPool = Object.create(db.pool);
-    spyPool.query = (...args: unknown[]) => { dbQueries++; return origQuery(...(args as [string])); };
+    spyPool.query = (...args: unknown[]) => {
+      if (!(typeof args[0] === "string" && args[0].includes("UPDATE intel_research_task task") && args[0].includes("FOR UPDATE SKIP LOCKED"))) dbQueries++;
+      return origQuery(...(args as [string]));
+    };
     const limited = await buildApp({
       pool: spyPool, sessionSecret: "rate-limit-secret-".repeat(3), origin, secureCookies: false, rateLimitMax: 1,
     });
@@ -831,6 +834,11 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
     for (let i = 0; i < 3; i++) kaixIds.push(await enqueue(await createSource(`Slot ${i}`)));
     const feedId = await enqueue(await createSource("Independent feed", { isFeed: true }));
     await Promise.all(Array.from({ length: 4 }, tick));
+    // Concurrent transactions can defer briefly when a peer's reservation is newer than their start time.
+    for (let attempt = 0; starts.length < 2 && attempt < 20; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      await tick();
+    }
     assert.equal(starts.length, 2);
     // An initial claimant can lose the slot race; let it take another turn.
     if ((await job(feedId)).status === "queued") assert.equal(await tick(), true);
@@ -991,7 +999,8 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
     const before = starts.length;
     const work = tick();
     try {
-      await ready;
+      const enteredDispatch = await Promise.race([ready.then(() => true), work.then(() => false)]);
+      assert.equal(enteredDispatch, true, "worker finished without entering the paused dispatch");
       assert.equal((await job(id)).provider_state.phase, "starting");
       assert.equal((await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/cancel`, headers, payload: {} })).statusCode, 200);
       await db.pool.query("UPDATE source_collection_job SET lease_until=now()-interval '1 day' WHERE id=$1", [id]);

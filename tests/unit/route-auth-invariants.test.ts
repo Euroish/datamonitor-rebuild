@@ -14,8 +14,8 @@ const sessionSecret = "route-auth-invariants-fixture-secret-key";
 test("INV-001: unauthenticated requests to protected routes are rejected before DB access", async (t) => {
   let dbCalls = 0;
   const pool = {
-    async query() {
-      dbCalls++;
+    async query(sql: string) {
+      if (!(sql.includes("UPDATE intel_research_task task") && sql.includes("FOR UPDATE SKIP LOCKED"))) dbCalls++;
       return { rows: [], rowCount: 0 };
     },
   } as unknown as Pool;

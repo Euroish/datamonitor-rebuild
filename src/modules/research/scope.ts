@@ -13,6 +13,8 @@ import type {
   ResearchTargetGroup,
 } from "../../../packages/contracts/src/research";
 import { fail } from "../../shared/errors";
+import { transaction } from "../../storage/db";
+import { refreshBrowserActor, refreshMachineReadActor } from "../access/index";
 import {
   contentVisibility,
   listSourcesByIds,
@@ -459,9 +461,9 @@ function selectResearchScope<T extends NormalizedMonitorResearchScope["timeBasis
 export function buildScopedSql(
   actor: Actor,
   ctx: ScopedResearchContext,
+  options: { contentIds?: string[]; limit?: number } = {},
 ): {
   cteSql: string;
-  membershipSql: string;
   values: unknown[];
 } {
   const { dataset, scope, effectiveBatchMappings, effectiveSourceMappings, useBatchMappings } = ctx;
@@ -495,6 +497,7 @@ export function buildScopedSql(
     values.push(val);
     return `$${values.length}`;
   };
+  const selectedIds = options.contentIds ? bind(options.contentIds) : null;
   const timeColumn = monitorTime ? "COALESCE(c.created_at_source,c.first_seen_at)"
     : scope.timeBasis === "collected" ? "c.first_seen_at" : "c.created_at_source";
   const monitorTimeClause = monitorTime
@@ -523,6 +526,7 @@ export function buildScopedSql(
         JOIN collection_batch cb ON cb.id = m.batch_id AND cb.discarded_at IS NULL
         JOIN collection_batch_item cbi ON cbi.batch_id = cb.id
         JOIN content_discovery d ON d.content_id = cbi.content_id AND d.collection_source_id = cb.collection_source_id
+        ${selectedIds ? `WHERE cbi.content_id = ANY(${selectedIds}::uuid[])` : ""}
       )`;
   } else {
     const sIds = bind(effectiveSourceMappings.map((m) => m.sourceId));
@@ -543,17 +547,15 @@ export function buildScopedSql(
           d.collection_source_id AS source_id
         FROM mapping m
         JOIN content_discovery d ON d.collection_source_id = m.source_id
+        ${selectedIds ? `WHERE d.content_id = ANY(${selectedIds}::uuid[])` : ""}
       )`;
   }
 
   const tables = compiled.needsSearchDocument ? contentTables : contentSourceTables;
   const includeUndatedClause = scope.includeUndated ? "" : ` AND ${timeColumn} IS NOT NULL`;
+  const idClause = selectedIds ? ` AND c.id = ANY(${selectedIds}::uuid[])` : "";
+  const limitClause = options.limit === undefined ? "" : ` LIMIT ${bind(options.limit)}`;
 
-  const membershipSql = `WITH ${membershipCte}
-    SELECT rm.content_id, rm.target_key, rm.target_label, rm.target_type, rm.source_id
-    FROM ${tables}
-    JOIN raw_memberships rm ON rm.content_id = c.id
-    WHERE c.availability = 'available' AND (${compiled.text})${monitorTimeClause}${includeUndatedClause}`;
   const cteSql = `WITH ${membershipCte},
     dedup_content AS MATERIALIZED (
       SELECT DISTINCT ON (c.id)
@@ -579,8 +581,8 @@ export function buildScopedSql(
         p.code AS platform
       FROM ${tables}
       JOIN raw_memberships rm ON rm.content_id = c.id
-      WHERE c.availability = 'available' AND (${compiled.text})${monitorTimeClause}${includeUndatedClause}
-      ORDER BY c.id
+      WHERE c.availability = 'available' AND (${compiled.text})${monitorTimeClause}${includeUndatedClause}${idClause}
+      ORDER BY c.id${limitClause}
     ),
     scoped_memberships AS MATERIALIZED (
       SELECT rm.content_id, rm.target_key, rm.target_label, rm.target_type, rm.source_id
@@ -588,118 +590,99 @@ export function buildScopedSql(
       JOIN dedup_content dc ON dc.id = rm.content_id
     )`;
 
-  return { cteSql, membershipSql, values };
-}
-
-/** Resolve visibility once, then bind the actual scope cardinality for the PG16 planner.
- * Call inside a repeatable-read, read-only transaction so both statements see the same content.
- */
-export async function loadResearchAggregationScope(client: PoolClient, actor: Actor, ctx: ResolvedResearchContext) {
-  const scope = buildScopedSql(actor, ctx);
-  const { rows } = await client.query<{
-    content_id: string; target_key: string; target_label: string; target_type: string; source_id: string;
-  }>(scope.membershipSql, scope.values);
-  const contentIds = [...new Set(rows.map((r) => r.content_id))];
-  return {
-    values: [contentIds, rows.map((r) => r.content_id), rows.map((r) => r.target_key),
-      rows.map((r) => r.target_label), rows.map((r) => r.target_type), rows.map((r) => r.source_id)],
-    cteSql: `WITH scoped_memberships AS (
-      SELECT * FROM UNNEST($2::uuid[], $3::text[], $4::text[], $5::text[], $6::uuid[])
-      AS sm(content_id, target_key, target_label, target_type, source_id)
-    ), dedup_content AS MATERIALIZED (
-      SELECT c.id, c.source_id AS platform_id, c.kind, c.external_id, c.author_handle,
-        c.community_name, c.intent_tag, c.created_at_source, c.first_seen_at, c.metric_score,
-        c.metric_comments, c.metric_views, c.metric_likes, c.metric_reposts,
-        c.engagement_score, c.discussion_ratio, p.code AS platform
-      FROM ${contentSourceTables}
-      WHERE c.id = ANY($1::uuid[])
-    )`,
-  };
+  return { cteSql, values };
 }
 
 export async function getProjectResearchScopeTree(
   pool: Pool,
   actor: Actor,
   projectId: string,
+  signal?: AbortSignal,
 ): Promise<ResearchScopeTreeResponse> {
-  const ctx = await resolveResearchContext(pool, actor, projectId, {});
-  const baseResponse: ResearchScopeTreeResponse = {
-    project: {
-      id: ctx.project.id,
-      name: ctx.project.name,
-      description: ctx.project.description,
-      datasetMode: ctx.project.dataset_mode,
-      visibility: ctx.project.visibility,
-      revision: ctx.project.revision,
-      threadAware: ctx.project.thread_aware,
-      includePushInTrends: ctx.project.include_push_in_trends,
-      canEdit: ctx.project.can_edit,
-    },
-    dataVersion: ctx.dataVersion,
-    targetGroups: ctx.targetGroups,
-    availablePlatforms: [],
-    availableKinds: [],
-    availableCommunities: [],
-    availableLanguages: [],
-    dateBounds: {
-      minPublishedAt: null,
-      maxPublishedAt: null,
-      minCollectedAt: null,
-      maxCollectedAt: null,
-      totalCount: 0,
-      undatedCount: 0,
-    },
-  };
+  return transaction(pool, async (client) => {
+    await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    await client.query("SET LOCAL statement_timeout = '8000'");
+    const currentActor = actor.clientKind === "browser"
+      ? await refreshBrowserActor(client, actor) : await refreshMachineReadActor(client, actor);
+    const ctx = await resolveResearchContext(client, currentActor, projectId, {});
+    const baseResponse: ResearchScopeTreeResponse = {
+      project: {
+        id: ctx.project.id,
+        name: ctx.project.name,
+        description: ctx.project.description,
+        datasetMode: ctx.project.dataset_mode,
+        visibility: ctx.project.visibility,
+        revision: ctx.project.revision,
+        threadAware: ctx.project.thread_aware,
+        includePushInTrends: ctx.project.include_push_in_trends,
+        canEdit: ctx.project.can_edit,
+      },
+      dataVersion: ctx.dataVersion,
+      targetGroups: ctx.targetGroups,
+      availablePlatforms: [],
+      availableKinds: [],
+      availableCommunities: [],
+      availableLanguages: [],
+      dateBounds: {
+        minPublishedAt: null,
+        maxPublishedAt: null,
+        minCollectedAt: null,
+        maxCollectedAt: null,
+        totalCount: 0,
+        undatedCount: 0,
+      },
+    };
 
-  if (ctx.scope.emptySelection) return baseResponse;
+    if (ctx.scope.emptySelection) return baseResponse;
 
-  const { cteSql, values } = buildScopedSql(actor, ctx);
-  const { rows: [summary] } = await pool.query<{
-    platforms: Array<{ platform: ContentPlatform; count: number }> | null;
-    kinds: Array<{ kind: "post" | "comment" | "article"; count: number }> | null;
-    communities: Array<{ community: string; count: number }> | null;
-    languages: Array<{ language: string; count: number }> | null;
-    min_pub: Date | null;
-    max_pub: Date | null;
-    min_col: Date | null;
-    max_col: Date | null;
-    total_count: number;
-    undated_count: number;
-  }>(
-    `${cteSql}
-    SELECT
-      (SELECT COALESCE(jsonb_agg(jsonb_build_object('platform', platform, 'count', cnt) ORDER BY cnt DESC, platform), '[]'::jsonb)
-       FROM (SELECT platform, COUNT(*)::int AS cnt FROM dedup_content GROUP BY platform) p) AS platforms,
-      (SELECT COALESCE(jsonb_agg(jsonb_build_object('kind', kind, 'count', cnt) ORDER BY cnt DESC, kind), '[]'::jsonb)
-       FROM (SELECT kind, COUNT(*)::int AS cnt FROM dedup_content GROUP BY kind) k) AS kinds,
-      (SELECT COALESCE(jsonb_agg(jsonb_build_object('community', community_name, 'count', cnt) ORDER BY cnt DESC, community_name), '[]'::jsonb)
-       FROM (SELECT community_name, COUNT(*)::int AS cnt FROM dedup_content WHERE community_name IS NOT NULL GROUP BY community_name ORDER BY cnt DESC LIMIT 60) cm) AS communities,
-      (SELECT COALESCE(jsonb_agg(jsonb_build_object('language', language, 'count', cnt) ORDER BY cnt DESC, language), '[]'::jsonb)
-       FROM (SELECT language, COUNT(*)::int AS cnt FROM dedup_content WHERE language IS NOT NULL GROUP BY language ORDER BY cnt DESC LIMIT 30) lg) AS languages,
-      MIN(created_at_source) AS min_pub,
-      MAX(created_at_source) AS max_pub,
-      MIN(first_seen_at) AS min_col,
-      MAX(first_seen_at) AS max_col,
-      COUNT(*)::int AS total_count,
-      COUNT(*) FILTER (WHERE created_at_source IS NULL)::int AS undated_count
-    FROM dedup_content`,
-    values,
-  );
+    const { cteSql, values } = buildScopedSql(currentActor, ctx);
+    const { rows: [summary] } = await client.query<{
+      platforms: Array<{ platform: ContentPlatform; count: number }> | null;
+      kinds: Array<{ kind: "post" | "comment" | "article"; count: number }> | null;
+      communities: Array<{ community: string; count: number }> | null;
+      languages: Array<{ language: string; count: number }> | null;
+      min_pub: Date | null;
+      max_pub: Date | null;
+      min_col: Date | null;
+      max_col: Date | null;
+      total_count: number;
+      undated_count: number;
+    }>(
+      `${cteSql}
+      SELECT
+        (SELECT COALESCE(jsonb_agg(jsonb_build_object('platform', platform, 'count', cnt) ORDER BY cnt DESC, platform), '[]'::jsonb)
+         FROM (SELECT platform, COUNT(*)::int AS cnt FROM dedup_content GROUP BY platform) p) AS platforms,
+        (SELECT COALESCE(jsonb_agg(jsonb_build_object('kind', kind, 'count', cnt) ORDER BY cnt DESC, kind), '[]'::jsonb)
+         FROM (SELECT kind, COUNT(*)::int AS cnt FROM dedup_content GROUP BY kind) k) AS kinds,
+        (SELECT COALESCE(jsonb_agg(jsonb_build_object('community', community_name, 'count', cnt) ORDER BY cnt DESC, community_name), '[]'::jsonb)
+         FROM (SELECT community_name, COUNT(*)::int AS cnt FROM dedup_content WHERE community_name IS NOT NULL GROUP BY community_name ORDER BY cnt DESC LIMIT 60) cm) AS communities,
+        (SELECT COALESCE(jsonb_agg(jsonb_build_object('language', language, 'count', cnt) ORDER BY cnt DESC, language), '[]'::jsonb)
+         FROM (SELECT language, COUNT(*)::int AS cnt FROM dedup_content WHERE language IS NOT NULL GROUP BY language ORDER BY cnt DESC LIMIT 30) lg) AS languages,
+        MIN(created_at_source) AS min_pub,
+        MAX(created_at_source) AS max_pub,
+        MIN(first_seen_at) AS min_col,
+        MAX(first_seen_at) AS max_col,
+        COUNT(*)::int AS total_count,
+        COUNT(*) FILTER (WHERE created_at_source IS NULL)::int AS undated_count
+      FROM dedup_content`,
+      values,
+    );
 
-  if (!summary) return baseResponse;
-  return {
-    ...baseResponse,
-    availablePlatforms: summary.platforms ?? [],
-    availableKinds: summary.kinds ?? [],
-    availableCommunities: summary.communities ?? [],
-    availableLanguages: summary.languages ?? [],
-    dateBounds: {
-      minPublishedAt: summary.min_pub?.toISOString() ?? null,
-      maxPublishedAt: summary.max_pub?.toISOString() ?? null,
-      minCollectedAt: summary.min_col?.toISOString() ?? null,
-      maxCollectedAt: summary.max_col?.toISOString() ?? null,
-      totalCount: summary.total_count ?? 0,
-      undatedCount: summary.undated_count ?? 0,
-    },
-  };
+    if (!summary) return baseResponse;
+    return {
+      ...baseResponse,
+      availablePlatforms: summary.platforms ?? [],
+      availableKinds: summary.kinds ?? [],
+      availableCommunities: summary.communities ?? [],
+      availableLanguages: summary.languages ?? [],
+      dateBounds: {
+        minPublishedAt: summary.min_pub?.toISOString() ?? null,
+        maxPublishedAt: summary.max_pub?.toISOString() ?? null,
+        minCollectedAt: summary.min_col?.toISOString() ?? null,
+        maxCollectedAt: summary.max_col?.toISOString() ?? null,
+        totalCount: summary.total_count ?? 0,
+        undatedCount: summary.undated_count ?? 0,
+      },
+    };
+  }, signal);
 }

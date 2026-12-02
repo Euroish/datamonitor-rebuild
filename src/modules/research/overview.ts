@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { ContentPlatform } from "../../../packages/contracts/src/common";
@@ -16,6 +15,7 @@ import type {
   L1TrendPoint,
   NormalizedAnalysisScope,
 } from "../../../packages/contracts/src/research";
+import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import {
   interpretEngagement,
@@ -27,47 +27,11 @@ import {
   interpretTrend,
   type InterpretLang,
 } from "./interpret";
-import { loadResearchAggregationScope, resolveResearchContext, type ResolvedResearchContext } from "./scope";
+import { buildScopedSql, resolveResearchContext, type ResolvedResearchContext } from "./scope";
+import { prepareSynchronousGuard, validateSynchronousGuard } from "./synchronous-guard";
 
 const METHOD_VERSION = "1.0.0";
-const L1_CACHE_MAX = 64;
-const L1_CACHE_TTL_MS = 60_000;
-const l1InFlight = new Map<string, Promise<L1OverviewResponse>>();
-const l1Cache = new Map<string, { expiresAt: number; value: L1OverviewResponse }>();
-
-function cacheKeyForL1(
-  actor: Actor,
-  projectId: string,
-  dataVersion: string,
-  scope: NormalizedAnalysisScope,
-  lang: InterpretLang,
-): string {
-  const actorKey = [actor.role, actor.userId ?? null, actor.allowedSourceIds];
-  return createHash("sha256")
-    .update(JSON.stringify([actorKey, projectId, dataVersion, scope, lang]))
-    .digest("hex");
-}
-
-function readL1Cache(key: string): L1OverviewResponse | undefined {
-  const hit = l1Cache.get(key);
-  if (!hit) return undefined;
-  if (Date.now() > hit.expiresAt) {
-    l1Cache.delete(key);
-    return undefined;
-  }
-  l1Cache.delete(key);
-  l1Cache.set(key, hit);
-  return hit.value;
-}
-
-function writeL1Cache(key: string, value: L1OverviewResponse): void {
-  if (l1Cache.size >= L1_CACHE_MAX) {
-    const oldest = l1Cache.keys().next().value;
-    if (oldest !== undefined) l1Cache.delete(oldest);
-  }
-  l1Cache.set(key, { expiresAt: Date.now() + L1_CACHE_TTL_MS, value });
-}
-
+let activeOverviews = 0;
 function buildEmptyL1Response(
   ctx: ResolvedResearchContext,
   lang: InterpretLang,
@@ -175,8 +139,7 @@ async function queryL1OverviewData(
   ctx: ResolvedResearchContext,
   lang: InterpretLang,
 ): Promise<L1OverviewResponse> {
-  await client.query("SET LOCAL statement_timeout = '8000'");
-  const { cteSql, values } = await loadResearchAggregationScope(client, actor, ctx);
+  const { cteSql, values } = buildScopedSql(actor, ctx);
   const { project, dataVersion, scope } = ctx;
   const tsExpr = scope.timeBasis === "collected" ? "dc.first_seen_at" : "dc.created_at_source";
   const bucketStep =
@@ -765,27 +728,25 @@ export async function runL1ResearchOverview(
   actor: Actor,
   projectId: string,
   input: AnalysisScopeRequest = {},
+  signal?: AbortSignal,
 ): Promise<L1OverviewResponse> {
-  const lang: InterpretLang = input.lang === "en" ? "en" : "zh";
-  const ctx = await resolveResearchContext(pool, actor, projectId, input);
-  if (ctx.scope.emptySelection) {
-    return buildEmptyL1Response(ctx, lang, new Date().toISOString());
+  if (activeOverviews >= 2) fail(503, "Research overview is busy");
+  activeOverviews++;
+  try {
+    const lang: InterpretLang = input.lang === "en" ? "en" : "zh";
+    // Recompute until a cache key can prove the complete input and authorization.
+    const { response, guard } = await transaction(pool, async (client) => {
+      await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      await client.query("SET LOCAL statement_timeout = '8000'");
+      const ctx = await resolveResearchContext(client, actor, projectId, input);
+      const response = ctx.scope.emptySelection ? buildEmptyL1Response(ctx, lang, new Date().toISOString())
+        : await queryL1OverviewData(client, actor, ctx, lang);
+      const guard = await prepareSynchronousGuard(client, actor, ctx, "l1", response.analyses.topContent.data.items.map((item) => item.id));
+      return { response, guard };
+    }, signal);
+    await validateSynchronousGuard(pool, actor, projectId, input, "l1", guard, signal);
+    return response;
+  } finally {
+    activeOverviews--;
   }
-
-  const key = cacheKeyForL1(actor, projectId, ctx.dataVersion, ctx.scope, lang);
-  const cached = readL1Cache(key);
-  if (cached) return cached;
-
-  const pending = l1InFlight.get(key);
-  if (pending) return pending;
-
-  const calculation = transaction(pool, async (client) => {
-    await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    return queryL1OverviewData(client, actor, ctx, lang);
-  }).then((result) => {
-    writeL1Cache(key, result);
-    return result;
-  }).finally(() => l1InFlight.delete(key));
-  l1InFlight.set(key, calculation);
-  return calculation;
 }

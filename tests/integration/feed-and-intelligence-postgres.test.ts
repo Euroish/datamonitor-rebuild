@@ -458,7 +458,7 @@ test("content enrichment, source removal, feed anti-repeat and monitor rollups p
   });
   assert.equal(hotBoard.statusCode, 200, hotBoard.body);
   assert.equal(hotBoard.json().items.length, 1);
-  assert.equal(hotBoard.json().items[0].card.viewerState.bookmarked, true);
+  assert.equal(hotBoard.json().items[0].card.viewerState.bookmarked, false, "bookmark events do not set workspace favorites");
   assert.deepEqual(hotBoard.json().items[0].sparkline, [
     Number((Math.log1p(180) + 1.6 * Math.log1p(45)).toFixed(4)),
     Number((Math.log1p(420) + 1.6 * Math.log1p(110)).toFixed(4)),

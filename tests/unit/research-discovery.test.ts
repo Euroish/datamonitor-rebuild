@@ -4,6 +4,7 @@ import test from "node:test";
 import type { Pool } from "pg";
 import type { Actor } from "../../packages/contracts/src/access";
 import { analyzeResearchDiscovery, type DiscoveryAnalysisJob } from "../../src/modules/research/discovery-analysis";
+import { evidenceRecords } from "../../src/modules/research/evidence-index";
 import { runMonitorResearchDiscovery, runResearchDiscovery } from "../../src/modules/research/discovery";
 import type { ResearchTextDocument } from "../../src/modules/research/text-sample";
 import { CpuExecutorBusyError, createCpuExecutor } from "../../src/platform/cpu-executor";
@@ -28,8 +29,9 @@ test("full discovery waits for CPU admission before reading project or monitor s
     await assert.rejects(runMonitorResearchDiscovery(pool, actor, "monitor", { analysisMode: "all" }, executor), CpuExecutorBusyError);
     assert.equal(dbCalls, 0);
   } finally {
-    await executor.stop();
+    const stopped = executor.stop();
     release();
+    await stopped;
     await drained;
   }
   assert.equal(dbCalls, 0);
@@ -72,12 +74,12 @@ test("discovers recurring words and phrases without a predefined category and an
   assert.deepEqual(result, analyzeResearchDiscovery({ documents }));
 });
 
-test("evidence pagination stays on the actual sample and reports text/token coverage", () => {
+test("discovery reports text/token coverage and bounds initial evidence", () => {
   const documents = [document(1, "Solar panels overheat on boats."), document(2, "Solar panels overheat."),
     document(3, "Solar panels need cleaning."), document(4, "الطاقة الشمسية ممتازة"), document(5, "  ")];
-  const result = analyzeResearchDiscovery({ documents, evidence: { kind: "keyword", key: "solar", offset: 1, limit: 1 } });
+  const result = analyzeResearchDiscovery({ documents });
   const solar = result.keywords.find((row) => row.term === "solar")!;
-  assert.deepEqual(solar.evidence.map((item) => item.contentId), [documents[1].id]);
+  assert.deepEqual(solar.evidence.map((item) => item.contentId), documents.slice(0, 2).map((doc) => doc.id));
   assert.equal(solar.contentCount, 3);
   assert.equal(solar.sampleSharePct, 75);
   assert.deepEqual(solar.byPlatform, [{ platform: "reddit", sampleTextCount: 4, contentCount: 3, sharePct: 75 }]);
@@ -107,18 +109,29 @@ test("all advertised counts have the same unique source documents as their evide
     document(3, "Run faster, runner. 不同款背包！"),
     document(4, "The boats, boat, boating and coffee grinders."),
   ];
-  const result = analyzeResearchDiscovery({ documents });
-  for (const row of result.keywords) {
-    const paged = analyzeResearchDiscovery({ documents, evidence: { kind: "keyword", key: row.term, offset: 0, limit: 20 } });
-    const evidence = paged.keywords.find((item) => item.term === row.term)!.evidence;
-    assert.equal(evidence.length, row.contentCount, row.term);
-    assert.equal(new Set(evidence.map((item) => item.contentId)).size, row.contentCount, row.term);
+  const result = analyzeResearchDiscovery({ documents, collectEvidenceIndex: true });
+  for (const [index, row] of [...result.keywords, ...result.phrases].entries()) {
+    const key = "term" in row ? row.term : row.phrase;
+    const evidence = evidenceRecords(Buffer.from(result.evidenceIndex![index], "base64"), 4, 0, 20);
+    assert.equal(evidence.length, row.contentCount, key);
+    assert.equal(new Set(evidence.map(([docIndex]) => documents[docIndex].id)).size, row.contentCount, key);
   }
-  for (const row of result.phrases) {
-    const paged = analyzeResearchDiscovery({ documents, evidence: { kind: "phrase", key: row.phrase, offset: 0, limit: 20 } });
-    const evidence = paged.phrases.find((item) => item.phrase === row.phrase)!.evidence;
-    assert.equal(evidence.length, row.contentCount, row.phrase);
-    assert.equal(new Set(evidence.map((item) => item.contentId)).size, row.contentCount, row.phrase);
+});
+
+test("discovery bounds long repeated sentence evidence without losing UTF-16 locations", () => {
+  const source = `Coffee grinder ${"😀 ".repeat(3000)}leaks`;
+  const documents = [document(1, source), document(2, source)];
+  const result = analyzeResearchDiscovery({ documents });
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) < 128 * 1024);
+  for (const row of [...result.keywords, ...result.phrases]) {
+    for (const evidence of row.evidence) {
+      assert.ok(evidence.excerpt.length <= 512);
+      assert.equal(evidence.excerpt, source.slice(evidence.excerptStart, evidence.excerptEnd));
+      assert.equal(evidence.projectionSha256, createHash("sha256").update(source).digest("hex"));
+      assert.equal(evidence.excerptTruncated, true);
+      assert.equal(source.slice(evidence.sentenceStart, evidence.sentenceEnd), source);
+      assert.doesNotMatch(evidence.excerpt, /[\uD800-\uDBFF]$/u);
+    }
   }
 });
 

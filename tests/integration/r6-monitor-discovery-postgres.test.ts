@@ -97,7 +97,7 @@ test("monitor discovery and matrix use the authorized stored scope without creat
   assert.ok(!first.body.includes("hiddenprivate") && !first.body.includes("outsidemonitor"));
   const coffee = result.keywords.find((row: { term: string }) => row.term === "coffee");
   assert.equal(coffee.contentCount, 3);
-  const pageRequest = { evidence: { kind: "keyword", key: "coffee", offset: 1, limit: 1, expectedFingerprint: result.analysisFingerprint } };
+  const pageRequest = { evidence: { kind: "keyword", key: "coffee", offset: 1, limit: 1, resultId: result.resultId, expectedFingerprint: result.analysisFingerprint } };
   const page = await post(pageRequest);
   assert.equal(page.statusCode, 200, page.body);
   assert.equal(page.json().keywords.find((row: { term: string }) => row.term === "coffee").evidence[0].contentId, coffee.evidence[1].contentId);
@@ -114,7 +114,7 @@ test("monitor discovery and matrix use the authorized stored scope without creat
   assert.equal((await post({ analysisMode: "all" }, otherHeaders)).statusCode, 404);
   assert.equal((await post({ analysisMode: "all" }, headers(restrictedSession.token))).statusCode, 404);
   const allPageRequest = { analysisMode: "all", evidence: { kind: "keyword", key: "coffee", offset: 1, limit: 1,
-    expectedFingerprint: all.analysisFingerprint } };
+    resultId: all.resultId, expectedFingerprint: all.analysisFingerprint } };
   const allPage = await post(allPageRequest);
   assert.equal(allPage.statusCode, 200, allPage.body);
   assert.equal(allPage.json().evidencePage.hasMore, true);
@@ -182,7 +182,7 @@ test("monitor discovery and matrix use the authorized stored scope without creat
   assert.equal(publishedMatrix.statusCode, 200, publishedMatrix.body);
   assert.deepEqual(publishedMatrix.json().sampling.sampledContentIds, [contents[2]]);
   const pageMatrixInput = { ...matrixInput, evidence: { objectLabel: "coffee", attributeLabel: "grinder", offset: 1, limit: 1,
-    expectedFingerprint: matrix.analysisFingerprint } };
+    resultId: matrix.resultId, expectedFingerprint: matrix.analysisFingerprint } };
   const matrixPage = await matrixPost(pageMatrixInput);
   assert.equal(matrixPage.statusCode, 200, matrixPage.body);
   assert.equal(matrixPage.json().cells[0].evidence[0].contentId, matrix.cells[0].evidence[1].contentId);
@@ -190,7 +190,7 @@ test("monitor discovery and matrix use the authorized stored scope without creat
   const changedDefinition = await matrixPost({ ...pageMatrixInput, attributes: [{ label: "grinder", aliases: ["infuser"] }] });
   assert.equal(changedDefinition.statusCode, 409, changedDefinition.body);
   const item = matrix.cells[0].evidence[0];
-  const reviewInput = { ...matrixInput, review: { claim: "User hypothesis", expectedFingerprint: matrix.analysisFingerprint, entries: [{
+  const reviewInput = { ...matrixInput, review: { claim: "User hypothesis", resultId: matrix.resultId, expectedFingerprint: matrix.analysisFingerprint, entries: [{
     objectLabel: "coffee", attributeLabel: "grinder", verdict: "supports", reference: {
       contentId: item.contentId, field: item.field, projectionSha256: item.projectionSha256,
       objectStart: item.objectMatch.start, objectEnd: item.objectMatch.end,

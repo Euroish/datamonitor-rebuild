@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { gunzipSync, gzip } from "node:zlib";
+import { promisify } from "node:util";
 import type { Pool, PoolClient } from "pg";
 import type { JsonValue } from "../../../packages/contracts/src/common";
 import type { CollectedPageRawCapture, ContentProvider } from "../../connectors/shared/content-provider.interface";
@@ -10,6 +11,7 @@ import { commitContentBatch, prepareContentBatch } from "../content/index";
 export const RAW_CHUNK_MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024;
 export const RAW_CHUNK_MAX_COMPRESSED_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_RAW_RETENTION_DAYS = 30;
+const gzipAsync = promisify(gzip);
 
 export interface StoredRawChunkMeta {
   id: string;
@@ -40,6 +42,21 @@ export interface PersistedRawChunkResult {
   payloadSha256: string;
 }
 
+type PreparedRawChunk = { uncompressedBytes: number; payloadSha256: string; compressed: Buffer };
+
+export async function prepareRawChunk(capture: CollectedPageRawCapture): Promise<PreparedRawChunk> {
+  const raw = Buffer.from(JSON.stringify(capture.payload), "utf8");
+  if (raw.byteLength > RAW_CHUNK_MAX_UNCOMPRESSED_BYTES) {
+    fail(413, `Raw capture exceeds maximum uncompressed limit (${RAW_CHUNK_MAX_UNCOMPRESSED_BYTES} bytes)`);
+  }
+  const payloadSha256 = createHash("sha256").update(raw).digest("hex");
+  const compressed = await gzipAsync(raw, { level: 6 });
+  if (compressed.byteLength > RAW_CHUNK_MAX_COMPRESSED_BYTES) {
+    fail(413, `Raw capture exceeds maximum compressed limit (${RAW_CHUNK_MAX_COMPRESSED_BYTES} bytes)`);
+  }
+  return { uncompressedBytes: raw.byteLength, payloadSha256, compressed };
+}
+
 /**
  * Persists a sanitized upstream raw chunk idempotently inside the caller's transaction.
  * Fails loudly if the payload exceeds bounded storage caps so checkpoint advancement is blocked.
@@ -51,19 +68,11 @@ export async function persistRawChunk(
     sourceId: string;
     provider: string;
     capture: CollectedPageRawCapture;
+    prepared: PreparedRawChunk;
     retentionDays?: number;
   },
 ): Promise<PersistedRawChunkResult> {
-  const serialized = JSON.stringify(input.capture.payload);
-  const rawBuf = Buffer.from(serialized, "utf8");
-  if (rawBuf.byteLength > RAW_CHUNK_MAX_UNCOMPRESSED_BYTES) {
-    fail(413, `Raw capture exceeds maximum uncompressed limit (${RAW_CHUNK_MAX_UNCOMPRESSED_BYTES} bytes)`);
-  }
-  const sha256 = createHash("sha256").update(rawBuf).digest("hex");
-  const compressed = gzipSync(rawBuf, { level: 6 });
-  if (compressed.byteLength > RAW_CHUNK_MAX_COMPRESSED_BYTES) {
-    fail(413, `Raw capture exceeds maximum compressed limit (${RAW_CHUNK_MAX_COMPRESSED_BYTES} bytes)`);
-  }
+  const { uncompressedBytes, payloadSha256, compressed } = input.prepared;
   const retentionDays = Math.max(1, Math.min(365, input.retentionDays ?? DEFAULT_RAW_RETENTION_DAYS));
   const { rows: [row] } = await client.query<{
     id: string;
@@ -97,16 +106,16 @@ export async function persistRawChunk(
       input.capture.executionSpecHash ?? null,
       input.capture.rowOffset,
       input.capture.rowCount,
-      rawBuf.byteLength,
+      uncompressedBytes,
       compressed.byteLength,
-      sha256,
+      payloadSha256,
       input.capture.normalizerVersion,
       input.capture.fetchedAt,
       retentionDays,
       compressed,
     ],
   );
-  if (row.payload_sha256 !== sha256) {
+  if (row.payload_sha256 !== payloadSha256) {
     fail(409, `Raw chunk integrity conflict for request_key ${input.capture.requestKey}`);
   }
   return {
@@ -144,19 +153,21 @@ export async function readAndVerifyRawChunk(
     fetched_at: Date;
     retention_until: Date;
     purged_at: Date | null;
+    expired: boolean;
     payload_gzip: Buffer | null;
   }>(
     `SELECT id, job_id, collection_source_id, provider, capture_kind, request_key,
             run_id, actor_build, execution_spec_hash, row_offset, row_count,
             uncompressed_bytes, compressed_bytes, payload_sha256, normalizer_version,
-            fetched_at, retention_until, purged_at, payload_gzip
+            fetched_at, retention_until, purged_at, retention_until <= statement_timestamp() AS expired,
+            CASE WHEN retention_until > statement_timestamp() THEN payload_gzip END AS payload_gzip
      FROM source_collection_raw_chunk
      WHERE id = $1`,
     [chunkId],
   );
   if (!row) fail(404, "Raw chunk not found");
-  if (row.purged_at || !row.payload_gzip) {
-    fail(410, "Raw chunk payload has been purged and cannot be remapped");
+  if (row.expired || row.purged_at || !row.payload_gzip) {
+    fail(410, "Raw chunk payload has expired or been purged and cannot be remapped");
   }
   let rawBuf: Buffer;
   try {
@@ -229,6 +240,12 @@ export async function remapRawChunk(
   }
   const prepared = prepareContentBatch(items);
   const counts = await transaction(pool, async (client) => {
+    const { rows: [available] } = await client.query<{ valid: boolean }>(
+      `SELECT retention_until > clock_timestamp() AND purged_at IS NULL AND payload_gzip IS NOT NULL AS valid
+       FROM source_collection_raw_chunk WHERE id=$1 FOR SHARE`,
+      [chunkId],
+    );
+    if (!available?.valid) fail(410, "Raw chunk payload has expired or been purged and cannot be remapped");
     const { rows: [source] } = await client.query<{
       id: string;
       platform_id: string;
@@ -241,7 +258,7 @@ export async function remapRawChunk(
       [meta.sourceId],
     );
     if (!source) fail(404, "Collection source for raw chunk no longer exists");
-    return commitContentBatch(
+    const result = await commitContentBatch(
       client,
       {
         id: source.id,
@@ -253,6 +270,12 @@ export async function remapRawChunk(
       prepared,
       meta.fetchedAt,
     );
+    const { rows: [stillAvailable] } = await client.query<{ valid: boolean }>(
+      "SELECT retention_until > clock_timestamp() AS valid FROM source_collection_raw_chunk WHERE id=$1",
+      [chunkId],
+    );
+    if (!stillAvailable?.valid) fail(410, "Raw chunk payload has expired and cannot be remapped");
+    return result;
   });
   return {
     chunkId: meta.id,
@@ -280,9 +303,15 @@ export async function purgeRawChunk(db: Pool | PoolClient, chunkId: string): Pro
 
 export async function purgeExpiredRawChunks(db: Pool | PoolClient): Promise<number> {
   const res = await db.query(
-    `UPDATE source_collection_raw_chunk
+    `WITH expired AS (
+       SELECT id FROM source_collection_raw_chunk
+       WHERE purged_at IS NULL AND retention_until <= NOW()
+       ORDER BY retention_until, id
+       LIMIT 100 FOR UPDATE SKIP LOCKED
+     )
+     UPDATE source_collection_raw_chunk chunk
      SET purged_at = NOW(), payload_gzip = NULL, compressed_bytes = 0
-     WHERE purged_at IS NULL AND retention_until <= NOW()`,
+     FROM expired WHERE chunk.id = expired.id`,
   );
   return res.rowCount ?? 0;
 }

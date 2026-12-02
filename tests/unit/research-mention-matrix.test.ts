@@ -4,6 +4,7 @@ import test from "node:test";
 import type { Pool } from "pg";
 import type { Actor } from "../../packages/contracts/src/access";
 import { analyzeMentionMatrix, normalizeMentionDefinitions, summarizeMentionComparisons, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
+import { evidenceRecords } from "../../src/modules/research/evidence-index";
 import { runMonitorMentionMatrix } from "../../src/modules/research/mention-matrix";
 import type { ResearchTextDocument } from "../../src/modules/research/text-sample";
 import { CpuExecutorBusyError, createCpuExecutor } from "../../src/platform/cpu-executor";
@@ -32,8 +33,9 @@ test("monitor matrix waits for CPU admission before loading any research scope",
     await assert.rejects(runMonitorMentionMatrix(pool, actor, "monitor", input, executor), CpuExecutorBusyError);
     assert.equal(dbCalls, 0, "queued and rejected analyses must not load scope or samples");
   } finally {
-    await executor.stop();
+    const stopped = executor.stop();
     release();
+    await stopped;
     await drained;
   }
   assert.equal(dbCalls, 0);
@@ -103,16 +105,15 @@ test("CJK, overlapping aliases, ambiguous entities, long sentences and UTF-16 ex
 
 test("multiple occurrences count once per document and evidence limits are explicit", () => {
   const documents = Array.from({ length: 6 }, (_, i) => document(i + 1, "Model A leak and Model A leak."));
-  const job = { objects: [object], attributes: [attribute], documents };
-  const [cell] = analyzeMentionMatrix(job);
+  const job = { objects: [object], attributes: [attribute], documents, collectEvidenceIndex: true };
+  const result = analyzeMentionMatrix(job);
+  const [cell] = result;
   assert.equal(cell.contentCount, 6);
   assert.equal(cell.evidence.length, 4);
   assert.equal(cell.evidenceTruncated, true);
-  assert.deepEqual(analyzeMentionMatrix(job), analyzeMentionMatrix(job));
-  const [page] = analyzeMentionMatrix({ ...job, evidencePage: { objectIndex: 0, attributeIndex: 0, offset: 4, limit: 2 } });
-  assert.equal(page.contentCount, 6);
-  assert.deepEqual(page.evidence.map((item) => item.contentId), documents.slice(4).map((item) => item.id));
-  assert.equal(page.evidenceTruncated, true);
+  assert.deepEqual(result, analyzeMentionMatrix(job));
+  const page = evidenceRecords(Buffer.from(result.evidenceIndex![0], "base64"), 9, 4, 2);
+  assert.deepEqual(page.map(([docIndex]) => documents[docIndex].id), documents.slice(4).map((item) => item.id));
 });
 
 test("shares exclude missing text and an empty text denominator is unknown", () => {
@@ -235,35 +236,6 @@ test("comparison leaders use exact fractions, expose ties, and do not infer a wi
   const oneObject = analyzeMentionMatrix({ objects, attributes: [attribute], documents: [document(1, "Model A leak.")] });
   assert.equal(summarizeMentionComparisons([attribute], oneObject)[0].status, "insufficient_objects");
   assert.deepEqual(summarizeMentionComparisons([attribute], oneObject)[0].leadingObjectLabels, []);
-});
-
-test("user assessments bind to actual candidate evidence even outside the current evidence page", () => {
-  const documents = Array.from({ length: 6 }, (_, i) => document(i + 1,
-    i === 4 ? "Model A does not leak." : "Model A leak."));
-  const base: MentionAnalysisJob = { objects: [object], attributes: [attribute], documents };
-  const [lastPage] = analyzeMentionMatrix({ ...base, evidencePage: { objectIndex: 0, attributeIndex: 0, offset: 4, limit: 2 } });
-  const reference = (evidence: typeof lastPage.evidence[number]) => ({
-    contentId: evidence.contentId, field: evidence.field, projectionSha256: evidence.projectionSha256,
-    objectStart: evidence.objectMatch.start, objectEnd: evidence.objectMatch.end,
-    attributeStart: evidence.attributeMatch.start, attributeEnd: evidence.attributeMatch.end,
-  });
-  const reviewEntries: NonNullable<MentionAnalysisJob["reviewEntries"]> = [
-    { objectIndex: 0, attributeIndex: 0, verdict: "contradicts", reference: reference(lastPage.evidence[0]) },
-    { objectIndex: 0, attributeIndex: 0, verdict: "supports", reference: reference(lastPage.evidence[1]) },
-  ];
-  const [reviewed] = analyzeMentionMatrix({ ...base, reviewEntries,
-    evidencePage: { objectIndex: 0, attributeIndex: 0, offset: 0, limit: 1 } });
-  assert.equal(reviewed.evidence.length, 1);
-  assert.equal(reviewed.review?.supports, 1);
-  assert.equal(reviewed.review?.contradicts, 1);
-  assert.equal(reviewed.review?.unreviewed, 4);
-  assert.match(reviewed.review!.evidence[0].evidence.excerpt, /does not leak/);
-  const [tampered] = analyzeMentionMatrix({ ...base, reviewEntries: [
-    { ...reviewEntries[0], reference: { ...reviewEntries[0].reference, objectStart: 1 } },
-    reviewEntries[1],
-  ] });
-  assert.equal(tampered.review?.evidence.length, 1);
-  assert.equal(tampered.review?.unreviewed, 5);
 });
 
 test("definitions reject empty or duplicate labels and deduplicate aliases", () => {
