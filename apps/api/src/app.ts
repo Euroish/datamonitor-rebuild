@@ -272,6 +272,7 @@ export async function buildApp(options: {
   });
   if (options.accountEmail) {
     await emailRoutes(app, options.pool, options.accountEmail.provider, {
+      sessionSecret: options.sessionSecret,
       publicRegistration: options.accountEmail.publicRegistration,
       strongerPasswords: options.strongerPasswords,
     });

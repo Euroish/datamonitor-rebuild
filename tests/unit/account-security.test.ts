@@ -4,7 +4,7 @@ import { accountEmailProvider } from "../../src/modules/access/email-provider";
 import { decodeTotpSecret, openTotpSeed, sealTotpSeed, totpStep } from "../../src/modules/access/mfa-crypto";
 import { checkNewPassword } from "../../src/modules/access/password-policy";
 
-test("Turnstile binds hostname and action; Resend receives a fragment link and a request id", async () => {
+test("Turnstile binds hostname and action; Resend sends registration codes and preserves recovery links", async () => {
   const env = {
     AUTH_EMAIL_ENABLED: "true", AUTH_EMAIL_FROM: "notice@example.test", RESEND_API_KEY: "fixture",
     TURNSTILE_SITE_KEY: "fixture-site", TURNSTILE_SECRET_KEY: "fixture-secret",
@@ -21,11 +21,19 @@ test("Turnstile binds hostname and action; Resend receives a fragment link and a
   assert.equal(await provider.verify("fixture-proof", "register"), false);
   hostname = "accounts.example.test";
   assert.equal(await provider.verify("fixture-proof", "register"), true);
-  assert.equal(await provider.send("user@example.test", "register", "test-token", "test-request"), true);
+  assert.equal(await provider.send("user@example.test", "register", "001234", "test-request"), true);
   assert.equal(calls[0].url, "https://challenges.cloudflare.com/turnstile/v0/siteverify");
   assert.equal(calls[2].url, "https://api.resend.com/emails");
   assert.equal(new Headers(calls[2].init?.headers).get("Idempotency-Key"), "test-request");
-  assert.match(JSON.parse(String(calls[2].init?.body)).text, /https:\/\/accounts\.example\.test\/account\/confirm#purpose=register&token=test-token/);
+  const registrationText = JSON.parse(String(calls[2].init?.body)).text;
+  assert.match(registrationText, /001234/);
+  assert.doesNotMatch(registrationText, /https:|token=/);
+  for (const purpose of ["reset", "verify"] as const) {
+    assert.equal(await provider.send("user@example.test", purpose, "test-token", "test-request-" + purpose), true);
+    assert.ok(JSON.parse(String(calls.at(-1)?.init?.body)).text.includes(
+      `https://accounts.example.test/account/confirm#purpose=${purpose}&token=test-token`,
+    ));
+  }
 });
 
 test("TOTP follows the RFC seed vector, rejects replay, and encrypts the seed per account", () => {

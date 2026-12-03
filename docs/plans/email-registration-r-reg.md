@@ -1,6 +1,6 @@
 # R Reg · 邮箱验证码注册
 
-**状态：设计待实施。生产仍使用邀请码注册。**
+**状态：后端与独立 Web 注册流程已实现并完成隔离验证，尚未部署。生产仍使用邀请码注册。**
 
 **决策：** 在 `access` 模块内，把注册确认链接替换为六位邮箱验证码。复用现有发信通道和挑战表。发信异步执行。建号在一次数据库事务内完成。不新增任务表、队列、常驻 Worker 或公共邮件模块。
 
@@ -20,7 +20,7 @@
 
 ## 2. 接口与 Web 流程
 
-| 接口 | 拟议契约 |
+| 接口 | 已实现契约 |
 |---|---|
 | `GET /v1/auth/session` | 继续返回 `publicRegistration` 和可选 `turnstileSiteKey`。Web 用两者决定是否显示公开注册。邀请入口保留。 |
 | `POST /v1/auth/email/register/start` | 接收 `{ email, proof, invite? }`。返回 `202` 和 `{ accepted: true, challengeId }`。`accepted` 表示请求已受理，不表示邮件已发送。 |
@@ -58,6 +58,8 @@
 | 1 | 后端迁移、接口、发信和事务 | `npm run check` 通过。隔离 PG16 验证错误扣减、过期、重发、重复提交、并发预算、邀请扣减和建号原子性。用发信夹具验证 Resend 阻塞不阻塞 `202`，满槽不预留额度，关停等待发信，失败不重放。运行 `npm run build && npm run smoke:compiled`。 |
 | 2 | 在 `feat/r7-web` 接入注册步骤 | 验证公开注册、邀请注册、重发、前导零、错误提示和注册后登录。确认 Machine Key 和跨源调用仍受拒绝。验证找回密码及邮箱验证的链接未回归。 |
 | 3 | 在单套生产部署启用 | 先部署后端和匹配的 Web，保持公开注册关闭。配置 HTTPS、Resend 发信域名和 Turnstile。设置 `AUTH_EMAIL_ENABLED=true`。用指定邮箱和邀请验收发码、收码、建号和登录。验收通过后，再按运营决定设置 `PUBLIC_REGISTRATION_ENABLED=true`。 |
+
+开发验证已通过后端 `npm run check`（135 项单测）、隔离 PG16 定向回归（5 项）、`npm run build && npm run smoke:compiled`（88 条迁移）与独立 Web `npm run check`（21 项单测）。本地浏览器使用隔离 PG16 和 Turnstile/发信夹具，验证公开注册、邀请入口、重发、前导零验证码、密码修正和注册后登录，并检查 `1440×900` 与 `390×844` 布局。未调用真实 Turnstile 或 Resend，生产发信域名与指定邮箱验收仍待执行。
 
 首次切换不保留注册链接的兼容分支。发布前确认生产邮件注册仍关闭且无有效注册链接。新增迁移使用合并时的下一个可用编号。注册与发信验收不使用生产主库夹具。
 

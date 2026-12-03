@@ -26,7 +26,7 @@
 | [主开发路线](plans/v2-reconstruction.md) | 总体阶段映射、停滞复盘、推进顺序与工程禁令 |
 | [R6 计划](plans/deep-analysis-r6.md) | R6.0 SQL/轮询/多线程/僵尸代码治本，R6.1–R6.2 监测异步与单一综合分析 |
 | [R7 Web 产品化计划](plans/web-productization-r7.md) | `feat/r7-web` 现状、视觉与技术规范、R7.1–R7.4 联调与上线切流 |
-| [R Reg 邮箱验证码注册](plans/email-registration-r-reg.md) | 注册接口、异步发信、验证码事务与发布门禁。设计待实施。 |
+| [R Reg 邮箱验证码注册](plans/email-registration-r-reg.md) | 注册接口、异步发信、验证码事务与发布门禁。源码已验证，未部署。 |
 | [生产运行手册](plans/production-readiness.md) | 单套部署拓扑、备份恢复、Apify Relay / TwitterAPIs 出口与回退 |
 
 ## 历史归档（仅追溯读取）

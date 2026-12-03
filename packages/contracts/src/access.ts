@@ -52,6 +52,17 @@ export const AccountEmailStart = Type.Object({
   invite: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
 }, { additionalProperties: false });
 
+export const AccountRegistrationAccepted = Type.Object({
+  accepted: Type.Literal(true),
+  challengeId: AccountToken,
+}, { additionalProperties: false });
+
+export const AccountRegistrationFinish = Type.Object({
+  challengeId: AccountToken,
+  code: Type.String({ pattern: "^[0-9]{6}$" }),
+  password: Type.String({ maxLength: 128 }),
+}, { additionalProperties: false });
+
 export const AccountEmailFinish = Type.Object({
   token: AccountToken,
   password: NewAccountPassword,

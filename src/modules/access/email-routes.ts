@@ -1,14 +1,16 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { Type } from "@sinclair/typebox";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import {
   AccountEmailFinish, AccountEmailStart, AccountPasswordChange, AccountToken,
+  AccountRegistrationAccepted, AccountRegistrationFinish,
 } from "../../../packages/contracts/src/access";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import type { AccountEmailProvider, AccountEmailPurpose } from "./email-provider";
-import { finishAccountEmail, replaceAccountPassword, reserveAccountEmail } from "./email-sql";
+import { finishAccountEmail, finishRegistrationCode, replaceAccountPassword, reserveAccountEmail } from "./email-sql";
 import { hashPassword, verifyLoginPassword } from "./password";
 import { checkNewPassword } from "./password-policy";
 
@@ -23,41 +25,72 @@ const viewerWriteAuth = { auth: { access: "viewer_write" as const, browserOnly: 
 
 export async function emailRoutes(
   app: FastifyInstance, pool: Pool, provider: AccountEmailProvider,
-  options: { publicRegistration: boolean; strongerPasswords?: boolean },
+  options: { publicRegistration: boolean; strongerPasswords?: boolean; sessionSecret: string },
 ) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  const registrationKey = createHmac("sha256", options.sessionSecret).update("siftline.registration-code.v1").digest();
   const deliveries = new Set<Promise<void>>();
+  let sending = 0;
   app.addHook("onClose", async () => { await Promise.allSettled(deliveries); });
   async function send(purpose: AccountEmailPurpose, email: string, fields: { inviteCode?: string; userId?: string }) {
-    if (deliveries.size >= 2) return { accepted: true };
-    const reserved = await reserveAccountEmail(pool, purpose, email, { ...fields, publicRegistration: options.publicRegistration });
-    if (reserved && deliveries.size < 2) {
-      const warn = () => { app.log.warn({ event: "auth.transactional_email_unavailable", purpose }); };
-      const delivery = provider.send(email, purpose, reserved.token, reserved.requestKey)
-        .then((ok) => { if (!ok) warn(); }, warn)
-        .finally(() => { deliveries.delete(delivery); });
-      deliveries.add(delivery);
+    if (sending >= 2) fail(503, "Email temporarily busy");
+    sending++;
+    let reserved;
+    try {
+      reserved = await reserveAccountEmail(pool, purpose, email, registrationKey, { ...fields, publicRegistration: options.publicRegistration });
+    } catch (error) {
+      sending--;
+      throw error;
     }
-    return { accepted: true };
+    if (reserved) {
+      const warn = (classification: string) => {
+        app.log.warn({ event: "auth.transactional_email_unavailable", purpose, classification });
+      };
+      const delivery = Promise.resolve().then(() => provider.send(email, purpose, reserved.token, reserved.requestKey))
+        .then((ok) => { if (!ok) warn("delivery_failed"); }, () => warn("delivery_failed"))
+        .finally(() => { sending--; deliveries.delete(delivery); });
+      deliveries.add(delivery);
+    } else {
+      sending--;
+    }
+    return reserved?.challengeId ?? null;
   }
 
-  for (const purpose of ["register", "reset"] as const) {
-    api.post(`/v1/auth/email/${purpose}/start`, { bodyLimit: 8192, config: { ...rate, ...publicAuth }, schema: { body: AccountEmailStart } }, async ({ body }) => {
-      if (!await provider.verify(body.proof, purpose)) fail(422, "Verification did not pass");
-      return send(purpose, body.email.toLowerCase(), { inviteCode: purpose === "register" ? body.invite : undefined });
-    });
-    api.post(`/v1/auth/email/${purpose}/finish`, { bodyLimit: 8192, config: { ...rate, ...publicAuth }, schema: { body: AccountEmailFinish } }, async ({ body, id }) => {
-      await finishAccountEmail(pool, purpose, body.token, id, { ...options, password: body.password });
-      return { completed: true };
-    });
-  }
+  api.post("/v1/auth/email/register/start", {
+    bodyLimit: 8192, config: { ...rate, ...publicAuth },
+    schema: { body: AccountEmailStart, response: { 202: AccountRegistrationAccepted } },
+  }, async ({ body }, reply) => {
+    if (!await provider.verify(body.proof, "register")) fail(422, "Verification did not pass");
+    const challengeId = await send("register", body.email.toLowerCase(), { inviteCode: body.invite });
+    return reply.code(202).send({ accepted: true, challengeId: challengeId ?? randomBytes(32).toString("base64url") });
+  });
+  api.post("/v1/auth/email/register/finish", {
+    bodyLimit: 8192, config: { ...rate, ...publicAuth }, schema: { body: AccountRegistrationFinish },
+  }, async ({ body, id }) => {
+    await finishRegistrationCode(pool, registrationKey, body.challengeId, body.code, body.password, id, options);
+    return { completed: true };
+  });
+  api.post("/v1/auth/email/reset/start", {
+    bodyLimit: 8192, config: { ...rate, ...publicAuth }, schema: { body: AccountEmailStart },
+  }, async ({ body }) => {
+    if (!await provider.verify(body.proof, "reset")) fail(422, "Verification did not pass");
+    await send("reset", body.email.toLowerCase(), {});
+    return { accepted: true };
+  });
+  api.post("/v1/auth/email/reset/finish", {
+    bodyLimit: 8192, config: { ...rate, ...publicAuth }, schema: { body: AccountEmailFinish },
+  }, async ({ body, id }) => {
+    await finishAccountEmail(pool, "reset", body.token, id, { ...options, password: body.password });
+    return { completed: true };
+  });
   api.post("/v1/auth/email/verify/start", {
     bodyLimit: 8192,
     config: { ...rate, ...viewerWriteAuth },
     schema: { body: Type.Object({ proof: AccountEmailStart.properties.proof }, { additionalProperties: false }) },
   }, async ({ actor, body }) => {
     if (!await provider.verify(body.proof, "verify")) fail(422, "Verification did not pass");
-    return send("verify", actor!.email, { userId: actor!.userId });
+    await send("verify", actor!.email, { userId: actor!.userId });
+    return { accepted: true };
   });
   api.post("/v1/auth/email/verify/finish", {
     bodyLimit: 8192,

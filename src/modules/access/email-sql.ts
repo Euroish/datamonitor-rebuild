@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
@@ -26,7 +26,7 @@ async function eligibleInvite(client: PoolClient, email: string, codeHash?: stri
 }
 
 export async function reserveAccountEmail(
-  pool: Pool, purpose: AccountEmailPurpose, email: string,
+  pool: Pool, purpose: AccountEmailPurpose, email: string, registrationKey: Buffer,
   options: { inviteCode?: string; publicRegistration?: boolean; userId?: string } = {},
 ) {
   const token = randomBytes(32).toString("base64url");
@@ -40,6 +40,13 @@ export async function reserveAccountEmail(
        FROM app_auth_challenge WHERE created_at>NOW()-interval '24 hours'`, [email],
     )).rows[0];
     if (budget.daily >= 100 || budget.recipient >= 3 || budget.cooldown) return null;
+    if (purpose === "register") {
+      // Finish locks the challenge before the invitation as well.
+      await client.query(
+        "SELECT token_hash FROM app_auth_challenge WHERE email=$1 AND purpose='register' AND consumed_at IS NULL ORDER BY token_hash FOR UPDATE",
+        [email],
+      );
+    }
     const user = (await client.query<{
       id: string; role: string; status: string; credential_version: number; email_verified_at: Date | null;
     }>("SELECT id,role,status,credential_version,email_verified_at FROM app_user WHERE email=$1", [email])).rows[0];
@@ -56,18 +63,27 @@ export async function reserveAccountEmail(
       if (purpose === "reset" && (user.role !== "viewer" || !user.email_verified_at)) return null;
       if (purpose === "verify" && (user.id !== options.userId || user.email_verified_at)) return null;
     }
+    const challengeId = purpose === "register" ? randomBytes(32).toString("base64url") : null;
+    const code = purpose === "register" ? String(randomInt(1_000_000)).padStart(6, "0") : null;
+    if (purpose === "register") {
+      await client.query(
+        "UPDATE app_auth_challenge SET consumed_at=NOW() WHERE email=$1 AND purpose='register' AND consumed_at IS NULL", [email],
+      );
+    }
     await client.query(
-      `INSERT INTO app_auth_challenge(token_hash,purpose,email,user_id,credential_version,invite_id,expires_at)
-       VALUES ($1,$2,$3,$4,$5,$6,NOW()+interval '15 minutes')`,
-      [hash, purpose, email, user?.id ?? null, user?.credential_version ?? null, inviteId],
+      `INSERT INTO app_auth_challenge(token_hash,purpose,email,user_id,credential_version,invite_id,expires_at,
+         challenge_id,code_hash,attempts_remaining)
+       VALUES ($1,$2,$3,$4,$5,$6,NOW()+interval '15 minutes',$7,$8,$9)`,
+      [hash, purpose, email, user?.id ?? null, user?.credential_version ?? null, inviteId,
+        challengeId, code === null ? null : registrationCodeHash(registrationKey, challengeId!, email, code), code === null ? null : 5],
     );
-    return { token, requestKey: "account-email-" + hash };
+    return { token: code ?? token, challengeId, requestKey: "account-email-" + hash };
   });
 }
 
 export async function finishAccountEmail(
-  pool: Pool, purpose: AccountEmailPurpose, token: string, requestId: string,
-  options: { password?: string; strongerPasswords?: boolean; publicRegistration?: boolean } = {},
+  pool: Pool, purpose: Exclude<AccountEmailPurpose, "register">, token: string, requestId: string,
+  options: { password?: string; strongerPasswords?: boolean } = {},
 ) {
   const hash = tokenHash(token);
   const filter = "token_hash=$1 AND purpose=$2 AND consumed_at IS NULL AND expires_at>NOW()";
@@ -86,23 +102,6 @@ export async function finishAccountEmail(
       [hash, purpose],
     )).rows[0];
     if (!challenge) fail(422, "Invalid or expired account link");
-    if (purpose === "register") {
-      const invite = challenge.invite_id ? await eligibleInvite(client, challenge.email, undefined, challenge.invite_id) : undefined;
-      if (challenge.invite_id ? !invite : !options.publicRegistration) fail(422, "Invalid or expired account link");
-      const userId = randomUUID();
-      const inserted = await client.query(
-        `INSERT INTO app_user(id,email,role,status,email_verified_at)
-         VALUES($1,$2,$3,'active',NOW()) ON CONFLICT (email) DO NOTHING`,
-        [userId, challenge.email, invite?.role_on_accept ?? "viewer"],
-      );
-      if (inserted.rowCount !== 1) fail(422, "Invalid or expired account link");
-      await client.query(
-        "INSERT INTO app_user_password(user_id,password_hash,password_algo) VALUES($1,$2,'scrypt')", [userId, passwordHash],
-      );
-      if (invite) await client.query("UPDATE app_invite SET used_count=used_count+1 WHERE id=$1", [invite.id]);
-      await recordAuthEvent(client, userId, "auth.email_registered", requestId);
-      return;
-    }
     const account = (await client.query<{ id: string; role: string; email_verified_at: Date | null }>(
       `SELECT id,role,email_verified_at FROM app_user
        WHERE id=$1 AND email=$2 AND credential_version=$3 AND status='active' FOR UPDATE`,
@@ -117,6 +116,58 @@ export async function finishAccountEmail(
       await replaceAccountPassword(client, account.id, passwordHash!, "auth.password_reset", requestId);
     }
   });
+}
+
+function registrationCodeHash(key: Buffer, challengeId: string, email: string, code: string) {
+  return createHmac("sha256", key).update(JSON.stringify(["register", challengeId, email, code])).digest("hex");
+}
+
+async function checkRegistrationCode(client: PoolClient, key: Buffer, challengeId: string, code: string) {
+  const challenge = (await client.query<Challenge & { code_hash: string }>(
+    `SELECT email,user_id,credential_version,invite_id,code_hash FROM app_auth_challenge
+     WHERE challenge_id=$1 AND purpose='register' AND consumed_at IS NULL AND expires_at>NOW()
+       AND attempts_remaining>0 FOR UPDATE`, [challengeId],
+  )).rows[0];
+  if (!challenge) return null;
+  const digest = registrationCodeHash(key, challengeId, challenge.email, code);
+  if (!timingSafeEqual(Buffer.from(digest, "hex"), Buffer.from(challenge.code_hash, "hex"))) {
+    await client.query("UPDATE app_auth_challenge SET attempts_remaining=attempts_remaining-1 WHERE challenge_id=$1", [challengeId]);
+    return null;
+  }
+  return challenge;
+}
+
+export async function finishRegistrationCode(
+  pool: Pool, key: Buffer, challengeId: string, code: string, password: string, requestId: string,
+  options: { publicRegistration: boolean; strongerPasswords?: boolean },
+) {
+  const invalid = () => fail(422, "Invalid or expired registration code");
+  // Return the mismatch rather than throwing inside the transaction: attempts must commit.
+  const candidate = await transaction(pool, client => checkRegistrationCode(client, key, challengeId, code));
+  if (!candidate) return invalid();
+  checkNewPassword(password, candidate.email);
+  const passwordHash = await hashPassword(password, options.strongerPasswords);
+  const completed = await transaction(pool, async (client) => {
+    const challenge = await checkRegistrationCode(client, key, challengeId, code);
+    if (!challenge) return false;
+    const invite = challenge.invite_id ? await eligibleInvite(client, challenge.email, undefined, challenge.invite_id) : undefined;
+    if (challenge.invite_id ? !invite : !options.publicRegistration) return false;
+    const userId = randomUUID();
+    const inserted = await client.query(
+      `INSERT INTO app_user(id,email,role,status,email_verified_at)
+       VALUES($1,$2,$3,'active',NOW()) ON CONFLICT (email) DO NOTHING`,
+      [userId, challenge.email, invite?.role_on_accept ?? "viewer"],
+    );
+    if (inserted.rowCount !== 1) return false;
+    await client.query(
+      "INSERT INTO app_user_password(user_id,password_hash,password_algo) VALUES($1,$2,'scrypt')", [userId, passwordHash],
+    );
+    if (invite) await client.query("UPDATE app_invite SET used_count=used_count+1 WHERE id=$1", [invite.id]);
+    await client.query("UPDATE app_auth_challenge SET consumed_at=NOW() WHERE challenge_id=$1", [challengeId]);
+    await recordAuthEvent(client, userId, "auth.email_registered", requestId);
+    return true;
+  });
+  if (!completed) invalid();
 }
 
 export async function replaceAccountPassword(
