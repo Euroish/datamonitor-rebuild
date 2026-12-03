@@ -1,6 +1,8 @@
+> **历史归档（2026-12-03）：非现行状态或待办来源。** 当前入口见[当前状态](../../status.md)、[主开发路线](../../plans/v2-reconstruction.md)、[R6 深层分析计划](../../plans/deep-analysis-r6.md)与[R7 Web 产品化计划](../../plans/web-productization-r7.md)。
+
 # Web 产品、视觉与交互设计规范（SIFTLINE · R7）
 
-> **状态：R7 已锁定设计基线与产品规范（2026-12-01 更新）。** 桌面客户端暂缓，优先交付与后端深度协同的完整 Web 产品；AI 行业情报（目录、同步、发现、审核）按[主计划移出规则](v2-reconstruction.md#ai-行业情报已移出)不新增专属前端。本页定义产品定位、审美平衡基线、信息架构、三大核心屏、可视化语法、微动效与字段展示规范；技术架构、字段补采与高并发调用见[Web 技术架构与契约规范](web-desktop-architecture.md)，实施顺序与验收门禁见[R7 开发计划](web-productization-r7.md)，选型标杆见[前端参考研究](frontend-reference-research.md)。
+> **状态：R7 已锁定设计基线与产品规范（2026-12-01 更新）。** 桌面客户端暂缓，优先交付与后端深度协同的完整 Web 产品；AI 行业情报（目录、同步、发现、审核）按[主计划移出规则](../../plans/v2-reconstruction.md#ai-行业情报已移出)不新增专属前端。本页定义产品定位、审美平衡基线、信息架构、三大核心屏、可视化语法、微动效与字段展示规范；技术架构、字段补采与高并发调用见[Web 技术架构与契约规范](web-desktop-architecture.md)，实施顺序与验收门禁见[R7 开发计划](../../plans/web-productization-r7.md)，选型标杆见[前端参考研究](frontend-reference-research.md)。
 
 ---
 

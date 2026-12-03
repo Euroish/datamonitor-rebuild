@@ -1,6 +1,8 @@
+> **历史归档（2026-12-03）：非现行状态或待办来源。** 当前入口见[当前状态](../../status.md)、[主开发路线](../../plans/v2-reconstruction.md)、[R6 深层分析计划](../../plans/deep-analysis-r6.md)与[R7 Web 产品化计划](../../plans/web-productization-r7.md)。
+
 # 采集、监测与算力：现行边界
 
-**状态：现行采集、监测与算力边界。** 不恢复旧 A–F/C1/C2 施工路线。源码与运行快照见[状态页](../status.md)，现有故障和收口由 [R Fix](r-fix.md) 维护；总体决策以[主计划](v2-reconstruction.md)为准。旧诊断、Actor/算法实验和完整历史规格已[归档](../archive/README.md)。
+**状态：现行采集、监测与算力边界。** 不恢复旧 A–F/C1/C2 施工路线。源码与运行快照见[状态页](../../status.md)，现有故障和收口由 [R Fix](r-fix.md) 维护；总体决策以[主计划](../../plans/v2-reconstruction.md)为准。旧诊断、Actor/算法实验和完整历史规格已[归档](../README.md)。
 
 ## 1. 产品与事实
 
@@ -11,7 +13,7 @@
 
 ## 2. 决策证据
 
-当前代码已替换早期“全量 Dataset 堆积、Run/回收同槽、提交后同步回算”等路径；详情见[状态表](../status.md#已实现能力)。保留以下能力边界：
+当前代码已替换早期“全量 Dataset 堆积、Run/回收同槽、提交后同步回算”等路径；详情见[状态表](../../status.md)。保留以下能力边界：
 
 | 供给 | 当前采用与限制 |
 |---|---|
@@ -21,9 +23,9 @@
 | X / Bluesky | 各用自己的查询/cursor/时间片与资源语义，不伪装 Actor；X 新回复/上下文能力由 R6 按需接入，未返回字段不能补造。 |
 | RSS / Web | 当前订阅窗口不等于历史全集；正文资格、媒体/时间等消费字段按实际输入核实，不能仅靠长度断言全文。具体阅读补采由 R7 拥有。 |
 
-**接入方式：** 用 [provider registry](../../src/modules/collection/provider-registry.ts) 统一执行族、凭证归属和共享容量；具体 Actor 输入、计费和覆盖差异仍归 adapter。新增供给必须明确能力、预算、字段映射以及 relay 路径授权，不开放任意 URL。生产出口见[运行手册](production-readiness.md#4-采集出口迁移apify--twitterapis)。
+**接入方式：** 用 [provider registry](../../../src/modules/collection/provider-registry.ts) 统一执行族、凭证归属和共享容量；具体 Actor 输入、计费和覆盖差异仍归 adapter。新增供给必须明确能力、预算、字段映射以及 relay 路径授权，不开放任意 URL。生产出口见[运行手册](../../plans/production-readiness.md#4-采集出口迁移apify--twitterapis)。
 
-早期 12 个付费 Relay Run 和合成算法时延只保留为[历史决策证据](../archive/r1-r5/backend-monitoring-and-compute-refactor.md#2-决策证据)，不作为当前容量结论；本次上线及真实采集状态见[状态页](../status.md)。
+早期 12 个付费 Relay Run 和合成算法时延只保留为[历史决策证据](../r1-r5/backend-monitoring-and-compute-refactor.md#2-决策证据)，不作为当前容量结论；本次上线及真实采集状态见[状态页](../../status.md)。
 
 ## 3. 计划、回收与派生
 
@@ -56,15 +58,15 @@
 
 ## 5. 结果、证据与数据保真
 
-精确 from/to、去重分母、指标实际样本数和权限范围随结果提供；监测前窗 coverage 无证据仍为 unknown。overview/posts 使用相同窗口下钻，不能以当前页重建总体或伪造缺桶零值；具体语义见[现行契约](../contracts.md)。
+精确 from/to、去重分母、指标实际样本数和权限范围随结果提供；监测前窗 coverage 无证据仍为 unknown。overview/posts 使用相同窗口下钻，不能以当前页重建总体或伪造缺桶零值；具体语义见[现行契约](../../contracts.md)。
 
-完整规范化正文、搜索投影、模型工作集与客户端卡片是不同层。Apify/X 的有界 raw 到期拒读并定期有限清理，仍可在有效期内本地重映射；Dataset 引用不等于永久归档。保真/重映射按[主计划数据边界](v2-reconstruction.md#56-数据资产与复杂分析限制工作集不提前裁掉能力)与 [R Fix](r-fix.md) 执行。新特征/模型与图表见[分析契约](analysis-and-client-contract.md)、[R6](deep-analysis-r6.md)和[R7](web-productization-r7.md)。
+完整规范化正文、搜索投影、模型工作集与客户端卡片是不同层。Apify/X 的有界 raw 到期拒读并定期有限清理，仍可在有效期内本地重映射；Dataset 引用不等于永久归档。保真/重映射按[主计划数据边界](../../plans/v2-reconstruction.md)与 [R Fix](r-fix.md) 执行。新特征/模型与图表见[分析契约](analysis-and-client-contract.md)、[R6](../../plans/deep-analysis-r6.md)和[R7](../../plans/web-productization-r7.md)。
 
 ## 6. 验收口径
 
 固定数据/资源比较轻读、+采集、+分析及 2/4 槽；同时验完整性/精度、有效新增/费用、新鲜度、吞吐/绝对延迟、CPU/RSS/连接/出口、队龄与积压恢复。2–5 秒指操作到可用前端结果，不用 202、平均值或相对延迟倍数代替。
 
-协议 fixture/PG16 行为测试、编译冒烟、同产物代理/恢复、浏览器与授权 live 探测各自证明不同边界；不混成“全流程已验证”。验证入口沿用[开发手册](../development.md)，不扩日常性能/付费门禁。
+协议 fixture/PG16 行为测试、编译冒烟、同产物代理/恢复、浏览器与授权 live 探测各自证明不同边界；不混成“全流程已验证”。验证入口沿用[开发手册](../../development.md)，不扩日常性能/付费门禁。
 
 ## 9. 外部参考：借机制，不引入栈
 

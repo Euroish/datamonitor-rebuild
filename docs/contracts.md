@@ -1,6 +1,6 @@
 # 数据与 API 契约
 
-本文描述仓库 `main` 的已实现语义，持续部署不一定包含全部能力；联调先核对[状态页](status.md)。完整端点和参数以 `GET /v1/openapi.json`、实际路由注册及 [TypeBox 契约](../packages/contracts/src/) 为准。`npm run check:openapi` 验证注册与鉴权；本文只补 schema 不能表达的语义，不手抄全量路由清册。现有研究任务状态与独立结果读取已经实现；新增范围准备、结果变体、本机工作集等仍属[拟议契约](plans/analysis-and-client-contract.md#4-新客户端如何使用-api)，须实际发布后才能调用。当前能力/验证看[状态页](status.md)，不能把设计示例当已实现接口。
+本文描述仓库 `main` 的已实现语义，持续部署版本与实测边界见[状态页](status.md)。完整端点与参数以 `GET /v1/openapi.json`、实际路由注册及 [TypeBox 契约](../packages/contracts/src/) 为准。`npm run check:openapi` 验证路由注册与鉴权；本文只补充 schema 无法表达的语义。未发布的分析与前端演进规划见 [R6 深层分析计划](plans/deep-analysis-r6.md) 与 [R7 Web 产品化计划](plans/web-productization-r7.md)，不能将规划设计当作已发布接口。
 
 ## 1. 内容、来源与时间
 
@@ -32,7 +32,7 @@
 
 - `GET /v1/open/topics` 列出已上架的公开主题，默认最近 7 天，`limit` 最多 30，`nextAfter` 用于目录翻页。`GET /v1/open/topics/:slug` 同一次数据库读取返回主题、样本数、UTC 日桶、社区及证据页；`from`、`to` 必须同时提供，左闭右开、最多 90 天，默认最近 7 天。时间按发布时间优先、获准来源首次发现兜底，按 canonical 帖子去重，不含评论。无样本日桶省略，不代表零覆盖；社区最多返回 100 项并标明截断，未知或未获准社区为 `null`。覆盖始终是存量样本、完整性未知，附来源状态、最后成功、当前样本最近记录发现时间和读取时间。
 - `query` 只匹配完整可公开标题，`community` 只匹配获准公开的社区；无权字段不参与搜索和分组。标题过长或搜索投影缺失时不展示、不匹配标题；为防历史投影中的 HTML 命中隐藏内容，含 `<` 或 `&` 的标题可以展示净文本但暂不参与搜索。摘要、链接和社区按来源的字段授权分别返回，正文、作者、媒体、评论和互动指标不返回。跨来源 canonical 只有全部发现来源都在主题当前获准范围、每个来源有 provider 观测且所有观测的 provider 均获准、没有当前或已丢弃的私有批次时才进入；有批次记录的来源还需要有效共享批次。备用或刷新 provider 不随主 provider 自动获准。保守排除不能证明字段来源的内容，不将共享自动当公开授权。首次响应提供的绝对窗口必须在后续请求与 `nextCursor` 一起传回；筛选变化返回 `409 cursor_scope_changed`。每页重读当前授权，撤权或删除后旧链接/游标不能恢复数据；已登录浏览器与访客口径相同，Machine Key 不访问此入口。
-- 主题配置与安全撤下见 [R Open](plans/r-open.md#31-受控配置与撤权)。普通匿名内容、Feed 和 Stories 不返回被 `monitor_only` 或开放主题来源发现的 canonical 内容；已登录的原内容入口仍沿用既有账号权限。`POST /v1/workspace/queries` 可传 `{name, openTopic: {slug, from, to, query?, community?}}` 保存条件，存储为 `kind: "open_topic"`；打开时仍需请求公开主题并重验授权。收藏复用既有工作区权限。所有公开主题读取只查库，不采集、不补采、不调用外部模型；`publicRead` 未开启时仍需登录。
+- 主题配置与安全撤下见 [R Open](archive/r5-r6-prep/r-open.md#31-受控配置与撤权)。普通匿名内容、Feed 和 Stories 不返回被 `monitor_only` 或开放主题来源发现的 canonical 内容；已登录的原内容入口仍沿用既有账号权限。`POST /v1/workspace/queries` 可传 `{name, openTopic: {slug, from, to, query?, community?}}` 保存条件，存储为 `kind: "open_topic"`；打开时仍需请求公开主题并重验授权。收藏复用既有工作区权限。所有公开主题读取只查库，不采集、不补采、不调用外部模型；`publicRead` 未开启时仍需登录。
 
 - Stories、Stories 洞察、Feed 和 Hot 都接受 `channelScope=info|social|all`：`info` 只选 Web，`social` 只选 Reddit/X/Bluesky；与 `platform` 取交集。Stories 的 `includeTrends` 不属于 Feed/Hot 契约。匿名流不使用个人状态；展示层只读取已采评论。独立信源数是当前候选证据，火花线来自真实观测，允许缺测。
 - `GET /v1/content/stories/insights` 在当前窗口的洞察尚未算出时返回 `202`、`{ "status": "pending", "retryAfterMs": 1000 }` 和 `Retry-After`；客户端按相同筛选重试，完成后返回 `200`。Stories 的 `topicId` 下钻也遵循同一约定，普通 Stories 不等待洞察。洞察使用 30 秒窗口锚点；每次读取重新检查当前可见内容，来源或权限变化后不会复用旧输入的结果。

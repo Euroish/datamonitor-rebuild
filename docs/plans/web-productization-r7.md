@@ -1,88 +1,101 @@
-# R7 · Web 前端产品化完整开发计划
+# R7 · Web 产品化、设计规范与上线计划
 
-> **状态：独立分支已有工程基座、原型及接口切片；未随 `main` 发布。** [当前状态](../status.md)区分工作区与部署。[R Fix](r-fix.md) 已部署，收藏和研究结果按现行契约联调；现有前端分支需补 `resultId`。AI 行业情报已[移出主线](v2-reconstruction.md#ai-行业情报已移出)。产品与视觉见[产品设计](client-product-design.md)，技术与字段消费见[技术架构](web-desktop-architecture.md)，参考取舍见[前端参考](frontend-reference-research.md)。
+**状态：Web 工程基座与三大核心工作区已在独立工作树 `feat/r7-web@3a645c6` 实现，尚未切入生产 Caddy 部署。本文件为 R7 产品设计、技术架构与上线切片的唯一现行计划。**
 
----
+历史拆分文档（旧产品设计、旧技术架构、前端参考研究）已归档至[R5–R6 准备期归档](../archive/r5-r6-prep/client-product-design.md)。桌面客户端暂缓，不作为本阶段前提。后端已部署能力见[当前状态](../status.md)与[API 契约](../contracts.md)。
 
-## 1. 并行开发与隔离纪律
+## 1. 当前已实现基线（`feat/r7-web@3a645c6`）
 
-- **独立 `git worktree` 并行开发**：前端在独立 worktree（如 `/opt/datamonitor-rebuild-web`，分支 `feat/r7-web`）开发 `apps/web/`，隔离文件编辑；共享契约仍需协调。先单独提交视觉基线，仅在真实契约依赖点同步已验证后端 SHA；独占分支可 rebase，已共享则 merge。
-- **后端验证保持完全独立**：`apps/web` 自有 `package.json`、构建、类型、Knip 与 Playwright 验证；合入时在根 `eslint.config.mjs` 显式忽略 `apps/web`，不让后端 `npm run check` / `test:postgres` / `smoke:compiled` 依赖任何前端工具或浏览器。
-- **联合切片职责**：前端消费端确需补齐的字段与契约（如 Stream 续读、监测确认；收藏修复归 R Fix）回到对应拥有者模块实施，不造 BFF，也不用前端假逻辑掩盖缺口。
-- **R med 并行整备**：按[研究整备](research-readiness-rmed.md)联交供给解耦、字段/关系/观测→分析→DTO/证据贯通及准确覆盖/分母；后端解除名称名单耦合，不让 UI 重建平台事实。任务成功不显示为完整覆盖，样本窗口不显示为全网增长，未知桶不补零。R7.1 阅读不等待；R7.2/R7.3 按已发布契约接入，不改变本页视觉/技术选型。
+前端代码位于独立工作树 `/opt/datamonitor-rebuild-web/apps/web`，代码级索引见其 `apps/web/MAP.md` 与 `apps/web/DESIGN.md`。
 
-**联调顺序：** 阅读/详情/讨论/双语/收藏 → Viewer RSS/⌘K/会话 → 已发布监测与分析。离线测试使用独立 PG16 和获准复用的公开语料，不使用生产备份或供应商凭证；正式环境的真实付费采集由用户授权并受预算约束。前端真实接口不允许回退到示例，示例只在 DEV。使用实际 session 的 `user`、监测列表的 `monitors`，失败不吞为匿名或空数据。
+| 模块 | 当前已落地事实 | 与 `main@04a3234` 的差异 |
+|---|---|---|
+| **技术栈与门禁** | React 19、TypeScript strict、Vite 6、React Router v7、Tailwind v4、Base UI、Vaul、TanStack Query v5、TanStack Table v9、ECharts v6、Motion (`LazyMotion`)、cmdk、sonner、knip、Vitest、Playwright、DEV `react-grab`。 | 独立 `package.json` 与 `check` 门禁（`typecheck && knip && test && build && check:budget`），零污染后端。 |
+| **视觉系统与主壳** | Warm Editorial Paper 暖纸色阶（`#F2EFEA`/`#FDFCFA`/`#F4F1EA`/`#1C1917`/`#C85A32`）；3 模式主 Dock（`阅读 \| 话题 \| 监测`）、可折叠左侧栏（`[`）、全局 `⌘K` 检索面板、按需认证与 `202` MFA 弹窗。 | 已定型为温润纸感基线，替代早期冷蓝白草案。 |
+| **阅读、RSS 与翻译** | `/` 阅读页（0 KB ECharts），支持 16:9 封面/缩略图、`"有图"` 筛选、正文与讨论树 `/thread`、图片灯箱、阅读锚点恢复；RSS 订阅预览与 OPML 导入；全局中/原文切换与批量 `/v1/content/translations` 轮询。 | 待结合真实生产代理做全视口 Playwright 与长会话内存验收。 |
+| **开放话题（R Open）** | `/topics` 与 `/topics/:slug`，支持免登录 7 天趋势图、社区筛选、标题检索、原文抽屉与按需登录后保存。 | 依赖运营在生产选定并上架首个获准公开主题。 |
+| **监测与 R6 矩阵** | `/monitors`（懒加载 ECharts），支持趋势 KPI、单输入监测/无项目补采向导、监测级 R6 探索与共现矩阵（已传 `resultId` 与 `expectedFingerprint`）。 | 分支同步基线为 `main@7161345`，尚缺 `2ff017f`/`04a3234` 的 `identifyNeedExpressions` 与 `population` 复核契约，且尚缺生产非空监测器联验。 |
 
----
+## 2. 锁定的产品交互与可视化规范
 
-## 2. R7.0 · 隔离工程基座、防腐门禁与视觉标尺（先审品味再铺页面）
+### 2.1 视觉定调与三大核心工作区
 
-**目标：** 建立零腐烂前端基座，先用 1 个标尺页把视觉质感与动效手感定死，杜绝写完业务页才发现风格返工。
+锁定 **Folo / Readwise 阅读质感 + Base UI / Coss UI 精密控件 + Evidence.dev 极简 ECharts 主题 + OpenStatus / Dub.co「主图 → 拆解 → 证据抽屉」联动**。明确排除冷硬 1px 工业网格风与过度果冻装饰风。
 
-1. **初始化 `apps/web/`**：React 19 + TypeScript (strict + `noUncheckedIndexedAccess` + `noUnusedLocals`) + Vite 6 + React Router v7 + Tailwind CSS v4 (OKLCH) + Base UI + Vaul + TanStack Query v5 + Lucide + 按需模块化 ECharts + `motion/react` (`LazyMotion`)。搜索命令面板和即时反馈可分别按需采用 cmdk、Sonner；仍验键盘焦点、减少动画偏好、并发与轮询。
-2. **建立防腐四件套**：
-   - `apps/web/DESIGN.md` & `src/styles/tokens.css` & `src/styles/motion.ts`（锁定“Folo/Readwise + Coss/Base UI + Evidence.dev + OpenStatus/Dub.co”平衡基准，排除过软与过硬两端）；
-   - `apps/web/knip.json`（零僵尸文件/导出/依赖硬门禁）；
-   - `apps/web/MAP.md`（≤40 行活体索引）+ DEV 态 `react-grab` 点选坐标；
-   - `src/api/client.ts`（统一同源 `/api/v1`、`AbortSignal`、`authGeneration`、`202/401/403/409/422/429` 判别，直引 `packages/contracts/src/*` 类型）。
-3. **建立三层可视化底座**：`src/viz/theme.ts`（唯一软清 ECharts 主题）、`src/viz/registry.ts`、`<AnalysisCanvas>` 与原生 SVG 火花线/占比条。
-4. **交付 DEV 标尺页 `/__dev/sandbox`**（仅 `import.meta.env.DEV` 编译，生产 0 字节）：同屏展示真实中文长标题/插图/无图阅读条目、带缺测断线的 ECharts 趋势图、可点击贡献拆解条与 Vaul 证据抽屉。
+| 工作区 | 用户路径与核心规则 | 对应后端契约 |
+|---|---|---|
+| **阅读（`/`）** | `推荐 / 关注 / 热门` 与 `资讯 / 讨论`；640–760px 黄金行宽；明确标注 `publishedAt` 与 `fetchedAt` 区别；有图按原比例防 CLS，无图紧凑排版；视频不自动播放；栏目洞察仅在可见时请求 `202` 轮询，不阻塞主列表；退出详情按 `contentId + 相对偏移` 还原锚点。 | `/v1/feed/stream`、`/v1/feed/hot`、`/v1/content/stories*`、`/v1/content/:id`、`/thread`、`/v1/workspace/annotations`、`/v1/sources/subscriptions*`、`/v1/content/translations` |
+| **开放话题（`/topics`）** | 匿名直达，无登录墙；展示近 7 天去重帖子趋势、社区拆解与主题内标题检索；空结果明确说明范围；点保存时按需触发登录并返回原筛选状态。 | `/v1/open/topics`、`/v1/open/topics/:slug`、`/v1/workspace/queries` |
+| **监测与分析（`/monitors`）** | 单输入本地解析关键词 / `r/subreddit` / `@handle` / URL 为标签 → 调无副作用 `preview` 展示覆盖能力与日资源估算 → 显式确认创建；主趋势图 + 拆解表 + 右侧 Vaul 证据抽屉；一键进入探索、共现矩阵与异步深层分析，不要求手工建项目。 | `/v1/intelligence/monitors*`、`/v1/research/collection-plans/*`、`/v1/intelligence/monitors/:id/research/*` |
 
-**停止条件：** `tsc --noEmit`、`knip`、`vite build` 全绿；Playwright 输出 `1440×900`、`1366×768`、`390×844` 真实截屏并通过人工品味验收。
+### 2.2 可视化语法与「证据焦点（Evidence Focus）」
 
----
+- **按问题选渲染器：** 列表微趋势与占比条使用原生 SVG（0 KB 外部包）；主趋势图、热力矩阵与分面对比使用懒加载模块化 `echarts/core` Canvas（全站唯一 `viz/theme.ts`）。阅读首屏严禁加载 ECharts。
+- **口径硬规则：** 缺测断线（`connectNulls: false`），绝不补零；未完成时间桶用虚线/徽标区分；跨平台互动分面展示，绝不混加 Reddit score 与 X likes；所有数字使用 `tabular-nums`；每张主图配键盘可达的等价 `DataTable` 切换。
+- **证据焦点联动：** 点击时间桶、拆解行、矩阵单元格或简报结论时，图表选区、结论指标与右侧证据抽屉同步聚焦（本地反馈 `<= 100ms`）；所有请求携带 `scopeGeneration`，直接丢弃晚到旧响应；加载新证据期间旧列表显式降饱和并提示，绝不张冠李戴。
 
-## 3. R7.1 · 公开阅读、Viewer RSS 与搜索
+## 3. 技术架构、运行时契约与防腐门禁
 
-**已可消费：** RSS/Atom 插图与多格式时间、`FeedCard.fetchedAt`、Viewer 自定义 RSS、可选 MTranServer 摘要。收藏以 `workspace/annotations` 为单一真源，Feed 已按同一状态读回；Stream 续读游标落地前遵守现有 `excludeIds` 120 上限并诚实显示「本轮已看完」。
+### 3.1 服务端优先与客户端状态约束
 
-**前端交付：**
-- 公开阅读主壳：`推荐 / 关注 / 热门` + `资讯 / 讨论` 栏目切换，主内容流 `640–760px` 黄金行宽，适配 5 种 `cardLayout`，真实插图柔角呈现防 CLS、视频不自动播放。
-- 栏目洞察侧栏：仅在展开/可见时请求 `/v1/content/stories/insights`，严格处理 `202 pending` 有界退避轮询，绝不阻塞基础阅读。
-- 内容详情与讨论树：宽屏稳定侧页 / 窄屏独立页，支持深链接与 `contentId + 相对偏移` 锚点还原；按需拉取 `/content/:id/thread`，显式标注收录数 vs 平台报告数及 `contextMissing`。
-- 单会话与反馈：`/auth/session` 与主流固定 **2 个并行请求**；登录/MFA `202`/会话管理流畅串联；曝光/停留有界批量上报（每批 ≤50）；切账号严格递增 `authGeneration` 清空敏感缓存。
-- Viewer RSS 保留用户输入并区分 `validated`/`fetched` 与已入库；⌘K 走 `/content?query=…`，换范围丢弃旧游标。原文不等待翻译或洞察；会话 `202` 按 MFA 挑战处理，不启动轮询。
+- **零 BFF / 零客户端业务库：** 浏览器仅通过同源 `/api/v1` 访问后端；不引入 IndexedDB/SQLite 业务副本，不引入 Redux/Zustand 复制服务端实体列表。
+- **零手写 DTO 漂移：** `src/api/contracts.ts` 仅使用 `import type` 直引 `packages/contracts/src/*`，不拉入任何后端运行时依赖。
+- **单一服务端缓存：** TanStack Query v5 管理全部服务端数据；所有查询消费 `AbortSignal`；切换账号或退出时递增 `authGeneration` 立即清空私有缓存；长列表启用虚拟滚动与 `maxPages` 上界；重分析查询受 `HeavyQueryGate <= 2` 并发门控。
 
-**最少验收：** Playwright 贯穿“匿名浏览 → 切换栏目 → 202 洞察就绪 → 点开详情与评论 → 返回锚点 → 收藏/登录 → 退出清缓存”；网络断言首屏无 per-row N+1；长会话 100 次详情往返与 TanStack Virtual DOM/内存稳定；`knip` 0 僵尸代码。
+### 3.2 统一 HTTP 状态处理
 
----
+| 状态码 / 场景 | 客户端行为 |
+|---|---|
+| `202`（洞察 / MFA / 异步分析） | 判别具体语义：MFA 展示认证挑战不轮询；洞察与分析任务在页面可见时按 `Retry-After` 退避轮询，`document.hidden` 自动暂停，不锁屏。 |
+| `401` | 引导按需重新登录；立即隐藏私有数据，公开阅读继续。 |
+| `403` / `404` | 立即清除对应摘要、计数与证据缓存，不留过期预览。 |
+| `409`（`revision` / 指纹变更 / 游标失效） | 保留安全草稿，提示差异由用户确认或重置分页，不静默覆盖。 |
+| `422` | 原位字段错误说明，绝不把无效范围回退为全量。 |
+| `429` / `503` / 超时 / 断网 | 纯读有限退避；付费采集与异步任务提交仅复用原 `Idempotency-Key` 查回执，绝不自动盲目重发。 |
 
-## 4. R7.2 · 单输入监测创建、精确窗口图表与「证据焦点」联动
+### 3.3 根治 AI 前端退化的四项机器门禁
 
-**按持续部署实际契约对齐：**
-- 直接消费 R5.A `POST /v1/intelligence/monitors/preview` 与 R5.C 落地的 `overview`/`posts` 显式 `from`/`to`、`freshness`、`metricSamples`；
-- 联合补齐 `preview` 的短周期 `planHash`/存量估算及 `POST /monitors` 的 `Idempotency-Key` 与 `409` 差异重确认。
+1. **视觉真源门禁：** 所有色阶、圆角、阴影与弹簧参数收口在 `src/styles/tokens.css`、`src/ui/MotionShell.tsx` 与 `src/viz/theme.ts`；UI 变更必须附多视口真实截屏自检（含中文长标题、缺测、空态、失权态）。
+2. **零死代码门禁：** 每次提交必须通过 `npm run typecheck && npm run knip && npm run test`（0 未使用文件、0 未使用导出、0 未使用依赖）。
+3. **精准定位门禁：** 维护 `<= 40` 行 `apps/web/MAP.md` 与 `data-slot` 语义标记；DEV 模式启用 `react-grab` 直达 `Component @ file:line`（生产构建 0 字节）。
+4. **路由隔离与网络断言：** `scripts/check-bundle-budget.mjs` 强制验证 ECharts 不泄漏进阅读首屏；Playwright 断言阅读首屏 `<= 2` 个关键并行 API（`/auth/session` + 主流）且零 per-row N+1 请求。
 
-**前端交付：**
-- **单输入新建监测**：单一输入框本地解析关键词 / `r/subreddit` / URL / `@handle` 为可编辑标签 → 调 `monitors/preview` 展示采集范围、`native/post_filter/unsupported` 能力、日资源估算与阻塞原因 → 明确确认后创建，默认收起高级过滤。
-- **监测详情与证据联动**：顶部清晰区分运行态与最后有效入库时间；一句有口径变化结论 + 模块化 ECharts 主趋势图（缺测断线、未完成桶标记、拖拽本地预览 → 释放精准传 `from/to`）+ 按问题切换的紧凑拆解表（声量对比/平台社区/高频词/作者）+ 柔滑 Vaul 证据抽屉。
-- **手动补充采集与状态恢复**：接入 `estimate` → `collect`（`Idempotency-Key`），遇 `429/503`/费用未知仅查回执绝不重放；`PATCH/DELETE` 严格带 `revision` 处理 `409`。
+## 4. 上线切片交付计划（R7.1 → R7.4）
 
-**最少验收：** 预览 0 副作用；区间选择与拆解行点击同步驱动「证据焦点」且 `scopeGeneration` 拦截晚到响应；图表与等价数据表键盘可达。
+### R7.1 · 同步 `main@04a3234` 契约与去演示回退
 
----
+1. 将 `feat/r7-web` 同步至 `main@04a3234`，通过 `@contracts/research` 直接消费 `identifyNeedExpressions` 与 `review.population`（`co_mentions | need_expressions`）。
+2. 在 `R6DiscoveryMatrixView` 补齐需求表达线索开关、上下文摘录展示及分集合人工判断切换。
+3. 核查全部 API hook：非 DEV 模式下严禁请求失败后静默回退至演示数据，严格区分网络错误、空范围与 DEV 预览态。
 
-## 5. R7.3 · 无手工项目渐进分析与可追问结论
-
-**后端结果契约已发布，前端接入仍待验证。** 监测已有无项目探索/矩阵入口；证据分页与人工判断须提交首次返回的 `resultId` 和 `analysisFingerprint`，任务创建须带 `Idempotency-Key`。现有独立前端尚未补齐矩阵 `resultId`；同步候选不支持属性情感或持久判断。
-
-**前端交付：**
-- 从监测页或已保存查询一键进入分析页（无手工建项目流程），继承精确时间窗与平台范围。
-- 问题导向视图：`变化趋势 | 对象对比 | 词频与漂移 | 主题与情感`，消费 `AnalysisBlock` 的 `summaryText`/`methodology`/`coverage`、`L2WindowTermShift` 的 `beforeEvidenceIds`/`afterEvidenceIds` 与 L3 `inputLimits`。
-- L3 异步建模（情感/主题）：提交 `202` 后轻状态轮询，支持离开页面继续阅读并回来恢复；结果、方法与同范围证据抽屉一致联动，支持“保留发现”与带口径导出。
-
-**最少验收：** 固定数据集贯穿“监测 → 渐进分析 → 至少两个问题（如对比 + 词频/主题）→ 图/表切换 → 同范围证据 → 保留重开”；切换账号或获知撤权时立即清除旧结果，不声称客户端能即时获知服务端权变。
+**退出条件：** `apps/web` `npm run check` 全绿；单测覆盖 `resultId`、`expectedFingerprint`、`409/410` 与 `identifyNeedExpressions` 请求/响应分支。
 
 ---
 
-## 6. R7.4 & R7.5 · 全链路精修、混合负载联验与首发交付
+### R7.2 · 真实监测器与 R Open 首题全链路联验
 
-1. **视觉、无障碍与防腐回归（每个切片持续做，首发前全量复核）**：
-   - `1440×900`、`1366×768`、`390×844`、`200%` 缩放全量 Playwright 截屏 + `axe-core` WCAG 2.2 AA 检查；
-   - `knip` 0 死代码、`tsc` 0 错误、保持路由级隔离；记录包体，不设静态硬上限。并发、轮询和可用结果时延继续验收；
-   - `prefers-reduced-motion`、键盘完整走通主链路、长会话内存无持续增长。
-2. **端到端 2–5 秒与混合负载联验**：
-   - 隔离 PG16 固定种子数据下，分别验证纯阅读、叠加采集、叠加研究负载的端到端可用结果耗时（冷/热缓存分开记录）、后端池等待/CPU/RSS 与错误恢复。
-3. **同源代理与独立构建发布**：
-   - 更新 `deploy/Caddyfile`（hash 资产 `immutable`、`index.html` 协商缓存、非 `/api/*` SPA fallback、私有接口 `no-store`）；
-   - 验证后端从干净安装独立通过 `npm run check`、`npm run test:postgres`、`npm run build && npm run smoke:compiled`；客户端独立构建与 E2E 全绿。
+1. 对接 R6.1 在生产建立的真实存量监测器，验证趋势图、窗口选择、探索、矩阵、需求线索与证据抽屉全链路无报错。
+2. 运营选定 1 个获准公开主题后，端到端验收 `/topics` 匿名访问、7 天趋势、社区筛选、标题检索与登录保存闭环。
+3. 执行多视口（`1440×900`、`1366×768`、`390×844`、`200%` 缩放）Playwright 截屏、`axe-core` WCAG 2.2 AA、键盘全流程、`prefers-reduced-motion` 与 100 次详情往返内存回归。
+
+**退出条件：** 多视口无布局溢出、无阻塞级无障碍违规、首屏零 N+1 请求、长会话 DOM/内存无持续上涨。
+
+---
+
+### R7.3 · 接入 R6 异步深层分析视图（随 R6.1–R6.4 迭代）
+
+1. 接入 R6.1 监测器原生异步任务入口（`/v1/intelligence/monitors/:id/research/tasks*`），实现非锁屏阶段进度条与离开/返回无缝恢复。
+2. 随 R6.3–R6.4 上线三类深层分析视图：**痛点与需求榜**、**竞品优劣矩阵**、**带逐句引用研究简报**，均通过「证据焦点」联动右侧原文抽屉与持久化人工复核。
+3. 显式展示 `totalScopedCount`、`funnelSelectedCount`、`droppedUngroundedCount`、估算/实际 LLM 费用与数据新鲜度。
+
+**退出条件：** 固定数据集贯穿“监测 → 提交异步深分析 → 切换阅读不锁屏 → 查看痛点/简报 → 点结论查原文 → 保存复核 → 切号清缓存”。
+
+---
+
+### R7.4 · 单套部署 Caddy 上线切流与混合负载联验
+
+1. 更新 `deploy/Caddyfile` 与发布构建流程：hash 静态资产设为 `Cache-Control: public, max-age=31536000, immutable`，`index.html` 协商缓存，非 `/api/*` SPA fallback，`/api/*` 保持 `no-store`；严禁私有内容进入公共缓存。
+2. 在隔离 PG16 固定种子数据上联验纯阅读、叠加采集、叠加研究负载的端到端耗时（目标 2–5 秒可用结果，冷/热缓存分别记录）及后端连接池/CPU/RSS。
+3. 确认后端独立流水线（`npm run check`、`npm run test:postgres`、`npm run build && npm run smoke:compiled`）完全不依赖 `apps/web`。
+
+**退出条件：** 生产唯一部署 `siftline-production` 经公网 HTTPS 正常提供 Web 与 `/api/v1`；回退方案保留旧代理与旧镜像并验证可用。

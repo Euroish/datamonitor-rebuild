@@ -1,6 +1,8 @@
+> **历史归档（2026-12-03）：非现行状态或待办来源。** 当前入口见[当前状态](../../status.md)、[主开发路线](../../plans/v2-reconstruction.md)、[R6 深层分析计划](../../plans/deep-analysis-r6.md)与[R7 Web 产品化计划](../../plans/web-productization-r7.md)。
+
 # Web 技术架构、字段契约与反腐工程规范（SIFTLINE · R7）
 
-> **状态：R7 已确认的工程技术规格；R Fix 已部署，前端与接口联调状态见状态页。** 桌面客户端暂缓，沿用原文件路径以保持仓内链接稳定。本页定义前端基线框架、信息流/RSS 与数据分析全字段契约、高性能高并发同步/异步调用规范、可扩展图表架构、根治 4 类 AI 前端顽疾的硬门禁，以及与后端的实际对接清单。产品视觉规范见[产品设计](client-product-design.md)，实施计划见[R7 开发计划](web-productization-r7.md)，分析域补充语义见[分析契约](analysis-and-client-contract.md)。
+> **状态：R7 已确认的工程技术规格；R Fix 已部署，前端与接口联调状态见状态页。** 桌面客户端暂缓，沿用原文件路径以保持仓内链接稳定。本页定义前端基线框架、信息流/RSS 与数据分析全字段契约、高性能高并发同步/异步调用规范、可扩展图表架构、根治 4 类 AI 前端顽疾的硬门禁，以及与后端的实际对接清单。产品视觉规范见[产品设计](client-product-design.md)，实施计划见[R7 开发计划](../../plans/web-productization-r7.md)，分析域补充语义见[分析契约](analysis-and-client-contract.md)。
 
 ---
 
@@ -121,18 +123,18 @@ apps/web/
 
 ## 5. 与当前后端的实际对接缺口
 
-> 这里区分**已有实现 / 待联验设计**。接入以[部署状态](../status.md)和[现行契约](../contracts.md)为准；现有链路缺陷由 [R Fix](r-fix.md) 维护，不用示例或前端逻辑掩盖。
+> 这里区分**已有实现 / 待联验设计**。接入以[部署状态](../../status.md)和[现行契约](../../contracts.md)为准；现有链路缺陷由 [R Fix](r-fix.md) 维护，不用示例或前端逻辑掩盖。
 
 | 模块与代码事实 | 现状与对接缺口 | 落点与处理策略 |
 |---|---|---|
-| [`sources.ts`](../../src/connectors/web/sources.ts)（RSS/Web 采集） | RSS/Atom 已支持媒体字段、enclosure、正文首图和多格式时间，已有 Bilibili 封面与 `FeedCard.fetchedAt`，媒体尺寸可空。 | R7.1 验证已实现字段的真实消费和空态，不重复实施或逐行补查。 |
-| [`feed.ts`](../../packages/contracts/src/feed.ts)（推荐流） | 已有 `foryou/hot/following/explore`、`reason`、`events`、`preferences`；**Stream 仍无 continuation cursor**（`excludeIds` 硬上限 120）。 | R7.1 前端先按 120 条诚实展示“本轮已看完”；在 `feed` 模块补轻量续读游标与耗尽协议后直接替换 `getNextPageParam`。 |
-| [`workspace/sql.ts`](../../src/modules/workspace/sql.ts) 与 `feed/sql.ts`（收藏态） | workspace 标注已是唯一收藏现态，Feed 读取同一状态；历史事件已回填且不覆盖明确取消。 | R7 只写 workspace，不把 Feed 行为事件当当前状态或双写。 |
-| [`story-routes.ts`](../../src/modules/feed/story-routes.ts)（R4 已就绪） | Stories 与 `202` 异步洞察、共享 CPU Worker、drilldown 过滤均已就绪。 | R7.1 直接对接；洞察面板仅在可见时有界续查，不阻塞故事阅读。 |
-| [`intelligence/sql.ts`](../../src/modules/intelligence/sql.ts)（R5.A 已就绪） | `POST /v1/intelligence/monitors/preview` 已落地无副作用计划编译、能力标记与日估算；但尚未返回 `planHash`/存量预览数，`POST /monitors` 尚未接入 `Idempotency-Key` 与计划变更 `409`。 | R7.2 前端已可直接接入 `preview`；联合在 `intelligence` 补 `Idempotency-Key` 与 `planHash` 校验。 |
-| [`analytics.ts`](../../src/modules/intelligence/analytics.ts) | `overview`/`posts` 已有显式 `from`/`to`（左闭右开、≤90 天）、`MonitorOverview` schema、`freshness`、`metricSamples` 及独立刷新。准确窗口仍可能实时查询。 | R7.2 用运行版本核对同窗口、缺测和证据，不重复实施刷新。 |
+| [`sources.ts`](../../../src/connectors/web/sources.ts)（RSS/Web 采集） | RSS/Atom 已支持媒体字段、enclosure、正文首图和多格式时间，已有 Bilibili 封面与 `FeedCard.fetchedAt`，媒体尺寸可空。 | R7.1 验证已实现字段的真实消费和空态，不重复实施或逐行补查。 |
+| [`feed.ts`](../../../packages/contracts/src/feed.ts)（推荐流） | 已有 `foryou/hot/following/explore`、`reason`、`events`、`preferences`；**Stream 仍无 continuation cursor**（`excludeIds` 硬上限 120）。 | R7.1 前端先按 120 条诚实展示“本轮已看完”；在 `feed` 模块补轻量续读游标与耗尽协议后直接替换 `getNextPageParam`。 |
+| [`workspace/sql.ts`](../../../src/modules/workspace/sql.ts) 与 `feed/sql.ts`（收藏态） | workspace 标注已是唯一收藏现态，Feed 读取同一状态；历史事件已回填且不覆盖明确取消。 | R7 只写 workspace，不把 Feed 行为事件当当前状态或双写。 |
+| [`story-routes.ts`](../../../src/modules/feed/story-routes.ts)（R4 已就绪） | Stories 与 `202` 异步洞察、共享 CPU Worker、drilldown 过滤均已就绪。 | R7.1 直接对接；洞察面板仅在可见时有界续查，不阻塞故事阅读。 |
+| [`intelligence/sql.ts`](../../../src/modules/intelligence/sql.ts)（R5.A 已就绪） | `POST /v1/intelligence/monitors/preview` 已落地无副作用计划编译、能力标记与日估算；但尚未返回 `planHash`/存量预览数，`POST /monitors` 尚未接入 `Idempotency-Key` 与计划变更 `409`。 | R7.2 前端已可直接接入 `preview`；联合在 `intelligence` 补 `Idempotency-Key` 与 `planHash` 校验。 |
+| [`analytics.ts`](../../../src/modules/intelligence/analytics.ts) | `overview`/`posts` 已有显式 `from`/`to`（左闭右开、≤90 天）、`MonitorOverview` schema、`freshness`、`metricSamples` 及独立刷新。准确窗口仍可能实时查询。 | R7.2 用运行版本核对同窗口、缺测和证据，不重复实施刷新。 |
 | [分析契约](analysis-and-client-contract.md) | L1/L2/L3 走项目；监测探索/矩阵支持无项目入口，短期结果和证据索引已发布，持久任务可重启恢复。 | R7.3 接入实际结果与证据契约；矩阵分页/判断带 `resultId`，任务创建带 `Idempotency-Key`。 |
-| [`Caddyfile`](../../deploy/Caddyfile) | `/api/*` 反代且 `no-store`，其余当前 `404`。 | R7.5 增补静态 hash 资产（`immutable`）、`index.html` 协商缓存与非 `/api/*` SPA fallback。 |
+| [`Caddyfile`](../../../deploy/Caddyfile) | `/api/*` 反代且 `no-store`，其余当前 `404`。 | R7.5 增补静态 hash 资产（`immutable`）、`index.html` 协商缓存与非 `/api/*` SPA fallback。 |
 
 ### 5.1 无副作用的监测计划预览与确认绑定
 R5.A 已交付只读 `POST /v1/intelligence/monitors/preview`（返回规范化 `config`、`sources[]`、过滤器 `native`/`post_filter`/`unsupported`、`scheduled.providerReady`、`estimatedDaily`、`blockers`、`notes`）。R7.2 在此基础上仅做两处最小增强：

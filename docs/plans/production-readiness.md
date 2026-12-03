@@ -1,73 +1,78 @@
-# 独立运行：账号、恢复与放量
+# 生产运行、采集出口与恢复手册
 
-**状态：操作与验收手册；实际运行和已完成演练见[当前状态](../status.md)。** 日常开发按[开发手册](../development.md)；产品、结构与算力的开发顺序以[二开重构主计划](v2-reconstruction.md)为准，采集领域细节见[演进规格](backend-monitoring-and-compute-refactor.md)。当前主线是 `main`；本文不代表已部署，仓内 CI 不自动发布。
+**状态：现行生产运维手册。唯一持续部署为 `siftline-production`，当前镜像 `siftline-production:04a3234`。**
 
-## 1. 运行身份
+本手册定义单套部署拓扑、备份恢复演练、Apify / TwitterAPIs 采集出口、外部模型预算防护与回退步骤。实时运行基线见[当前状态](../status.md)。
 
-按实际职责授权，不新造一套账号系统。`access` 实现是准绳；当前能力与上线前需要补的事分开。
+## 1. 单套部署与变更边界
 
-| 身份 | 当前可用能力 | 运行要求 |
-|---|---|---|
-| Owner | 引导首个 Owner；管理角色/计划及必要安全配置。普通用户管理接口不能禁用或降级 Owner。 | 仅初始化设置 `ADMIN_BOOTSTRAP_PASSWORD`，验登后移除。Owner 不作常用账号；离线 MFA 恢复需有已确认身份、受保护配置和有效新种子。 |
-| Admin | 独立浏览器会话，按现有角色检查操作来源、监测、预算与使用者；开启 MFA 后敏感写要求近期 TOTP。 | 日常操作用实名 Admin；下线先撤活动授权和会话，再核对机器调用、调度归属与未决付费。不可把恢复码当敏感写 step-up。 |
-| Viewer | 读授权证据、维护个人项目/偏好、在额度内提交允许的任务。 | 不授予运营凭证。登录失败、邮件挑战消耗和禁用后的旧会话失效保留 PG16 回归。 |
-| Machine Key | 受 scope、来源、账号和有效期约束；人类会话撤销不是机器撤销。 | 每个调用方独立、限期且最小 scope；外置摄入只给 `ingest` 和明确来源。轮换先验新 Key 再吊销旧 Key；凭证泄露先吊销再换。 |
+- 生产只维护一套持续部署（`siftline-production-app-1`、`siftline-production-db-1`、`siftline-production-proxy-1`），不维护长期开发或预览实例。
+- 数据库迁移与容器常规启动分离。每次发布前先执行逻辑备份并校验哈希，再验证候选镜像迁移链。
+- 生产环境禁止执行清表、夹具写入或自动化压力注入；回归测试一律使用跑完即删的隔离 PG16。
 
-**登记与恢复。** 启用 `AUTH_MFA_REQUIRED` 前，隔离环境先验证 `[登录 → MFA challenge → 会话 → 敏感写 step-up]` 及恢复后的旧会话处理。离线从编译产物执行 `node dist/src/modules/access/mfa-cli.js --enroll <user-id>`；只有核验后用 `--recover`。需要同一环境的 `AUTH_MFA_ENCRYPTION_KEY`、受保护的 `AUTH_MFA_SETUP_SEED/CODE`，不出现在指令参数、日志或工单。参见 [MFA CLI](../../src/modules/access/mfa-cli.ts)。
+## 2. 发布前检查与身份安全
 
-**两类凭证别混。** Machine Key 是调用本 API 的令牌；供给凭证用于应用调用上游。`node dist/src/modules/collection/credential-rotation.js --check` 校验供给凭证主密钥，维护窗口内才 `--apply`，随后用新主密钥重启/验读；该命令只轮换 `source_provider_credential`，不轮换 MFA。供给的上游令牌撤销仍需在上游核对。相关密钥与备份分开保存。
-
-Machine Key 和手动来源调度的审计修复见 [R Fix](r-fix.md)。轮换后的运行验收：新 Key 仅能做授权操作，旧 Key/旧会话被拒，账号禁用后不再派发未启动任务；已提交 Run 保留归属、回执及处置记录。不记录明文令牌或整份请求。
-
-## 2. 故障定位与止损
-
-已有 `/healthz`、DB `/readyz`、任务状态、预算与后台诊断。探针成功只证明自己的检查通过，不代表采集新鲜或用户路径可用。先看信号，再操作，避免容量故障被自动重放放大。
-
-| 信号 | 先查 | 恢复动作与证据 |
-|---|---|---|
-| 首屏慢/5xx，但 `/readyz` 可用 | 按路由看延迟、事件循环、PG 池等待和后台积压；比较轻读单独与混合负载 | 优先降重任务准入或停新增分析；保留基础读。以同负载的恢复结果确认，不靠健康探针宣布结束。 |
-| 来源长期未入库 / `402`、`429` | 最后有效入库、最老作业、阶段、Run ID、预算耗尽或截断 | 优先停该监测/供给的新派发，已知 Run 依旧从原回执核对；`unknown` 对账后才走人工例外。不要用换 Actor 试探是否已扣费。 |
-| 有入库、趋势不动 | 监测作用域、内容时间、刷新版本和权限变化 | 先验授权与样本，再刷新；不能补造趋势。回算卡住不重采已入库证据。 |
-| 磁盘/备份异常 | 磁盘占用、增长率、最近可恢复快照与剩余空间 | 暂停新增重写/回填，保护数据和回执；从独立介质验证恢复，不原地试删内容来腾空间。 |
-
-先用结构化日志和现有管理接口。告警按用户影响与可执行动作设阈值；固定预算前不承诺 SLO。把“连得上”“有授权内容可读”“证据在目标时间窗内”当三个不同信号。
-
-## 3. 独立部署与恢复演练
-
-1. **同一产物验证。** 记录应用/代理 digest、迁移基线和影响范围。用拟部署镜像和隔离 PG16 经实际 Caddy `/api/*` 验登录、受限来源、首屏、可信代理头与正常退出；编译冒烟不覆盖代理或容器安全设置。验证中文两字检索，确认目标 PG 字符分类与索引行为；已有 locale 不通过改配置热切换。
-2. **迁移 / 启动分别可控。** [Dockerfile](../../Dockerfile) 只启动 API；发布时显式执行同一产物的迁移，再启动应用。迁移不只是 DDL：先检查现有策略行是否命中数据迁移、现有账号会获哪些新能力、恢复后如何防重复费用。`080` 会打开命中条件的 Free/Pro 套餐的手动采集和持续调度资格，不能把它当成纯镜像更新。发布核对实际启用结果、迁移台账和未决回执，以[状态页](../status.md)记本次事实。先验证旧应用在新 Schema 上的必要读写；不以倒迁移作为默认回退方案。
-3. **从备份恢复再验业务。** 以授权连接及同大版本 `PG_BIN` 执行 `npm run db:backup -- --file output/backups/<name>.dump`，恢复到全新隔离库：`npm run db:restore -- --file output/backups/<name>.dump --target info_workbench_restore_check`。关闭外部调度和模型调用；文件哈希、关键表行数以外，还要验证登录/MFA、私有批次可见性和受控解密。异机保存加密备份与元数据，独立保管密钥。记录实测恢复点和耗时，再决定是否需要 PITR。
-4. **回退不能重放收费。** 先停新派发，记下待处理及已知 Run；应用兼容时优先回旧产物。若恢复数据库，备份时间点后的内容和收费回执可能不存在，重新对账、补证据，再逐源恢复调度；不能直接打开旧快照上的付费 Worker。单机不承诺无中断切换。
-
-通过这些验收才讨论扩大流量。开放登记、开启昂贵模型和提高 Actor 并发分别决策，不绑到同一次上线。
-
-## 4. 采集出口迁移：Apify / TwitterAPIs
-
-**Apify：** Rebuild App → 已有私有 client 网络 → [Apify relay](../../deploy/apify-relay.compose.yml) → 独立受限网关 → Apify。生产使用基础 Compose 加[采集出口覆盖配置](../../deploy/collection-production.compose.yml)：只给 App 接 relay 的 client 网络，沿用 relay 允许的唯一应用地址；DB、Caddy 不接该网络，relay 没有对外发布端口。原始令牌只保留在现有 relay 的只读主机密钥挂载，**不复制到 Rebuild、镜像、应用环境、数据库、前端或日志**。App 的 `APIFY_API_TOKEN` 置空；配置 relay 后，应用不读取历史 Apify 密文，也不能从管理接口设置令牌。Apify relay 不可用时排查私网和网关，不改走直连。
-
-**TwitterAPIs：** 当前 Apify 网关只允许 `api.apify.com:443`，没有 `api.twitterapis.com` 规则。现有 X connector 走独立服务端 HTTPS，凭证从已授权的加密凭证库或仓外受保护配置 `TWITTERAPIS_API_KEY` 供应。不要拿 Apify 代理转发 Twitter，不把任一服务端密钥注入 Vite。若生产出网策略不允许 TwitterAPIs 直连，应单独申请仅允许其固定目的地的出口；不放宽现有 Apify 网关。
-
-**操作顺序：**
-
-1. 先用仓外权限受限的环境文件检查合成配置，只运行 `config --quiet`，不要打印展开后的环境。离线回归保持 `SOURCE_NETWORK_ENABLED=false`，仅使用跑完即删的隔离 PG16；真实联调使用唯一运行后端，不保留独立开发部署。
+1. 核对仓外受限环境文件与 Compose 合成配置（只运行 `--quiet`，禁止打印展开后的环境变量）：
 
    ```sh
    docker compose --env-file "$PROTECTED_ENV_FILE" \
      -f docker-compose.yml -f deploy/collection-production.compose.yml config --quiet
    ```
 
-2. 生产私网地址已交给唯一 SIFTLINE App；旧 Reddit 容器、卷和备份已按用户要求删除，不再作为回退点。保留现用网关和 relay；后续替换 App 仍在维护窗口交接允许的地址，同一时刻只运行一个付费 Worker，不能启动旧实例或重放旧回执。
-3. 以网络关闭启动，核对 App 是唯一接入方、relay 已可达、无端口对外开放、App 未注入 Apify 令牌。核对 TwitterAPIs 凭证来源和数据库解密配置。接着核对启用的来源、待派发队列、预算、已知 Run 及 `unknown`；恢复库有积压时先处理派发门禁，不直接打开全局网络开关。
-4. 另行批准首次真实供给验收。先核对 relay 鉴权和旧 Run 续读，再用限源、限额的手工样本验证写入与回执；TwitterAPIs 搜索也计费，不拿它做常规探活。已有 Run 只续读，未知扣费只对账，不换源或重放。配置通过、HTTP 健康和付费链通过分别记录。
+2. 核对凭据存储符合红线：所有密钥与浏览器验收凭据仅保存于 `/etc/siftline-production/` 仓外受限路径；禁止进入镜像、仓库、日志或前端构建。
+3. 核对应用启动前 `schema_migration` 数量、最新迁移文件名及未决付费回执指纹；上线后复核 `/readyz`、公网 TLS `/healthz` 返回 `200` 及匿名受保护接口返回 `401`。
 
-## 5. 分析模型与离线归档
+## 3. 独立部署与恢复演练
 
-AI 行业情报已[移出主线](v2-reconstruction.md#ai-行业情报已移出)，源码、历史材料和专属数据仅在服务器仓外离线归档，包含原模型费用记录。归档不参与构建或启动，不恢复目录、同步、候选审核和专属前端。
+1. **升级前必备份：** 优雅停止旧应用，使用同大版本 `PG_BIN` 执行备份并记录文件字节数与 SHA-256：
 
-通用分析需要模型时先做带引用的研究草稿，由 [R6](deep-analysis-r6.md)按证据、外发授权和费用条件推进。模型输出不决定权限、预算或收费派发；费用预留、回执与未知状态不能依赖结果缓存。无可靠引用、冲突或超时时返回证据或交由人工判断，不生成确定结论。
+   ```sh
+   npm run db:backup -- --file output/backups/<name>.dump
+   ```
 
-## 参考
+2. **隔离恢复验业务：** 将备份恢复至全新隔离库并关闭外部调度与模型调用：
 
-- [Google SRE：Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/)：按用户影响选信号；[NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html)：撤销和恢复是认证生命周期的一部分。
-- [PG16：Backup and Restore](https://www.postgresql.org/docs/16/backup.html)：按恢复目标选备份方式；[Fastify Testing](https://fastify.dev/docs/latest/Guides/Testing/)：无监听端口验证 HTTP 行为。
-- [Anthropic：Building Effective Agents](https://www.anthropic.com/research/building-effective-agents)：先用可评估的简单工作流，再决定是否需要更多自治。
+   ```sh
+   npm run db:restore -- --file output/backups/<name>.dump --target info_workbench_restore_check
+   ```
+
+   校验关键表行数、登录/MFA、私有批次可见性、raw 到期拒读及受控凭据解密。
+3. **回退不倒迁移、不重放收费：**
+   - 回退前先停止新任务派发，记录在途与已知 Run。
+   - Schema 兼容时直接切回受限发布目录保留的旧镜像，不以倒迁移作为默认回退方案。
+   - 若回滚数据库快照，备份点之后的内容与费用回执可能缺失；必须先人工对账，再逐源恢复调度，禁止直接开启旧快照上的付费 Worker。
+
+## 4. 采集出口迁移：Apify / TwitterAPIs
+
+### Apify 出口
+
+链路：`siftline-production-app-1` → 私有 client 网络 → [Apify Relay](../../deploy/apify-relay.compose.yml) → 独立受限网关 → Apify。
+
+- 生产使用 `docker-compose.yml` 加[采集出口覆盖配置](../../deploy/collection-production.compose.yml)。
+- 仅 App 接入 Relay 私网并沿用允许的唯一地址；DB 与 Caddy 不接入该网络；Relay 不暴露公网端口。
+- 原始 Apify 令牌只留在 Relay 只读主机挂载中。App 内 `APIFY_API_TOKEN` 保持为空；Relay 不可用时排查私网与网关，禁止切回直连。
+- 同一时刻只允许运行一个付费 Worker；维护窗口交接私网地址，不重启旧容器或重放旧回执。
+
+### TwitterAPIs 出口
+
+- 当前 Apify 网关仅放行 `api.apify.com:443`，不含 `api.twitterapis.com`。
+- X 连接器走独立服务端 HTTPS，凭证由加密凭证库或仓外 `TWITTERAPIS_API_KEY` 提供。禁止借 Apify 代理转发 Twitter，禁止将服务端密钥注入前端。
+- TwitterAPIs 搜索计费，禁止作为常规探活手段。
+
+### 首次真实供给验收顺序
+
+1. 离线回归保持 `SOURCE_NETWORK_ENABLED=false`。
+2. 启动后先核对私网隔离、待派发队列、预算、已知 Run 与 `unknown` 回执；有积压时先处理派发门禁。
+3. 获用户逐次授权后，使用限源、限额样本验证写入与费用回执；已知 Run 只续读，`unknown` 只对账不重放。
+
+## 5. 分析模型、成本边界与离线归档
+
+- AI 行业情报的源码、历史材料与专属数据已移出主线并存于服务器仓外离线归档，不参与构建或运行。
+- R6 后续接入外部 LLM 执行结构化抽取与引用简报时，必须满足四项运行门槛：私有文本外发显式授权、执行前 token/金额估价与原子预算预扣、真实账单回执落库、后端硬引用校验拦截幻觉。模型输出永不决定权限、预算或付费采集派发。
+
+## 6. 工程参考
+
+- [Google SRE：Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/)：按用户可感知影响定义告警与容量验证。
+- [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html)：会话撤销与恢复属于认证生命周期核心能力。
+- [PG16：Backup and Restore](https://www.postgresql.org/docs/16/backup.html)：按恢复点目标选择备份与演练策略。
+- [Anthropic：Building Effective Agents](https://www.anthropic.com/research/building-effective-agents)：优先使用可评估的确定性工作流（如 Map-Reduce 漏斗），再决定是否引入自治循环。

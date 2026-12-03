@@ -1,12 +1,34 @@
-# SIFTLINE 后端开发
+# SIFTLINE 开发与协作规则
 
-当前 `main` 是独立二开重构线（历史称 `private`）。R Fix 与 R6 首阶段后端已部署，项目研究已验真实 5,000 条，继续监测入口真实语料、R7 客户端及并发/性能联验；R7 独立消费实际已发布的能力。开工先核对分支和 `git status`；不从其他分支回迁旧前端、测试夹具、发布流程或状态文档。将来在本分支新建前端时，其构建与浏览器测试归客户端，后端验证保持可独立运行。
+本文件定义 Agent 在本仓库执行任务时的硬约束。当前 `main` 为后端主线，生产镜像已部署至提交 `04a3234`。Web 前端在独立工作树 `feat/r7-web` 开发，不向 `main` 回迁旧分支前端、夹具或过期状态文档。
 
-- 先读[当前状态](docs/status.md)和[主计划](docs/plans/v2-reconstruction.md)，再读当前任务的契约/领域设计；参考 [R Fix](docs/plans/r-fix.md) 的已修缺陷，不重复施工。[历史归档](docs/archive/README.md)仅追溯时读取；改共享文件须保留并行变更，源码和隔离验证不等于生产部署。默认跑 `npm run check`；改 SQL、权限、采集调度或事务时，按[开发手册](docs/development.md)在隔离 PG16 验证。只报告实际执行结果。
-- 保留[核心不变量](docs/invariants.md)：鉴权与对象隔离、唯一内容写入口、原子预算、付费未知状态不重放、已应用迁移链可升级。
-- AI 行业情报（目录、同步、发现、审核）已[移出主线](docs/plans/v2-reconstruction.md#ai-行业情报已移出)：代码与专属数据仅在服务器仓外归档，不恢复模块、专属 API 或前端。保留已应用迁移链；通用主题、情感、研究分析与翻译继续维护。
-- 只保留一套持续部署，不维护独立开发/预览部署；SQL 回归使用跑完即删的隔离 PG16，禁止在现用主库执行清表测试。
-- 用户已明确授权 Agent 跨会话使用当前最高受支持的 Machine Key，仍保存在仓外 `/etc/siftline-production/agent-machine.key`：专用 Admin、全部 6 项机器 scope、签发时 193 个来源的显式清单，90 天有效期至 2027-03-03，详见[状态页](docs/status.md)。新增来源不自动扩权，到期轮换，不改为永不过期或增加鉴权旁路。browser-only 研究验收可用 `/etc/siftline-production/agent/operator-credentials.json` 的专用账号凭据正常登录，不把 Machine Key 伪装为浏览器，不更改 MFA 策略。所有凭据仅由进程直接读取，不用读取工具展示，不传入命令行参数、聊天、日志或仓库。付费采集仍须逐次授权；不得自动解封、重试或重放未决收费。
-- 模块按拥有的数据划分，跨模块用公开入口；重复代码和空包装优先删。命名与设计偏好不设为硬门禁。不得输出凭证或擅自操作远端。
+## 1. 开工顺序
 
-[文档索引](docs/README.md)区分现行契约、独立支线状态和未来提案。
+1. 检查当前分支与 `git status`。确认是否存在并行线程修改共享文件。
+2. 阅读[当前状态](docs/status.md)与[主开发路线](docs/plans/v2-reconstruction.md)。
+3. 按任务范围阅读 [R6 计划](docs/plans/deep-analysis-r6.md)、[R7 计划](docs/plans/web-productization-r7.md) 或[API 契约](docs/contracts.md)。
+4. 仅在追溯历史决策时阅读[历史归档](docs/archive/README.md)。不把归档内容当作当前待办。
+
+## 2. 必须遵守的硬约束
+
+- **核心不变量：** 严格保留[核心不变量](docs/invariants.md)（鉴权与隔离、唯一内容写入口 `commitContentBatch`、原子配额预扣、付费 `unknown` 不自动重放、已应用迁移不可修改）。
+- **已移出能力：** 不恢复 AI 行业情报模块、专属 API、专属前端或 ZST 离线历史导入工具。保留已应用迁移链。
+- **单套部署：** 生产只保留唯一持续部署 `siftline-production`。禁止在主库执行清表或夹具测试。SQL 回归使用跑完即删的隔离 PG16 实例。
+- **模块边界：** 模块按表所有权划分，跨模块通过公开 `index.ts` 调用。替换实现时同步删除旧分支和死代码。不新增无消费者的抽象层或机械行数限制。
+- **文档规范：** 维护活跃文档采用受控技术写作原则（ASD-STE100）：先结论后细节、单句单意、主动语态、一词一义、零修饰废话。禁止将拟议设计写成已发布能力。
+
+## 3. 凭据与付费授权红线
+
+- **Machine Key：** 用户已授权 Agent 使用仓外 `/etc/siftline-production/agent-machine.key`（专用 Admin、6 项机器 scope、显式绑定 193 个来源，有效期至 `2027-03-03`）。新增来源不自动扩权；到期轮换，不设为永不过期。
+- **浏览器验收凭据：** 仅浏览器可调用接口（`browserOnly`）使用 `/etc/siftline-production/agent/operator-credentials.json` 正常登录。禁止将 Machine Key 伪装为浏览器会话，禁止修改 MFA 策略。
+- **凭据保密：** 凭据仅由执行进程直接读取。禁止打印、读取展示或写入命令行参数、日志、聊天与仓库。
+- **付费采集：** 任何真实付费采集必须逐次获得用户明确授权。禁止自动解封、重试或重放未决收费任务。
+
+## 4. 验证门禁
+
+1. 常规改动执行 `npm run check`（文档与迁移策略、ESLint、依赖与表归属、TypeScript、OpenAPI 与单测）。
+2. 修改 SQL、权限、调度或事务时，按[开发手册](docs/development.md)在隔离 PG16 运行对应集成测试。
+3. 修改构建、迁移打包或进程生命周期时，运行 `npm run build && npm run smoke:compiled`。
+4. 源码修改或隔离验证不等于生产部署。只报告实际执行的命令与结果。
+
+完整文档分类见[文档总索引](docs/README.md)。
