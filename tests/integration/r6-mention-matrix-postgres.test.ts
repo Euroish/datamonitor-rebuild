@@ -119,7 +119,7 @@ test("R6 separates complete-scope statistics from eligible texts, samples and bo
     VALUES($1,'R6 statistics',$2,'private','source_filter')`, [projectId, userId]);
   await db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2),($1,$3)",
     [projectId, sourceA, sourceB]);
-  const blankTexts = [null, "", " \t\n\r\f\v", "\u00a0\ufeff", "\u1680\u2000\u200a", "\u2028\u2029\u202f\u205f\u3000"];
+  const blankTexts = [null, "", " \t\n\r\f\v", "\u00a0\ufeff", "\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a", "\u2028\u2029\u202f\u205f\u3000"];
   await db.pool.query(`WITH inserted AS (
     INSERT INTO content(id,source_id,kind,external_id,body_text,community_name,created_at_source,first_seen_at,last_seen_at,
       availability,engagement_score,content_evidence_key,content_version_fetched_at)

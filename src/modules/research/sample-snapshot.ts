@@ -87,28 +87,32 @@ const scopeIdentity = `COUNT(*)::int AS scope_count,
     '' ORDER BY id), ''), 'UTF8')), 'hex') AS scope_fingerprint`;
 const emptyScopeFingerprint = createHash("sha256").update("").digest("hex");
 function sampleTimeColumn(ctx: ScopedResearchContext) {
-  return ctx.scope.timeBasis === "published_at_or_first_seen" ? "COALESCE(d.created_at_source,d.first_seen_at)"
-    : ctx.scope.timeBasis === "collected" ? "d.first_seen_at" : "d.created_at_source";
+  return ctx.scope.timeBasis === "published_at_or_first_seen" ? "COALESCE(c.created_at_source,c.first_seen_at)"
+    : ctx.scope.timeBasis === "collected" ? "c.first_seen_at" : "c.created_at_source";
 }
 
 // The ECMAScript trim whitespace set, independent of the database locale.
-const textWhitespace = String.raw`E' \t\n\r\f\013\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'`;
+const nonWhitespace = String.raw`E'[^ \t\n\r\f\013\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]'`;
 function textAvailable(title: string, body: string) {
-  return `(COALESCE(length(btrim(${title}, ${textWhitespace})), 0) > 0 OR
-    COALESCE(length(btrim(${body}, ${textWhitespace})), 0) > 0)`;
+  return `(COALESCE(${title} ~ ${nonWhitespace}, false) OR COALESCE(${body} ~ ${nonWhitespace}, false))`;
 }
-function selectedRecords(ctx: ScopedResearchContext, scopeLimit: number | null) {
-  return `SELECT d.id, d.platform, ${sampleTimeColumn(ctx)} AS ts, d.engagement_score,
+function sampleProjection(ctx: ScopedResearchContext) {
+  // Keep full-range materialization narrow; fetch projected bodies only for bounded candidates.
+  return `c.id, p.code AS platform, ${sampleTimeColumn(ctx)} AS ts, c.engagement_score,
     ${textAvailable("c.title", "c.body_text")} AS has_text,
-    ${textAvailable("LEFT(c.title, 512)", "LEFT(c.body_text, 4000)")} AS eligible_text
-    FROM dedup_content d JOIN content c ON c.id = d.id ORDER BY d.id
+    ${textAvailable("LEFT(c.title, 512)", "LEFT(c.body_text, 4000)")} AS eligible_text`;
+}
+function selectedRecords(scopeLimit: number | null) {
+  return `SELECT d.* FROM dedup_content d ORDER BY d.id
     ${scopeLimit === null ? "" : `LIMIT ${scopeLimit + 1}`}`;
 }
 async function readScopeIdentity(client: PoolClient, actor: Actor, ctx: ScopedResearchContext, scopeLimit: number | null) {
   if (ctx.scope.emptySelection) return { scope_count: 0, scope_fingerprint: emptyScopeFingerprint };
-  const { cteSql, values } = buildScopedSql(actor, ctx, scopeLimit === null ? {} : { limit: scopeLimit + 1 });
+  const { cteSql, values } = buildScopedSql(actor, ctx, {
+    contentProjection: sampleProjection(ctx), ...(scopeLimit === null ? {} : { limit: scopeLimit + 1 }),
+  });
   const { rows: [identity] } = await client.query<{ scope_count: number; scope_fingerprint: string }>(
-    `${cteSql} SELECT ${scopeIdentity} FROM (${selectedRecords(ctx, scopeLimit)}) selected`, values,
+    `${cteSql} SELECT ${scopeIdentity} FROM (${selectedRecords(scopeLimit)}) selected`, values,
   );
   return identity;
 }
@@ -141,7 +145,9 @@ export async function loadResearchSample(
     documents: [], strata: [], candidateCount: 0, inputBytes: 0,
     truncatedByByteBudget: false, earliestSampleAt: null, latestSampleAt: null, undatedSampleCount: 0 };
 
-  const { cteSql, values } = buildScopedSql(actor, ctx, scopeLimit === null ? {} : { limit: scopeLimit + 1 });
+  const { cteSql, values } = buildScopedSql(actor, ctx, {
+    contentProjection: sampleProjection(ctx), ...(scopeLimit === null ? {} : { limit: scopeLimit + 1 }),
+  });
   const seedParam = `$${values.length + 1}`;
   const timeBucket = ctx.scope.bucket === "6h"
     ? "date_trunc('day', ts AT TIME ZONE 'UTC') + floor(extract(hour from ts AT TIME ZONE 'UTC') / 6) * interval '6 hours'"
@@ -166,7 +172,7 @@ export async function loadResearchSample(
     undated_sample_count: number;
   }>(
     `${cteSql}, selected AS MATERIALIZED (
-       ${selectedRecords(ctx, scopeLimit)}
+       ${selectedRecords(scopeLimit)}
      ), identity AS MATERIALIZED (
        SELECT ${scopeIdentity} FROM selected
      ), time_counts AS MATERIALIZED (

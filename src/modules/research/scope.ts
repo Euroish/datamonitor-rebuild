@@ -461,7 +461,7 @@ function selectResearchScope<T extends NormalizedMonitorResearchScope["timeBasis
 export function buildScopedSql(
   actor: Actor,
   ctx: ScopedResearchContext,
-  options: { contentIds?: string[]; limit?: number } = {},
+  options: { contentIds?: string[]; limit?: number; contentProjection?: string } = {},
 ): {
   cteSql: string;
   values: unknown[];
@@ -559,7 +559,7 @@ export function buildScopedSql(
   const cteSql = `WITH ${membershipCte},
     dedup_content AS MATERIALIZED (
       SELECT DISTINCT ON (c.id)
-        c.id,
+        ${options.contentProjection ?? `c.id,
         c.source_id AS platform_id,
         c.kind,
         c.external_id,
@@ -578,7 +578,7 @@ export function buildScopedSql(
         c.metric_bookmarks,
         c.engagement_score,
         c.discussion_ratio,
-        p.code AS platform
+        p.code AS platform`}
       FROM ${tables}
       JOIN raw_memberships rm ON rm.content_id = c.id
       WHERE c.availability = 'available' AND (${compiled.text})${monitorTimeClause}${includeUndatedClause}${idClause}

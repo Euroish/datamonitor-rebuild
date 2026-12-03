@@ -26,7 +26,8 @@ test("R6 counts the complete scope above 100,000 records with bounded text input
   await db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2)", [projectId, sourceId]);
   await db.pool.query(`INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
     availability,engagement_score,content_evidence_key,content_version_fetched_at)
-    SELECT gen_random_uuid(),$1,'post','r6-large-' || i,'Portable grinder battery works',
+    SELECT gen_random_uuid(),$1,'post','r6-large-' || i,
+      CASE WHEN i % 20 = 0 THEN repeat('Portable grinder battery works. ',180) ELSE 'Portable grinder battery works' END,
       TIMESTAMPTZ '2026-01-01' + (i % 90) * INTERVAL '1 day',NOW(),NOW(),'available',i % 100,'fixture',NOW()
     FROM generate_series(1,50001) i`, [platform.id]);
   await db.pool.query(`INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
@@ -48,6 +49,7 @@ test("R6 counts the complete scope above 100,000 records with bounded text input
   assert.equal(result.sampling.totalInScope, 50001);
   assert.equal(result.sampling.sampledCount, 5000);
   assert.equal(result.sampling.methodVersion, "platform-time-engagement-text-v2");
+  assert.ok(result.sampling.bodyTruncatedCount > 0, "long bodies remain bounded after full-range text eligibility checks");
   assert.equal(result.sampling.scopeLimit, null);
   assert.equal(result.statistics.totalCount, 50001);
   assert.equal(result.statistics.availableTextCount, 50001);
