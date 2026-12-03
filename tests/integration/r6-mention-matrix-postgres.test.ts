@@ -5,6 +5,7 @@ import type { Actor } from "../../packages/contracts/src/access";
 import { bootstrapOwner, createSession } from "../../src/modules/access/sql";
 import { runMentionMatrix } from "../../src/modules/research/mention-matrix";
 import { runResearchDiscovery } from "../../src/modules/research/discovery";
+import { loadResearchSample } from "../../src/modules/research/sample-snapshot";
 import { createCpuExecutor, type CpuExecutor } from "../../src/platform/cpu-executor";
 import { testDatabase } from "../helpers/database";
 
@@ -150,6 +151,36 @@ test("R6 separates complete-scope statistics from eligible texts, samples and bo
   assert.equal(result.sampling.strata.reduce((sum, row) => sum + row.scopeCount, 0), 5201);
   assert.equal(result.keywords.find((row) => row.term === "coffee")?.contentCount, 5000);
   assert.deepEqual(result.sampling.shortfallReasons, []);
+  await t.test("statistics and text selection retain one snapshot across a concurrent text change", async () => {
+    const selectedId = result.sampling.sampledContentIds[0];
+    const { rows: [original] } = await db.pool.query<{ body_text: string }>("SELECT body_text FROM content WHERE id=$1", [selectedId]);
+    const client = await db.pool.connect();
+    let interleaved = false;
+    try {
+      await client.query("BEGIN");
+      const reading = new Proxy(client, { get(inner, key) {
+        if (key === "query") return async (...args: unknown[]) => {
+          const value = await Reflect.apply(inner.query, inner, args);
+          if (typeof args[0] === "string" && args[0].includes("time_counts AS MATERIALIZED")) {
+            await db.pool.query("UPDATE content SET body_text=NULL WHERE id=$1", [selectedId]);
+            interleaved = true;
+          }
+          return value;
+        };
+        const value: unknown = Reflect.get(inner, key, inner);
+        return typeof value === "function" ? value.bind(inner) : value;
+      } });
+      const snapshot = await loadResearchSample(reading, actor, projectId, {});
+      assert.equal(interleaved, true);
+      assert.equal(snapshot.statistics.availableTextCount, result.statistics.availableTextCount);
+      assert.deepEqual(snapshot.documents.map(document => document.id), result.sampling.sampledContentIds);
+      assert.equal(snapshot.documents.find(document => document.id === selectedId)?.body_text, original.body_text);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+      await db.pool.query("UPDATE content SET body_text=$2 WHERE id=$1", [selectedId, original.body_text]);
+    }
+  });
   const noText = await runResearchDiscovery(db.pool, actor, projectId, { scope: { communities: ["blank"], bucket: "6h" } }, cpu);
   assert.equal(noText.status, "no_text");
   assert.equal(noText.statistics.totalCount, 6);

@@ -152,7 +152,9 @@ export async function loadResearchSample(
   const timeBucket = ctx.scope.bucket === "6h"
     ? "date_trunc('day', ts AT TIME ZONE 'UTC') + floor(extract(hour from ts AT TIME ZONE 'UTC') / 6) * interval '6 hours'"
     : "date_trunc('day', ts AT TIME ZONE 'UTC')";
-  const { rows: [row] } = await client.query<{
+  const selectedCte = `${cteSql}, selected AS MATERIALIZED (${selectedRecords(scopeLimit)})`;
+  // Separate bounded statements, still inside the same repeatable-read snapshot and request deadline.
+  const { rows: [statistics] } = await client.query<{
     scope_count: number;
     scope_fingerprint: string;
     available_text_count: number;
@@ -161,6 +163,27 @@ export async function loadResearchSample(
     platform_rows: ResearchScopeStatistics["byPlatform"];
     time_rows: ResearchScopeStatistics["byTime"];
     omitted_time_bucket_count: number;
+  }>(
+    `${selectedCte}, time_counts AS MATERIALIZED (
+       SELECT (${timeBucket}) AT TIME ZONE 'UTC' AS bucket,
+         COUNT(*)::int AS "totalCount", COUNT(*) FILTER (WHERE has_text)::int AS "availableTextCount"
+       FROM selected WHERE ts IS NOT NULL GROUP BY 1
+     ) SELECT ${scopeIdentity},
+       (SELECT COUNT(*)::int FROM selected WHERE has_text) AS available_text_count,
+       (SELECT COUNT(*)::int FROM selected WHERE eligible_text) AS eligible_text_count,
+       (SELECT COUNT(*)::int FROM selected WHERE ts IS NULL) AS undated_count,
+       (SELECT COALESCE(json_agg(p ORDER BY p.platform), '[]'::json) FROM (
+         SELECT platform, COUNT(*)::int AS "totalCount", COUNT(*) FILTER (WHERE has_text)::int AS "availableTextCount"
+         FROM selected GROUP BY platform
+       ) p) AS platform_rows,
+       (SELECT COALESCE(json_agg(t ORDER BY t.bucket), '[]'::json) FROM (
+         SELECT * FROM time_counts ORDER BY bucket DESC LIMIT 366
+       ) t) AS time_rows,
+       (SELECT GREATEST(COUNT(*) - 366, 0)::int FROM time_counts) AS omitted_time_bucket_count
+     FROM selected`, values,
+  );
+  if (scopeLimit !== null && statistics.scope_count > scopeLimit) fail(422, `Text analysis is limited to ${scopeLimit} scoped records; narrow the scope`);
+  const { rows: [sample] } = await client.query<{
     documents: string;
     strata: string;
     candidate_count: number;
@@ -171,20 +194,12 @@ export async function loadResearchSample(
     latest_sample_at: Date | null;
     undated_sample_count: number;
   }>(
-    `${cteSql}, selected AS MATERIALIZED (
-       ${selectedRecords(scopeLimit)}
-     ), identity AS MATERIALIZED (
-       SELECT ${scopeIdentity} FROM selected
-     ), time_counts AS MATERIALIZED (
-       SELECT (${timeBucket}) AT TIME ZONE 'UTC' AS bucket,
-         COUNT(*)::int AS "totalCount", COUNT(*) FILTER (WHERE has_text)::int AS "availableTextCount"
-       FROM selected WHERE ts IS NOT NULL GROUP BY 1
-     ), tiers AS (
+    `${selectedCte}, tiers AS (
        SELECT s.*,
          CASE WHEN ts IS NULL THEN 0 ELSE NTILE(3) OVER (PARTITION BY platform, (ts IS NULL) ORDER BY ts, id) END AS time_tier,
          NTILE(3) OVER (PARTITION BY platform ORDER BY COALESCE(engagement_score, 0), id) AS engagement_tier,
          md5(id::text || ':' || ${seedParam}::text) AS sample_hash
-       FROM selected s WHERE ${scopeLimit === null ? "eligible_text" : `(SELECT scope_count FROM identity) <= ${scopeLimit}`}
+       FROM selected s WHERE ${scopeLimit === null ? "eligible_text" : "TRUE"}
      ), stratified AS (
        SELECT t.*, ROW_NUMBER() OVER (PARTITION BY platform, time_tier, engagement_tier ORDER BY sample_hash, id) AS stratum_rank
        FROM tiers t
@@ -215,19 +230,6 @@ export async function loadResearchSample(
        GROUP BY r.platform, r.time_tier, r.engagement_tier
      )
      SELECT
-       (SELECT scope_count FROM identity) AS scope_count,
-       (SELECT scope_fingerprint FROM identity) AS scope_fingerprint,
-       (SELECT COUNT(*)::int FROM selected WHERE has_text) AS available_text_count,
-       (SELECT COUNT(*)::int FROM selected WHERE eligible_text) AS eligible_text_count,
-       (SELECT COUNT(*)::int FROM selected WHERE ts IS NULL) AS undated_count,
-       (SELECT COALESCE(json_agg(p ORDER BY p.platform), '[]'::json) FROM (
-         SELECT platform, COUNT(*)::int AS "totalCount", COUNT(*) FILTER (WHERE has_text)::int AS "availableTextCount"
-         FROM selected GROUP BY platform
-       ) p) AS platform_rows,
-       (SELECT COALESCE(json_agg(t ORDER BY t.bucket), '[]'::json) FROM (
-         SELECT * FROM time_counts ORDER BY bucket DESC LIMIT 366
-       ) t) AS time_rows,
-       (SELECT GREATEST(COUNT(*) - 366, 0)::int FROM time_counts) AS omitted_time_bucket_count,
        (SELECT COALESCE(json_agg(s ORDER BY s.sample_ord), '[]'::json)::text FROM sampled s
          ${selection === "all" ? `WHERE NOT EXISTS (SELECT 1 FROM candidate_documents WHERE oversized)
            AND NOT EXISTS (SELECT 1 FROM budgeted WHERE cumulative_bytes > ${byteBudget})` : ""}) AS documents,
@@ -241,7 +243,7 @@ export async function loadResearchSample(
        (SELECT COUNT(*)::int FROM sampled WHERE sample_ts IS NULL) AS undated_sample_count`,
     [...values, seed],
   );
-  if (scopeLimit !== null && row.scope_count > scopeLimit) fail(422, `Text analysis is limited to ${scopeLimit} scoped records; narrow the scope`);
+  const row = { ...statistics, ...sample };
   if (row.has_oversized_document) fail(422, `Full-text analysis is limited to ${FULL_DOCUMENT_BYTES} bytes per document; narrow the scope or use sampled mode`);
   if (selection === "all" && row.truncated_by_byte_budget) fail(422, `Full-text analysis is limited to ${byteBudget} input bytes; narrow the scope or use sampled mode`);
   return {
