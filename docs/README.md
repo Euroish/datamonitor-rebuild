@@ -6,7 +6,7 @@
 
 1. 先读[当前状态](status.md)，核对生产镜像、迁移号与各线实际进度。
 2. 再读[主开发路线](plans/v2-reconstruction.md)，确认当前阶段优先级与模块边界。
-3. 进入具体任务文档：[R6 深层分析计划](plans/deep-analysis-r6.md) 或 [R7 Web 产品化计划](plans/web-productization-r7.md)。
+3. 按任务选择计划：[R6 深层分析](plans/deep-analysis-r6.md)、[R7 Web 产品化](plans/web-productization-r7.md) 或 [R Reg 邮箱验证码注册](plans/email-registration-r-reg.md)。
 4. 涉及接口或数据库变更时，对照[API 契约](contracts.md)、[后端架构](architecture.md)与[核心不变量](invariants.md)。
 
 ## 现行事实文档（活体维护）
@@ -19,13 +19,14 @@
 | [核心不变量](invariants.md) | 不可破坏的安全、数据、费用、迁移与依赖规则（INV-001 至 INV-009） |
 | [开发手册](development.md) | 本地检查、隔离 PG16 集成回归、编译冒烟与运行入口 |
 
-## 活跃计划与运维手册（仅保留 4 份）
+## 活跃计划与运维手册
 
 | 文档 | 职责 |
 |---|---|
 | [主开发路线](plans/v2-reconstruction.md) | 总体阶段映射、停滞复盘、推进顺序与工程禁令 |
 | [R6 计划](plans/deep-analysis-r6.md) | R6.0 SQL/轮询/多线程/僵尸代码治本，R6.1–R6.2 监测异步与单一综合分析 |
 | [R7 Web 产品化计划](plans/web-productization-r7.md) | `feat/r7-web` 现状、视觉与技术规范、R7.1–R7.4 联调与上线切流 |
+| [R Reg 邮箱验证码注册](plans/email-registration-r-reg.md) | 注册接口、异步发信、验证码事务与发布门禁。设计待实施。 |
 | [生产运行手册](plans/production-readiness.md) | 单套部署拓扑、备份恢复、Apify Relay / TwitterAPIs 出口与回退 |
 
 ## 历史归档（仅追溯读取）
