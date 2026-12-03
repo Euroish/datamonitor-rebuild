@@ -50,6 +50,6 @@ SIFTLINE 持续采集外部多平台内容并保留可追溯证据。用户直�
 ## Design Documents
 
 - [主开发路线](docs/plans/v2-reconstruction.md)：全局阶段状态、架构边界与交付顺序。
-- [R6 深层分析计划](docs/plans/deep-analysis-r6.md)：L1–L3 现状、停滞根因、R6.1–R6.4 深层分析架构与验收门禁。
+- [R6 计划](docs/plans/deep-analysis-r6.md)：R6.0 底座治本（SQL/多线程/僵尸减法）与 R6.1–R6.2 极简深层分析。
 - [R7 Web 产品化计划](docs/plans/web-productization-r7.md)：产品交互、视觉系统、技术栈、防腐门禁与上线切片。
 - [API 契约](docs/contracts.md)与[当前状态](docs/status.md)：已实现接口语义与生产运行基线。

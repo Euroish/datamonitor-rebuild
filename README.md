@@ -24,6 +24,6 @@ npm run check
 |---|---|
 | [当前状态](docs/status.md) | 生产运行基线、已交付能力与当前缺口 |
 | [主开发路线](docs/plans/v2-reconstruction.md) | 阶段状态、模块所有权与总体推进顺序 |
-| [R6 深层分析计划](docs/plans/deep-analysis-r6.md) | L1–L3 现状诊断、R6.1–R6.4 分阶段架构与验收门禁 |
+| [R6 底座治本与深层分析](docs/plans/deep-analysis-r6.md) | 底座瓶颈根治（R6.0）与极简深层分析（R6.1–R6.2） |
 | [R7 Web 产品化计划](docs/plans/web-productization-r7.md) | `feat/r7-web` 现状、视觉与技术规范、上线切片 |
 | [文档总索引](docs/README.md) | 架构、契约、不变量、运维手册与历史归档 |
