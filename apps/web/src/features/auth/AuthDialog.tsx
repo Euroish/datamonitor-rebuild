@@ -6,13 +6,15 @@ import { useAuthSession } from "@/app/AuthSessionProvider";
 import { Button } from "@/ui/Button";
 import { EditorialDialog } from "@/ui/Dialog";
 import { StateNotice } from "@/ui/StateNotice";
+import { RegistrationForm } from "./RegistrationForm";
 
 /**
  * In-place on-demand sign-in + MFA (`202`) challenge modal.
  * Preserves current reading/monitor route & scroll position; never blocks public reading.
  */
 export function AuthDialog() {
-  const { authPrompt, closeAuthPrompt, refreshAfterLogin } = useAuthSession();
+  const { session, authPrompt, closeAuthPrompt, refreshAfterLogin } = useAuthSession();
+  const [registering, setRegistering] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [mfaChallenge, setMfaChallenge] = useState<string | null>(null);
@@ -21,6 +23,7 @@ export function AuthDialog() {
   const [errorText, setErrorText] = useState<string | null>(null);
 
   const resetForm = () => {
+    setRegistering(false);
     setPassword("");
     setMfaChallenge(null);
     setMfaCode("");
@@ -82,9 +85,9 @@ export function AuthDialog() {
     <EditorialDialog
       open={authPrompt.open}
       onOpenChange={handleClose}
-      title={mfaChallenge ? "输入二次验证码" : "登录 SIFTLINE"}
+      title={registering ? "创建 SIFTLINE 账号" : mfaChallenge ? "输入二次验证码" : "登录 SIFTLINE"}
       description={
-        authPrompt.reason ??
+        registering ? "验证邮箱后创建账号，完成后请另行登录。" : authPrompt.reason ??
         "公开浏览无需登录；登录后可同步个人收藏、自定义 RSS 订阅与长期监测。"
       }
     >
@@ -94,7 +97,19 @@ export function AuthDialog() {
         </div>
       ) : null}
 
-      {mfaChallenge ? (
+      {registering && session?.turnstileSiteKey ? (
+        authPrompt.open ? <RegistrationForm
+          siteKey={session.turnstileSiteKey}
+          publicRegistration={session.publicRegistration}
+          initialEmail={email}
+          onBack={resetForm}
+          onRegistered={(registeredEmail) => {
+            resetForm();
+            setEmail(registeredEmail);
+            toast.success("账号已创建，请使用新密码登录");
+          }}
+        /> : null
+      ) : mfaChallenge ? (
         <form onSubmit={(e) => void handleMfa(e)} className="space-y-4">
           <label className="block space-y-1.5">
             <span className="text-[12.5px] font-medium text-[var(--color-ink-secondary)]">
@@ -151,6 +166,11 @@ export function AuthDialog() {
               className="h-9.5 w-full rounded-[var(--radius-control)] bg-[var(--color-inset)] px-3 text-[13.5px] text-[var(--color-ink)] outline-none ring-1 ring-transparent focus:bg-[var(--color-surface)] focus:ring-[var(--color-border-strong)]"
             />
           </label>
+
+          {session?.turnstileSiteKey ? <Button variant="ghost" size="sm" disabled={submitting} onClick={() => {
+            resetForm();
+            setRegistering(true);
+          }}>{session.publicRegistration ? "创建账号" : "使用邀请码注册"}</Button> : null}
 
           <div className="flex items-center justify-end gap-2 pt-2">
             <Button variant="ghost" size="sm" onClick={() => handleClose(false)}>

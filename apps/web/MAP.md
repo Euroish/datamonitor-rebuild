@@ -23,7 +23,7 @@
 - `viz/EChartView.tsx` — Modular `echarts/core` Canvas wrapper (`ResizeObserver`, `dispose`)
 
 ## Modular Workspaces (`src/features/`)
-- `features/auth/AuthDialog.tsx` — On-demand sign-in + `202` MFA challenge preserving scroll position
+- `features/auth/{AuthDialog,RegistrationForm,Turnstile}.tsx` — On-demand sign-in/MFA + email-code public/invited registration; in-memory challenges, explicit Turnstile, resend and separate login
 - `features/translation/useContentTranslations.ts` — Global synced `中文/原文` preference + batched `GET /v1/content/translations` hook with bounded `pendingIds` polling across Reading, Comments, Open Topics, Monitors, R6 Evidence, and `⌘K` Search
 - `features/reading/{ReadingPage,FeedListPane,ReaderPane,PostReaderDrawer,types,demoFixtures,editorialCovers}.ts(x)` — 0 KB ECharts; visual 16:9 RSS hero covers + thumbnails + `"有图"` filter + full `/v1/content/:id` & `/thread` hydration + multi-image lightbox + `/?item=<id>` deep-link
 - `features/topics/{OpenTopicsPage,demoTopics}.ts(x)` — Zero-login R Open 7-day post trend, community filter, title search, batch translation, in-app `PostReaderDrawer`, shareable URL & on-demand save

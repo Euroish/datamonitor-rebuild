@@ -4,7 +4,7 @@
  * Never hand-write duplicate DTO interfaces in `apps/web`.
  */
 import type { Static } from "@sinclair/typebox";
-import type { Actor } from "@contracts/access";
+import type { Actor, AccountEmailStart, AccountRegistrationAccepted, AccountRegistrationFinish } from "@contracts/access";
 import type {
   CollectionSourcePreview,
   ResearchCollectionRestriction,
@@ -76,6 +76,9 @@ export type {
   UserRssSubscriptionDto,
 };
 
+export type RegistrationStartRequest = Static<typeof AccountEmailStart>;
+export type RegistrationAccepted = Static<typeof AccountRegistrationAccepted>;
+export type RegistrationFinishRequest = Static<typeof AccountRegistrationFinish>;
 export type FeedStreamResponseDto = Static<typeof FeedStreamResponse>;
 export type ContentRecordDto = Static<typeof Content>;
 export type ContentTranslationBatchResponseDto = Static<typeof ContentTranslationBatchResponse>;
