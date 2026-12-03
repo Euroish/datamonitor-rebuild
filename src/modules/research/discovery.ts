@@ -10,7 +10,7 @@ import { analysisRequestHash, publishAnalysisResult, readAnalysisResult, readEvi
 import type { DiscoveryAnalysisJob } from "./discovery-analysis";
 import { evidenceRecords } from "./evidence-index";
 import { materializeDiscoveryEvidence } from "./materialize-evidence";
-import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, type ResearchSampleSource } from "./sample-snapshot";
+import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, type LinkedResearchSource } from "./sample-snapshot";
 import { DISCOVERY_TOKEN_LIMIT } from "./text-sample";
 
 const METHOD = "en-zh-keyword-discovery-v1";
@@ -36,7 +36,7 @@ async function discover(
   pool: Pool, actor: Actor, source: { monitorId: string }, input: MonitorResearchDiscoveryRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<Omit<MonitorResearchDiscoveryResponse, "monitorId">>;
 async function discover(
-  pool: Pool, actor: Actor, source: ResearchSampleSource,
+  pool: Pool, actor: Actor, source: LinkedResearchSource,
   input: ResearchDiscoveryRequest | MonitorResearchDiscoveryRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<Omit<MonitorResearchDiscoveryResponse, "monitorId">> {
   const scope = input.scope ?? {};

@@ -1,5 +1,6 @@
 import { Type, type Static } from "@sinclair/typebox";
 import { DateTime, Id, Kind, Platform, SourceLocalePattern } from "./common";
+import type { DeepDiscoverySummary } from "./research-findings";
 
 export const ResearchTimeBasis = Type.Union([
   Type.Literal("published"),
@@ -40,6 +41,13 @@ const MonitorResearchScopeInput = Type.Object({
   timeBasis: Type.Optional(MonitorResearchTimeBasis),
 }, { additionalProperties: false });
 export type MonitorResearchScopeRequest = Static<typeof MonitorResearchScopeInput>;
+export const AdhocResearchScopeInput = Type.Object({
+  ...AnalysisScopeInput.properties,
+  timeBasis: Type.Optional(MonitorResearchTimeBasis),
+  query: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
+  collectionJobId: Type.Optional(Id),
+}, { additionalProperties: false });
+export type AdhocResearchScopeRequest = Static<typeof AdhocResearchScopeInput>;
 
 export interface ResearchBatchNode {
   batchId: string;
@@ -96,6 +104,8 @@ export interface ResearchScopeTreeResponse {
 }
 
 export interface NormalizedAnalysisScope {
+  query?: string;
+  collectionJobId?: string;
   emptySelection: boolean;
   selectedTargetKeys: string[];
   selectedSourceIds: string[];
@@ -487,6 +497,7 @@ export const MonitorResearchDiscoveryResponse = Type.Object({
 export type MonitorResearchDiscoveryResponse = Static<typeof MonitorResearchDiscoveryResponse>;
 
 export const ResearchTaskType = Type.Union([
+  Type.Literal("discovery"),
   Type.Literal("sentiment"),
   Type.Literal("topic_modeling"),
 ]);
@@ -508,7 +519,7 @@ export const CreateResearchTaskInput = Type.Object(
     config: Type.Optional(
       Type.Object(
         {
-          sampleLimit: Type.Optional(Type.Integer({ minimum: 20, maximum: 50_000 })),
+          sampleLimit: Type.Optional(Type.Integer({ minimum: 20, maximum: 20_000 })),
           numTopics: Type.Optional(Type.Integer({ minimum: 2, maximum: 12 })),
           maxVocab: Type.Optional(Type.Integer({ minimum: 50, maximum: 1500 })),
           languageMode: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("zh"), Type.Literal("en")])),
@@ -520,6 +531,19 @@ export const CreateResearchTaskInput = Type.Object(
   { additionalProperties: false },
 );
 export type CreateResearchTaskRequest = Static<typeof CreateResearchTaskInput>;
+export const CreateMonitorResearchTaskInput = Type.Object({
+  ...CreateResearchTaskInput.properties,
+  scope: Type.Optional(Type.Object({
+    ...MonitorResearchScopeInput.properties,
+    lang: AnalysisScopeInput.properties.lang,
+  }, { additionalProperties: false })),
+}, { additionalProperties: false });
+export type CreateMonitorResearchTaskRequest = Static<typeof CreateMonitorResearchTaskInput>;
+export const CreateAdhocResearchTaskInput = Type.Object({
+  ...CreateResearchTaskInput.properties,
+  scope: Type.Optional(AdhocResearchScopeInput),
+}, { additionalProperties: false });
+export type CreateAdhocResearchTaskRequest = Static<typeof CreateAdhocResearchTaskInput>;
 
 export interface L3SentimentDistribution {
   label: "positive" | "neutral" | "negative" | "unclassified";
@@ -598,9 +622,9 @@ export interface L3TopicSummary {
   summaryBullets: string[];
 }
 
-export interface ResearchTaskStatusRecord {
+export type ResearchTaskStatusRecord = ({ scopeKind: "project"; projectId: string } |
+  { scopeKind: "monitor"; monitorId: string } | { scopeKind: "adhoc" }) & {
   id: string;
-  projectId: string;
   taskType: ResearchTaskTypeValue;
   status: ResearchTaskStatusValue;
   dataVersion: string;
@@ -616,13 +640,13 @@ export interface ResearchTaskStatusRecord {
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
-}
+};
 
 export interface ResearchTaskResultRecord {
   task: ResearchTaskStatusRecord;
-  scope: NormalizedAnalysisScope;
+  scope: NormalizedAnalysisScope | NormalizedMonitorResearchScope;
   config: Record<string, unknown>;
-  summary: (L3SentimentSummary | L3TopicSummary) & {
+  summary: (L3SentimentSummary | L3TopicSummary | DeepDiscoverySummary) & {
     inputLimits?: { byteBudgetReached: boolean; maxTitleChars: number; maxBodyChars: number };
   };
 }
@@ -646,8 +670,14 @@ export const ResearchTaskEvidenceQuery = Type.Object(
       ]),
     ),
     topicIndex: Type.Optional(Type.Integer({ minimum: 0, maximum: 20 })),
+    needBucket: Type.Optional(Type.Union([Type.Literal("switching"), Type.Literal("solution_seeking"), Type.Literal("workflow_friction"), Type.Literal("pricing_friction"), Type.Literal("comparison")])),
+    deduplicated: Type.Optional(Type.Boolean()),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
-    offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 5000 })),
+    offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 25000 })),
   },
   { additionalProperties: false },
 );
+export const ResearchTaskIdParams = Type.Pick(ResearchTaskParams, ["taskId"]);
+export const AdhocDiscoveryPreviewInput = Type.Pick(CreateAdhocResearchTaskInput, ["scope"]);
+export const MonitorDiscoveryPreviewInput = Type.Pick(CreateMonitorResearchTaskInput, ["scope"]);
+export const ProjectDiscoveryPreviewInput = Type.Partial(Type.Pick(CreateResearchTaskInput, ["scope"]));

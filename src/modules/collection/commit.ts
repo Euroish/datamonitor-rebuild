@@ -4,6 +4,7 @@ import type { Actor } from "../../../packages/contracts/src/access";
 import type { CollectedPage, ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { createCpuExecutor, CpuExecutorBusyError, type CpuExecutor } from "../../platform/cpu-executor";
 import { AppError, fail } from "../../shared/errors";
+import { notifyChannel } from "../../platform/pg-notify";
 import { transaction } from "../../storage/db";
 import { commitContentBatch, prepareContentBatch } from "../content/index";
 import { providerCapsPrimaryTargets, providerTimeWindowFilterMode } from "./provider-registry";
@@ -402,6 +403,7 @@ async function commitCollectedPage(
       page.runChunk ? runProcessed : page.items.length, page.runChunk ? runInserted : counts.added, runFailure,
     ],
   );
+  if (!nextPage) await notifyChannel(client, "research_tasks_ready");
   return counts.added + counts.updated > 0;
 }
 

@@ -12,7 +12,7 @@ import { materializeMentionEvidence } from "./materialize-evidence";
 import { normalizeMentionDefinitions, summarizeMentionComparisons, type MentionAnalysisJob } from "./mention-analysis";
 import { findMentionReviewRecord, summarizeMentionReview } from "./mention-review";
 import { NEED_EXPRESSION_METHOD } from "./need-expressions";
-import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, type ResearchSampleSource } from "./sample-snapshot";
+import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, type LinkedResearchSource } from "./sample-snapshot";
 
 type MatrixResponse = Omit<MonitorMentionMatrixResponse, "monitorId">;
 
@@ -35,7 +35,7 @@ async function mentionMatrix(
   pool: Pool, actor: Actor, source: { monitorId: string }, input: MonitorMentionMatrixRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<Omit<MonitorMentionMatrixResponse, "monitorId">>;
 async function mentionMatrix(
-  pool: Pool, actor: Actor, source: ResearchSampleSource,
+  pool: Pool, actor: Actor, source: LinkedResearchSource,
   input: MentionMatrixRequest | MonitorMentionMatrixRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<Omit<MonitorMentionMatrixResponse, "monitorId">> {
   const scope = input.scope ?? {};

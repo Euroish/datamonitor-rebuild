@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import type { PoolClient } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
-import type { AnalysisScopeRequest, MentionMatrixResponse, MonitorResearchScopeRequest, ResearchScopeStatistics } from "../../../packages/contracts/src/research";
+import type { AdhocResearchScopeRequest, AnalysisScopeRequest, MentionMatrixResponse, MonitorResearchScopeRequest, ResearchScopeStatistics } from "../../../packages/contracts/src/research";
 import { canonical } from "../../shared/canonical";
 import { fail } from "../../shared/errors";
-import { refreshBrowserActor } from "../access/index";
-import { buildScopedSql, resolveMonitorResearchContext, resolveResearchContext, type ScopedResearchContext } from "./scope";
+import { refreshBrowserActor, refreshMachineReadActor } from "../access/index";
+import { buildScopedSql, resolveAdhocResearchContext, resolveMonitorResearchContext, resolveResearchContext, type ScopedResearchContext } from "./scope";
 import { hasResearchText, type ResearchTextDocument } from "./text-sample";
 
 const SAMPLE_LIMIT = 5_000;
@@ -16,8 +16,9 @@ const FULL_DOCUMENT_BYTES = 256 * 1024;
 export const RESEARCH_SAMPLE_BUDGET_MS = 22_000;
 
 type Stratum = MentionMatrixResponse["sampling"]["strata"][number];
-export type ResearchSampleSource = string | { monitorId: string };
-type ResearchSampleScope = AnalysisScopeRequest | MonitorResearchScopeRequest;
+export type LinkedResearchSource = string | { monitorId: string };
+export type ResearchSampleSource = LinkedResearchSource | { adhocOwnerId: string };
+type ResearchSampleScope = AnalysisScopeRequest | MonitorResearchScopeRequest | AdhocResearchScopeRequest;
 export type ResearchSelection = "sampled" | "all";
 export type ResearchTextSample = {
   ctx: ScopedResearchContext;
@@ -100,8 +101,10 @@ async function readScopeIdentity(client: PoolClient, actor: Actor, ctx: ScopedRe
   return identity;
 }
 
-function resolveSampleContext(client: PoolClient, actor: Actor, source: ResearchSampleSource, scope: ResearchSampleScope) {
-  if (typeof source !== "string") return resolveMonitorResearchContext(client, actor, source.monitorId, scope);
+export function resolveResearchSampleContext(client: Pool | PoolClient, actor: Actor, source: ResearchSampleSource, scope: ResearchSampleScope) {
+  if (typeof source !== "string") return "monitorId" in source
+    ? resolveMonitorResearchContext(client, actor, source.monitorId, scope)
+    : resolveAdhocResearchContext(client, actor, source.adhocOwnerId, scope);
   if (scope.timeBasis === "published_at_or_first_seen") fail(422, "Unsupported project time basis");
   return resolveResearchContext(client, actor, source, { ...scope, timeBasis: scope.timeBasis });
 }
@@ -116,7 +119,7 @@ export async function loadResearchSample(
   await client.query("SET LOCAL statement_timeout = '8000'");
   const { rows: [clock] } = await client.query<{ snapshot_at: Date }>("SELECT transaction_timestamp() AS snapshot_at");
   const snapshotAt = clock.snapshot_at.toISOString();
-  const ctx = await resolveSampleContext(client, actor, source, scope);
+  const ctx = await resolveResearchSampleContext(client, actor, source, scope);
   const seed = createHash("sha256").update(JSON.stringify([source, ctx.dataVersion, ctx.scope])).digest("hex").slice(0, 16);
   const emptyStatistics: ResearchScopeStatistics = {
     population: "authorized_stored_records", totalCount: 0, availableTextCount: 0, withoutTextCount: 0,
@@ -227,22 +230,34 @@ export async function configureResearchSampleRead(client: PoolClient, readOnly =
   await client.query("SET LOCAL statement_timeout = '8000'");
 }
 
+// Reuse only inside one repeatable-read transaction, never across requests or actors.
+export type ResearchSampleValidationCache = Map<string, Promise<{
+  currentActor: Actor; ctx: ScopedResearchContext; identity: Awaited<ReturnType<typeof readScopeIdentity>>;
+}>>;
+
 export async function validateResearchSample(client: PoolClient, actor: Actor, source: ResearchSampleSource, scope: ResearchSampleScope,
-  snapshot: ResearchSampleDependencies, configured = false) {
+  snapshot: ResearchSampleDependencies, configured = false, scopes?: ResearchSampleValidationCache) {
   if (!configured) await configureResearchSampleRead(client);
-  const currentActor = await refreshBrowserActor(client, actor);
-  const ctx = await resolveSampleContext(client, currentActor, source, scope);
-  const identity = await readScopeIdentity(client, currentActor, ctx, snapshot.scopeLimit);
+  const key = canonical([source, scope, snapshot.scopeLimit]);
+  const readScope = async () => {
+    const currentActor = actor.clientKind === "browser" ? await refreshBrowserActor(client, actor) : await refreshMachineReadActor(client, actor);
+    const ctx = await resolveResearchSampleContext(client, currentActor, source, scope);
+    const identity = await readScopeIdentity(client, currentActor, ctx, snapshot.scopeLimit);
+    return { currentActor, ctx, identity };
+  };
+  const pending = scopes?.get(key) ?? readScope();
+  scopes?.set(key, pending);
+  const { currentActor, ctx, identity } = await pending;
   if (ctx.revision !== snapshot.ctx.revision ||
       canonical(ctx.scope) !== canonical(snapshot.ctx.scope) ||
       identity.scope_count !== snapshot.totalInScope || identity.scope_fingerprint !== snapshot.scopeFingerprint) {
     fail(409, "Research scope changed during analysis; retry");
   }
-  if (!snapshot.documents.length) return;
-  const current = await readResearchSampleDocuments(client, snapshot.selection, snapshot.documents.map(document => document.id));
-  if (snapshot.documents.some(document => current.get(document.id)?.fingerprint !== document.fingerprint)) {
+  const documents = await readResearchSampleDocuments(client, snapshot.selection, snapshot.documents.map(document => document.id));
+  if (snapshot.documents.some(document => documents.get(document.id)?.fingerprint !== document.fingerprint)) {
     fail(409, "Research input changed during analysis; retry");
   }
+  return { ctx, currentActor, documents };
 }
 
 export async function readResearchSampleDocuments(client: PoolClient, selection: ResearchSelection, ids: string[]) {

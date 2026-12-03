@@ -568,7 +568,7 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
   const taskRequest = {
     method: "POST" as const, url: `/v1/projects/${projectId}/research/tasks`,
     headers: { ...ownerHeaders, "idempotency-key": randomUUID() },
-    payload: { taskType: "sentiment", scope: { lang: "zh" }, config: { sampleLimit: 50_000 } },
+    payload: { taskType: "sentiment", scope: { lang: "zh" }, config: { sampleLimit: 20_000 } },
   };
   const taskCreate = await app.inject(taskRequest);
   assert.equal(taskCreate.statusCode, 202, taskCreate.body);
@@ -597,7 +597,7 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
   });
   assert.equal(resultRes.statusCode, 200, resultRes.body);
   const { result } = resultRes.json();
-  assert.equal(result.task.sampleLimit, 50_000);
+  assert.equal(result.task.sampleLimit, 20_000);
   assert.equal(result.task.sampleCount, 5);
   assert.equal(result.summary.inputLimits.byteBudgetReached, false);
   const { rows: [removed] } = await db.pool.query<{ id: string }>("SELECT id FROM content WHERE external_id='t3_res2'");

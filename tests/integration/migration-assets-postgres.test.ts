@@ -210,6 +210,8 @@ test("PG16 upgrades the committed 073 migration before adding monitor evidence",
     "083_research_task_recovery.sql",
     "084_research_analysis_results.sql",
     "085_research_runtime_foundation.sql",
+    "086_monitor_research_tasks.sql",
+    "087_unified_research_discovery.sql",
   ]);
   assert.equal((await db.pool.query("SELECT count(*)::int AS count FROM intel_open_topic")).rows[0].count, 0);
   assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, before.length), before);
@@ -256,7 +258,7 @@ test("PG16 self-service defaults upgrade untouched seeds without reopening opera
   await db.pool.query(`INSERT INTO content_annotation(user_id,content_id,favorite,note,revision,created_at,updated_at)
     VALUES($1,$2,false,'keep',3,NOW(),NOW())`, [ownerId, cancelled.id]);
 
-  assert.deepEqual(await runMigrations({ pool: db.pool }), ["080_self_service_plan_defaults.sql", "081_workspace_favorite_backfill.sql", "082_research_task_input_fingerprint.sql", "083_research_task_recovery.sql", "084_research_analysis_results.sql", "085_research_runtime_foundation.sql"]);
+  assert.deepEqual(await runMigrations({ pool: db.pool }), ["080_self_service_plan_defaults.sql", "081_workspace_favorite_backfill.sql", "082_research_task_input_fingerprint.sql", "083_research_task_recovery.sql", "084_research_analysis_results.sql", "085_research_runtime_foundation.sql", "086_monitor_research_tasks.sql", "087_unified_research_discovery.sql"]);
   assert.deepEqual((await db.pool.query("SELECT external_id,has_text,eligible_text FROM content ORDER BY external_id")).rows, [
     { external_id: "t3_blank", has_text: false, eligible_text: false },
     { external_id: "t3_cancelledfav", has_text: true, eligible_text: true },
@@ -308,5 +310,39 @@ test("PG16 upgrades existing monitor cadence without advancing a paid schedule",
   assert.equal(row.discovery_revision, "0");
   assert.equal(row.hydration_revision, "0");
   assert.equal(row.rollup_input, null);
+  assert.deepEqual(await runMigrations({ pool: db.pool }), []);
+});
+
+test("PG16 086–087 preserve project tasks and enforce exactly one task subject", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "monitor-schema085-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const schema = join(process.cwd(), "src/storage/schema");
+  const files = (await readdir(schema)).filter(file => /^\d{3}_.+\.sql$/.test(file) && Number(file.slice(0, 3)) <= 85);
+  await Promise.all(files.map(file => copyFile(join(schema, file), join(directory, file))));
+  const db = await testDatabase(directory);
+  t.after(db.close);
+  const userId = randomUUID(), projectId = randomUUID(), monitorId = randomUUID(), taskId = randomUUID();
+  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'migration086@example.test','viewer','active')", [userId]);
+  await db.pool.query("INSERT INTO monitor_project(id,name,owner_user_id,visibility,dataset_mode) VALUES($1,'Kept',$2,'private','source_filter')", [projectId, userId]);
+  await db.pool.query("INSERT INTO intel_monitor(id,owner_user_id,kind,name,config,enabled) VALUES($1,$2,'keyword','New subject','{}',false)", [monitorId, userId]);
+  await db.pool.query(`INSERT INTO intel_research_task(id,project_id,created_by_user_id,task_type,status,scope_hash,scope_json,
+    data_version,algorithm_version,idempotency_key,request_hash,summary_json)
+    VALUES($1,$2,$3,'sentiment','succeeded','kept','{}','kept','kept','kept-key','kept-hash','{"sampleCount":0}')`, [taskId, projectId, userId]);
+  const before = (await db.pool.query("SELECT * FROM intel_research_task WHERE id=$1", [taskId])).rows[0];
+  const ledger = (await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows;
+  assert.deepEqual(await runMigrations({ pool: db.pool }), ["086_monitor_research_tasks.sql", "087_unified_research_discovery.sql"]);
+  const { scope_kind, monitor_id, adhoc_owner_id, after_collection_job_id, dependencies_json, ...retained } = (await db.pool.query("SELECT * FROM intel_research_task WHERE id=$1", [taskId])).rows[0];
+  assert.equal(scope_kind, "project");
+  assert.equal(monitor_id, null);
+  assert.equal(adhoc_owner_id, null);
+  assert.equal(after_collection_job_id, null);
+  assert.equal(dependencies_json, null);
+  assert.deepEqual(retained, before);
+  assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, ledger.length), ledger);
+  const insert = `INSERT INTO intel_research_task(id,project_id,monitor_id,scope_kind,task_type,scope_hash,scope_json,data_version,algorithm_version)
+    VALUES(gen_random_uuid(),$1,$2,$3,'sentiment','fixture','{}','fixture','fixture')`;
+  await assert.rejects(db.pool.query(insert, [projectId, monitorId, "monitor"]), { code: "23514" });
+  await assert.rejects(db.pool.query(insert, [null, null, "project"]), { code: "23514" });
+  await db.pool.query(insert, [null, monitorId, "monitor"]);
   assert.deepEqual(await runMigrations({ pool: db.pool }), []);
 });

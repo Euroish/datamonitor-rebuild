@@ -7,7 +7,7 @@ const waiting: Array<() => void> = [];
 export async function withResearchRead<T>(action: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
   const deadline = AbortSignal.timeout(22_000);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const cancelled = () => new AppError(deadline.aborted ? 503 : 499, "Research read cancelled or timed out");
+  const cancelled = () => new AppError(combined.reason === deadline.reason ? 503 : 499, "Research read cancelled or timed out");
   if (combined.aborted) throw cancelled();
   if (active >= 3) {
     if (waiting.length >= 3) throw new AppError(503, "Research reads are busy");
@@ -21,6 +21,9 @@ export async function withResearchRead<T>(action: (signal: AbortSignal) => Promi
   try {
     if (combined.aborted) throw cancelled();
     return await action(combined);
+  } catch (error) {
+    if (combined.aborted) throw cancelled();
+    throw error;
   } finally {
     const next = waiting.shift();
     if (next) next(); else active--;

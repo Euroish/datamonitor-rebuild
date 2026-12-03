@@ -476,7 +476,9 @@ export async function planRoutes(
         });
       });
       if (outcome.created) await notifyChannel(pool, "collection_jobs_ready");
-      return { jobId: outcome.jobId, sourceId: outcome.sourceId };
+      return { jobId: outcome.jobId, sourceId: outcome.sourceId,
+        analysis: { createTaskPath: "/v1/research/tasks", waitsForCollection: true,
+          request: { taskType: "discovery", scope: { collectionJobId: outcome.jobId } } } };
     },
   );
 }

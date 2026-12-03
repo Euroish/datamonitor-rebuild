@@ -9,7 +9,7 @@ import { withResearchRead } from "./read-gate";
 import { refreshBrowserActor } from "../access/index";
 import {
   configureResearchSampleRead, researchSampleDependencies, validateResearchSample,
-  type ResearchSampleDependencies, type ResearchSampleSource, type ResearchTextSample,
+  type ResearchSampleDependencies, type LinkedResearchSource, type ResearchTextSample,
 } from "./sample-snapshot";
 
 type Scope = AnalysisScopeRequest | MonitorResearchScopeRequest;
@@ -20,12 +20,12 @@ export function analysisRequestHash(value: unknown): string {
   return createHash("sha256").update(canonical(value)).digest("hex");
 }
 
-function sourceIds(source: ResearchSampleSource): [string | null, string | null] {
+function sourceIds(source: LinkedResearchSource): [string | null, string | null] {
   return typeof source === "string" ? [source, null] : [null, source.monitorId];
 }
 
 export async function publishAnalysisResult<T>(
-  pool: Pool, actor: Actor, source: ResearchSampleSource, kind: Kind, resultId: string, expiresAt: string,
+  pool: Pool, actor: Actor, source: LinkedResearchSource, kind: Kind, resultId: string, expiresAt: string,
   fingerprint: string, requestHash: string, scope: Scope, snapshot: ResearchTextSample, response: T, index: string[], signal?: AbortSignal,
 ): Promise<void> {
   await withResearchRead((readSignal) => transaction(pool, async (client) => {
@@ -68,7 +68,7 @@ export async function publishAnalysisResult<T>(
 }
 
 export async function readAnalysisResult<T, R>(
-  pool: Pool, actor: Actor, source: ResearchSampleSource, kind: Kind, resultId: string, fingerprint: string, requestHash: string,
+  pool: Pool, actor: Actor, source: LinkedResearchSource, kind: Kind, resultId: string, fingerprint: string, requestHash: string,
   signal: AbortSignal | undefined, read: (client: PoolClient, saved: SavedResult<T>) => Promise<R>,
 ): Promise<R> {
   const loaded = await transaction(pool, async (client) => {
