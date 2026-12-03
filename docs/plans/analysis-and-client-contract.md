@@ -2,7 +2,7 @@
 
 **状态：现有分析能力与待实施契约设计。** 总体取舍与交付顺序以[二开重构主计划](v2-reconstruction.md)为准：范围、L1/L2/L3、任务/结果/证据已归 `research`，新增字段/执行能力仍需实际实现，不能重复迁域。本分支当前只交付后端。未来可在本分支新建 UI 和可视化，但它们与外部 Agent 一样通过 API 消费结果，不成为后端的构建或测试依赖。采集与监测细节见[后端演进规格](backend-monitoring-and-compute-refactor.md)。示例字段是拟议契约，不是当前 API。当前优先 Web、桌面暂缓；公开数据分析产品的完整流程/视觉与服务端优先技术分工见[产品设计](client-product-design.md)、[技术设计](web-desktop-architecture.md)。[R7](web-productization-r7.md)消费本页协议，不要求用户手工建项目，不在客户端复制授权或持久任务；本机工作集不再作为首发前置。
 
-[R Fix](r-fix.md)已部署；[R6](deep-analysis-r6.md) 首阶段是全范围基础统计与最多 5,000 条分层文本分析。这里的新增类型、范围准备和执行示例不算已发布能力。
+[R Fix](r-fix.md)及 [R6](deep-analysis-r6.md) 首阶段后端已部署：探索/矩阵的完整授权存量 `statistics` 与最多 5,000 条分层文本投影分析，以[现行契约](../contracts.md)为准；真实长正文规模、生产浏览器及客户端联验仍待完成。下文另行提出的范围准备、工作集、新结果类型及执行示例不因此成为已发布能力。
 
 ## 1. 决定：扩展分析，不扩展任务框架
 
@@ -23,7 +23,7 @@
 | [任务读](../../src/modules/research/tasks.ts)目前已用状态列投影，并有独立 `/result`；状态读仍经 `loadResearchDataVersion` 查询项目、授权批次和发现新鲜度。 | 保留已完成的投影拆分，测量状态查询成本；不重做 brief 资源，也不先加推送服务。 |
 | [L1](../../src/modules/research/overview.ts) 与 [L2](../../src/modules/research/comparison.ts) 暂停不安全的结果缓存与同键合并；研究同步读取有从请求入场计的 25 秒期限，SQL/CPU 接收取消。L3 使用持久认领与共享 CPU Worker。 | 按实际范围和输入重验；超时或断连只结束当前读取，不隐式取消持久任务。延长代理超时不能替代资源准入。 |
 | 当前 L3 使用 [069 表](../../src/storage/schema/069_research_tasks_and_cache.sql)及后续迁移，提供 `sentiment`、`topic_modeling` 两个 task type；结果和证据读取重验当前授权与输入。 | 沿现有任务资源演进，不建第二套通用 job；无法证明依赖的旧结果拒读并须重算。 |
-| [任务选样](../../src/modules/research/tasks.ts)按互动优先，标题/正文投影分别限 512/4000 字符，输入有 8 MiB 上界；请求 `sampleLimit` 最高 50,000，实际参与数还受范围与字节限制。[算法投影](../../src/modules/research/algorithms.ts)尚不含完整作者/关系/观测。 | 需求/早期机会不能只用热门样本；R6 按问题增加低互动/时间/社区等分层及必要字段，不将已有任务的上限、截断或模型结果冒充全量事实。 |
+| [任务选样](../../src/modules/research/tasks.ts)按互动优先，标题/正文投影分别限 512/4000 字符，输入有 8 MiB 上界；请求 `sampleLimit` 最高 50,000，实际参与数还受范围与字节限制。[算法投影](../../src/modules/research/algorithms.ts)尚不含完整作者/关系/观测。 | 此行描述 L3 持久任务，不是已发布 R6 探索/矩阵的选样器；后者已采用平台/时间/互动分层。需求/早期机会不能只用热门样本，后续按问题补字段，不将任务上限、截断或模型结果冒充全量事实。 |
 
 ### 2.1 字段：从上游到结论的语义不丢失
 
