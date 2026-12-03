@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import test from "node:test";
 import { buildApp } from "../../apps/api/src/app";
 import type { Actor } from "../../packages/contracts/src/access";
@@ -79,14 +79,42 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
       needExpressionsOnly: true, resultId: needs.resultId, expectedFingerprint: needs.analysisFingerprint } } });
   assert.equal(needsPage.statusCode, 200, needsPage.body);
   assert.deepEqual(needsPage.json().cells[0].needExpressionCandidates.evidence[0], evidence);
+  const reviewInput = { claim: "The user needs support", resultId: needs.resultId,
+    expectedFingerprint: needs.analysisFingerprint, entries: [{ objectLabel: "Jackery", attributeLabel: "support", verdict: "supports" as const,
+      reference: { contentId: evidence.contentId, field: evidence.field, projectionSha256: evidence.projectionSha256,
+        objectStart: evidence.objectMatch.start, objectEnd: evidence.objectMatch.end,
+        attributeStart: evidence.attributeMatch.start, attributeEnd: evidence.attributeMatch.end } }] };
   const review = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
-    payload: { ...needsInput, review: { claim: "The user needs support", resultId: needs.resultId,
-      expectedFingerprint: needs.analysisFingerprint, entries: [{ objectLabel: "Jackery", attributeLabel: "support", verdict: "supports",
-        reference: { contentId: evidence.contentId, field: evidence.field, projectionSha256: evidence.projectionSha256,
-          objectStart: evidence.objectMatch.start, objectEnd: evidence.objectMatch.end,
-          attributeStart: evidence.attributeMatch.start, attributeEnd: evidence.attributeMatch.end } }] } } });
+    payload: { ...needsInput, review: reviewInput } });
   assert.equal(review.statusCode, 200, review.body);
   assert.deepEqual(review.json().cells[0].review.evidence[0].evidence, evidence);
+  assert.equal(review.json().review.population, "co_mentions");
+  const ref = reviewInput.entries[0].reference;
+  const existingFingerprint = createHash("sha256").update(JSON.stringify({ resultId: needs.resultId,
+    analysisFingerprint: needs.analysisFingerprint, reviewer: userId, claim: reviewInput.claim,
+    entries: [JSON.stringify([0, 0, "supports", ref.contentId, ref.field, ref.projectionSha256,
+      ref.objectStart, ref.objectEnd, ref.attributeStart, ref.attributeEnd])] })).digest("hex");
+  assert.equal(review.json().review.reviewFingerprint, existingFingerprint);
+  assert.equal(review.json().review.candidateCount, 529);
+  assert.equal(review.json().review.unreviewedCandidateCount, 528);
+  const needsReview = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
+    payload: { ...needsInput, review: { ...reviewInput, population: "need_expressions" } } });
+  assert.equal(needsReview.statusCode, 200, needsReview.body);
+  assert.deepEqual([needsReview.json().review.candidateCount, needsReview.json().review.reviewedCount,
+    needsReview.json().review.unreviewedCandidateCount], [1, 1, 0]);
+  assert.equal(needsReview.json().cells[0].review.candidateCount, 1);
+  assert.notEqual(needsReview.json().review.reviewFingerprint, review.json().review.reviewFingerprint);
+  const emptyReview = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
+    payload: { ...needsInput, review: { ...reviewInput, population: "need_expressions", entries: [] } } });
+  assert.equal(emptyReview.statusCode, 200, emptyReview.body);
+  assert.deepEqual([emptyReview.json().review.candidateCount, emptyReview.json().review.unreviewedCandidateCount], [1, 1]);
+  const other = needs.cells[0].evidence.find((item) => item.contentId !== evidence.contentId)!;
+  const invalidReview = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
+    payload: { ...needsInput, review: { ...reviewInput, population: "need_expressions", entries: [{ ...reviewInput.entries[0],
+      reference: { contentId: other.contentId, field: other.field, projectionSha256: other.projectionSha256,
+        objectStart: other.objectMatch.start, objectEnd: other.objectMatch.end,
+        attributeStart: other.attributeMatch.start, attributeEnd: other.attributeMatch.end } }] } } });
+  assert.equal(invalidReview.statusCode, 422, invalidReview.body);
   const monitorApi = await app.inject({ method: "POST", url: `/v1/intelligence/monitors/${monitorId}/research/mention-matrix`,
     headers, payload: input });
   assert.equal(monitorApi.statusCode, 200, monitorApi.body);

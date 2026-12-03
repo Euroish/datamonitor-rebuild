@@ -6,9 +6,10 @@ import type { CpuExecutor } from "../../platform/cpu-executor";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { analysisRequestHash, publishAnalysisResult, readAnalysisResult, readEvidenceBuckets } from "./analysis-result";
-import { evidenceForDocument, evidenceRecords } from "./evidence-index";
+import { evidenceRecords } from "./evidence-index";
 import { materializeMentionEvidence } from "./materialize-evidence";
 import { normalizeMentionDefinitions, summarizeMentionComparisons, type MentionAnalysisJob } from "./mention-analysis";
+import { findMentionReviewRecord, summarizeMentionReview } from "./mention-review";
 import { NEED_EXPRESSION_METHOD } from "./need-expressions";
 import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, type ResearchSampleSource, type ResearchTextSample } from "./sample-snapshot";
 
@@ -39,7 +40,10 @@ async function mentionMatrix(
   const scope = input.scope ?? {};
   const selection = input.analysisMode ?? "sampled";
   const identifyNeedExpressions = input.identifyNeedExpressions === true;
-  if (input.evidence?.needExpressionsOnly && !identifyNeedExpressions) fail(422, "Need expression evidence requires need expression analysis");
+  const reviewPopulation = input.review?.population ?? "co_mentions";
+  if ((input.evidence?.needExpressionsOnly || reviewPopulation === "need_expressions") && !identifyNeedExpressions) {
+    fail(422, "Need expression evidence or review requires need expression analysis");
+  }
   const objects = normalizeMentionDefinitions(input.objects);
   const attributes = normalizeMentionDefinitions(input.attributes);
   const evidencePage = input.evidence ? {
@@ -81,7 +85,8 @@ async function mentionMatrix(
         const pageBucket = pageCell === undefined ? undefined : pageCell + (evidencePage?.needExpressionsOnly ? cellCount : 0);
         const reviewBuckets = reviewEntries?.map((entry) => entry.objectIndex * attributes.length + entry.attributeIndex) ?? [];
         const buckets = await readEvidenceBuckets(client, saved.id, [
-          ...reviewBuckets, ...(identifyNeedExpressions ? reviewBuckets.map((bucket) => cellCount + bucket) : []),
+          ...(reviewPopulation === "co_mentions" ? reviewBuckets : []),
+          ...(identifyNeedExpressions ? reviewBuckets.map((bucket) => cellCount + bucket) : []),
           ...(pageBucket === undefined ? [] : [pageBucket]),
         ]);
         const pageRecords = evidencePage && pageBucket !== undefined
@@ -90,16 +95,8 @@ async function mentionMatrix(
         const reviewRecords = reviewEntries?.map((entry, index) => {
           const bucket = reviewBuckets[index];
           const documentIndex = documentIndexes.get(entry.reference.contentId);
-          const candidates = identifyNeedExpressions ? [cellCount + bucket, bucket] : [bucket];
-          for (const candidate of candidates) {
-            const record = evidenceForDocument(buckets.get(candidate) ?? Buffer.alloc(0), 9, documentIndex);
-            if (record && record[1] === (entry.reference.field === "title" ? 0 : 1) &&
-                record[4] === entry.reference.objectStart && record[5] === entry.reference.objectEnd &&
-                record[6] === entry.reference.attributeStart && record[7] === entry.reference.attributeEnd) {
-              return { record, needExpression: candidate !== bucket };
-            }
-          }
-          fail(422, "Review evidence does not match this analysis");
+          return findMentionReviewRecord(buckets, bucket, cellCount, documentIndex, entry.reference,
+            reviewPopulation, identifyNeedExpressions);
         }) ?? [];
         const materialized = await materializeMentionEvidence(client, saved.dependencies,
           [...pageRecords, ...reviewRecords.map(({ record }) => record)],
@@ -116,27 +113,22 @@ async function mentionMatrix(
             hasMore: target.contentCount > evidencePage.offset + evidencePage.limit };
         }
         if (reviewEntries && claim) {
-          for (const cell of saved.response.cells) {
-            cell.review = { supports: 0, contradicts: 0, uncertain: 0, irrelevant: 0, unreviewed: cell.contentCount, evidence: [] };
-          }
-          for (const [index, entry] of reviewEntries.entries()) {
-            const evidence = materialized[pageRecords.length + index];
-            if (evidence.projectionSha256 !== entry.reference.projectionSha256) fail(422, "Review evidence does not match this analysis");
-            const review = saved.response.cells[reviewBuckets[index]].review!;
-            review[entry.verdict]++;
-            review.unreviewed--;
-            review.evidence.push({ verdict: entry.verdict, evidence });
-          }
+          const reviews = summarizeMentionReview(saved.response.cells, reviewEntries, materialized.slice(pageRecords.length),
+            attributes.length, reviewPopulation);
+          for (const [index, review] of reviews.entries()) saved.response.cells[index].review = review;
           const reviewFingerprint = createHash("sha256").update(JSON.stringify({
             resultId: expectedResultId, analysisFingerprint: expectedFingerprint, reviewer: actor.userId, claim,
+            // Keep the existing co-mention review fingerprint; distinguish the new subset.
+            ...(reviewPopulation === "need_expressions" ? { population: reviewPopulation } : {}),
             entries: reviewEntries.map(({ objectIndex, attributeIndex, verdict, reference }) => JSON.stringify([
               objectIndex, attributeIndex, verdict, reference.contentId, reference.field, reference.projectionSha256,
               reference.objectStart, reference.objectEnd, reference.attributeStart, reference.attributeEnd,
             ])).sort(),
           })).digest("hex");
-          saved.response.review = { claim, method: "user_provided_assessments", reviewFingerprint,
+          saved.response.review = { claim, method: "user_provided_assessments", population: reviewPopulation, reviewFingerprint,
+            candidateCount: reviews.reduce((total, review) => total + review.candidateCount, 0),
             reviewedCount: reviewEntries.length,
-            unreviewedCandidateCount: saved.response.cells.reduce((total, cell) => total + (cell.review?.unreviewed ?? 0), 0) };
+            unreviewedCandidateCount: reviews.reduce((total, review) => total + review.unreviewed, 0) };
         }
         return saved.response;
       });
@@ -198,7 +190,7 @@ async function mentionMatrix(
           : "Sampling v2 round-robins platform/time/engagement strata of nonempty projected texts, up to 5,000 records and 16 MiB. Time tier 0 means undated; other tiers are relative within each platform. Stratum scopeCount counts eligible texts. This allocation is not proportional or representative.",
         "Statistics cover the complete authorized stored scope, not the sample. Available text means nonblank stored title/body; eligibleTextCount requires nonblank projections. Time distributions show the latest 366 nonempty UTC buckets and report omittedTimeBucketCount; absent buckets have unknown coverage.",
         "Evidence offsets and hashes address the original projected field, not a translation or the current edited version. The default is four excerpts per cell; a selected cell can be paged.",
-        "Review verdicts and the claim are supplied by the requesting user, not verified conclusions. Unreviewed counts cover candidate content-cell pairs, not all relevant evidence; reviews are not persisted.",
+        "Review verdicts and the claim are supplied by the requesting user, not verified conclusions. Counts cover the selected population of candidate content-cell pairs, not all relevant evidence; reviews are not persisted.",
         "The read is a snapshot, not a frozen corpus; changed inputs may prevent exact reproduction even when the sampling seed is unchanged.",
       ],
     },

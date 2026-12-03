@@ -380,6 +380,9 @@ test("M3: analyzeL2 separates full-scope SQL metrics from text sample, flags unk
   assert.equal(res.analyses.unigrams.coverage.model, "partial_sample");
   assert.equal(res.analyses.unigrams.coverage.isCompleteScope, false);
   assert.equal(res.analyses.unigrams.sampleCount, 2);
+  assert.deepEqual([res.analyses.unigrams.coverage.datedCount, res.analyses.unigrams.coverage.undatedCount], [2, 0]);
+  assert.deepEqual([res.analyses.windowComparison.coverage.datedCount, res.analyses.windowComparison.coverage.undatedCount], [100, 0]);
+  assert.ok(res.analyses.unigrams.methodology.notes.some((note) => note.includes("220")));
   assert.equal(res.sampling?.strategy, "stratified");
 
   // Anomaly detection uses full-scope daily counts, tracks 1 unknown missing day (2026-11-29), and refuses "normal" claim on <4 days
@@ -388,6 +391,7 @@ test("M3: analyzeL2 separates full-scope SQL metrics from text sample, flags unk
   assert.equal(res.analyses.anomalyDetection.data.baselineSufficient, false);
   assert.equal(res.analyses.anomalyDetection.sampleCount, 100);
   assert.match(res.analyses.anomalyDetection.summaryText, /无法建立统计异常基线/);
+  assert.ok(res.analyses.anomalyDetection.methodology.notes.some((note) => note.includes("热词来自该日文本样本")));
 
   // Empty earlier half must return status='unknown' and deltaPct=null instead of claiming growth
   const oneSided = analyzeL2({
@@ -409,10 +413,47 @@ test("M3: analyzeL2 separates full-scope SQL metrics from text sample, flags unk
       object_platforms: [],
       object_communities: [],
       overlaps: [],
-      text_docs: "[]",
+      text_docs: JSON.stringify([{ id: "late", title: "Release notes", body_text: "release details",
+        clean_excerpt: null, ts_utc: "2026-11-30T10:00:00.000Z", engagement_score: 0, obj_keys: [] }]),
     },
   });
   assert.equal(oneSided.analyses.windowComparison.data.metrics[0]?.status, "unknown");
   assert.equal(oneSided.analyses.windowComparison.data.metrics[0]?.deltaPct, null);
   assert.match(oneSided.analyses.windowComparison.summaryText, /no growth claim/i);
+  assert.ok(oneSided.analyses.hotTermTrends.data.series.length > 0);
+  assert.ok(oneSided.analyses.hotTermTrends.data.series.every((series) => series.growthPct === null));
+});
+
+test("L2 keeps sampled coverage, normalized term trends and shift evidence on the same population", () => {
+  const scope = { emptySelection: false, selectedTargetKeys: [], selectedSourceIds: [], selectedBatchIds: [],
+    from: null, to: null, timeBasis: "published" as const, platforms: [], kinds: [], communities: [], languages: [],
+    signal: null, threadAware: false, bucket: "day" as const, includeUndated: true };
+  const doc = (id: string, body: string, timestamp: string | null) => ({ id, title: null, body_text: body,
+    clean_excerpt: null, ts_utc: timestamp, engagement_score: 0, obj_keys: [] });
+  const res = analyzeL2({ ctx: { project: { id: "project", name: "L2" }, scope, dataVersion: "v1" },
+    request: { lang: "en", windowSplitAt: "2026-01-02T00:00:00Z" }, inputs: {
+      total: [{ total_count: 100, undated_count: 40 }],
+      window_stats: [{ split_at: "2026-01-02T00:00:00Z", split_basis: "explicit", before_count: 30,
+        after_count: 30, before_avg_eng: 0, after_avg_eng: 0 }],
+      daily_stats: [{ bucket_day: "2026-01-01", cnt: 30, top_item_ids: [] },
+        { bucket_day: "2026-01-02", cnt: 30, top_item_ids: [] }],
+      object_stats: [], object_trends: [], object_platforms: [], object_communities: [], overlaps: [],
+      text_docs: JSON.stringify([doc("1", "connect durable legacy", "2026-01-01T00:00:00Z"),
+        doc("2", "connection durable novel", "2026-01-02T00:00:00Z"), doc("3", "undatedonly", null),
+        doc("4", "undatedonly", null), doc("5", "undatedonly", null)]),
+    } });
+  assert.deepEqual([res.analyses.unigrams.coverage.datedCount, res.analyses.unigrams.coverage.undatedCount], [2, 3]);
+  assert.deepEqual([res.analyses.objectCounts.coverage.datedCount, res.analyses.objectCounts.coverage.undatedCount], [60, 40]);
+  assert.equal(res.analyses.unigrams.data.items.find((item) => item.term === "undatedonly")?.docCount, 3);
+  const trends = res.analyses.hotTermTrends.data.series;
+  assert.ok(!trends.some((item) => item.term === "undatedonly"));
+  const connect = trends.find((item) => item.term === "connect")!;
+  assert.deepEqual(connect.points.map((point) => point.count), [1, 1]);
+  assert.equal(connect.totalDocCount, 2);
+  assert.equal(connect.growthPct, 0);
+  const shifts = res.analyses.windowTermShifts.data;
+  assert.ok(![...shifts.rising, ...shifts.falling].some((item) => item.term === "connect" || item.term === "connection"));
+  assert.deepEqual(shifts.rising.find((item) => item.term === "novel")?.afterEvidenceIds, ["2"]);
+  assert.deepEqual(shifts.falling.find((item) => item.term === "legacy")?.beforeEvidenceIds, ["1"]);
+  assert.equal(res.analyses.cooccurrence.data.cells.find((cell) => cell.termA === "connect" && cell.termB === "durable")?.coCount, 2);
 });

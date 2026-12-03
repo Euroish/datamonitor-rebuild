@@ -324,6 +324,7 @@ const MentionDefinition = Type.Object({
 const MentionReviewVerdict = Type.Union([
   Type.Literal("supports"), Type.Literal("contradicts"), Type.Literal("uncertain"), Type.Literal("irrelevant"),
 ]);
+const MentionReviewPopulation = Type.Union([Type.Literal("co_mentions"), Type.Literal("need_expressions")]);
 const MentionReviewReference = Type.Object({
   contentId: Id,
   field: Type.Union([Type.Literal("title"), Type.Literal("body_text")]),
@@ -353,12 +354,13 @@ export const MentionMatrixInput = Type.Object({
     claim: Type.String({ minLength: 1, maxLength: 500 }),
     resultId: Id,
     expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+    population: Type.Optional(MentionReviewPopulation),
     entries: Type.Array(Type.Object({
       objectLabel: Type.String({ minLength: 1, maxLength: 80 }),
       attributeLabel: Type.String({ minLength: 1, maxLength: 80 }),
       verdict: MentionReviewVerdict,
       reference: MentionReviewReference,
-    }, { additionalProperties: false }), { minItems: 1, maxItems: 100 }),
+    }, { additionalProperties: false }), { maxItems: 100 }),
   }, { additionalProperties: false })),
 }, { additionalProperties: false });
 export type MentionMatrixRequest = Static<typeof MentionMatrixInput>;
@@ -473,7 +475,9 @@ export const MentionMatrixResponse = Type.Object({
   review: Type.Union([Type.Null(), Type.Object({
     claim: Type.String(),
     method: Type.Literal("user_provided_assessments"),
+    population: MentionReviewPopulation,
     reviewFingerprint: Type.String(),
+    candidateCount: Type.Integer({ minimum: 0 }),
     reviewedCount: Type.Integer({ minimum: 0 }),
     unreviewedCandidateCount: Type.Integer({ minimum: 0 }),
   })]),
@@ -546,6 +550,7 @@ export const MentionMatrixResponse = Type.Object({
       withoutLargestExplicitThread: MentionSensitivity,
     }),
     review: Type.Union([Type.Null(), Type.Object({
+      candidateCount: Type.Integer({ minimum: 0 }),
       supports: Type.Integer({ minimum: 0 }),
       contradicts: Type.Integer({ minimum: 0 }),
       uncertain: Type.Integer({ minimum: 0 }),

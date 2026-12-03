@@ -17,6 +17,7 @@ import type {
 import type { ResolvedResearchContext } from "./scope";
 import { computePeriodDelta } from "../../shared/metrics";
 import {
+  buildStemCanonicalMap,
   computeDistinctiveTermsForGroups,
   computeTermCooccurrence,
   detectBucketAnomalies,
@@ -25,7 +26,7 @@ import {
   tokenizeClauses,
 } from "../../shared/text/analysis";
 
-const METHOD_VERSION = "2.0.0";
+const METHOD_VERSION = "2.0.1";
 const TEXT_SAMPLED_BLOCK_IDS = new Set([
   "L2-01", "L2-02", "L2-03", "L2-04", "L2-05", "L2-10", "L2-13", "L2-15",
 ]);
@@ -233,11 +234,13 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
   const sampledDocs = JSON.parse(inputs.text_docs) as TextDocument[];
   const isSampled = dedupTotal > sampledDocs.length;
 
-  // Tokenize sampled text docs once
+  // Tokenize sampled text docs once and use the same corpus-level term forms throughout L2.
+  const rawDf = new Map<string, number>();
   const tokenizedDocs = sampledDocs.map((row) => {
     const raw = [row.title, row.body_text || row.clean_excerpt].filter(Boolean).join(" ");
     const clauses = tokenizeClauses(raw, { maxTokensPerDoc: 220 });
     const flatSet = new Set(clauses.flat());
+    for (const term of flatSet) rawDf.set(term, (rawDf.get(term) ?? 0) + 1);
     const bucket = row.ts_utc ? row.ts_utc.slice(0, 10) : null;
     return {
       id: row.id,
@@ -249,13 +252,21 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
       objKeys: row.obj_keys ?? [],
     };
   });
+  const canonicalTerms = buildStemCanonicalMap(rawDf);
+  if (canonicalTerms.size) {
+    for (const doc of tokenizedDocs) {
+      doc.tokenSet = new Set([...doc.tokenSet].map((term) => canonicalTerms.get(term) ?? term));
+    }
+  }
+  const sampledDatedCount = tokenizedDocs.filter((doc) => doc.tsMs !== null).length;
+  const sampledUndatedCount = tokenizedDocs.length - sampledDatedCount;
 
   // L2-01..L2-05: Text features
   const unigrams = extractNgrams(tokenizedDocs, 1, topN);
   const bigrams = extractNgrams(tokenizedDocs, 2, topN);
   const trigrams = extractNgrams(tokenizedDocs, 3, topN);
   const tfidf = extractTfIdfKeywords(tokenizedDocs, topN);
-  const cooccurrence = computeTermCooccurrence(tokenizedDocs, 14);
+  const cooccurrence = computeTermCooccurrence(tokenizedDocs.map((doc) => ({ clauses: [[...doc.tokenSet]] })), 14);
 
   const samplingRow = inputs.sampling_meta?.[0];
   const samplingStrategy = samplingRow?.strategy ?? request.samplingStrategy ?? "stratified";
@@ -285,6 +296,9 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
     const blockPartial = usesTextSample && isSampled;
     const blockNotes = [
       ...notes,
+      ...(usesTextSample ? [lang === "zh"
+        ? "文本特征使用标题及正文前 4,000 字符（无正文时使用摘要），每条最多保留 220 个词，不代表全文分析。"
+        : "Text features use the title and first 4,000 body characters (excerpt if body is absent), retaining at most 220 tokens per item; this is not full-text analysis."] : []),
       ...(usesTextSample && samplingSummary?.truncatedByByteBudget
         ? [
             lang === "zh"
@@ -307,8 +321,8 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
               ? `基于${strategyLabelZh}抽样 ${sampledDocs.length}/${dedupTotal} 条`
               : `Based on ${strategyLabelEn} sample (${sampledDocs.length}/${dedupTotal})`)
           : (lang === "zh" ? "项目已采集完整授权范围" : "Full authorized stored scope"),
-        datedCount,
-        undatedCount,
+        datedCount: usesTextSample ? sampledDatedCount : datedCount,
+        undatedCount: usesTextSample ? sampledUndatedCount : undatedCount,
         isCompleteScope: !blockPartial,
       },
       methodology: {
@@ -584,7 +598,12 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
   }
   const dayBuckets = [...docsByDay.keys()].sort();
   const textMissingBucketCount = countMissingCalendarDays(dayBuckets);
-  const topTrackTerms = unigrams.slice(0, 6).map((t) => t.term);
+  const datedTermCounts = new Map<string, number>();
+  for (const docs of docsByDay.values()) {
+    for (const doc of docs) for (const term of doc.tokenSet) datedTermCounts.set(term, (datedTermCounts.get(term) ?? 0) + 1);
+  }
+  const topTrackTerms = [...datedTermCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 6).map(([term]) => term);
   const hotTermSeries: L2HotTermSeries[] = topTrackTerms.map((term) => {
     const points = dayBuckets.map((b) => ({
       bucket: b,
@@ -592,10 +611,10 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
     }));
     const first = points[0]?.count ?? 0;
     const last = points[points.length - 1]?.count ?? 0;
-    const growthPct = first > 0 ? Number((((last - first) / first) * 100).toFixed(1)) : null;
+    const growthPct = points.length > 1 && first > 0 ? Number((((last - first) / first) * 100).toFixed(1)) : null;
     return {
       term,
-      totalDocCount: unigrams.find((u) => u.term === term)?.docCount ?? 0,
+      totalDocCount: datedTermCounts.get(term)!,
       growthPct,
       points,
     };
@@ -649,7 +668,7 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
         : `Only ${bucketSummaries.length} dated bucket(s) available (<4 required); anomaly baseline is insufficient and no normalcy claim is made.`)
     : anomalyCount > 0 && peakAnomaly
       ? (lang === "zh"
-          ? `共检测到 ${anomalyCount} 个异常波动时间桶；峰值出现在 ${peakAnomaly.bucket}（${peakAnomaly.count} 条，Z=${peakAnomaly.zScore}），关联热词：${peakAnomaly.topTerms.join("、") || "—"}。`
+          ? `共检测到 ${anomalyCount} 个异常波动时间桶；峰值出现在 ${peakAnomaly.bucket}（${peakAnomaly.count} 条，Z=${peakAnomaly.zScore}），该日样本热词：${peakAnomaly.topTerms.join("、") || "—"}。`
           : `Detected ${anomalyCount} anomalous bucket(s); highest spike on ${peakAnomaly.bucket} (${peakAnomaly.count} items, Z=${peakAnomaly.zScore}).`)
       : (lang === "zh" ? "当前时间序列波动处于基线正常区间，未触发突变告警。" : "No statistical volume spikes detected in current window.");
 
@@ -782,12 +801,12 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
         },
         {
           summaryText: hotTermSeries.length > 0
-            ? (lang === "zh" ? `追踪前 ${hotTermSeries.length} 个核心高频词的逐日提及轨迹。` : `Tracking daily mentions of top ${hotTermSeries.length} terms.`)
+            ? (lang === "zh" ? `追踪有日期文本样本中前 ${hotTermSeries.length} 个高频词的逐日提及轨迹。` : `Tracking daily mentions of the top ${hotTermSeries.length} terms in dated text samples.`)
             : (lang === "zh" ? "暂无足够的多日词频数据。" : "Insufficient dated term series."),
           summaryBullets: [],
         },
         textMissingBucketCount > 0
-          ? [lang === "zh" ? `起止日期之间存在 ${textMissingBucketCount} 个无记录日期桶，按未知覆盖（unknown）处理，未机械补零。` : `${textMissingBucketCount} intermediate day(s) have no stored records and are treated as unknown coverage, not zero.`]
+          ? [lang === "zh" ? `起止日期之间存在 ${textMissingBucketCount} 个无样本文本的日期桶，按未知覆盖（unknown）处理，未机械补零。` : `${textMissingBucketCount} intermediate day(s) have no sampled text and are treated as unknown coverage, not zero.`]
           : [],
       ),
       anomalyDetection: mkBlock(
@@ -805,9 +824,14 @@ export function analyzeL2({ ctx, request, inputs }: L2AnalysisJob): L2Comparison
           points: anomalyRes.points,
         },
         { summaryText: anomalySummary, summaryBullets: [anomalySummary] },
-        anomalyMissingBucketCount > 0
-          ? [lang === "zh" ? `起止日期之间存在 ${anomalyMissingBucketCount} 个无记录日期桶（未知覆盖），未作为 0 计入异常基线。` : `${anomalyMissingBucketCount} missing calendar day(s) are treated as unknown coverage and excluded from zero-imputation.`]
-          : [],
+        [
+          ...(anomalyMissingBucketCount > 0
+            ? [lang === "zh" ? `起止日期之间存在 ${anomalyMissingBucketCount} 个无记录日期桶（未知覆盖），未作为 0 计入异常基线。` : `${anomalyMissingBucketCount} missing calendar day(s) are treated as unknown coverage and excluded from zero-imputation.`]
+            : []),
+          ...(fullDailyRows ? [lang === "zh"
+            ? "各桶数量和代表内容来自授权范围；热词来自该日文本样本，不代表全范围或异常原因。"
+            : "Bucket counts and representative items use the authorized scope; terms use that day's text sample and do not establish the cause."] : []),
+        ],
       ),
       windowTermShifts: mkBlock(
         "L2-15",

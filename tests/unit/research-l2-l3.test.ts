@@ -54,6 +54,11 @@ test("n-grams, TF-IDF, co-occurrence, distinctive terms, and anomaly Z-score det
 
   const cooc = computeTermCooccurrence(docs, 8);
   assert.ok(cooc.topPairs.some((p) => (p.termA === "cursor" && p.termB === "agent") || (p.termA === "agent" && p.termB === "cursor")));
+  const frequencyOrder = computeTermCooccurrence(["zebra apple", "zebra apple", "zebra banana"]
+    .map((text) => ({ clauses: tokenizeClauses(text) })), 8);
+  assert.equal(frequencyOrder.cells.find((cell) => cell.termA === "zebra" && cell.termB === "apple")?.coCount, 2);
+  assert.equal(frequencyOrder.cells.find((cell) => cell.termA === "apple" && cell.termB === "zebra")?.coCount, 2);
+  assert.ok(frequencyOrder.topPairs.some((pair) => pair.termA === "zebra" && pair.termB === "apple" && pair.lift === 1));
 
   const docSets = docs.map((d) => new Set(d.clauses.flat()));
   const distinct = computeDistinctiveTermsForGroups(

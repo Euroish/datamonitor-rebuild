@@ -628,7 +628,7 @@ export function computeTermCooccurrence(
         cells.push({ termA: a, termB: b, coCount: df.get(a) ?? 0, lift: 1 });
         continue;
       }
-      const key = i < j ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+      const key = a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
       const co = pairCount.get(key) ?? 0;
       const pA = (df.get(a) ?? 1) / N;
       const pB = (df.get(b) ?? 1) / N;

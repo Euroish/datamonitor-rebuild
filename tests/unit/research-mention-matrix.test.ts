@@ -6,6 +6,7 @@ import type { Actor } from "../../packages/contracts/src/access";
 import { analyzeMentionMatrix, normalizeMentionDefinitions, summarizeMentionComparisons, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
 import { evidenceRecords } from "../../src/modules/research/evidence-index";
 import { runMonitorMentionMatrix } from "../../src/modules/research/mention-matrix";
+import { findMentionReviewRecord, summarizeMentionReview, type MentionReviewEntry } from "../../src/modules/research/mention-review";
 import type { ResearchTextDocument } from "../../src/modules/research/text-sample";
 import { CpuExecutorBusyError, createCpuExecutor } from "../../src/platform/cpu-executor";
 
@@ -30,6 +31,10 @@ test("monitor matrix waits for CPU admission before loading any research scope",
   const queued = runMonitorMentionMatrix(pool, actor, "monitor", input, executor);
   const drained = Promise.allSettled([occupied, queued]);
   try {
+    await assert.rejects(runMonitorMentionMatrix(pool, actor, "monitor", { ...input, review: {
+      claim: "Need", resultId: "00000000-0000-0000-0000-000000000001", expectedFingerprint: "0".repeat(64),
+      population: "need_expressions", entries: [],
+    } }, executor), { statusCode: 422 });
     await assert.rejects(runMonitorMentionMatrix(pool, actor, "monitor", input, executor), CpuExecutorBusyError);
     assert.equal(dbCalls, 0, "queued and rejected analyses must not load scope or samples");
   } finally {
@@ -107,6 +112,39 @@ test("need-expression candidates retain later sentences, negation and exact evid
     assert.equal(context.text, text.slice(context.start, context.end));
     assert.ok(context.start <= evidence.excerptStart && context.end >= evidence.excerptEnd);
   }
+});
+
+test("review uses the chosen candidate population and only accepts its indexed evidence", () => {
+  const documents = [
+    document(1, "Model A leak was discussed. I need Model A leak fixed."),
+    document(2, "Model A leak was mentioned."),
+    document(3, "I don't want Model A leak again."),
+  ];
+  const cells = analyzeMentionMatrix({ objects: [object], attributes: [attribute], documents,
+    identifyNeedExpressions: true, collectEvidenceIndex: true });
+  const buckets = new Map(cells.evidenceIndex!.map((value, index) => [index, Buffer.from(value, "base64")]));
+  const needs = cells[0].needExpressionCandidates!.evidence;
+  const makeEntry = (evidence: typeof needs[number], verdict: MentionReviewEntry["verdict"]): MentionReviewEntry => ({
+    objectIndex: 0, attributeIndex: 0, verdict,
+    reference: { contentId: evidence.contentId, field: evidence.field, projectionSha256: evidence.projectionSha256,
+      objectStart: evidence.objectMatch.start, objectEnd: evidence.objectMatch.end,
+      attributeStart: evidence.attributeMatch.start, attributeEnd: evidence.attributeMatch.end },
+  });
+  const entries = [makeEntry(needs[0], "supports"), makeEntry(needs[1], "contradicts")];
+  for (const entry of entries) {
+    const docIndex = documents.findIndex((doc) => doc.id === entry.reference.contentId);
+    assert.equal(findMentionReviewRecord(buckets, 0, 1, docIndex, entry.reference, "need_expressions", true).needExpression, true);
+  }
+  assert.deepEqual(summarizeMentionReview(cells, entries, needs, 1, "need_expressions").map(
+    ({ candidateCount, supports, contradicts, unreviewed }) => ({ candidateCount, supports, contradicts, unreviewed })),
+  [{ candidateCount: 2, supports: 1, contradicts: 1, unreviewed: 0 }]);
+  assert.equal(summarizeMentionReview(cells, entries, needs, 1, "co_mentions")[0].unreviewed, 1);
+  assert.equal(summarizeMentionReview(cells, [], [], 1, "need_expressions")[0].unreviewed, 2);
+  const coMention = makeEntry(cells[0].evidence.find((item) => item.contentId === documents[1].id)!, "uncertain");
+  assert.throws(() => findMentionReviewRecord(buckets, 0, 1, 1, coMention.reference, "need_expressions", true), /does not match/);
+  assert.equal(findMentionReviewRecord(buckets, 0, 1, 1, coMention.reference, "co_mentions", true).needExpression, false);
+  assert.throws(() => summarizeMentionReview(cells, [{ ...entries[0], reference: { ...entries[0].reference,
+    projectionSha256: "0".repeat(64) } }], [needs[0]], 1, "need_expressions"), /does not match/);
 });
 
 test("CJK, overlapping aliases, ambiguous entities, long sentences and UTF-16 excerpt boundaries", () => {
