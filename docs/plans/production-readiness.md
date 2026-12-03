@@ -1,6 +1,6 @@
 # 生产运行、采集出口与恢复手册
 
-**状态：现行生产运维手册。唯一持续部署为 `siftline-production`，当前镜像 `siftline-production:04a3234`。**
+**状态：现行生产运维手册。唯一持续部署为 `siftline-production`，当前镜像 `siftline-production:99cad6a`（R6.0，迁移 `085`）。**
 
 本手册定义单套部署拓扑、备份恢复演练、Apify / TwitterAPIs 采集出口、外部模型预算防护与回退步骤。实时运行基线见[当前状态](../status.md)。
 
@@ -21,6 +21,7 @@
 
 2. 核对凭据存储符合红线：所有密钥与浏览器验收凭据仅保存于 `/etc/siftline-production/` 仓外受限路径；禁止进入镜像、仓库、日志或前端构建。
 3. 核对应用启动前 `schema_migration` 数量、最新迁移文件名及未决付费回执指纹；上线后复核 `/readyz`、公网 TLS `/healthz` 返回 `200` 及匿名受保护接口返回 `401`。
+4. 核对 DB 的实际 `SHOW` 值。仓外 runtime 覆盖不能恢复旧 DB command；R6.0 已按 Compose 生效 512MB shared buffers、16MB work mem、1.1 random page cost、1536MB effective cache 与紧凑 autovacuum。
 
 ## 3. 独立部署与恢复演练
 
@@ -39,7 +40,7 @@
    校验关键表行数、登录/MFA、私有批次可见性、raw 到期拒读及受控凭据解密。
 3. **回退不倒迁移、不重放收费：**
    - 回退前先停止新任务派发，记录在途与已知 Run。
-   - Schema 兼容时直接切回受限发布目录保留的旧镜像，不以倒迁移作为默认回退方案。
+   - Schema 兼容时直接切回受限发布目录保留的旧镜像，不以倒迁移作为默认回退方案。迁移 `085` 后若回退旧写入器，重新升级前必须在维护窗口重新回填并核对文本标志；旧写入器不维护这两列。
    - 若回滚数据库快照，备份点之后的内容与费用回执可能缺失；必须先人工对账，再逐源恢复调度，禁止直接开启旧快照上的付费 Worker。
 
 ## 4. 采集出口迁移：Apify / TwitterAPIs

@@ -44,7 +44,7 @@ PowerShell 环境变量使用 `$env:TEST_SOURCE_DATABASE_URL = 'postgres://...'`
 
 ### 迁移静态检查
 
-`npm run lint:policy` 默认对比当前工作区与 `HEAD`。多提交分支检查设置 `MIGRATION_BASE_SHA=<基线提交>`。已应用迁移（`<= 084`）禁止修改、移动或删除；新迁移编号从 `085` 顺延。
+`npm run lint:policy` 默认对比当前工作区与 `HEAD`。多提交分支检查设置 `MIGRATION_BASE_SHA=<基线提交>`。已应用迁移（`<= 085`）禁止修改、移动或删除；新迁移编号从 `086` 顺延。
 
 ## 3. 启动与运维入口
 
