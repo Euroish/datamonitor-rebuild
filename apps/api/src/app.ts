@@ -303,7 +303,7 @@ export async function buildApp(options: {
 
   const shutdown = new AbortController();
   const translator = options.translator ?? createTranslatorFromEnv();
-  const cpuExecutor = options.cpuExecutor ?? createCpuExecutor({ concurrency: 1, maxQueued: 2 });
+  const cpuExecutor = options.cpuExecutor ?? createCpuExecutor();
   const researchRuntime = createResearchTaskRuntime(options.researchPool ?? options.pool, cpuExecutor,
     (error) => app.log.error({ err: error }, "Research task dispatch failed"));
   app.addHook("onReady", async () => { researchRuntime.start(); });

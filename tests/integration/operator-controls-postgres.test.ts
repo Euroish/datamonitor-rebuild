@@ -6,7 +6,7 @@ import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.c
 import { webSource } from "../../src/connectors/web/sources";
 import { provisionMfa } from "../../src/modules/access/mfa-sql";
 import { bootstrapOwner } from "../../src/modules/access/sql";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { testDatabase } from "../helpers/database";
 
 const ORIGIN = "https://p0-remediation.test";
@@ -21,7 +21,6 @@ function fixtureCode(seed: Buffer, step: number) {
 
 test("source and budget controls enforce MFA, global limits and cancellation before paid dispatch", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
 
   const mfaKey = randomUUID().replace(/-/g, "").slice(0, 32);
   const keyBuf = Buffer.from(mfaKey, "utf8");
@@ -49,6 +48,7 @@ test("source and budget controls enforce MFA, global limits and cancellation bef
     secureCookies: false,
   });
   t.after(() => app.close());
+  t.after(db.close);
 
   // Complete owner MFA login
   const loginRes = await app.inject({
@@ -294,7 +294,6 @@ test("source and budget controls enforce MFA, global limits and cancellation bef
 
 test("operator summaries, monitor reconciliation and feed pruning enforce access policy", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
 
   const mfaKey = randomUUID().replace(/-/g, "").slice(0, 32);
   const keyBuf = Buffer.from(mfaKey, "utf8");
@@ -329,6 +328,7 @@ test("operator summaries, monitor reconciliation and feed pruning enforce access
     secureCookies: false,
   });
   t.after(() => app.close());
+  t.after(db.close);
 
   const loginRes = await app.inject({
     method: "POST",

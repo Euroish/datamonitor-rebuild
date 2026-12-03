@@ -10,7 +10,7 @@ import {
   startMonitorRefreshWorker,
 } from "../../../src/modules/intelligence/index";
 import { attachBatchToProjectInTx } from "../../../src/modules/projects/index";
-import { createCredentialVault, purgeExpiredRawChunks, startWorker } from "../../../src/modules/collection/index";
+import { createCredentialVault, pruneCollectionJobs, purgeExpiredRawChunks, startWorker } from "../../../src/modules/collection/index";
 import { pruneResearchArtifacts } from "../../../src/modules/research/index";
 import { BlueskyAppViewContentConnector } from "../../../src/connectors/bluesky/bluesky-appview-content.connector";
 import { createApifyFetch } from "../../../src/connectors/apify/apify-fetch";
@@ -38,7 +38,7 @@ export async function main() {
   if (mfa && new URL(origin).protocol !== "https:") throw new Error("Administrator MFA requires HTTPS");
   const pool = createPool(undefined, 8);
   const workerPool = createPool(undefined, 4);
-  const cpuExecutor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
+  const cpuExecutor = createCpuExecutor();
   const started: Array<() => Promise<void>> = [() => cpuExecutor.stop()];
   try {
     const sessionSecret = process.env.SESSION_SECRET ?? "";
@@ -145,6 +145,7 @@ export async function main() {
     const cleanRaw = () => {
       if (rawCleanupRun) return;
       rawCleanupRun = Promise.all([
+        pruneCollectionJobs(workerPool).catch((error) => app.log.error({ err: error }, "Collection job cleanup failed")),
         purgeExpiredRawChunks(workerPool).catch((error) => app.log.error({ err: error }, "Raw archive cleanup failed")),
         pruneResearchArtifacts(workerPool).catch((error) => app.log.error({ err: error }, "Research artifact cleanup failed")),
       ])

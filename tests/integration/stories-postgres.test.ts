@@ -6,7 +6,7 @@ import type { CollectedContent } from "../../src/connectors/shared/content-provi
 import { webSource } from "../../src/connectors/web/sources";
 import { bootstrapOwner } from "../../src/modules/access/sql";
 import { scheduleDueSourcesOnce } from "../../src/modules/collection/schedule";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { readStoryWindow, selectStoryFeed } from "../../src/modules/feed/stories";
 import { commitContentBatch, prepareContentBatch } from "../../src/modules/content/sql";
 import { transaction } from "../../src/storage/db";
@@ -15,7 +15,6 @@ import { testDatabase } from "../helpers/database";
 
 test("Hacker News and Google Trends preview, schedule and publish stories with real discovery rows", async t => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   const origin = "http://stories.test";
   const dated = new Date(Date.now() - 3_600_000).toUTCString();
@@ -29,6 +28,7 @@ test("Hacker News and Google Trends preview, schedule and publish stories with r
   }));
   const app = await buildApp({ pool: db.pool, origin, secureCookies: false, sessionSecret: "story-fixture".repeat(4), providers: [connector] });
   t.after(() => app.close());
+  t.after(db.close);
   const login = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { origin },
     payload: { email: "owner@example.test", password: "fixture-password-123" } });
   assert.equal(login.statusCode, 200, login.body);
@@ -176,7 +176,6 @@ test("visible story evidence selects the best tier, deduplicates owners and roll
 
 test("stories and content endpoints filter cleanly by sourceGroup, tier and language", async t => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   const feed = webSource("feed", { SOURCE_NETWORK_ENABLED: "true" });
   const app = await buildApp({
@@ -185,6 +184,7 @@ test("stories and content endpoints filter cleanly by sourceGroup, tier and lang
   });
   await app.ready();
   t.after(() => app.close());
+  t.after(db.close);
   const login = await app.inject({
     method: "POST", url: "/v1/auth/login", headers: { origin: "http://stories.test" },
     payload: { email: "owner@example.test", password: "fixture-password-123" },
@@ -245,7 +245,6 @@ test("stories and content endpoints filter cleanly by sourceGroup, tier and lang
 
 test("stories support pagination, diversity mixing, 7d latest window, social-trends isolation and thumbnails", async t => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   const feed = webSource("feed", { SOURCE_NETWORK_ENABLED: "true" });
   const app = await buildApp({
@@ -254,6 +253,7 @@ test("stories support pagination, diversity mixing, 7d latest window, social-tre
   });
   await app.ready();
   t.after(() => app.close());
+  t.after(db.close);
   const login = await app.inject({
     method: "POST", url: "/v1/auth/login", headers: { origin: "http://stories.test" },
     payload: { email: "owner@example.test", password: "fixture-password-123" },
@@ -388,11 +388,11 @@ test("stories support pagination, diversity mixing, 7d latest window, social-tre
 
 test("PG16 stories and insights isolate info/social and preserve the legacy mixed window", async t => {
   const db = await testDatabase();
-  t.after(db.close);
   const app = await buildApp({
     pool: db.pool, origin: "http://stories.test", publicRead: true, sessionSecret: "stories-scope-secret".repeat(3),
   });
   t.after(() => app.close());
+  t.after(db.close);
   const now = Date.now();
   t.mock.method(Date, "now", () => now); // Keep all requests in one story cache slot.
   const fetchedAt = new Date(now - 60_000).toISOString();

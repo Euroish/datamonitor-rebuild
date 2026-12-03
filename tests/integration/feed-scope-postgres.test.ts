@@ -9,11 +9,11 @@ import { testDatabase } from "../helpers/database";
 
 test("feed baselines, comment previews and warm stories honor source scope and monitor-only lanes", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   const origin = "http://feed-scope.test";
   const app = await buildApp({ pool: db.pool, origin, publicRead: true, secureCookies: false, sessionSecret: "feed-scope-secret".repeat(3) });
   t.after(() => app.close());
+  t.after(db.close);
   const login = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { origin }, payload: { email: "owner@example.test", password: "fixture-password-123" } });
   assert.equal(login.statusCode, 200, login.body);
   const headers = { origin, cookie: login.headers["set-cookie"]!.toString().split(";")[0] };

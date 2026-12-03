@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../../apps/api/src/app";
 import { bootstrapOwner } from "../../src/modules/access/sql";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import { runMigrations } from "../../src/storage/schema/run-migrations";
 import { batchItem } from "../helpers/content-batch-fixtures";
@@ -14,7 +14,6 @@ import { testDatabase } from "../helpers/database";
 const origin = "http://stage.test";
 test("HTTP collection validates input, resumes after shutdown, fences replay, and enforces export limits", async t => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   let posts = 0;
   let interrupt = false;
@@ -37,6 +36,7 @@ test("HTTP collection validates input, resumes after shutdown, fences replay, an
   const app = await buildApp({ pool: db.pool, origin, secureCookies: false,
     sessionSecret: "stage-fixture-secret".repeat(3), providers: [connector], rateLimitMax: 10000 });
   t.after(() => app.close());
+  t.after(db.close);
   const login = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { origin },
     payload: { email: "owner@example.test", password: "fixture-password-123" } });
   const headers = { origin, cookie: login.headers["set-cookie"]!.toString().split(";")[0] };

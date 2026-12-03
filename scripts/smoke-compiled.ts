@@ -26,12 +26,13 @@ async function main() {
     const migrate = spawn(process.execPath, ["dist/src/storage/schema/run-migrations.js"], { env, stdio: "inherit" });
     assert.equal((await once(migrate, "close"))[0], 0, "Compiled migration failed");
 
-    const preparation = new Worker(resolve("dist/src/modules/collection/prepare-page-worker.js"), {
-      workerData: { items: [], acceptedItems: [], rawCapture: { kind: "x_page", requestKey: "smoke", rowOffset: 0,
+    const preparation = new Worker(resolve("dist/src/platform/cpu-worker.js"));
+    preparation.postMessage({ entry: resolve("dist/src/modules/collection/prepare-page-worker.js"),
+      data: { items: [], acceptedItems: [], rawCapture: { kind: "x_page", requestKey: "smoke", rowOffset: 0,
         rowCount: 0, normalizerVersion: "smoke", fetchedAt: "2026-01-01T00:00:00.000Z", payload: [] } },
     });
     try {
-      const [prepared] = await once(preparation, "message", { signal: AbortSignal.timeout(10_000) }) as [{ ok: boolean; page?: { raw: { compressed: Uint8Array } } }];
+      const [{ value: prepared }] = await once(preparation, "message", { signal: AbortSignal.timeout(10_000) }) as [{ value: { ok: boolean; page?: { raw: { compressed: Uint8Array } } } }];
       assert.equal(prepared.ok, true);
       assert.ok(prepared.page?.raw.compressed instanceof Uint8Array);
     } finally {

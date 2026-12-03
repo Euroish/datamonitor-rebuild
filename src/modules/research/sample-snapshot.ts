@@ -55,52 +55,35 @@ export function researchSampleDependencies(snapshot: ResearchTextSample): Resear
 }
 
 const oversizedDocument = `(COALESCE(octet_length(c.title), 0)::bigint + COALESCE(octet_length(c.body_text), 0) > ${FULL_DOCUMENT_BYTES})`;
-function documentFingerprint(selection: ResearchSelection) {
-  const title = selection === "all" ? "c.title" : "LEFT(c.title, 512)";
-  const body = selection === "all" ? "c.body_text" : "LEFT(c.body_text, 4000)";
-  const hash = `encode(sha256(convert_to(jsonb_build_array(${title}, ${body},
-    char_length(c.title), char_length(c.body_text), c.author_handle, p.code,
-    ref.value->>'kind', ref.value->>'externalId')::text, 'UTF8')), 'hex')`;
-  return selection === "all" ? `CASE WHEN ${oversizedDocument} THEN NULL ELSE ${hash} END` : hash;
-}
 function documentProjection(selection: ResearchSelection) {
   const full = selection === "all";
   return `
     c.id, p.code AS platform,
     ${full ? `CASE WHEN ${oversizedDocument} THEN NULL ELSE c.title END` : "LEFT(c.title, 512)"} AS title,
     ${full ? `CASE WHEN ${oversizedDocument} THEN NULL ELSE c.body_text END` : "LEFT(c.body_text, 4000)"} AS body_text,
-    ${full ? "false" : "COALESCE(char_length(c.title) > 512, false)"} AS title_truncated,
-    ${full ? "false" : "COALESCE(char_length(c.body_text) > 4000, false)"} AS body_truncated,
-    c.author_handle, ref.value->>'kind' AS thread_kind, ref.value->>'externalId' AS thread_external_id,
-    ${documentFingerprint(selection)} AS fingerprint${full ? `, ${oversizedDocument} AS oversized` : ""}`;
+    char_length(c.title) AS title_length, char_length(c.body_text) AS body_length,
+    c.author_handle, ref.value->>'kind' AS thread_kind, ref.value->>'externalId' AS thread_external_id
+    ${full ? `, ${oversizedDocument} AS oversized` : ""}`;
 }
 const referenceJoin = `LEFT JOIN LATERAL (
   SELECT value FROM jsonb_array_elements(c.content_references) AS r(value)
   WHERE value->>'relation' = 'thread_root' LIMIT 1
 ) ref ON true`;
 
-// Platform is hex-encoded; UUID, encoded platform and numeric fields cannot contain the separators.
+// Independent commutative accumulators detect membership and sampling-metadata changes in constant space.
+const identityHash = `hashtextextended(id::text || ':' || platform || ':' || COALESCE(EXTRACT(EPOCH FROM ts)::text,'-') || ':' ||
+  COALESCE(engagement_score::text,'-') || ':' || has_text::text || ':' || eligible_text::text,0)`;
 const scopeIdentity = `COUNT(*)::int AS scope_count,
-  encode(sha256(convert_to(COALESCE(string_agg(id::text || ':' || encode(convert_to(platform, 'UTF8'), 'hex') || ':' ||
-    COALESCE(EXTRACT(EPOCH FROM ts)::text, '-') || ':' || COALESCE(engagement_score::text, '-') || ':' ||
-    has_text::text || ':' || eligible_text::text || ';',
-    '' ORDER BY id), ''), 'UTF8')), 'hex') AS scope_fingerprint`;
-const emptyScopeFingerprint = createHash("sha256").update("").digest("hex");
+  COUNT(*)::text || ':' || COALESCE(BIT_XOR(${identityHash}),0)::text || ':' ||
+    COALESCE(SUM(${identityHash}),0)::text AS scope_fingerprint`;
+const emptyScopeFingerprint = "0:0:0";
 function sampleTimeColumn(ctx: ScopedResearchContext) {
   return ctx.scope.timeBasis === "published_at_or_first_seen" ? "COALESCE(c.created_at_source,c.first_seen_at)"
     : ctx.scope.timeBasis === "collected" ? "c.first_seen_at" : "c.created_at_source";
 }
 
-// The ECMAScript trim whitespace set, independent of the database locale.
-const nonWhitespace = String.raw`E'[^ \t\n\r\f\013\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]'`;
-function textAvailable(title: string, body: string) {
-  return `(COALESCE(${title} ~ ${nonWhitespace}, false) OR COALESCE(${body} ~ ${nonWhitespace}, false))`;
-}
 function sampleProjection(ctx: ScopedResearchContext) {
-  // Keep full-range materialization narrow; fetch projected bodies only for bounded candidates.
-  return `c.id, p.code AS platform, ${sampleTimeColumn(ctx)} AS ts, c.engagement_score,
-    ${textAvailable("c.title", "c.body_text")} AS has_text,
-    ${textAvailable("LEFT(c.title, 512)", "LEFT(c.body_text, 4000)")} AS eligible_text`;
+  return `c.id, p.code COLLATE "C" AS platform, ${sampleTimeColumn(ctx)} AS ts, c.engagement_score, c.has_text, c.eligible_text`;
 }
 function selectedRecords(scopeLimit: number | null) {
   return `SELECT d.* FROM dedup_content d
@@ -153,22 +136,30 @@ export async function loadResearchSample(
     ? "date_trunc('day', ts AT TIME ZONE 'UTC') + floor(extract(hour from ts AT TIME ZONE 'UTC') / 6) * interval '6 hours'"
     : "date_trunc('day', ts AT TIME ZONE 'UTC')";
   const selectedCte = `${cteSql}, selected AS MATERIALIZED (${selectedRecords(scopeLimit)})`;
-  // Separate bounded statements, still inside the same repeatable-read snapshot and request deadline.
-  const { rows: [statistics] } = await client.query<{
-    scope_count: number;
-    scope_fingerprint: string;
-    available_text_count: number;
-    eligible_text_count: number;
-    undated_count: number;
-    platform_rows: ResearchScopeStatistics["byPlatform"];
-    time_rows: ResearchScopeStatistics["byTime"];
-    omitted_time_bucket_count: number;
+  type Candidate = { id: string; platform: string; ts: string | null; time_tier: number; engagement_tier: number };
+  const { rows: [row] } = await client.query<{
+    scope_count: number; scope_fingerprint: string; available_text_count: number; eligible_text_count: number;
+    undated_count: number; platform_rows: ResearchScopeStatistics["byPlatform"]; time_rows: ResearchScopeStatistics["byTime"];
+    omitted_time_bucket_count: number; candidates: Candidate[]; strata: Stratum[];
   }>(
     `${selectedCte}, time_counts AS MATERIALIZED (
        SELECT (${timeBucket}) AT TIME ZONE 'UTC' AS bucket,
          COUNT(*)::int AS "totalCount", COUNT(*) FILTER (WHERE has_text)::int AS "availableTextCount"
        FROM selected WHERE ts IS NOT NULL GROUP BY 1
-     ) SELECT ${scopeIdentity},
+     ), tiers AS (
+       SELECT s.id, s.platform, s.ts,
+         CASE WHEN ts IS NULL THEN 0 ELSE NTILE(3) OVER (PARTITION BY platform, (ts IS NULL) ORDER BY ts, id) END AS time_tier,
+         NTILE(3) OVER (PARTITION BY platform ORDER BY COALESCE(engagement_score, 0), id) AS engagement_tier,
+         md5(id::text || ':' || ${seedParam}::text) COLLATE "C" AS sample_hash
+       FROM selected s WHERE ${scopeLimit === null ? "eligible_text" : "TRUE"}
+     ), stratified AS MATERIALIZED (
+       SELECT t.*, ROW_NUMBER() OVER (PARTITION BY platform, time_tier, engagement_tier ORDER BY sample_hash, id) AS stratum_rank
+       FROM tiers t
+     ), candidates AS (
+       SELECT id, platform, ts, time_tier, engagement_tier, stratum_rank, sample_hash
+       FROM stratified ORDER BY stratum_rank, sample_hash, id LIMIT ${sampleLimit}
+     )
+     SELECT ${scopeIdentity},
        COUNT(*) FILTER (WHERE has_text)::int AS available_text_count,
        COUNT(*) FILTER (WHERE eligible_text)::int AS eligible_text_count,
        COUNT(*) FILTER (WHERE ts IS NULL)::int AS undated_count,
@@ -179,74 +170,46 @@ export async function loadResearchSample(
        (SELECT COALESCE(json_agg(t ORDER BY t.bucket), '[]'::json) FROM (
          SELECT * FROM time_counts ORDER BY bucket DESC LIMIT 366
        ) t) AS time_rows,
-       (SELECT GREATEST(COUNT(*) - 366, 0)::int FROM time_counts) AS omitted_time_bucket_count
-     FROM selected`, values,
+       (SELECT GREATEST(COUNT(*) - 366, 0)::int FROM time_counts) AS omitted_time_bucket_count,
+       (SELECT COALESCE(json_agg(r ORDER BY stratum_rank, sample_hash, id), '[]'::json) FROM candidates r) AS candidates,
+       (SELECT COALESCE(json_agg(g), '[]'::json) FROM (
+         SELECT platform, time_tier AS "timeTier", engagement_tier AS "engagementTier",
+           COUNT(*)::int AS "scopeCount", 0 AS "sampledCount"
+         FROM stratified GROUP BY platform,time_tier,engagement_tier ORDER BY platform,time_tier,engagement_tier
+       ) g) AS strata
+     FROM selected`, [...values, seed],
   );
-  if (scopeLimit !== null && statistics.scope_count > scopeLimit) fail(422, `Text analysis is limited to ${scopeLimit} scoped records; narrow the scope`);
-  const { rows: [sample] } = await client.query<{
-    documents: string;
-    strata: string;
-    candidate_count: number;
-    input_bytes: number;
-    truncated_by_byte_budget: boolean;
-    has_oversized_document: boolean;
-    earliest_sample_at: Date | null;
-    latest_sample_at: Date | null;
-    undated_sample_count: number;
-  }>(
-    `${selectedCte}, tiers AS (
-       SELECT s.id, s.platform, s.ts,
-         CASE WHEN ts IS NULL THEN 0 ELSE NTILE(3) OVER (PARTITION BY platform, (ts IS NULL) ORDER BY ts, id) END AS time_tier,
-         NTILE(3) OVER (PARTITION BY platform ORDER BY COALESCE(engagement_score, 0), id) AS engagement_tier,
-         md5(id::text || ':' || ${seedParam}::text) AS sample_hash
-       FROM selected s WHERE ${scopeLimit === null ? "eligible_text" : "TRUE"}
-     ), stratified AS (
-       SELECT t.*, ROW_NUMBER() OVER (PARTITION BY platform, time_tier, engagement_tier ORDER BY sample_hash, id) AS stratum_rank
-       FROM tiers t
-     ), ranked AS MATERIALIZED (
-       SELECT s.id, s.platform, s.ts, s.time_tier, s.engagement_tier,
-         ROW_NUMBER() OVER (ORDER BY stratum_rank, sample_hash, id) AS sample_ord FROM stratified s
-     ), ${selection === "all" ? `full_size AS MATERIALIZED (
-       SELECT COALESCE(SUM(COALESCE(octet_length(c.title), 0)::bigint + COALESCE(octet_length(c.body_text), 0) +
-         COALESCE(octet_length(c.author_handle), 0) + COALESCE(octet_length(ref.value->>'kind'), 0) +
-         COALESCE(octet_length(ref.value->>'externalId'), 0)), 0) AS raw_bytes,
-         COALESCE(BOOL_OR(${oversizedDocument}), false) AS oversized
-       FROM ranked r JOIN content c ON c.id = r.id ${referenceJoin}
-     ),` : ""} candidate_documents AS MATERIALIZED (
-       SELECT ${documentProjection(selection)}, r.ts AS sample_ts, r.time_tier, r.engagement_tier, r.sample_ord
-       FROM ranked r JOIN content c ON c.id = r.id JOIN source p ON p.id = c.source_id
-       ${referenceJoin}
-       WHERE r.sample_ord <= ${sampleLimit}
-       ${selection === "all" ? `AND NOT (SELECT oversized OR raw_bytes > ${byteBudget} FROM full_size)` : ""}
-     ), budgeted AS MATERIALIZED (
-       SELECT d.*, octet_length(row_to_json(d)::text) + 64 AS est_bytes,
-         SUM(octet_length(row_to_json(d)::text) + 64) OVER (ORDER BY sample_ord) AS cumulative_bytes
-       FROM candidate_documents d
-     ), sampled AS MATERIALIZED (
-       SELECT * FROM budgeted WHERE cumulative_bytes <= ${byteBudget}
-     ), stratum_counts AS (
-       SELECT r.platform, r.time_tier AS "timeTier", r.engagement_tier AS "engagementTier",
-         COUNT(*)::int AS "scopeCount", COUNT(s.id)::int AS "sampledCount"
-       FROM ranked r LEFT JOIN sampled s ON s.id = r.id
-       GROUP BY r.platform, r.time_tier, r.engagement_tier
-     )
-     SELECT
-       (SELECT COALESCE(json_agg(s ORDER BY s.sample_ord), '[]'::json)::text FROM sampled s
-         ${selection === "all" ? `WHERE NOT EXISTS (SELECT 1 FROM candidate_documents WHERE oversized)
-           AND NOT EXISTS (SELECT 1 FROM budgeted WHERE cumulative_bytes > ${byteBudget})` : ""}) AS documents,
-       (SELECT COALESCE(json_agg(s ORDER BY s.platform, s."timeTier", s."engagementTier"), '[]'::json)::text FROM stratum_counts s) AS strata,
-       (SELECT COUNT(*)::int FROM candidate_documents) AS candidate_count,
-       (SELECT COALESCE(SUM(est_bytes), 0)::int FROM sampled) AS input_bytes,
-       ${selection === "all" ? `(SELECT raw_bytes > ${byteBudget} FROM full_size) OR ` : ""}EXISTS(SELECT 1 FROM budgeted WHERE cumulative_bytes > ${byteBudget}) AS truncated_by_byte_budget,
-       ${selection === "all" ? "(SELECT oversized FROM full_size)" : "false"} AS has_oversized_document,
-       (SELECT MIN(sample_ts) FROM sampled) AS earliest_sample_at,
-       (SELECT MAX(sample_ts) FROM sampled) AS latest_sample_at,
-       (SELECT COUNT(*)::int FROM sampled WHERE sample_ts IS NULL) AS undated_sample_count`,
-    [...values, seed],
-  );
-  const row = { ...statistics, ...sample };
-  if (row.has_oversized_document) fail(422, `Full-text analysis is limited to ${FULL_DOCUMENT_BYTES} bytes per document; narrow the scope or use sampled mode`);
-  if (selection === "all" && row.truncated_by_byte_budget) fail(422, `Full-text analysis is limited to ${byteBudget} input bytes; narrow the scope or use sampled mode`);
+  if (scopeLimit !== null && row.scope_count > scopeLimit) fail(422, `Text analysis is limited to ${scopeLimit} scoped records; narrow the scope`);
+  const ids = row.candidates.map(candidate => candidate.id);
+  if (selection === "all" && ids.length) {
+    const { rows: [size] } = await client.query<{ oversized: boolean; raw_bytes: string }>(
+      `SELECT BOOL_OR(${oversizedDocument}) AS oversized,
+        SUM(COALESCE(octet_length(c.title),0)::bigint + COALESCE(octet_length(c.body_text),0)) AS raw_bytes
+       FROM content c WHERE c.id=ANY($1::uuid[])`, [ids],
+    );
+    if (size.oversized) fail(422, `Full-text analysis is limited to ${FULL_DOCUMENT_BYTES} bytes per document; narrow the scope or use sampled mode`);
+    if (Number(size.raw_bytes) > byteBudget) fail(422, `Full-text analysis is limited to ${byteBudget} input bytes; narrow the scope or use sampled mode`);
+  }
+  const projected = await readResearchSampleDocuments(client, selection, ids);
+  const documents: ResearchTextDocument[] = [];
+  const strata = row.strata;
+  let inputBytes = 0, truncatedByByteBudget = false, undatedSampleCount = 0;
+  let earliestSampleAt: string | null = null, latestSampleAt: string | null = null;
+  for (const candidate of row.candidates) {
+    const document = projected.get(candidate.id)!;
+    const bytes = Buffer.byteLength(JSON.stringify(document)) + 128;
+    if (inputBytes + bytes > byteBudget) { truncatedByByteBudget = true; break; }
+    inputBytes += bytes;
+    documents.push(document);
+    strata.find(s => s.platform === candidate.platform && s.timeTier === candidate.time_tier && s.engagementTier === candidate.engagement_tier)!.sampledCount++;
+    if (candidate.ts === null) undatedSampleCount++;
+    else {
+      const ts = new Date(candidate.ts).toISOString();
+      if (earliestSampleAt === null || ts < earliestSampleAt) earliestSampleAt = ts;
+      if (latestSampleAt === null || ts > latestSampleAt) latestSampleAt = ts;
+    }
+  }
+  if (selection === "all" && truncatedByByteBudget) fail(422, `Full-text analysis is limited to ${byteBudget} input bytes; narrow the scope or use sampled mode`);
   return {
     ctx, selection, scopeLimit, sampleLimit, byteBudget, totalInScope: row.scope_count,
     statistics: { ...emptyStatistics, totalCount: row.scope_count, availableTextCount: row.available_text_count,
@@ -254,14 +217,8 @@ export async function loadResearchSample(
       byPlatform: row.platform_rows, byTime: row.time_rows, omittedTimeBucketCount: row.omitted_time_bucket_count },
     eligibleTextCount: selection === "all" ? row.available_text_count : row.eligible_text_count,
     scopeFingerprint: row.scope_fingerprint, snapshotAt, seed,
-    documents: JSON.parse(row.documents) as ResearchTextDocument[],
-    strata: JSON.parse(row.strata) as Stratum[],
-    candidateCount: row.candidate_count,
-    inputBytes: row.input_bytes,
-    truncatedByByteBudget: row.truncated_by_byte_budget,
-    earliestSampleAt: row.earliest_sample_at?.toISOString() ?? null,
-    latestSampleAt: row.latest_sample_at?.toISOString() ?? null,
-    undatedSampleCount: row.undated_sample_count,
+    documents, strata, candidateCount: row.candidates.length, inputBytes, truncatedByByteBudget,
+    earliestSampleAt, latestSampleAt, undatedSampleCount,
   };
 }
 
@@ -282,24 +239,27 @@ export async function validateResearchSample(client: PoolClient, actor: Actor, s
     fail(409, "Research scope changed during analysis; retry");
   }
   if (!snapshot.documents.length) return;
-  const { rows } = await client.query<{ id: string; fingerprint: string | null }>(
-    `SELECT c.id, ${documentFingerprint(snapshot.selection)} AS fingerprint FROM content c JOIN source p ON p.id = c.source_id
-     ${referenceJoin} WHERE c.id = ANY($1::uuid[])`,
-    [snapshot.documents.map((document) => document.id)],
-  );
-  const fingerprints = new Map(rows.map((row) => [row.id, row.fingerprint]));
-  if (snapshot.documents.some((document) => fingerprints.get(document.id) !== document.fingerprint)) {
+  const current = await readResearchSampleDocuments(client, snapshot.selection, snapshot.documents.map(document => document.id));
+  if (snapshot.documents.some(document => current.get(document.id)?.fingerprint !== document.fingerprint)) {
     fail(409, "Research input changed during analysis; retry");
   }
 }
 
 export async function readResearchSampleDocuments(client: PoolClient, selection: ResearchSelection, ids: string[]) {
   if (!ids.length) return new Map<string, ResearchTextDocument>();
-  const { rows } = await client.query<ResearchTextDocument>(
+  const { rows } = await client.query<Omit<ResearchTextDocument, "title_truncated" | "body_truncated" | "fingerprint"> & {
+    title_length: number | null; body_length: number | null; oversized?: boolean;
+  }>(
     `SELECT ${documentProjection(selection)} FROM content c JOIN source p ON p.id=c.source_id
      ${referenceJoin} WHERE c.id=ANY($1::uuid[])`, [ids],
   );
-  return new Map(rows.map((document) => [document.id, document]));
+  return new Map(rows.map(({ title_length, body_length, oversized, ...document }) => [document.id, {
+    ...document,
+    title_truncated: selection !== "all" && (title_length ?? 0) > 512,
+    body_truncated: selection !== "all" && (body_length ?? 0) > 4000,
+    fingerprint: oversized ? "" : createHash("sha256").update(JSON.stringify([document.title, document.body_text,
+      title_length, body_length, document.author_handle, document.platform, document.thread_kind, document.thread_external_id])).digest("hex"),
+  }]));
 }
 
 export function describeResearchSample(snapshot: ResearchTextSample): MentionMatrixResponse["sampling"] {

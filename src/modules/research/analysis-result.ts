@@ -5,6 +5,7 @@ import type { AnalysisScopeRequest, MonitorResearchScopeRequest } from "../../..
 import { canonical } from "../../shared/canonical";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
+import { withResearchRead } from "./read-gate";
 import { refreshBrowserActor } from "../access/index";
 import {
   configureResearchSampleRead, researchSampleDependencies, validateResearchSample,
@@ -27,7 +28,7 @@ export async function publishAnalysisResult<T>(
   pool: Pool, actor: Actor, source: ResearchSampleSource, kind: Kind, resultId: string, expiresAt: string,
   fingerprint: string, requestHash: string, scope: Scope, snapshot: ResearchTextSample, response: T, index: string[], signal?: AbortSignal,
 ): Promise<void> {
-  await transaction(pool, async (client) => {
+  await withResearchRead((readSignal) => transaction(pool, async (client) => {
     await configureResearchSampleRead(client, false);
     await validateResearchSample(client, actor, source, scope, snapshot, true);
     const [projectId, monitorId] = sourceIds(source);
@@ -58,7 +59,7 @@ export async function publishAnalysisResult<T>(
        FROM jsonb_array_elements_text($2::jsonb) WITH ORDINALITY AS item(value,ordinality)`,
       [resultId, JSON.stringify(index)],
     );
-  }, signal).catch((error: unknown) => {
+  }, readSignal), signal).catch((error: unknown) => {
     if (typeof error === "object" && error !== null && "code" in error && (error.code === "23505" || error.code === "40001")) {
       fail(503, "Research result admission is busy; retry");
     }
@@ -90,13 +91,13 @@ export async function readAnalysisResult<T, R>(
       .then((value) => ({ value }), (error: unknown) => ({ error }));
     return { outcome, scope: row.scope_json, dependencies: row.dependencies_json };
   }, signal);
-  await transaction(pool, async (client) => {
+  await withResearchRead((readSignal) => transaction(pool, async (client) => {
     await validateResearchSample(client, actor, source, loaded.scope, loaded.dependencies);
     const { rows: [row] } = await client.query<{ valid: boolean }>(
       "SELECT expires_at>clock_timestamp() AND response_json IS NOT NULL AS valid FROM intel_research_analysis_result WHERE id=$1", [resultId],
     );
     if (!row?.valid) fail(410, "Research result expired; run the analysis again");
-  }, signal);
+  }, readSignal), signal);
   if ("error" in loaded.outcome) throw loaded.outcome.error;
   return loaded.outcome.value;
 }

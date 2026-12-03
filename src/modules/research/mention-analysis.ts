@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { parentPort, workerData } from "node:worker_threads";
 import type { MentionMatrixRequest, MentionMatrixResponse } from "../../../packages/contracts/src/research";
 import { fail } from "../../shared/errors";
 import { EvidenceIndexWriter } from "./evidence-index";
@@ -333,4 +332,4 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] & { eviden
   return evidenceIndex ? Object.assign(cells, { evidenceIndex: evidenceIndex.encode() }) : cells;
 }
 
-if (parentPort) parentPort.postMessage(analyzeMentionMatrix(workerData as MentionAnalysisJob));
+export { analyzeMentionMatrix as runCpuJob };

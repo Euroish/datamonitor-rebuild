@@ -4,7 +4,7 @@ import test from "node:test";
 import { buildApp } from "../../apps/api/src/app";
 import { bootstrapOwner } from "../../src/modules/access/index";
 import { recordCommittedBatch } from "../../src/modules/collection/batches";
-import { workOnce, type WorkerHooks } from "../../src/modules/collection/worker";
+import { workOnce, type WorkerHooks } from "../../src/modules/collection/dispatch";
 import { attachBatchToProjectInTx } from "../../src/modules/projects/index";
 import { webSource } from "../../src/connectors/web/sources";
 import { transaction } from "../../src/storage/db";
@@ -12,7 +12,6 @@ import { testDatabase } from "../helpers/database";
 
 test("PG16 collection commits project batches atomically and never replays after a post-commit failure", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   const origin = "http://compatibility.test";
   let fetches = 0;
@@ -25,6 +24,7 @@ test("PG16 collection commits project batches atomically and never replays after
   const app = await buildApp({ pool: db.pool, origin, secureCookies: false,
     sessionSecret: "compatibility-secret".repeat(3), providers: [feed] });
   t.after(() => app.close());
+  t.after(db.close);
   const login = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { origin },
     payload: { email: "owner@example.test", password: "fixture-password-123" } });
   assert.equal(login.statusCode, 200, login.body);

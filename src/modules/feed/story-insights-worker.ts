@@ -1,4 +1,3 @@
-import { parentPort, workerData } from "node:worker_threads";
 import { computeStoryInsights } from "./story-insights";
 
 export type StoryInsightsJob = {
@@ -7,8 +6,6 @@ export type StoryInsightsJob = {
   now: number;
 };
 
-const port = parentPort;
-if (port) {
-  const job = workerData as StoryInsightsJob;
-  port.postMessage(computeStoryInsights(job.window, job.query, job.now));
+export function runCpuJob(job: StoryInsightsJob) {
+  return computeStoryInsights(job.window, job.query, job.now);
 }

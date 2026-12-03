@@ -1,0 +1,450 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Pool, PoolClient, QueryResultRow } from "pg";
+import type { Actor } from "../../../packages/contracts/src/access";
+import type { CollectedPage, ContentProvider } from "../../connectors/shared/content-provider.interface";
+import { createCpuExecutor, CpuExecutorBusyError, type CpuExecutor } from "../../platform/cpu-executor";
+import { AppError, fail } from "../../shared/errors";
+import { transaction } from "../../storage/db";
+import { commitContentBatch, prepareContentBatch } from "../content/index";
+import { providerCapsPrimaryTargets, providerTimeWindowFilterMode } from "./provider-registry";
+import type { PreparePageJob, PreparePageReply, PreparedPage } from "./prepare-page-worker";
+import { persistRawChunk } from "./raw-archive";
+import { recordCommittedBatch, type BatchCommittedHook } from "./batches";
+import { lockSource } from "./sql";
+import { jobLeaseSeconds } from "./runner";
+
+const workerActor = { allowedSourceIds: null } as Actor;
+
+function computeNextScheduleInterval(
+  job: QueryResultRow,
+  schedule: { cadenceSeconds?: number; intervalSeconds?: number },
+  page: CollectedPage,
+  addedCount: number,
+) {
+  const cadence = schedule.cadenceSeconds ?? 3600;
+  const previous = schedule.intervalSeconds ?? cadence;
+  if (page.warning || job.provider === "newsnow") return cadence;
+  if (!page.exhausted) return job.provider === "feed" ? cadence : Math.max(120, Math.floor(previous / 2));
+  if (page.notModified || job.records_inserted + addedCount === 0) {
+    return Math.min(Math.max(cadence, 14400), Math.ceil(previous * 1.25));
+  }
+  return cadence;
+}
+
+function resolveCommittedBatchVisibility(rawProjectVis: unknown, projectId: unknown): "private" | "shared" | undefined {
+  if (rawProjectVis === "private" || rawProjectVis === "shared") return rawProjectVis;
+  return typeof projectId === "string" ? "private" : undefined;
+}
+
+function capsPrimaryItems(job: QueryResultRow, providers: readonly ContentProvider[]) {
+  return job.purpose === "collect" && job.operation !== "hydrate" &&
+    !Array.isArray(job.request_json?.externalIds) && providerCapsPrimaryTargets(job.provider, providers);
+}
+
+async function selectCappedItems(db: Pool | PoolClient, job: QueryResultRow, source: QueryResultRow, page: CollectedPage) {
+  const { rows: existingMembers } = await db.query<{ item_count: number; kind: string | null; external_id: string | null }>(
+    `SELECT cb.item_count, found.kind, found.external_id
+     FROM collection_batch cb
+     LEFT JOIN LATERAL (
+       SELECT c.kind, c.external_id
+       FROM unnest($3::text[], $4::text[]) AS input(kind, external_id)
+       JOIN content c ON c.source_id=$2 AND c.kind=input.kind AND c.external_id=input.external_id
+       JOIN collection_batch_item cbi ON cbi.batch_id=cb.id AND cbi.content_id=c.id
+     ) found ON true
+     WHERE cb.job_id=$1`,
+    [job.id, source.platform_id, page.items.map((item) => item.kind), page.items.map((item) => item.externalId)],
+  );
+  const seenKeys = new Set(existingMembers.filter((row) => row.kind !== null).map((row) => `${row.kind}:${row.external_id}`));
+  const targetLimit = typeof job.request_json?.limit === "number" ? job.request_json.limit : job.page_size * job.max_pages;
+  let primaryCount = Number(existingMembers[0]?.item_count ?? 0), duplicatesSkipped = 0, overflowCount = 0;
+  const acceptedItems: CollectedPage["items"] = [];
+  for (const item of page.items) {
+    const key = `${item.kind}:${item.externalId}`;
+    if (seenKeys.has(key)) { duplicatesSkipped++; continue; }
+    if (primaryCount >= targetLimit) { overflowCount++; continue; }
+    seenKeys.add(key);
+    primaryCount++;
+    acceptedItems.push(item);
+  }
+  return { acceptedItems, primaryCount, duplicatesSkipped, overflowCount };
+}
+
+class CollectionSelectionChanged extends Error {}
+
+async function preparePage(executor: CpuExecutor, job: PreparePageJob, leaseSignal: AbortSignal): Promise<PreparedPage> {
+  for (;;) {
+    if (leaseSignal.aborted) fail(409, "Collection lease lost");
+    try {
+      const reply = await executor.run<PreparePageReply>({
+        sourceEntry: "src/modules/collection/prepare-page-worker.ts",
+        compiledEntry: "dist/src/modules/collection/prepare-page-worker.js",
+        workerData: job, timeoutMs: 10_000, lane: "background", preAdmitted: true,
+      }, leaseSignal);
+      if (!reply.ok) throw new AppError(reply.statusCode, reply.message);
+      if (reply.page.raw) reply.page.raw.compressed = Buffer.from(reply.page.raw.compressed);
+      return reply.page;
+    } catch (error) {
+      if (leaseSignal.aborted) fail(409, "Collection lease lost");
+      if (!(error instanceof CpuExecutorBusyError)) throw error;
+      await sleep(250);
+    }
+  }
+}
+
+type JobSliceAccounting = {
+  index: number;
+  from: string;
+  to: string;
+  pages: number;
+  rawScanned: number;
+  inWindowMatched: number;
+  acceptedPrimary: number;
+  duplicatesSkipped: number;
+  warning?: string;
+};
+
+type JobAccountingSummary = {
+  accountingVersion: 2;
+  rawScanned: number;
+  parsedValid: number;
+  inWindowMatched: number;
+  filteredOutOfWindow: number;
+  acceptedPrimary: number | null;
+  acceptedSecondary: number | null;
+  legacyUnclassifiedAccepted?: number;
+  legacyWorkerDuplicatesSkipped?: number;
+  legacyWorkerOverflowCount?: number;
+  duplicatesSkipped: number | null;
+  overflowCount: number | null;
+  canonicalInserted: number;
+  canonicalUpdated: number;
+  timeWindowMode: string;
+  rawChunkIds: string[];
+  timeSlices?: { total: number; earlierPagesUnknown: boolean; queried: JobSliceAccounting[] };
+};
+
+function mergeJobAccounting(
+  previous: unknown,
+  delta: {
+    rawScanned: number;
+    parsedValid: number;
+    inWindowMatched: number;
+    filteredOutOfWindow: number;
+    acceptedPrimary: number;
+    acceptedSecondary: number;
+    duplicatesSkipped: number;
+    overflowCount: number;
+    canonicalInserted: number;
+    canonicalUpdated: number;
+    timeWindowMode: string;
+    rawChunkId?: string;
+    slice?: { index: number; total: number; from: string; to: string; earlierPages: number; warning?: string };
+  },
+): JobAccountingSummary {
+  const prevObj = previous && typeof previous === "object" && !Array.isArray(previous)
+    ? (previous as Record<string, unknown>)
+    : {};
+  const prevAcc = prevObj.accounting && typeof prevObj.accounting === "object" && !Array.isArray(prevObj.accounting)
+    ? (prevObj.accounting as Record<string, unknown>)
+    : {};
+  const legacyCounts = prevAcc.acceptedPrimary !== undefined && prevAcc.accountingVersion !== 2;
+  const primaryUnknown = legacyCounts || prevAcc.acceptedPrimary === null;
+  const secondaryUnknown = legacyCounts || prevAcc.acceptedSecondary === null;
+  const legacyUnclassifiedAccepted = legacyCounts ? Number(prevAcc.acceptedPrimary) : prevAcc.legacyUnclassifiedAccepted;
+  const legacyWorkerDuplicatesSkipped = legacyCounts ? Number(prevAcc.duplicatesSkipped ?? 0) : prevAcc.legacyWorkerDuplicatesSkipped;
+  const legacyWorkerOverflowCount = legacyCounts ? Number(prevAcc.overflowCount ?? 0) : prevAcc.legacyWorkerOverflowCount;
+  const prevIds = Array.isArray(prevAcc.rawChunkIds)
+    ? prevAcc.rawChunkIds.filter((v): v is string => typeof v === "string")
+    : [];
+  const rawChunkIds = delta.rawChunkId && !prevIds.includes(delta.rawChunkId)
+    ? [...prevIds, delta.rawChunkId]
+    : prevIds;
+  const previousSlices = prevAcc.timeSlices as JobAccountingSummary["timeSlices"];
+  let timeSlices = previousSlices;
+  if (delta.slice) {
+    const { index, total, from, to, earlierPages } = delta.slice;
+    const queried = [...(previousSlices?.queried ?? [])];
+    const existing = queried.find((entry) => entry.index === index);
+    const updated: JobSliceAccounting = {
+      index, from, to, pages: (existing?.pages ?? 0) + 1,
+      rawScanned: (existing?.rawScanned ?? 0) + delta.rawScanned,
+      inWindowMatched: (existing?.inWindowMatched ?? 0) + delta.inWindowMatched,
+      acceptedPrimary: (existing?.acceptedPrimary ?? 0) + delta.acceptedPrimary,
+      duplicatesSkipped: (existing?.duplicatesSkipped ?? 0) + delta.duplicatesSkipped,
+      ...(delta.slice.warning || existing?.warning ? { warning: delta.slice.warning ?? existing?.warning } : {}),
+    };
+    if (existing) queried[queried.indexOf(existing)] = updated;
+    else queried.push(updated);
+    queried.sort((a, b) => a.index - b.index);
+    timeSlices = { total, earlierPagesUnknown: previousSlices?.earlierPagesUnknown ?? earlierPages > 0, queried };
+  }
+  return {
+    accountingVersion: 2,
+    rawScanned: Number(prevAcc.rawScanned ?? 0) + delta.rawScanned,
+    parsedValid: Number(prevAcc.parsedValid ?? 0) + delta.parsedValid,
+    inWindowMatched: Number(prevAcc.inWindowMatched ?? 0) + delta.inWindowMatched,
+    filteredOutOfWindow: Number(prevAcc.filteredOutOfWindow ?? 0) + delta.filteredOutOfWindow,
+    acceptedPrimary: primaryUnknown ? null : Number(prevAcc.acceptedPrimary ?? 0) + delta.acceptedPrimary,
+    acceptedSecondary: secondaryUnknown ? null : Number(prevAcc.acceptedSecondary ?? 0) + delta.acceptedSecondary,
+    ...(typeof legacyUnclassifiedAccepted === "number" ? { legacyUnclassifiedAccepted } : {}),
+    ...(typeof legacyWorkerDuplicatesSkipped === "number" ? { legacyWorkerDuplicatesSkipped } : {}),
+    ...(typeof legacyWorkerOverflowCount === "number" ? { legacyWorkerOverflowCount } : {}),
+    duplicatesSkipped: legacyCounts || prevAcc.duplicatesSkipped === null ? null : Number(prevAcc.duplicatesSkipped ?? 0) + delta.duplicatesSkipped,
+    overflowCount: legacyCounts || prevAcc.overflowCount === null ? null : Number(prevAcc.overflowCount ?? 0) + delta.overflowCount,
+    canonicalInserted: Number(prevAcc.canonicalInserted ?? 0) + delta.canonicalInserted,
+    canonicalUpdated: Number(prevAcc.canonicalUpdated ?? 0) + delta.canonicalUpdated,
+    timeWindowMode: delta.timeWindowMode,
+    rawChunkIds,
+    ...(timeSlices ? { timeSlices } : {}),
+  };
+}
+
+async function commitCollectedPage(
+  client: PoolClient,
+  job: QueryResultRow,
+  source: QueryResultRow,
+  provider: ContentProvider,
+  token: string,
+  page: CollectedPage,
+  batches: Array<ReturnType<typeof prepareContentBatch>>,
+  preparedItems: CollectedPage["items"],
+  raw: PreparedPage["raw"],
+  elapsedMs: number,
+  providers: readonly ContentProvider[],
+  onBatchCommitted?: BatchCommittedHook,
+) {
+  const finishingSource = await lockSource(client, workerActor, source.id, false);
+  const current = (
+    await client.query(
+      "SELECT * FROM source_collection_job WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>NOW() FOR UPDATE",
+      [job.id, token],
+    )
+  ).rows[0];
+  if (!current) fail(409, "Collection lease lost");
+
+  // Recheck the exact prepared membership after taking the source/job locks.
+  const targetLimit = typeof job.request_json?.limit === "number" ? job.request_json.limit : job.page_size * job.max_pages;
+  const capsPrimary = capsPrimaryItems(job, providers);
+  const selected = capsPrimary ? await selectCappedItems(client, job, source, page) : null;
+  const acceptedItems = selected?.acceptedItems ?? page.items;
+  if (acceptedItems.length !== preparedItems.length || acceptedItems.some((item, index) =>
+    item.kind !== preparedItems[index].kind || item.externalId !== preparedItems[index].externalId)) {
+    throw new CollectionSelectionChanged();
+  }
+  const duplicatesSkipped = selected?.duplicatesSkipped ?? 0;
+  const overflowCount = selected?.overflowCount ?? 0;
+  const totalJobPrimaryAccepted = selected?.primaryCount ?? Number(current.records_processed ?? 0) + page.items.length;
+
+  // Persist the full purchased raw payload, even when only part is admitted as members.
+  let rawChunkId: string | undefined;
+  if (page.rawCapture && raw) {
+    const persisted = await persistRawChunk(client, {
+      jobId: job.id, sourceId: source.id, provider: job.provider, capture: page.rawCapture, prepared: raw,
+    });
+    rawChunkId = persisted.id;
+  }
+
+  const committedAt = new Date().toISOString();
+  const sourceMeta = { id: source.id, platformId: source.platform_id, platform: source.platform, provider: job.provider, contentKinds: provider.capability.contentKinds };
+  let added = 0;
+  let updated = 0;
+  const contentIds: string[] = [];
+  for (const batch of batches) {
+    const part = await commitContentBatch(client, sourceMeta, batch, committedAt);
+    added += part.added;
+    updated += part.updated;
+    contentIds.push(...part.contentIds);
+  }
+  const counts = { added, updated, contentIds };
+  const projectId = job.request_json?.projectId;
+  const committed = await recordCommittedBatch(client, {
+    jobId: job.id,
+    sourceId: source.id,
+    sourceLabel: source.label,
+    userId: job.requested_by_user_id ?? null,
+    contentIds: counts.contentIds,
+    visibility: resolveCommittedBatchVisibility(job.request_json?.projectVisibility, projectId),
+  });
+  if (typeof projectId === "string" && onBatchCommitted) {
+    await onBatchCommitted(client, {
+      batchId: committed.batchId, projectId, userId: job.requested_by_user_id ?? null,
+    });
+  }
+  const diag = page.diagnostics;
+  const primaryAccepted = acceptedItems.filter((item) => item.kind === source.content_kind).length;
+  const accounting = mergeJobAccounting(current.result_summary, {
+    rawScanned: diag?.rawScanned ?? page.items.length,
+    parsedValid: diag?.parsedValid ?? page.items.length,
+    inWindowMatched: diag?.inWindowMatched ?? page.items.length,
+    filteredOutOfWindow: diag?.filteredOutOfWindow ?? 0,
+    acceptedPrimary: primaryAccepted,
+    acceptedSecondary: acceptedItems.length - primaryAccepted,
+    duplicatesSkipped: duplicatesSkipped + (diag?.duplicatesSkipped ?? 0),
+    overflowCount: overflowCount + (diag?.overflowCount ?? 0),
+    canonicalInserted: counts.added,
+    canonicalUpdated: counts.updated,
+    timeWindowMode: diag?.timeWindowMode ?? providerTimeWindowFilterMode(job.provider, providers),
+    rawChunkId,
+    ...(diag?.activeSliceIndex !== undefined && diag.sliceCount !== undefined && diag.sliceFrom && diag.sliceTo ? {
+      slice: { index: diag.activeSliceIndex, total: diag.sliceCount, from: diag.sliceFrom, to: diag.sliceTo,
+        earlierPages: Number(current.pages_committed), ...(diag.sliceWarning ? { warning: diag.sliceWarning } : {}) },
+    } : {}),
+  });
+
+  const chunkState = page.runChunk?.state;
+  if (page.runChunk && (!chunkState || typeof chunkState !== "object" || Array.isArray(chunkState)))
+    fail(422, "Invalid collection chunk state");
+  const runProcessed = Number(current.provider_state.runRecordsProcessed ?? 0) + acceptedItems.length;
+  const runInserted = Number(current.provider_state.runRecordsInserted ?? 0) + counts.added;
+  const datasetChunksCommitted = Number(current.provider_state.datasetChunksCommitted ?? 0) +
+    (chunkState && typeof chunkState === "object" && !Array.isArray(chunkState) &&
+      Number(chunkState.datasetOffset) > Number(current.provider_state.datasetOffset ?? 0) ? 1 : 0);
+  const committedState = chunkState && typeof chunkState === "object" && !Array.isArray(chunkState)
+    ? { ...chunkState, runRecordsProcessed: runProcessed, runRecordsInserted: runInserted, datasetChunksCommitted }
+    : null;
+  if (page.runChunk?.hasMore) {
+    const chunkSummary = {
+      ...(page.warning ? { warning: page.warning } : {}),
+      ...(page.creditsUsed !== undefined ? { creditsUsed: page.creditsUsed } : {}),
+      stopReason: "in_progress_chunk",
+      accounting,
+    };
+    await client.query(
+      `UPDATE source_collection_job SET status='queued',
+        provider_state=(provider_state-'readRetries')||$3::jsonb,
+        records_processed=records_processed+$4,records_inserted=records_inserted+$5,records_updated=records_updated+$6,
+        result_summary=$8,
+        lease_token=NULL,lease_until=NULL,next_run_at=now(),request_duration_ms=request_duration_ms+$7
+       WHERE id=$1 AND lease_token=$2`,
+      [job.id, token, JSON.stringify(committedState), acceptedItems.length, counts.added, counts.updated, elapsedMs, chunkSummary],
+    );
+    return counts.added + counts.updated > 0;
+  }
+  const runFailure = page.runChunk?.failure ?? null;
+  const scheduled = job.purpose === "scheduled";
+  const reachedTargetLimit = capsPrimary
+    ? totalJobPrimaryAccepted >= targetLimit
+    : job.records_processed + acceptedItems.length >= targetLimit;
+  const nextPage =
+    !runFailure && finishingSource.state === "active" &&
+    job.provider !== "feed" &&
+    page.nextCheckpoint !== null &&
+    job.pages_committed + 1 < job.max_pages &&
+    (scheduled
+      ? Boolean(finishingSource.schedule.enabled)
+      : job.purpose === "collect" && (page.continueAfterLimit || !reachedTargetLimit));
+
+  const stopReason = runFailure
+    ? "failed"
+    : nextPage
+      ? "in_progress_page"
+      : (job.purpose === "collect" && reachedTargetLimit && !page.continueAfterLimit)
+        ? "limit_reached"
+        : page.exhausted
+          ? (accounting.inWindowMatched === 0 && accounting.filteredOutOfWindow > 0
+              ? "post_filter_zero"
+              : accounting.rawScanned === 0
+                ? "upstream_empty"
+                : "upstream_exhausted")
+          : job.pages_committed + 1 >= job.max_pages
+            ? "max_pages_reached"
+            : finishingSource.state !== "active"
+              ? "source_inactive"
+              : "partial_or_unknown";
+
+  const summary = {
+    ...(runFailure || page.warning ? { warning: runFailure ?? page.warning ?? undefined } : {}),
+    ...(page.creditsUsed !== undefined ? { creditsUsed: page.creditsUsed } : {}),
+    stopReason,
+    accounting,
+  };
+  await client.query(
+    `UPDATE source_collection_job SET status=CASE WHEN $12::text IS NOT NULL THEN 'failed' WHEN $9 THEN 'queued' ELSE 'succeeded' END,
+      error=$12::text,
+      provider_state=CASE WHEN $9 AND $11::jsonb IS NOT NULL THEN jsonb_build_object(
+          'completedRuns',COALESCE(provider_state->'completedRuns','[]'::jsonb)||jsonb_build_array(
+            (provider_state-'completedRuns'-'readRetries'-'kaixProgress')||$11::jsonb||'{"phase":"committed"}'::jsonb))
+        WHEN $9 THEN '{}' ELSE (provider_state-'readRetries'-'kaixProgress')||COALESCE($11::jsonb,'{}'::jsonb)||'{"phase":"committed"}' END,
+      provider_run_id=CASE WHEN $9 THEN NULL ELSE provider_run_id END,
+      page_request_attempts=CASE WHEN $9 THEN 0 ELSE page_request_attempts END,
+      checkpoint=$3,pages_committed=pages_committed+1,records_processed=records_processed+$4,
+      records_inserted=records_inserted+$5,records_updated=records_updated+$6,result_summary=$8,
+      coverage='partial',exhausted=$7,finished_at=CASE WHEN NOT $9 THEN now() END,
+      lease_token=NULL,lease_until=NULL,next_run_at=now(),
+      request_duration_ms=request_duration_ms+$10 WHERE id=$1 AND lease_token=$2`,
+    [job.id, token, page.nextCheckpoint, acceptedItems.length, counts.added, counts.updated, page.exhausted, summary, nextPage, elapsedMs,
+      committedState ? JSON.stringify(committedState) : null, runFailure],
+  );
+  const interval = computeNextScheduleInterval(job, finishingSource.schedule, page, counts.added);
+  const advanceCursor = scheduled && job.operation !== "hydrate" &&
+    (page.exhausted || (job.provider === "feed" && page.items.length > 0));
+  const updateSchedule = scheduled && !nextPage && finishingSource.schedule.enabled && finishingSource.state === "active";
+  await client.query(
+    `UPDATE collection_source SET last_checked_at=now(),coverage='partial',
+      last_success_at=CASE WHEN $4 OR $13::text IS NOT NULL THEN last_success_at ELSE now() END,
+      incremental_to=CASE WHEN $3 THEN GREATEST(incremental_to,$2) ELSE incremental_to END,
+      next_due_at=CASE WHEN $5 THEN now()+make_interval(secs => $6) ELSE next_due_at END,
+      schedule=CASE WHEN $5 THEN schedule||jsonb_build_object('intervalSeconds',$6::int) ELSE schedule END,
+      http_etag=COALESCE($7::text,http_etag),
+      http_last_modified=COALESCE($8::text,http_last_modified),
+      health=COALESCE(health,'{}'::jsonb)||jsonb_build_object(
+        'consecutiveFailures',CASE WHEN $13::text IS NULL THEN 0 ELSE COALESCE((health->>'consecutiveFailures')::int,0)+1 END,
+        'lastError',$13::text,'lastStatus',CASE WHEN $13::text IS NULL THEN 'succeeded' ELSE 'failed' END,
+        'lastDurationMs',$9::double precision,'lastTruncated',$10::boolean,'lastNotModified',$4::boolean,
+        'lastFetchedCount',$11::int,'lastInsertedCount',$12::int,
+        'totalRuns',COALESCE((health->>'totalRuns')::int,0)+1,
+        'truncatedRuns',COALESCE((health->>'truncatedRuns')::int,0)+CASE WHEN $10::boolean THEN 1 ELSE 0 END,
+        'notModifiedRuns',COALESCE((health->>'notModifiedRuns')::int,0)+CASE WHEN $4::boolean THEN 1 ELSE 0 END
+      ) WHERE id=$1`,
+    [
+      source.id, job.to_at, advanceCursor, page.notModified ?? false, updateSchedule, interval,
+      page.httpEtag ?? null, page.httpLastModified ?? null, elapsedMs, !page.exhausted,
+      page.runChunk ? runProcessed : page.items.length, page.runChunk ? runInserted : counts.added, runFailure,
+    ],
+  );
+  return counts.added + counts.updated > 0;
+}
+
+
+export async function prepareAndCommitPage(
+  pool: Pool, job: QueryResultRow, source: QueryResultRow, provider: ContentProvider, token: string,
+  page: CollectedPage, elapsedMs: number, providers: readonly ContentProvider[],
+  signal?: AbortSignal, executorOverride?: CpuExecutor, onBatchCommitted?: BatchCommittedHook,
+) {
+    const executor = executorOverride ?? createCpuExecutor();
+    const leaseController = new AbortController();
+    let renewal: Promise<void> | undefined;
+    const renew = () => pool.query(
+      `UPDATE source_collection_job SET lease_until=clock_timestamp()+make_interval(secs=>$3)
+       WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp() RETURNING id`,
+      [job.id, token, jobLeaseSeconds],
+    ).then((result) => { if (!result.rowCount) leaseController.abort(); });
+    await renew();
+    if (leaseController.signal.aborted) fail(409, "Collection lease lost");
+    const heartbeat = setInterval(() => {
+      if (!renewal) renewal = renew().catch(() => {}).finally(() => { renewal = undefined; });
+    }, 15_000);
+    heartbeat.unref();
+    let dirty: boolean | undefined;
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const acceptedItems = capsPrimaryItems(job, providers) ? (await selectCappedItems(pool, job, source, page)).acceptedItems : page.items;
+        const prepared = await preparePage(executor, { items: page.items, acceptedItems, rawCapture: page.rawCapture }, leaseController.signal);
+        if (leaseController.signal.aborted) fail(409, "Collection lease lost");
+        try {
+          dirty = await transaction(pool, (client) => commitCollectedPage(client, job, source, provider, token, page,
+            prepared.batches, acceptedItems, prepared.raw, elapsedMs, providers, onBatchCommitted));
+          break;
+        } catch (error) {
+          if (!(error instanceof CollectionSelectionChanged) || attempt === 2 || signal?.aborted) throw error;
+        }
+      }
+    } finally {
+      clearInterval(heartbeat);
+      await renewal;
+      if (!executorOverride) await executor.stop();
+    }
+
+  if (dirty === undefined) fail(409, "Collection membership changed during preparation");
+  return dirty;
+}

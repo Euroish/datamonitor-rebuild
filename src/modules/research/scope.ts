@@ -504,6 +504,23 @@ export function buildScopedSql(
     ? `${scope.from ? ` AND ${timeColumn} >= ${bind(scope.from)}::timestamptz` : ""}${scope.to ? ` AND ${timeColumn} < ${bind(scope.to)}::timestamptz` : ""}`
     : "";
 
+  // Text analysis needs only membership, not one row per target/discovery.
+  if (options.contentProjection) {
+    const batches = useBatchMappings ? bind(effectiveBatchMappings.map(m => m.batchId)) : null;
+    const membership = batches ? ` AND EXISTS (
+      SELECT 1 FROM collection_batch_item i JOIN collection_batch b ON b.id=i.batch_id
+      JOIN content_discovery d ON d.content_id=i.content_id AND d.collection_source_id=b.collection_source_id
+      WHERE i.content_id=c.id AND b.id=ANY(${batches}::uuid[]) AND b.discarded_at IS NULL)` : "";
+    const tables = compiled.needsSearchDocument ? contentTables : contentSourceTables;
+    return { values, cteSql: `WITH dedup_content AS MATERIALIZED (
+      SELECT ${options.contentProjection} FROM ${tables}
+      WHERE c.availability='available' AND (${compiled.text})${membership}${monitorTimeClause}
+        ${scope.includeUndated ? "" : ` AND ${timeColumn} IS NOT NULL`}
+        ${selectedIds ? ` AND c.id=ANY(${selectedIds}::uuid[])` : ""}
+      ${options.limit === undefined ? "" : `ORDER BY c.id LIMIT ${bind(options.limit)}`}
+    )` };
+  }
+
   let membershipCte: string;
   if (useBatchMappings) {
     const bIds = bind(effectiveBatchMappings.map((m) => m.batchId));
@@ -559,7 +576,7 @@ export function buildScopedSql(
   const cteSql = `WITH ${membershipCte},
     dedup_content AS MATERIALIZED (
       SELECT DISTINCT ON (c.id)
-        ${options.contentProjection ?? `c.id,
+        c.id,
         c.source_id AS platform_id,
         c.kind,
         c.external_id,
@@ -578,7 +595,7 @@ export function buildScopedSql(
         c.metric_bookmarks,
         c.engagement_score,
         c.discussion_ratio,
-        p.code AS platform`}
+        p.code AS platform
       FROM ${tables}
       JOIN raw_memberships rm ON rm.content_id = c.id
       WHERE c.availability = 'available' AND (${compiled.text})${monitorTimeClause}${includeUndatedClause}${idClause}

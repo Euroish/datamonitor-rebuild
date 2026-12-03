@@ -10,13 +10,13 @@ const password = "security-fixture-password";
 
 test("PG16 rehash, session issuance version check, idle timeouts and machine expiry isolation", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, password, "owner@example.test");
   const viewerId = randomUUID();
   await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,$2,'viewer','active')", [viewerId, "viewer@example.test"]);
   await db.pool.query("INSERT INTO app_user_password(user_id,password_hash,password_algo) VALUES($1,$2,'scrypt')", [viewerId, await hashPassword(password)]);
   const app = await buildApp({ pool: db.pool, origin, sessionSecret: password.repeat(2), strongerPasswords: true });
   t.after(() => app.close());
+  t.after(db.close);
   const login = (email: string, remember: boolean) => app.inject({
     method: "POST", url: "/v1/auth/login", headers: { origin }, payload: { email, password, remember },
   });

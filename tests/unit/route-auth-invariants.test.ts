@@ -32,7 +32,7 @@ test("INV-001: unauthenticated requests to protected routes are rejected before 
   for (const [method, url] of [
     ["GET", "/v1/sources"],
     ["GET", "/v1/projects"],
-    ["POST", "/v1/projects/99999999-9999-9999-9999-999999999902/research/l2"],
+    ["POST", "/v1/projects/99999999-9999-9999-9999-999999999902/research/mention-matrix"],
     ["POST", "/v1/projects/99999999-9999-9999-9999-999999999902/research/discovery"],
     ["POST", "/v1/intelligence/monitors/99999999-9999-9999-9999-999999999902/research/discovery"],
     ["POST", "/v1/intelligence/monitors/99999999-9999-9999-9999-999999999902/research/mention-matrix"],

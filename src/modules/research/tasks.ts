@@ -17,6 +17,8 @@ import { canonical } from "../../shared/canonical";
 import { fail } from "../../shared/errors";
 import { CpuExecutorBusyError, type CpuExecutor } from "../../platform/cpu-executor";
 import { transaction } from "../../storage/db";
+import { withResearchRead } from "./read-gate";
+import { createPgNotifier, notifyChannel } from "../../platform/pg-notify";
 import { refreshBrowserActor, refreshMachineReadActor } from "../access/index";
 import { contentVisibility } from "../collection/index";
 import { loadProjectAccess } from "../projects/index";
@@ -45,16 +47,21 @@ export function createResearchTaskRuntime(pool: Pool, cpuExecutor: CpuExecutor, 
   let timer: ReturnType<typeof setInterval> | undefined;
   let polling: Promise<void> | undefined;
   let stopPromise: Promise<void> | undefined;
+  let notifier: ReturnType<typeof createPgNotifier> | undefined;
+  let wakeRequested = false;
 
   const wake = () => {
-    if (!started || stopping || polling) return;
+    if (!started || stopping) return;
+    if (polling) { wakeRequested = true; return; }
+    wakeRequested = false;
     polling = (async () => {
       while (!stopping && runningCount < maxConcurrent) {
         const token = randomUUID();
         const { rows: [claimed] } = await pool.query<TaskRow>(
           `WITH candidate AS (
              SELECT id FROM intel_research_task
-             WHERE (status='queued' OR (status='running' AND (lease_until IS NULL OR lease_until <= clock_timestamp())))
+             WHERE status IN ('queued','running')
+               AND (status='queued' OR lease_until IS NULL OR lease_until <= clock_timestamp())
                AND NOT (id = ANY($2::uuid[]))
              ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
            )
@@ -79,14 +86,18 @@ export function createResearchTaskRuntime(pool: Pool, cpuExecutor: CpuExecutor, 
         });
         activeRuns.add(run);
       }
-    })().catch(onError).finally(() => { polling = undefined; });
+    })().catch(onError).finally(() => {
+      polling = undefined;
+      if (wakeRequested) setImmediate(wake);
+    });
   };
 
   return {
     start() {
       if (started || stopping) return;
       started = true;
-      timer = setInterval(wake, 1000);
+      notifier = createPgNotifier((pool as { options?: { connectionString?: string } }).options?.connectionString, "research_tasks_ready", wake, onError);
+      timer = setInterval(wake, 30_000);
       timer.unref();
       wake();
     },
@@ -100,6 +111,7 @@ export function createResearchTaskRuntime(pool: Pool, cpuExecutor: CpuExecutor, 
       stopping = true;
       clearInterval(timer);
       stopPromise = (async () => {
+        await notifier?.close();
         await polling;
         for (const { controller } of activeControllers.values()) controller.abort();
         await Promise.all([...activeRuns]);
@@ -305,8 +317,10 @@ async function executeClaimedTask(
     let byteBudgetReached = false;
     let inputFingerprint: string | null = null;
     let sampledIds: string[] = [];
-    const loadJob = async () => {
-      const docsRes = await transaction(pool, (client) => client.query<{
+    const loadJob = async (readSignal: AbortSignal) => {
+      const docsRes = await transaction(pool, async (client) => {
+        await client.query("SET LOCAL statement_timeout = '8000'");
+        return client.query<{
         id: string;
         platform: "reddit" | "x" | "bluesky" | "web";
         title: string | null;
@@ -342,7 +356,8 @@ async function executeClaimedTask(
          FROM budgeted WHERE input_bytes <= 8388608
          ORDER BY engagement_score DESC, rank_time DESC, id`,
         [...values, claimed.sample_limit],
-      ), controller.signal);
+      );
+      }, readSignal);
 
       if (controller.signal.aborted) {
         throw new Error("Task cancelled");
@@ -373,14 +388,15 @@ async function executeClaimedTask(
           maxVocab: Number(claimed.config_json?.maxVocab ?? 400) || 400,
         },
         timeoutMs: 120_000,
-        memoryMb: 384,
+        lane: "background" as const,
         signal: controller.signal,
       };
     };
+    const job = await withResearchRead(loadJob, controller.signal);
     let result: { summary: L3SentimentSummary | L3TopicSummary; items: L3ItemAssignment[] };
     for (;;) {
       try {
-        result = await cpuExecutor.run(loadJob, controller.signal);
+        result = await cpuExecutor.run(job, controller.signal);
         break;
       } catch (error) {
         // This task already has a bounded runtime slot; a full shared CPU queue
@@ -479,7 +495,7 @@ async function executeClaimedTask(
   }
 }
 
-export async function pruneResearchArtifacts(pool: Pool): Promise<{ tasks: number; cache: number; analyses: number }> {
+export async function pruneResearchArtifacts(pool: Pool): Promise<{ tasks: number; analyses: number }> {
   const tasks = await pool.query(
     `WITH expired AS (
        SELECT id FROM intel_research_task
@@ -487,13 +503,6 @@ export async function pruneResearchArtifacts(pool: Pool): Promise<{ tasks: numbe
        ORDER BY expires_at, id LIMIT 100 FOR UPDATE SKIP LOCKED
      )
      DELETE FROM intel_research_task task USING expired WHERE task.id=expired.id`,
-  );
-  const cache = await pool.query(
-    `WITH expired AS (
-       SELECT cache_key FROM intel_research_cache WHERE expires_at <= NOW()
-       ORDER BY expires_at, cache_key LIMIT 100 FOR UPDATE SKIP LOCKED
-     )
-     DELETE FROM intel_research_cache cache USING expired WHERE cache.cache_key=expired.cache_key`,
   );
   const analyses = await pool.query(
     `WITH expired AS MATERIALIZED (
@@ -512,7 +521,7 @@ export async function pruneResearchArtifacts(pool: Pool): Promise<{ tasks: numbe
        ORDER BY expires_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
      ) DELETE FROM intel_research_analysis_result result USING expired WHERE result.id=expired.id`,
   );
-  return { tasks: tasks.rowCount ?? 0, cache: cache.rowCount ?? 0, analyses: analyses.rowCount ?? 0 };
+  return { tasks: tasks.rowCount ?? 0, analyses: analyses.rowCount ?? 0 };
 }
 
 async function configureTaskRead(client: PoolClient) {
@@ -674,7 +683,7 @@ export async function createResearchTask(
     return { row, inserted: true };
   });
 
-  if (inserted.inserted) runtime.wake();
+  if (inserted.inserted) { await notifyChannel(pool, "research_tasks_ready"); runtime.wake(); }
   return rowToTaskStatus(inserted.row, ctx.dataVersion,
     inserted.inserted ? false : await taskResultAvailable(pool, actor, inserted.row));
 }
@@ -741,7 +750,7 @@ export async function retryResearchTask(
     );
     return { row, enqueue: true };
   });
-  if (result.enqueue) runtime.wake();
+  if (result.enqueue) { await notifyChannel(pool, "research_tasks_ready"); runtime.wake(); }
   return rowToTaskStatus(result.row, ctx.dataVersion);
 }
 

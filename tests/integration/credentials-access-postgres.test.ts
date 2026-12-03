@@ -7,7 +7,7 @@ import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.c
 import { redCrawler } from "../../src/connectors/reddit/red-crawler";
 import { webSource } from "../../src/connectors/web/sources";
 import { twitterApis } from "../../src/connectors/x/twitterapis";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { testDatabase } from "../helpers/database";
 
 const ORIGIN = "http://localhost:3000";
@@ -26,7 +26,6 @@ async function loginCookie(app: Awaited<ReturnType<typeof buildApp>>, email: str
 
 test("PG16 provider credentials, Apify aggregation, dynamic Free/Pro policies, quota enforcement and job isolation", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "owner-password-123", "owner@localhost");
 
   const env = {
@@ -50,7 +49,8 @@ test("PG16 provider credentials, Apify aggregation, dynamic Free/Pro policies, q
     credentialVault: vault,
     publicRead: true,
   });
-  t.after(() => app.close());
+  const apps = [app];
+  t.after(async () => { for (const instance of apps) await instance.close(); await db.close(); });
 
   const ownerCookie = await loginCookie(app, "owner@localhost", "owner-password-123");
 
@@ -256,7 +256,7 @@ test("PG16 provider credentials, Apify aggregation, dynamic Free/Pro policies, q
   const redditApp = await buildApp({
     pool: db.pool, sessionSecret: SESSION_SECRET, origin: ORIGIN, secureCookies: false, providers: [mockKaix],
   });
-  t.after(() => redditApp.close());
+  apps.push(redditApp);
   const commentSrc = await redditApp.inject({
     method: "POST", url: "/v1/sources", headers: { cookie: ownerCookie, origin: ORIGIN },
     payload: {

@@ -7,8 +7,6 @@ import { randomUUID } from "node:crypto";
 import { testDatabase } from "../helpers/database";
 import { runMigrations } from "../../src/storage/schema/run-migrations";
 import { bootstrapOwner } from "../../src/modules/access/sql";
-import { commitContentBatch, prepareContentBatch } from "../../src/modules/content/index";
-import { transaction } from "../../src/storage/db";
 import { batchItem } from "../helpers/content-batch-fixtures";
 
 test("PG16 forward migration failure rolls back DDL/ledger and retired schema stays removed", async (t) => {
@@ -211,6 +209,7 @@ test("PG16 upgrades the committed 073 migration before adding monitor evidence",
     "082_research_task_input_fingerprint.sql",
     "083_research_task_recovery.sql",
     "084_research_analysis_results.sql",
+    "085_research_runtime_foundation.sql",
   ]);
   assert.equal((await db.pool.query("SELECT count(*)::int AS count FROM intel_open_topic")).rows[0].count, 0);
   assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, before.length), before);
@@ -245,15 +244,25 @@ test("PG16 self-service defaults upgrade untouched seeds without reopening opera
   );
   const legacy = batchItem(source.id, { externalId: "t3_legacyfav" });
   const cancelled = batchItem(source.id, { externalId: "t3_cancelledfav" });
-  await transaction(db.pool, client => commitContentBatch(client,
-    { id: source.id, platformId: source.platform_id, platform: "reddit", provider: "kaix", contentKinds: ["post"] },
-    prepareContentBatch([legacy, cancelled]), legacy.fetchedAt));
+  // Seed the historical schema directly; current writers require the latest columns.
+  await db.pool.query(`INSERT INTO content(id,source_id,kind,external_id,title,body_text,availability,first_seen_at,last_seen_at)
+    VALUES($1,$3,'post','t3_legacyfav','Known title','Known body','available',NOW(),NOW()),
+          ($2,$3,'post','t3_cancelledfav',NULL,'Known body','available',NOW(),NOW()),
+          (gen_random_uuid(),$3,'post','t3_blank',E'\\u00a0\\ufeff',E' \\t\\n\\r\\f\\013','available',NOW(),NOW()),
+          (gen_random_uuid(),$3,'post','t3_late',NULL,repeat(' ',4000)||'正文','available',NOW(),NOW())`,
+    [legacy.id, cancelled.id, source.platform_id]);
   await db.pool.query(`INSERT INTO feed_user_event(user_id,content_id,event_type) VALUES($1,$2,'bookmark'),($1,$3,'bookmark')`,
     [ownerId, legacy.id, cancelled.id]);
   await db.pool.query(`INSERT INTO content_annotation(user_id,content_id,favorite,note,revision,created_at,updated_at)
     VALUES($1,$2,false,'keep',3,NOW(),NOW())`, [ownerId, cancelled.id]);
 
-  assert.deepEqual(await runMigrations({ pool: db.pool }), ["080_self_service_plan_defaults.sql", "081_workspace_favorite_backfill.sql", "082_research_task_input_fingerprint.sql", "083_research_task_recovery.sql", "084_research_analysis_results.sql"]);
+  assert.deepEqual(await runMigrations({ pool: db.pool }), ["080_self_service_plan_defaults.sql", "081_workspace_favorite_backfill.sql", "082_research_task_input_fingerprint.sql", "083_research_task_recovery.sql", "084_research_analysis_results.sql", "085_research_runtime_foundation.sql"]);
+  assert.deepEqual((await db.pool.query("SELECT external_id,has_text,eligible_text FROM content ORDER BY external_id")).rows, [
+    { external_id: "t3_blank", has_text: false, eligible_text: false },
+    { external_id: "t3_cancelledfav", has_text: true, eligible_text: true },
+    { external_id: "t3_late", has_text: true, eligible_text: false },
+    { external_id: "t3_legacyfav", has_text: true, eligible_text: true },
+  ]);
   assert.deepEqual((await db.pool.query("SELECT content_id,favorite,note,revision FROM content_annotation WHERE user_id=$1 ORDER BY content_id", [ownerId])).rows,
     [{ content_id: legacy.id, favorite: true, note: "", revision: 1 },
       { content_id: cancelled.id, favorite: false, note: "keep", revision: 3 }].sort((a, b) => a.content_id.localeCompare(b.content_id)));

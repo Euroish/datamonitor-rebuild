@@ -1,0 +1,562 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Pool, PoolClient, QueryResultRow } from "pg";
+import type { Actor } from "../../../packages/contracts/src/access";
+import type { JsonValue } from "../../../packages/contracts/src/common";
+import { kaixPageScope } from "../../connectors/reddit/kaix-pages";
+import { providerResourceReservation } from "../../../packages/contracts/src/collection-budget";
+import { type CollectedPage, type ContentProvider } from "../../connectors/shared/content-provider.interface";
+import { createCpuExecutor, type CpuExecutor } from "../../platform/cpu-executor";
+import { createPgNotifier } from "../../platform/pg-notify";
+import { fail } from "../../shared/errors";
+import { transaction } from "../../storage/db";
+import { cancelHydrationOutsideBudget, deferSocialCollectionOutsideBudget, lockSocialDispatchBudget } from "./automatic-hydration";
+import { tryReserveHydrationPost } from "./hydrate";
+import { isViewerJobStillAuthorized, recordUserExecutedRequest, requestedCommentLimit } from "./policy";
+import {
+  isApifyProvider,
+  listApifyProviderNames,
+  listBudgetedSocialProviders,
+} from "./provider-registry";
+import { scheduleDueSourcesOnce } from "./schedule";
+import { type BatchCommittedHook } from "./batches";
+import { lockSource } from "./sql";
+
+import { prepareAndCommitPage } from "./commit";
+import { assertProviderReadyForJob, fetchProviderPage, handleJobError, jobLeaseSeconds } from "./runner";
+
+const workerActor = { allowedSourceIds: null } as Actor;
+const hostCooldownMs = 1500;
+const maxIdleWaitMs = 15_000;
+const occupiedApifySlotsSql = (providersParam: string) => `FROM source_collection_job act
+  WHERE act.provider = ANY(${providersParam}::text[])
+    AND (act.status IN ('queued','retrying','running') OR act.provider_state->>'phase' IN ('starting','unknown','running','reading'))
+    AND COALESCE(act.provider_state->>'phase','') <> 'reading'
+    AND ((act.status IN ('queued','retrying','running') AND
+      (act.provider_state->>'runId' IS NOT NULL
+        OR COALESCE(act.provider_state->>'phase','') = 'running'
+        OR (act.status='running' AND act.lease_until>NOW())))
+      OR (act.status IN ('queued','retrying','running','failed','cancelled')
+        AND act.provider_state->>'phase' IN ('starting','unknown'))
+      OR (act.status IN ('failed','cancelled') AND act.provider_state->>'phase'='running'
+        AND act.provider_state->>'runId' IS NOT NULL))`;
+const pendingApifyReadsSql = (providersParam: string) => `FROM source_collection_job act
+  WHERE act.provider = ANY(${providersParam}::text[]) AND act.status IN ('queued','retrying','running')
+    AND act.provider_state->>'phase'='reading'`;
+const activeApifyReadsSql = (providersParam: string) =>
+  `${pendingApifyReadsSql(providersParam)} AND act.status='running' AND act.lease_until>NOW()`;
+
+// A bounded head start for paid recovery and recent scans, not a strict
+// priority: a waiting backfill eventually sorts before newer work.
+const dispatchOrder = (alias: "j" | "head") => `${alias}.next_run_at + CASE
+  WHEN ${alias}.provider_state->>'runId' IS NOT NULL OR ${alias}.provider_state->>'phase' IN ('running','reading') THEN interval '-5 seconds'
+  WHEN ${alias}.purpose='scheduled' THEN interval '0 seconds'
+  ELSE interval '15 seconds' END`;
+
+export function providerMaxConcurrentRuns(provider: string, providers?: readonly ContentProvider[]): number | null {
+  if (!isApifyProvider(provider, providers)) return null;
+  const raw = process.env.KAIX_MAX_CONCURRENT_JOBS?.trim();
+  const configured = raw && /^[+-]?\d+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isInteger(configured) ? Math.min(6, Math.max(1, configured)) : 2;
+}
+
+async function lockApifySlots(client: PoolClient, apifyProviderList: readonly string[]) {
+  await client.query("SELECT pg_advisory_xact_lock(728419, 11)");
+  await client.query(
+    "SELECT provider FROM source_provider_budget WHERE provider = ANY($1::text[]) ORDER BY provider FOR UPDATE",
+    [apifyProviderList],
+  );
+}
+
+async function apifyCapacityFull(
+  client: PoolClient,
+  jobId: string,
+  maxConcurrent: number,
+  reading: boolean,
+  apifyProviderList: readonly string[],
+) {
+  const { rows: [row] } = await client.query<{ full: boolean }>(
+    reading
+      ? `SELECT COUNT(*) >= $2 AS full ${activeApifyReadsSql("$3")} AND act.id<>$1`
+      : `SELECT (SELECT COUNT(*) ${occupiedApifySlotsSql("$3")} AND act.id<>$1) >= $2
+          OR (SELECT COUNT(*) ${pendingApifyReadsSql("$3")} AND act.id<>$1) >= $2 * 2 AS full`,
+    [jobId, maxConcurrent, apifyProviderList],
+  );
+  return row.full;
+}
+
+function pruneCooldownHosts(hostCooldown?: Map<string, number>) {
+  const cooledHosts: string[] = [];
+  if (!hostCooldown) return cooledHosts;
+  const nowMs = Date.now();
+  for (const [host, until] of hostCooldown) {
+    if (until <= nowMs) hostCooldown.delete(host);
+    else cooledHosts.push(host);
+  }
+  return cooledHosts;
+}
+
+async function claimNextJob(
+  pool: Pool,
+  cooledHosts: string[],
+  hostCooldown?: Map<string, number>,
+  providers?: readonly ContentProvider[],
+) {
+  const apifyProviderList = listApifyProviderNames(providers);
+  const kaixMaxConcurrent = providerMaxConcurrentRuns("kaix", providers) ?? 6;
+  return transaction(pool, async (client) => {
+    const candidate = (
+      await client.query(
+        `SELECT cs.id,head.id AS job_id,head.provider,head.provider_state FROM collection_source cs
+        JOIN (
+          SELECT DISTINCT ON (j.collection_source_id) j.collection_source_id,j.id,j.status,j.purpose,j.provider,j.provider_state,
+            j.next_run_at,j.lease_until,j.created_at
+          FROM source_collection_job j WHERE j.status IN ('queued','retrying','running')
+          ORDER BY j.collection_source_id,
+            (j.status='running' AND j.lease_until>NOW()) DESC,
+            (j.status='running' OR j.provider_state->>'runId' IS NOT NULL
+              OR COALESCE(j.provider_state->>'phase' IN ('starting','running','reading'),FALSE)) DESC,
+            (j.next_run_at<=NOW() AND (j.status<>'running' OR j.lease_until<NOW())) DESC,
+            ${dispatchOrder("j")},j.created_at,j.id
+        ) head ON head.collection_source_id=cs.id AND head.next_run_at<=NOW() AND (head.status<>'running' OR head.lease_until<NOW())
+        WHERE (cs.state='active' OR (cs.state IN ('paused','archived')
+            AND COALESCE(head.provider_state->>'phase','') IN ('running','reading')
+            AND head.provider_state->>'runId' IS NOT NULL))
+          AND cs.delivery_mode='pull' AND (NOT cs.automatic_collection_blocked OR (
+            COALESCE(head.provider_state->>'phase','') IN ('running','reading')
+            AND head.provider_state->>'runId' IS NOT NULL))
+          AND (cs.primary_provider<>'feed' OR (
+            NOT (split_part(cs.target->>'url','/',3)=ANY($1::text[]))
+            AND NOT EXISTS (
+              SELECT 1 FROM source_collection_job j JOIN collection_source peer ON peer.id=j.collection_source_id
+              WHERE j.provider='feed' AND j.status='running' AND j.lease_until>now() AND peer.id<>cs.id
+                AND split_part(peer.target->>'url','/',3)=split_part(cs.target->>'url','/',3))
+          ))
+          AND (
+            NOT (head.provider = ANY($3::text[]))
+            OR (head.provider_state->>'phase'='reading' AND (SELECT COUNT(*) ${activeApifyReadsSql("$3")}) < $2)
+            OR (COALESCE(head.provider_state->>'phase','') <> 'reading' AND (
+              head.provider_state->>'runId' IS NOT NULL
+              OR head.provider_state->>'phase' IN ('running','starting','unknown')
+              OR ((SELECT COUNT(*) ${occupiedApifySlotsSql("$3")}) < $2 AND (SELECT COUNT(*) ${pendingApifyReadsSql("$3")}) < $2 * 2)
+            ))
+          )
+        ORDER BY ${dispatchOrder("head")},head.created_at,cs.id FOR UPDATE OF cs SKIP LOCKED LIMIT 1`,
+        [cooledHosts, kaixMaxConcurrent, apifyProviderList],
+      )
+    ).rows[0];
+    if (!candidate) return null;
+    const source = await lockSource(client, workerActor, candidate.id, false);
+    const maxConcurrent = providerMaxConcurrentRuns(candidate.provider, providers);
+    if (maxConcurrent !== null) {
+      // Serialize both remote-start and local-recovery admission across workers.
+      await lockApifySlots(client, apifyProviderList);
+      const reading = candidate.provider_state.phase === "reading";
+      if ((reading || (!candidate.provider_state.runId && !["running", "starting", "unknown"].includes(candidate.provider_state.phase))) &&
+          await apifyCapacityFull(client, candidate.job_id, maxConcurrent, reading, apifyProviderList)) return null;
+    }
+    const job = (
+      await client.query(
+        `SELECT * FROM source_collection_job WHERE id=$1 AND next_run_at<=NOW()
+         AND (status IN ('queued','retrying') OR status='running' AND lease_until<NOW()) FOR UPDATE`,
+        [candidate.job_id],
+      )
+    ).rows[0];
+    if (!job) return null;
+    if (job.provider === "feed") {
+      const host = new URL(source.target.url).hostname;
+      if (hostCooldown && (hostCooldown.get(host) ?? 0) > Date.now()) return null;
+      const { rows: [lock] } = await client.query(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired",
+        [`feed:${host}`],
+      );
+      if (!lock.acquired) return null;
+      const busy = await client.query(
+        `SELECT 1 FROM source_collection_job j JOIN collection_source cs ON cs.id=j.collection_source_id
+        WHERE j.provider='feed' AND j.status='running' AND j.lease_until>now() AND cs.id<>$1
+          AND split_part(cs.target->>'url','/',3)=$2 LIMIT 1`,
+        [source.id, host],
+      );
+      if (busy.rowCount) return null;
+    }
+    const token = randomUUID();
+    await client.query(
+      "UPDATE source_collection_job SET status='running',lease_token=$2,lease_until=NOW()+make_interval(secs=>$3),attempts=attempts+1 WHERE id=$1",
+      [job.id, token, jobLeaseSeconds],
+    );
+    return { source, job, token };
+  });
+}
+
+async function admitJobDispatch(
+  pool: Pool,
+  job: QueryResultRow & {
+    requested_by_user_id: string | null;
+    requested_by_client_kind: string | null;
+    provider: string;
+    collection_source_id: string;
+    page_size: number;
+  },
+  source: QueryResultRow,
+  provider: ContentProvider,
+  token: string,
+  hooks: WorkerHooks = {},
+  providers: readonly ContentProvider[] = [],
+) {
+  const refresh = Array.isArray(job.request_json.externalIds);
+  const hydrate = job.operation === "hydrate";
+  const stagedKaix = job.provider === "kaix" && !refresh && !hydrate && job.purpose === "collect" && job.max_pages > 1;
+  const stage = stagedKaix ? kaixPageScope(source.target.type, job.page_size, job.request_json, job.checkpoint) : null;
+  const resources = stage
+    ? 1 + stage.maxRows
+    : providerResourceReservation({
+        provider: job.provider, targetType: source.target.type, pageSize: job.page_size,
+        hydration: hydrate, refresh,
+        includeComments: job.request_json.includeComments, maxCommentsPerPost: job.request_json.maxCommentsPerPost,
+        requestResourceUpperBound: provider.capability.requestResourceUpperBound,
+      });
+  return transaction(pool, async (client) => {
+    const currentSource = await lockSource(client, workerActor, source.id, false);
+    if (currentSource.state !== "active" || currentSource.automatic_collection_blocked ||
+        (job.purpose === "scheduled" && !currentSource.schedule.enabled)) {
+      await client.query(
+        `UPDATE source_collection_job SET status='cancelled',finished_at=now(),
+          lease_token=NULL,lease_until=NULL,attempts=GREATEST(0, attempts-1),
+          error=CASE WHEN $3 THEN 'Source paused or blocked before dispatch' ELSE error END
+        WHERE id=$1 AND lease_token=$2`,
+        [job.id, token, currentSource.state !== "active" || Boolean(currentSource.automatic_collection_blocked)],
+      );
+      return false;
+    }
+    const commentLimit = refresh
+      ? undefined
+      : requestedCommentLimit(job.provider, hydrate ? "post" : currentSource.target.type, job.page_size, job.request_json);
+    if (!(await isViewerJobStillAuthorized(client, job, commentLimit))) {
+      await client.query(
+        `UPDATE source_collection_job SET status='cancelled',finished_at=now(),
+          lease_token=NULL,lease_until=NULL,error='Collection policy revoked before dispatch'
+        WHERE id=$1 AND lease_token=$2`,
+        [job.id, token],
+      );
+      return false;
+    }
+    for (const postId of [...(stage?.batchIds ?? [])].sort()) {
+      if (!(await tryReserveHydrationPost(client, postId, { jobId: job.id, stagedCreatedAt: job.created_at }))) {
+        await client.query(
+          `UPDATE source_collection_job SET status='queued',next_run_at=NOW()+interval '5 seconds',
+             lease_token=NULL,lease_until=NULL,attempts=GREATEST(0, attempts-1),error='Waiting for comment hydration'
+           WHERE id=$1 AND lease_token=$2`, [job.id, token],
+        );
+        return false;
+      }
+    }
+    const socialProvider = listBudgetedSocialProviders(providers).includes(job.provider);
+    if (socialProvider) await lockSocialDispatchBudget(client);
+    const maxConcurrent = providerMaxConcurrentRuns(job.provider, providers);
+    if (maxConcurrent === null) {
+      await client.query("SELECT 1 FROM source_provider_budget WHERE provider=$1 FOR UPDATE", [job.provider]);
+    } else {
+      const apifyProviderList = listApifyProviderNames(providers);
+      await lockApifySlots(client, apifyProviderList);
+      if (await apifyCapacityFull(client, job.id, maxConcurrent, false, apifyProviderList)) {
+        await client.query(
+          `UPDATE source_collection_job
+           SET status='queued', next_run_at=NOW() + interval '15 seconds',
+               lease_token=NULL, lease_until=NULL,
+               attempts=GREATEST(0, attempts-1),
+               error='Waiting for provider concurrency slot'
+           WHERE id=$1 AND lease_token=$2`,
+          [job.id, token],
+        );
+        return false;
+      }
+    }
+    if (job.request_json.autoMonitorId) {
+      if (await cancelHydrationOutsideBudget(client, job.id, token, resources)) return false;
+    } else if (socialProvider && await deferSocialCollectionOutsideBudget(client, job.id, token, resources)) {
+      return false;
+    }
+    const deferred = await client.query(
+      `UPDATE source_collection_job SET status='queued',next_run_at=ready.at,lease_token=NULL,lease_until=NULL,
+        attempts=attempts-1,error='Waiting for provider budget'
+       FROM (SELECT provider_ready_at($3,$4) AS at) ready
+       WHERE id=$1 AND lease_token=$2 AND ready.at>now()`,
+      [job.id, token, job.provider, resources],
+    );
+    if (deferred.rowCount) return false;
+    // This hook debits monitor/viewer usage and advances due times. Run it only
+    // after system/provider budgets admit dispatch, in the same transaction.
+    let monitorAuthorized = Boolean(job.provider_state?.monitorAuthorized);
+    if (job.purpose === "scheduled" && !monitorAuthorized && hooks.authorizeScheduledSourceDispatch) {
+      const auth = await hooks.authorizeScheduledSourceDispatch(client, {
+        sourceId: source.id,
+        provider: job.provider,
+        resources,
+      });
+      if (!auth.admitted) {
+        if (auth.deferUntilIso) {
+          await client.query(
+            `UPDATE source_collection_job SET status='queued',next_run_at=$3,lease_token=NULL,lease_until=NULL,
+              attempts=GREATEST(0, attempts-1),error=$4
+            WHERE id=$1 AND lease_token=$2`,
+            [job.id, token, auth.deferUntilIso, auth.deferReason ?? "Waiting for monitor daily budget"],
+          );
+        } else {
+          await client.query(
+            `UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,lease_until=NULL,
+              attempts=GREATEST(0, attempts-1),error=$3
+            WHERE id=$1 AND lease_token=$2`,
+            [job.id, token, auth.deferReason ?? "Monitor entitlement revoked before dispatch"],
+          );
+        }
+        return false;
+      }
+      monitorAuthorized = true;
+    }
+    const completedRuns = Array.isArray(job.provider_state?.completedRuns) ? job.provider_state.completedRuns : [];
+    const startingState = { phase: "starting", ...(isApifyProvider(job.provider, providers) ? { dispatchId: randomUUID() } : {}),
+      ...(monitorAuthorized ? { monitorAuthorized } : {}), ...(completedRuns.length ? { completedRuns } : {}) };
+    const updated = await client.query(
+      `UPDATE source_collection_job SET provider_state=$4,error=NULL,
+        request_count=request_count+1,page_request_attempts=page_request_attempts+1,lease_until=NOW()+make_interval(secs=>$3)
+       WHERE id=$1 AND lease_token=$2 AND status='running' RETURNING id`,
+      [job.id, token, jobLeaseSeconds, startingState],
+    );
+    if (!updated.rowCount) fail(409, "Collection lease lost");
+    await client.query(
+      `INSERT INTO source_provider_usage(provider,day,requests,resources_reserved)
+       VALUES($1,(NOW() AT TIME ZONE 'UTC')::date,1,$2)
+       ON CONFLICT(provider,day) DO UPDATE SET requests=source_provider_usage.requests+1,
+         resources_reserved=source_provider_usage.resources_reserved+EXCLUDED.resources_reserved`,
+      [job.provider, resources],
+    );
+    await client.query("UPDATE source_provider_budget SET last_request_at=NOW() WHERE provider=$1", [job.provider]);
+    await recordUserExecutedRequest(client, job.id, job.provider);
+    return startingState;
+  });
+}
+
+export type WorkerHooks = {
+  // Runs in the content transaction: a failed project attachment rolls back the page.
+  onProjectBatchCommitted?: BatchCommittedHook;
+  // Runs in the admission transaction for scheduled jobs before charging upstream.
+  authorizeScheduledSourceDispatch?: (
+    client: PoolClient,
+    info: { sourceId: string; provider: string; resources: number },
+  ) => Promise<{ admitted: boolean; deferReason?: string; deferUntilIso?: string }>;
+  // Runs after commit: failures must never replay an already charged collection.
+  onSourceContentCommitted?: (sourceId: string, result: { changed: boolean; hydration: boolean }) => void | Promise<void>;
+  cpuExecutor?: CpuExecutor;
+};
+
+export async function workOnce(
+  pool: Pool,
+  providers: ContentProvider[],
+  signal?: AbortSignal,
+  hostCooldown?: Map<string, number>,
+  hooks: WorkerHooks = {},
+) {
+  if (signal?.aborted) return false;
+  const claim = await claimNextJob(pool, pruneCooldownHosts(hostCooldown), hostCooldown, providers);
+  if (!claim) return false;
+  const { source, job, token } = claim;
+  const provider = providers.find((item) => item.capability.provider === job.provider && item.capability.platform === source.platform);
+  const saveState = async (state: JsonValue) =>
+    transaction(pool, async (client) => {
+      await lockSource(client, workerActor, source.id, false);
+      const nextState = state && typeof state === "object" && !Array.isArray(state)
+        ? { ...job.provider_state, ...state }
+        : state;
+      const updated = await client.query(
+        "UPDATE source_collection_job SET provider_state=$3,provider_run_id=$3::jsonb->>'runId',lease_until=NOW()+make_interval(secs=>$4) WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>NOW() RETURNING id",
+        [job.id, token, nextState, jobLeaseSeconds],
+      );
+      if (!updated.rowCount) fail(409, "Collection lease lost");
+      job.provider_state = nextState;
+    });
+  let elapsedMs = 0;
+  const feedHost = job.provider === "feed" ? new URL(source.target.url).hostname : null;
+  try {
+    assertProviderReadyForJob(job, provider, providers);
+    const phase = job.provider_state.phase;
+    if (!job.provider_state.runId && (!phase || (phase === "starting" && provider.capability.automaticRequestReplay !== false))) {
+      const startingState = await admitJobDispatch(pool, job as Parameters<typeof admitJobDispatch>[1], source, provider, token, hooks, providers);
+      if (!startingState) return true;
+      job.provider_state = startingState;
+      job.page_request_attempts++;
+    }
+    const reqStart = performance.now();
+    if (feedHost && hostCooldown) hostCooldown.set(feedHost, Date.now() + hostCooldownMs);
+    let page: CollectedPage;
+    const dispatchId = phase !== "running" && phase !== "reading" ? job.provider_state.dispatchId : undefined;
+    try {
+      page = await fetchProviderPage(pool, job, source, provider, saveState, providers, signal);
+    } finally {
+      if (dispatchId) {
+        await pool.query(
+          `UPDATE source_collection_job SET provider_state=provider_state||'{"dispatchSettled":true}'::jsonb
+           WHERE id=$1 AND provider_state->>'dispatchId'=$2 AND provider_state->>'phase' IN ('starting','unknown')`,
+          [job.id, dispatchId],
+        );
+      }
+      elapsedMs = Math.max(0, Math.round((performance.now() - reqStart) * 10) / 10);
+      if (feedHost && hostCooldown) hostCooldown.set(feedHost, Date.now() + hostCooldownMs);
+    }
+    if (page.pending) {
+      await pool.query(
+        "UPDATE source_collection_job SET status='queued',next_run_at=NOW()+interval '2 seconds',lease_token=NULL,lease_until=NULL,request_duration_ms=request_duration_ms+$3 WHERE id=$1 AND lease_token=$2 AND lease_until>NOW()",
+        [job.id, token, elapsedMs],
+      );
+      return true;
+    }
+    const dirty = await prepareAndCommitPage(pool, job, source, provider, token, page, elapsedMs, providers,
+      signal, hooks.cpuExecutor, hooks.onProjectBatchCommitted);
+    const onSourceContentCommitted = hooks.onSourceContentCommitted;
+    if (onSourceContentCommitted && (dirty || source.target.type === "community")) {
+      await Promise.resolve().then(() => onSourceContentCommitted(source.id, {
+        changed: dirty,
+        // Explicit staged hydration owns comment fetching for this job.
+        hydration: job.operation === "hydrate" ||
+          (job.provider === "kaix" && job.purpose === "collect" && job.max_pages > 1 && job.request_json.includeComments === true),
+      })).catch(() => {});
+    }
+  } catch (error) {
+    await transaction(pool, (client) => handleJobError(client, providers, job, source, provider, token, error, elapsedMs, signal));
+  }
+  return true;
+}
+
+async function computeIdleWaitMs(pool: Pool): Promise<number> {
+  const { rows } = await pool.query<{ wait_ms: number | null }>(
+    `SELECT LEAST(
+       (SELECT EXTRACT(EPOCH FROM (MIN(next_run_at) - now())) * 1000
+        FROM source_collection_job WHERE status IN ('queued','retrying')),
+       (SELECT EXTRACT(EPOCH FROM (MIN(next_due_at) - now())) * 1000
+        FROM collection_source
+        WHERE state='active' AND delivery_mode='pull' AND NOT automatic_collection_blocked
+          AND schedule @> '{"enabled":true}')
+     )::double precision AS wait_ms`,
+  );
+  const raw = rows[0]?.wait_ms;
+  if (raw === null || raw === undefined || !Number.isFinite(raw)) return maxIdleWaitMs;
+  if (raw <= 0) return 5_000;
+  return Math.min(maxIdleWaitMs, Math.max(500, Math.ceil(raw)));
+}
+
+export function startWorker(pool: Pool, providers: ContentProvider[], onError?: (error: unknown) => void, hooks: WorkerHooks = {}) {
+  const controller = new AbortController();
+  const executor = hooks.cpuExecutor ?? createCpuExecutor();
+  const workerHooks = { ...hooks, cpuExecutor: executor };
+  const startedAt = new Date();
+  const hostCooldown = new Map<string, number>();
+  const concurrency = Math.min(12, Math.max(1, Number(process.env.WORKER_CONCURRENCY ?? 6) || 6));
+  const waiters = new Set<() => void>();
+  const wakeAll = () => {
+    for (const resolve of [...waiters]) {
+      waiters.delete(resolve);
+      resolve();
+    }
+  };
+  const waitForWake = (ms: number) =>
+    new Promise<void>((resolve) => {
+      if (controller.signal.aborted) {
+        resolve();
+        return;
+      }
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const done = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        waiters.delete(done);
+        controller.signal.removeEventListener("abort", done);
+        resolve();
+      };
+      waiters.add(done);
+      controller.signal.addEventListener("abort", done, { once: true });
+      timer = setTimeout(done, ms);
+      timer.unref();
+    });
+
+  const connStr = (pool as { options?: { connectionString?: string } }).options?.connectionString ?? process.env.DATABASE_URL;
+  const notifier = createPgNotifier(connStr, "collection_jobs_ready", wakeAll, onError);
+
+  const heartbeat = (state: "active" | "stopped") =>
+    pool.query(
+      `INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state)
+       VALUES('unified-collection',$1,now(),$2)
+       ON CONFLICT (id) DO UPDATE SET started_at=EXCLUDED.started_at,last_heartbeat_at=EXCLUDED.last_heartbeat_at,state=EXCLUDED.state
+       WHERE source_worker_heartbeat.started_at<=EXCLUDED.started_at`,
+      [startedAt, state],
+    ).catch((error) => onError?.(error));
+
+  const reportLiveness = async () => {
+    while (!controller.signal.aborted) {
+      await heartbeat("active");
+      await sleep(30000, undefined, { signal: controller.signal }).catch(() => {});
+    }
+  };
+
+  const run = async (leader: boolean) => {
+    let scanAt = 0;
+    while (!controller.signal.aborted) {
+      if (leader && Date.now() >= scanAt) {
+        scanAt = Date.now() + 5000;
+        const scheduled = await scheduleDueSourcesOnce(pool, providers).catch((error) => {
+          onError?.(error);
+          return { enqueuedCount: 0 };
+        });
+        if (scheduled.enqueuedCount > 0) wakeAll();
+      }
+      const worked = await workOnce(pool, providers, controller.signal, hostCooldown, workerHooks).catch((error) => {
+        onError?.(error);
+        return false;
+      });
+      if (!worked) {
+        const waitMs = leader ? await computeIdleWaitMs(pool).catch(() => maxIdleWaitMs) : maxIdleWaitMs;
+        await waitForWake(waitMs);
+      }
+    }
+  };
+
+  const active = Promise.all([reportLiveness(), run(true), ...Array.from({ length: concurrency - 1 }, () => run(false))]);
+  return {
+    stop: async () => {
+      controller.abort();
+      wakeAll();
+      await notifier.close();
+      await active;
+      if (!hooks.cpuExecutor) await executor.stop();
+      await heartbeat("stopped");
+    },
+  };
+}
+
+
+// Preserve idempotency receipts and unresolved paid runs while trimming settled history.
+export async function pruneCollectionJobs(pool: Pool) {
+  const result = await pool.query(
+    `WITH expired AS (
+       SELECT j.id FROM source_collection_job j
+       WHERE j.status IN ('succeeded','failed','cancelled') AND j.finished_at<NOW()-interval '90 days'
+         AND j.request_key IS NULL AND j.ingest_key IS NULL
+         AND COALESCE(j.provider_state->>'phase','') NOT IN ('starting','unknown','resolved','running','reading')
+         AND j.provider_run_id IS NULL AND j.provider_state->>'runId' IS NULL
+         AND COALESCE(j.provider_state->'completedRuns','[]'::jsonb)='[]'::jsonb
+         AND NOT EXISTS (SELECT 1 FROM source_collection_job child
+           WHERE child.parent_job_id=j.id OR child.fallback_of_job_id=j.id)
+       ORDER BY j.finished_at,j.id LIMIT 100 FOR UPDATE SKIP LOCKED
+     ) DELETE FROM source_collection_job j USING expired WHERE j.id=expired.id`,
+  );
+  return result.rowCount ?? 0;
+}
+
+export async function readCollectionWorkerHealth(pool: Pool) {
+  const { rows: [worker] } = await pool.query<{ state: string; lastHeartbeatAt: Date; heartbeatFresh: boolean }>(
+    `SELECT state, last_heartbeat_at AS "lastHeartbeatAt",
+       last_heartbeat_at > now() - interval '90 seconds' AS "heartbeatFresh"
+     FROM source_worker_heartbeat WHERE id='unified-collection'`,
+  );
+  return worker ?? null;
+}

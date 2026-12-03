@@ -6,7 +6,6 @@ import { testDatabase } from "../helpers/database";
 
 test("document routes preserve revisions, attachment metadata and read/write boundaries", async t => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   const origin = "http://docs.test";
   const app = await buildApp({
@@ -14,6 +13,7 @@ test("document routes preserve revisions, attachment metadata and read/write bou
     providers: [], publicRead: true, publicRegistration: true,
   });
   t.after(() => app.close());
+  t.after(db.close);
   const login = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { origin },
     payload: { email: "owner@example.test", password: "fixture-password-123" } });
   assert.equal(login.statusCode, 200, login.body);

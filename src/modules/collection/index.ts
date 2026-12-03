@@ -54,7 +54,7 @@ export {
   remapRawChunk,
   type StoredRawChunkMeta,
 } from "./raw-archive";
-export { readCollectionWorkerHealth, startWorker } from "./worker";
+export { pruneCollectionJobs, readCollectionWorkerHealth, startWorker } from "./dispatch";
 
 export { batchMembership, contentVisibility, createSnapshotBatch, loadAuthorizedBatches, lockCollectionSources, tryLockCollectionSource } from "./batches";
 export { assertBrowserExportAllowed, checkAndDebitViewerQuota, loadEffectivePolicyForUser } from "./policy";

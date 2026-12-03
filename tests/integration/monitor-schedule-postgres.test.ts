@@ -6,7 +6,7 @@ import { buildApp } from "../../apps/api/src/app";
 import { provisionMfa } from "../../src/modules/access/mfa-sql";
 import { bootstrapOwner } from "../../src/modules/access/sql";
 import { scheduleDueSourcesOnce } from "../../src/modules/collection/schedule";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { authorizeScheduledSourceDispatch } from "../../src/modules/intelligence/index";
 import { testDatabase } from "../helpers/database";
 
@@ -82,7 +82,6 @@ function makeMockKaix(onCall?: () => void): ContentProvider {
 
 test("monitor scheduling respects cadence, revocation, daily budget and due-only billing", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
 
   const mfaKey = randomUUID().replace(/-/g, "").slice(0, 32);
   const keyBuf = Buffer.from(mfaKey, "utf8");
@@ -109,6 +108,7 @@ test("monitor scheduling respects cadence, revocation, daily budget and due-only
     publicRegistration: true,
   });
   t.after(() => app.close());
+  t.after(db.close);
 
   const loginOwner = await app.inject({
     method: "POST", url: "/v1/auth/login", headers: { origin: ORIGIN },

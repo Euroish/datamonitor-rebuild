@@ -27,7 +27,7 @@ test("research shutdown leaves unfinished local work recoverable", async (t) => 
   const started = new Promise<void>(resolve => { markStarted = resolve; });
   const cpu: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      const ready = typeof job === "function" ? await job() : job;
+      const ready = job;
       markStarted();
       await new Promise<void>((resolve) => ready.signal!.addEventListener("abort", () => resolve(), { once: true }));
       throw new Error("Task cancelled");
@@ -51,8 +51,7 @@ test("research shutdown leaves unfinished local work recoverable", async (t) => 
   const oldGate = new Promise<void>(resolve => { releaseOld = resolve; });
   const resumed = new Promise<void>(resolve => { markResumed = resolve; });
   const oldCpu: CpuExecutor = {
-    async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      if (typeof job === "function") await job();
+    async run<T>(_job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
       markResumed();
       await oldGate;
       return { summary: { executor: "old" }, items: [] } as T;
@@ -60,8 +59,7 @@ test("research shutdown leaves unfinished local work recoverable", async (t) => 
     async stop() {},
   };
   const newCpu: CpuExecutor = {
-    async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      if (typeof job === "function") await job();
+    async run<T>(_job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
       return { summary: { executor: "new" }, items: [] } as T;
     },
     async stop() {},
@@ -125,7 +123,7 @@ test("research shutdown leaves unfinished local work recoverable", async (t) => 
     FROM generate_series(0,30) n`, [userId, projectId]);
   const discoveryCpu: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      const ready = typeof job === "function" ? await job() : job;
+      const ready = job;
       return analyzeResearchDiscovery(ready.workerData as DiscoveryAnalysisJob) as T;
     },
     async stop() {},

@@ -22,7 +22,7 @@
 
 | 链路 / 入口 | 最小修复与退出证据 |
 |---|---|
-| **F1.1 access → research：撤权、失效与缓存** · [`tasks.ts`](../../../src/modules/research/tasks.ts)、[`scope.ts`](../../../src/modules/research/scope.ts)、[`overview.ts`](../../../src/modules/research/overview.ts)、[`comparison.ts`](../../../src/modules/research/comparison.ts) | 异步执行重建当前主体；发布及结果/状态可用性、证据读取按实际依赖重验。任何依赖失权、删除或不再符合原输入时，整份派生结果不可读；不能证明依赖的旧记录拒读，允许有明确提示的重新计算。权限、canonical 可用性/版本、确切输入、数据新增导致的陈旧、方法和响应版本分别处理。不以 TTL 或 `isStale` 保证权限；允许暂时停用不能安全证明命中的缓存，不保留两套默认路径。隔离 PG16 验来源/批次/账号/会话撤权、跨来源 canonical 更新、删除及等量成员替换、命中和并发发布，验证旧摘要与明细同结论。 |
+| **F1.1 access → research：撤权、失效与缓存** · [`tasks.ts`](../../../src/modules/research/tasks.ts)、[`scope.ts`](../../../src/modules/research/scope.ts)、`overview.ts`（历史路径，R6.0 已删除）、`comparison.ts`（历史路径，R6.0 已删除） | 异步执行重建当前主体；发布及结果/状态可用性、证据读取按实际依赖重验。任何依赖失权、删除或不再符合原输入时，整份派生结果不可读；不能证明依赖的旧记录拒读，允许有明确提示的重新计算。权限、canonical 可用性/版本、确切输入、数据新增导致的陈旧、方法和响应版本分别处理。不以 TTL 或 `isStale` 保证权限；允许暂时停用不能安全证明命中的缓存，不保留两套默认路径。隔离 PG16 验来源/批次/账号/会话撤权、跨来源 canonical 更新、删除及等量成员替换、命中和并发发布，验证旧摘要与明细同结论。 |
 | **F1.2 API → PG → CPU：期限、取消与退出** · [`server.ts`](../../../apps/api/src/server.ts)、[`cpu-executor.ts`](../../../src/platform/cpu-executor.ts)、[`research/routes.ts`](../../../src/modules/research/routes.ts) | 从请求入场计总期限，覆盖排队、取连接、SQL/加载、Worker 与重验；区分交互等待、同键其他等待者、持久任务取消和远端已付费处置。关停停止接纳、取消待处理工作、等待 loader/Worker/已有清理及已启动句柄，再关池；启动中途失败同样回收。验证排队/池等待/加载/计算取消及 `SIGTERM` 后不再启动新工作，故障路径不遗留连接、定时器或 Worker；有界超时与负载时轻读有容量。 |
 | **F1.3 discovery：限制证据和总输出** · [`discovery-analysis.ts`](../../../src/modules/research/discovery-analysis.ts) | 在 Worker 返回前对片段和整份结果设上界；限制序列化字节及证据/成员页尺寸，保留原字段、哈希、UTF-16 定位和明确截断/部分语义；合并同句重复材料时保持消费者能定位。验证长句、多词同句、Unicode、多证据与边界输入；预算失效不返回伪完整结果。不得为本项上调输入阈值。 |
 | **F1.4 workspace → feed：收藏状态** · [`workspace/sql.ts`](../../../src/modules/workspace/sql.ts)、[`feed/sql.ts`](../../../src/modules/feed/sql.ts) | workspace 标注是唯一现态；Feed 事件只记行为，不复活已取消收藏。核对现有事件与显式 `favorite=false` 后决定是否需要一次性迁移，不能用历史事件覆盖明确取消。验跨入口读回、取消、重复和跨账号隔离，前端不双写。 |
@@ -35,7 +35,7 @@
 | **F2.1 projects / monitor → research 范围** | 沿现有授权入口分开权限、成员展示、执行投影和结果依赖；重准入早于昂贵范围读取。用固定数据核对去重/授权/分层等价后，减少全范围排序和 PG→Node→PG 成员搬运，超限路径做真实有界工作。对照查询计划、连接等待、RSS 与结果一致性；不删发布/读取所需重验、不用全局权限缓存掩盖慢 SQL。 |
 | **F2.2 research 结果 → 证据 → 人工判断** · [`discovery.ts`](../../../src/modules/research/discovery.ts)、[`mention-matrix.ts`](../../../src/modules/research/mention-matrix.ts) | 为已有探索/矩阵提供有时限、可引用的具体结果和实际证据，绑定范围、输入和方法。生成一次；证据分页与判断校验只读对应结果，逐次检查当前依赖授权，不重跑语料，不用全库搜索替换证据；区分失权、已过期、输入已变和主动重算。用实际 DTO 验前后页、边界字节、结果过期和并发撤权；以 SQL/Worker 计数证明翻页和判断不再运行分析。快聚合仍可同步；不加通用结果平台或另造入口层。 |
 | **F2.3 research 持久任务** · [`tasks.ts`](../../../src/modules/research/tasks.ts) | 沿用现有任务表；保留项目行锁，补请求幂等、短事务认领、租约及代次 fence、重启发现、进度和取消。原子提交结果、依赖与终态；没有当前授权或租约时旧代不得发布。验多执行者、重启、失效租约、取消/重试竞争、角色变化和回滚；可重领的是本地纯计算，不能重放付费操作。持久路径接通后删内存调度分支。 |
-| **F2.4 collection → content → monitor：缩短事务并核实恢复** · [`worker.ts`](../../../src/modules/collection/worker.ts)、[`raw-archive.ts`](../../../src/modules/collection/raw-archive.ts) | 将 raw 序列化、哈希、压缩和确定性内容准备移出持锁区和主事件循环的重 CPU 路径；事务内核对租约/剩余额度与最终成员，仍原子提交 raw、内容、发现/观测、成员、checkpoint 和版本。验重复、部分回收、未知回执、锁竞争/顺序、事务回滚和进程重启，不新增付费、不漏回收。用同负载对照锁持有时间和 API 延迟；没有证据不标为真实死锁。保留监测补扫、准确窗口与上期 unknown；实测重复摄入导致回算时再收紧失效条件。 |
+| **F2.4 collection → content → monitor：缩短事务并核实恢复** · `worker.ts`（历史路径，R6.0 已删除）、[`raw-archive.ts`](../../../src/modules/collection/raw-archive.ts) | 将 raw 序列化、哈希、压缩和确定性内容准备移出持锁区和主事件循环的重 CPU 路径；事务内核对租约/剩余额度与最终成员，仍原子提交 raw、内容、发现/观测、成员、checkpoint 和版本。验重复、部分回收、未知回执、锁竞争/顺序、事务回滚和进程重启，不新增付费、不漏回收。用同负载对照锁持有时间和 API 延迟；没有证据不标为真实死锁。保留监测补扫、准确窗口与上期 unknown；实测重复摄入导致回算时再收紧失效条件。 |
 
 ### F3 · 跨模块验真与减法
 

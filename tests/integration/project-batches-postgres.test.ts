@@ -26,7 +26,6 @@ async function loginAs(
 
 test("empty batch projects, viewer ownership isolation, and batch enable/disable/remove/reuse", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   const origin = "http://batches.test";
   const app = await buildApp({
@@ -39,6 +38,7 @@ test("empty batch projects, viewer ownership isolation, and batch enable/disable
     publicRegistration: true,
   });
   t.after(() => app.close());
+  t.after(db.close);
 
   const ownerHeaders = await loginAs(app, origin, "owner@example.test", "fixture-password-123");
 

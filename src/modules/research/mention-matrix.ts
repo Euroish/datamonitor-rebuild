@@ -5,13 +5,14 @@ import type { MentionMatrixRequest, MentionMatrixResponse, MonitorMentionMatrixR
 import type { CpuExecutor } from "../../platform/cpu-executor";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
+import { withResearchRead } from "./read-gate";
 import { analysisRequestHash, publishAnalysisResult, readAnalysisResult, readEvidenceBuckets } from "./analysis-result";
 import { evidenceRecords } from "./evidence-index";
 import { materializeMentionEvidence } from "./materialize-evidence";
 import { normalizeMentionDefinitions, summarizeMentionComparisons, type MentionAnalysisJob } from "./mention-analysis";
 import { findMentionReviewRecord, summarizeMentionReview } from "./mention-review";
 import { NEED_EXPRESSION_METHOD } from "./need-expressions";
-import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, type ResearchSampleSource, type ResearchTextSample } from "./sample-snapshot";
+import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, type ResearchSampleSource } from "./sample-snapshot";
 
 type MatrixResponse = Omit<MonitorMentionMatrixResponse, "monitorId">;
 
@@ -134,21 +135,16 @@ async function mentionMatrix(
       });
   }
   const started = Date.now();
-  let snapshot: ResearchTextSample | undefined;
-  const cells = await cpuExecutor.run<MentionMatrixResponse["cells"] & { evidenceIndex?: string[] }>(async () => {
-    if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
-    snapshot = await transaction(pool, (client) => loadResearchSample(client, actor, source, scope, selection), signal);
-    const remaining = RESEARCH_SAMPLE_BUDGET_MS - (Date.now() - started);
-    if (remaining <= 1_000) fail(503, "Research analysis timed out");
-    return {
-      sourceEntry: "src/modules/research/mention-analysis.ts",
-      compiledEntry: "dist/src/modules/research/mention-analysis.js",
-      workerData: { objects, attributes, documents: snapshot.documents, collectEvidenceIndex: true, identifyNeedExpressions } satisfies MentionAnalysisJob,
-      timeoutMs: Math.min(12_000, remaining),
-      memoryMb: 192,
-    };
+  const snapshot = await withResearchRead((readSignal) =>
+    transaction(pool, (client) => loadResearchSample(client, actor, source, scope, selection), readSignal), signal);
+  const remaining = RESEARCH_SAMPLE_BUDGET_MS - (Date.now() - started);
+  if (remaining <= 1_000) fail(503, "Research analysis timed out");
+  const cells = await cpuExecutor.run<MentionMatrixResponse["cells"] & { evidenceIndex?: string[] }>({
+    sourceEntry: "src/modules/research/mention-analysis.ts",
+    compiledEntry: "dist/src/modules/research/mention-analysis.js",
+    workerData: { objects, attributes, documents: snapshot.documents, collectEvidenceIndex: true, identifyNeedExpressions } satisfies MentionAnalysisJob,
+    timeoutMs: Math.min(12_000, remaining),
   }, signal);
-  if (!snapshot) fail(503, "Research analysis did not load its input");
   if (typeof source === "string" && snapshot.ctx.scope.timeBasis === "published_at_or_first_seen") fail(422, "Unsupported project time basis");
   const evidenceIndex = cells.evidenceIndex;
   if (!evidenceIndex) fail(503, "Research evidence index was not produced");

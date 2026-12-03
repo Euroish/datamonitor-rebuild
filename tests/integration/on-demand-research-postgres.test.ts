@@ -5,7 +5,7 @@ import type { ContentProvider } from "../../src/connectors/shared/content-provid
 import { buildApp } from "../../apps/api/src/app";
 import { provisionMfa } from "../../src/modules/access/mfa-sql";
 import { bootstrapOwner } from "../../src/modules/access/sql";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { contentVisibility } from "../../src/modules/collection/batches";
 import { attachBatchToProjectInTx } from "../../src/modules/projects/index";
 import { testDatabase } from "../helpers/database";
@@ -88,7 +88,6 @@ function makeMockKaix(enabled: boolean, onCollect?: (target: Record<string, unkn
 
 test("on-demand collection preserves project and batch visibility through publish, fork, move, discard and export", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
 
   const mfaKey = randomUUID().replace(/-/g, "").slice(0, 32);
   const keyBuf = Buffer.from(mfaKey, "utf8");
@@ -110,7 +109,8 @@ test("on-demand collection preserves project and batch visibility through publis
     secureCookies: false,
     publicRegistration: true,
   });
-  t.after(() => app.close());
+  const apps = [app];
+  t.after(async () => { for (const instance of apps) await instance.close(); await db.close(); });
 
   const loginOwner = await app.inject({
     method: "POST",
@@ -458,7 +458,7 @@ test("on-demand collection preserves project and batch visibility through publis
     providers: [kaixOffline],
     secureCookies: false,
   });
-  t.after(() => appOffline.close());
+  apps.push(appOffline);
   const offPrev = await appOffline.inject({
     method: "POST",
     url: "/v1/research/collection-plans/preview",

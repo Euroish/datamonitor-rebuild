@@ -34,7 +34,6 @@ async function registerAndCookie(
 
 test("PG16 M4 Slice 1: viewer custom RSS deduplicates shared crawl, enforces quota=30, isolates labels, and pauses orphaned user sources", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   const origin = "http://m4.test";
   await bootstrapOwner(db.pool, "owner-secret-123", "owner@m4.test");
 
@@ -48,6 +47,7 @@ test("PG16 M4 Slice 1: viewer custom RSS deduplicates shared crawl, enforces quo
     sessionSecret: "m4-rss-fixture-secret".repeat(3),
   });
   t.after(() => app.close());
+  t.after(db.close);
 
   const viewer1Cookie = await registerAndCookie(app, origin, "viewer1@m4.test", "viewer-pass-123");
   const viewer2Cookie = await registerAndCookie(app, origin, "viewer2@m4.test", "viewer-pass-123");
@@ -205,7 +205,6 @@ test("PG16 M4 Slice 1: viewer custom RSS deduplicates shared crawl, enforces quo
 
 test("PG16 M4 Slice 2: homepage fast-wait + PG cache + detail translate + prewarm preserve canonical text and cascade on delete", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   const origin = "http://m4-tr.test";
 
   let translatorCalls = 0;
@@ -226,6 +225,7 @@ test("PG16 M4 Slice 2: homepage fast-wait + PG cache + detail translate + prewar
     sessionSecret: "m4-tr-fixture-secret".repeat(3),
   });
   t.after(() => app.close());
+  t.after(db.close);
 
   const { rows: [webPlatform] } = await db.pool.query<{ id: string }>("SELECT id FROM source WHERE code='web'");
   const sourceId = randomUUID();

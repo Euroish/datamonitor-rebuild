@@ -7,13 +7,10 @@ import { analyzeMentionMatrix, type MentionAnalysisJob } from "../../src/modules
 import { runMentionMatrix } from "../../src/modules/research/mention-matrix";
 import { analyzeResearchDiscovery, type DiscoveryAnalysisJob } from "../../src/modules/research/discovery-analysis";
 import { runResearchDiscovery } from "../../src/modules/research/discovery";
-import { runL2ResearchComparison } from "../../src/modules/research/comparison";
-import { runL1ResearchOverview } from "../../src/modules/research/overview";
-import { analyzeL2, type L2AnalysisJob } from "../../src/modules/research/comparison-analysis";
 import { cancelResearchTask, createResearchTask, createResearchTaskRuntime, getResearchTaskEvidence, pruneResearchArtifacts, retryResearchTask } from "../../src/modules/research/tasks";
-import { CpuExecutorBusyError, createCpuExecutor, type CpuExecutor, type CpuJob } from "../../src/platform/cpu-executor";
+import { createCpuExecutor, type CpuExecutor } from "../../src/platform/cpu-executor";
 import type { Actor } from "../../packages/contracts/src/access";
-import type { L2ComparisonResponse, MentionMatrixRequest } from "../../packages/contracts/src/research";
+import type { MentionMatrixRequest } from "../../packages/contracts/src/research";
 import { afterFirstCommit, testDatabase } from "../helpers/database";
 
 async function loginAs(
@@ -34,7 +31,6 @@ async function loginAs(
 
 test("project analysis scopes and deduplicates batches, recomputes comparisons, and exposes task evidence", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@research.test");
   const origin = "http://research.test";
   const app = await buildApp({
@@ -47,6 +43,7 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
     publicRegistration: true,
   });
   t.after(() => app.close());
+  t.after(db.close);
 
   const ownerHeaders = await loginAs(app, origin, "owner@research.test", "fixture-password-123");
 
@@ -170,20 +167,20 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
     assert.equal(att.statusCode, 200, att.body);
   }
 
-  const l1Url = `/v1/projects/${projectId}/research/l1`;
+  const researchUrl = `/v1/projects/${projectId}/research/discovery`;
   await app.listen({ host: "127.0.0.1", port: 0 });
   const address = app.server.address();
   assert.ok(address && typeof address === "object");
-  const networkL1 = await fetch(`http://127.0.0.1:${address.port}${l1Url}`, {
+  const networkDiscovery = await fetch(`http://127.0.0.1:${address.port}${researchUrl}`, {
     method: "POST", headers: { ...ownerHeaders, "content-type": "application/json" }, body: "{}",
   });
-  assert.equal(networkL1.status, 200, await networkL1.text());
+  assert.equal(networkDiscovery.status, 200, await networkDiscovery.text());
   const locker = await db.pool.connect();
   const disconnected = new AbortController();
   try {
     await locker.query("BEGIN");
     await locker.query("LOCK TABLE content IN ACCESS EXCLUSIVE MODE");
-    const pending = fetch(`http://127.0.0.1:${address.port}${l1Url}`, {
+    const pending = fetch(`http://127.0.0.1:${address.port}${researchUrl}`, {
       method: "POST", headers: { ...ownerHeaders, "content-type": "application/json" }, body: "{}", signal: disconnected.signal,
     }).then((response) => ({ status: response.status }), (error: unknown) => ({ error }));
     const waiting = async () => Number((await db.pool.query(
@@ -203,82 +200,8 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
     await locker.query("ROLLBACK");
     locker.release();
   }
-  assert.equal((await app.inject({ method: "POST", url: l1Url, headers: { origin }, payload: {} })).statusCode, 401);
+  assert.equal((await app.inject({ method: "POST", url: researchUrl, headers: { origin }, payload: {} })).statusCode, 401);
   assert.equal((await app.inject({ url: `/v1/projects/${projectId}/research/scope` })).statusCode, 401);
-  const overview = async (batchIds: string[]) => {
-    const res = await app.inject({ method: "POST", url: l1Url, headers: ownerHeaders, payload: { batchIds, lang: "zh" } });
-    assert.equal(res.statusCode, 200, res.body);
-    return res.json<{
-      analyses: {
-        scale: { data: { deduplicatedContentCount: number; multiTargetOverlapCount: number; postsCount: number; commentsCount: number } };
-        keywords: { data: { rows: Array<{ label: string; contentCount: number; overlapCount: number }> } };
-      };
-    }>().analyses;
-  };
-  const fullSelection = [bA1, bA2, bB1];
-  const [full, concurrent] = await Promise.all([overview(fullSelection), overview(fullSelection)]);
-  assert.deepEqual(full.scale.data, concurrent.scale.data);
-  const { deduplicatedContentCount, multiTargetOverlapCount, postsCount, commentsCount } = full.scale.data;
-  assert.deepEqual({ deduplicatedContentCount, multiTargetOverlapCount, postsCount, commentsCount }, {
-    deduplicatedContentCount: 5, multiTargetOverlapCount: 1, postsCount: 3, commentsCount: 2,
-  });
-  for (const [label, count] of [["Keyword A", 4], ["Keyword B", 2]] as const) {
-    const keyword = full.keywords.data.rows.find(row => row.label === label);
-    assert.equal(keyword?.contentCount, count);
-    assert.equal(keyword?.overlapCount, 1);
-  }
-  assert.equal((await overview([bA1, bB1])).scale.data.deduplicatedContentCount, 4);
-  assert.equal((await overview([])).scale.data.deduplicatedContentCount, 0);
-
-  const l2Payload = { lang: "zh", windowSplitAt: "2026-11-22T00:00:00.000Z" } as const;
-  const l2First = await app.inject({
-    method: "POST",
-    url: `/v1/projects/${projectId}/research/l2`,
-    headers: ownerHeaders,
-    payload: l2Payload,
-  });
-  assert.equal(l2First.statusCode, 200, l2First.body);
-  const l2FirstJson = l2First.json<L2ComparisonResponse>();
-  assert.equal(l2FirstJson.cacheStatus, "miss");
-  const ab = l2FirstJson.analyses.overlapMatrix.data.cells.find(
-    (c) => c.rowLabel === "Keyword A" && c.colLabel === "Keyword B",
-  );
-  assert.deepEqual([ab?.intersectionCount, ab?.unionCount, ab?.jaccardPct], [1, 5, 20]);
-  const { beforeSampleCount, afterSampleCount, rising } = l2First.json().analyses.windowTermShifts.data;
-  assert.deepEqual([beforeSampleCount, afterSampleCount], [3, 2]);
-  assert.ok(rising.some((row: { afterEvidenceIds: string[] }) => row.afterEvidenceIds.length > 0));
-
-  const l2Second = await app.inject({
-    method: "POST",
-    url: `/v1/projects/${projectId}/research/l2`,
-    headers: ownerHeaders,
-    payload: l2Payload,
-  });
-  assert.equal(l2Second.statusCode, 200);
-  assert.equal((l2Second.json() as { cacheStatus: string }).cacheStatus, "miss");
-
-  const { rows: [removed] } = await db.pool.query<{ id: string }>("SELECT id FROM content WHERE external_id='t3_res2'");
-  await db.pool.query("UPDATE content SET availability='deleted' WHERE id=$1", [removed.id]);
-  try {
-    assert.equal((await overview(fullSelection)).scale.data.deduplicatedContentCount, 4, "L1 must not reuse unavailable content");
-    const afterRemoval = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/l2`, headers: ownerHeaders, payload: l2Payload });
-    assert.equal(afterRemoval.statusCode, 200, afterRemoval.body);
-    assert.equal(afterRemoval.json().sampledCount, 4, "L2 must not reuse unavailable content");
-  } finally {
-    await db.pool.query("UPDATE content SET availability='available' WHERE id=$1", [removed.id]);
-  }
-
-  const byBatch = await app.inject({
-    method: "POST",
-    url: `/v1/projects/${projectId}/research/l2`,
-    headers: ownerHeaders,
-    payload: { lang: "zh", compareMode: "batch" },
-  });
-  assert.equal(byBatch.statusCode, 200, byBatch.body);
-  const batchCells = (byBatch.json() as typeof l2FirstJson).analyses.overlapMatrix.data.cells;
-  assert.equal(batchCells.length, 9);
-  assert.ok(batchCells.some((cell) => cell.rowLabel !== cell.colLabel && cell.jaccardPct === 25));
-
   await t.test("R6 automatic discovery needs no definitions and pages evidence on the same authorized sample", async () => {
     const url = `/v1/projects/${projectId}/research/discovery`;
     assert.equal((await app.inject({ method: "POST", url, headers: { origin }, payload: {} })).statusCode, 401);
@@ -323,18 +246,18 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
     const { rows: [item] } = await db.pool.query<{ id: string; title: string | null; body_text: string | null }>(
       "SELECT id, title, body_text FROM content WHERE external_id='t3_res4'");
     try {
-      await db.pool.query("UPDATE content SET title=NULL, body_text=NULL WHERE id=$1", [item.id]);
+      await db.pool.query("UPDATE content SET title=NULL, body_text=NULL,has_text=false,eligible_text=false WHERE id=$1", [item.id]);
       const noText = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: { scope: { batchIds: [bA2] } } });
       assert.equal(noText.statusCode, 200, noText.body);
       assert.equal(noText.json().status, "no_text");
-      await db.pool.query("UPDATE content SET body_text='الطاقة الشمسية ممتازة' WHERE id=$1", [item.id]);
+      await db.pool.query("UPDATE content SET body_text='الطاقة الشمسية ممتازة',has_text=true,eligible_text=true WHERE id=$1", [item.id]);
       const unsupported = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: { scope: { batchIds: [bA2] } } });
       assert.equal(unsupported.statusCode, 200, unsupported.body);
       assert.equal(unsupported.json().status, "no_recognized_tokens");
       const stale = await app.inject({ method: "POST", url, headers: ownerHeaders, payload: pageRequest });
       assert.equal(stale.statusCode, 409, stale.body);
     } finally {
-      await db.pool.query("UPDATE content SET title=$2, body_text=$3 WHERE id=$1", [item.id, item.title, item.body_text]);
+      await db.pool.query("UPDATE content SET title=$2, body_text=$3,has_text=true,eligible_text=true WHERE id=$1", [item.id, item.title, item.body_text]);
     }
     await db.pool.query("UPDATE intel_research_analysis_result SET expires_at=NOW()-interval '1 second' WHERE id=$1", [discovery.resultId]);
     assert.equal((await app.inject({ method: "POST", url, headers: ownerHeaders, payload: pageRequest })).statusCode, 410);
@@ -485,7 +408,7 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
     const { rows: [missingText] } = await db.pool.query<{ id: string; title: string; body_text: string }>(
       "SELECT id,title,body_text FROM content WHERE external_id='t3_res4'");
     try {
-      await db.pool.query("UPDATE content SET title=NULL,body_text=NULL WHERE id=$1", [missingText.id]);
+      await db.pool.query("UPDATE content SET title=NULL,body_text=NULL,has_text=false,eligible_text=false WHERE id=$1", [missingText.id]);
       const missing = await app.inject({ method: "POST", url, headers: ownerHeaders, payload });
       assert.equal(missing.statusCode, 200, missing.body);
       assert.equal(missing.json().sampling.sampledWithTextCount, 4);
@@ -494,7 +417,7 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
       assert.equal(missing.json().statistics.withoutTextCount, 1);
       assert.equal(missing.json().cells[0].sampleSharePct, 25);
     } finally {
-      await db.pool.query("UPDATE content SET title=$2,body_text=$3 WHERE id=$1", [missingText.id, missingText.title, missingText.body_text]);
+      await db.pool.query("UPDATE content SET title=$2,body_text=$3,has_text=true,eligible_text=true WHERE id=$1", [missingText.id, missingText.title, missingText.body_text]);
     }
 
     const register = await app.inject({ method: "POST", url: "/v1/auth/register", headers: { origin },
@@ -555,7 +478,7 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
     };
     const executor = (change: () => Promise<unknown>): CpuExecutor => ({
       async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-        const ready = typeof job === "function" ? await job() : job;
+        const ready = job;
         const result = analyzeMentionMatrix(ready.workerData as MentionAnalysisJob);
         await change();
         return result as T;
@@ -566,7 +489,7 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
       "SELECT id, body_text FROM content WHERE external_id='t3_res2'");
     const discoveryExecutor = (change: () => Promise<unknown>): CpuExecutor => ({
       async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-        const ready = typeof job === "function" ? await job() : job;
+        const ready = job;
         const result = analyzeResearchDiscovery(ready.workerData as DiscoveryAnalysisJob);
         await change();
         return result as T;
@@ -632,27 +555,6 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
       await db.pool.query("UPDATE monitor_project_batch SET status='enabled' WHERE project_id=$1 AND batch_id=$2", [projectId, bA1]);
     }
     try {
-      const withdrawnDuringL1 = afterFirstCommit(db.pool, () =>
-        db.pool.query("UPDATE content SET availability='deleted' WHERE id=$1", [item.id]));
-      await assert.rejects(runL1ResearchOverview(withdrawnDuringL1, actor, projectId), { statusCode: 409 });
-    } finally {
-      await db.pool.query("UPDATE content SET availability='available' WHERE id=$1", [item.id]);
-    }
-    const changingL2: CpuExecutor = {
-      async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-        const ready = typeof job === "function" ? await job() : job;
-        const result = analyzeL2(ready.workerData as L2AnalysisJob);
-        await db.pool.query("UPDATE content SET body_text='Changed during L2' WHERE id=$1", [item.id]);
-        return result as T;
-      },
-      async stop() {},
-    };
-    try {
-      await assert.rejects(runL2ResearchComparison(db.pool, actor, projectId, {}, changingL2), { statusCode: 409 });
-    } finally {
-      await db.pool.query("UPDATE content SET body_text=$2 WHERE id=$1", [item.id, item.body_text]);
-    }
-    try {
       await assert.rejects(runMentionMatrix(db.pool, actor, projectId, payload, executor(() =>
         db.pool.query("UPDATE app_session SET allowed_source_ids='{}'::uuid[] WHERE id=$1", [session.id]))), { statusCode: 404 });
     } finally {
@@ -698,6 +600,7 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
   assert.equal(result.task.sampleLimit, 50_000);
   assert.equal(result.task.sampleCount, 5);
   assert.equal(result.summary.inputLimits.byteBudgetReached, false);
+  const { rows: [removed] } = await db.pool.query<{ id: string }>("SELECT id FROM content WHERE external_id='t3_res2'");
   await db.pool.query("UPDATE content SET availability='deleted' WHERE id=$1", [removed.id]);
   try {
     const staleResult = await app.inject({ url: `/v1/projects/${projectId}/research/tasks/${createdId}/result`, headers: ownerHeaders });
@@ -813,11 +716,10 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
     const executor = createCpuExecutor({ concurrency: 1, maxQueued: 0 });
     const runtime = createResearchTaskRuntime(db.pool, executor);
     runtime.start();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    const occupant = executor.run(async () => {
-      await gate;
-      throw new Error("fixture released the CPU slot without running a worker");
+    const gate = new Int32Array(new SharedArrayBuffer(8));
+    const release = () => { Atomics.store(gate, 1, 1); Atomics.notify(gate, 1); };
+    const occupant = executor.run({
+      sourceEntry: "tests/helpers/cpu-job.ts", compiledEntry: "", workerData: { gate: gate.buffer }, timeoutMs: 15_000,
     }).catch(() => {});
     const create = () => createResearchTask(db.pool, actor, projectId,
       { taskType: "sentiment", scope: { lang: "en" }, config: { sampleLimit: 500 } }, randomUUID(), runtime);
@@ -855,24 +757,5 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
     }
   });
 
-  await t.test("L2 drops a stale scope and recovers from rejected admission", async () => {
-    let admissions = 0;
-    const executor: CpuExecutor = {
-      async run<T>(job: CpuJob<T> | (() => Promise<CpuJob<T>>)): Promise<T> {
-        if (++admissions === 1) throw new CpuExecutorBusyError();
-        const { workerData } = typeof job === "function" ? await job() : job;
-        return analyzeL2(workerData as L2AnalysisJob) as T;
-      },
-      async stop() {},
-    };
-    const compare = () => runL2ResearchComparison(db.pool, actor, projectId, l2Payload, executor);
-    // An old membership must not bypass admission for the new one.
-    await assert.rejects(compare(), CpuExecutorBusyError);
-    const [changed, peer] = await Promise.all([compare(), compare()]);
-    assert.equal(admissions, 3, "unsafe results must not be shared between requests");
-    assert.notEqual(changed.dataVersion, l2FirstJson.dataVersion);
-    assert.equal(changed.cacheStatus, "miss");
-    assert.equal(changed.sampledCount, 4);
-    assert.deepEqual(peer.analyses.overlapMatrix.data, changed.analyses.overlapMatrix.data);
-  });
+
 });

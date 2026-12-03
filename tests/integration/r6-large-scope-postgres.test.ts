@@ -25,20 +25,20 @@ test("R6 counts the complete scope above 100,000 records with bounded text input
     VALUES($1,'large fixture',$2,'private','source_filter',NOW(),NOW())`, [projectId, userId]);
   await db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2)", [projectId, sourceId]);
   await db.pool.query(`INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
-    availability,engagement_score,content_evidence_key,content_version_fetched_at)
+    availability,engagement_score,content_evidence_key,content_version_fetched_at,has_text,eligible_text)
     SELECT gen_random_uuid(),$1,'post','r6-large-' || i,
       CASE WHEN i % 20 = 0 THEN repeat('Portable grinder battery works. ',180) ELSE 'Portable grinder battery works' END,
-      TIMESTAMPTZ '2026-01-01' + (i % 90) * INTERVAL '1 day',NOW(),NOW(),'available',i % 100,'fixture',NOW()
+      TIMESTAMPTZ '2026-01-01' + (i % 90) * INTERVAL '1 day',NOW(),NOW(),'available',i % 100,'fixture',NOW(),true,true
     FROM generate_series(1,50001) i`, [platform.id]);
   await db.pool.query(`INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
     SELECT $1,id,NOW(),NOW() FROM content WHERE external_id LIKE 'r6-large-%'`, [sourceId]);
   await db.pool.query(`INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
-    availability,engagement_score,content_evidence_key,content_version_fetched_at)
-    VALUES(gen_random_uuid(),$1,'post','r6-outside','replacement',NOW(),NOW(),NOW(),'available',0,'fixture',NOW())`, [platform.id]);
+    availability,engagement_score,content_evidence_key,content_version_fetched_at,has_text,eligible_text)
+    VALUES(gen_random_uuid(),$1,'post','r6-outside','replacement',NOW(),NOW(),NOW(),'available',0,'fixture',NOW(),true,true)`, [platform.id]);
 
   const executor = (change?: () => Promise<unknown>): CpuExecutor => ({
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      const ready = typeof job === "function" ? await job() : job;
+      const ready = job;
       const result = analyzeResearchDiscovery(ready.workerData as DiscoveryAnalysisJob);
       if (change) await change();
       return result as T;
@@ -70,9 +70,9 @@ test("R6 counts the complete scope above 100,000 records with bounded text input
       SELECT $1,id,NOW(),NOW() FROM content WHERE external_id='r6-outside' AND EXISTS(SELECT 1 FROM removed)`, [sourceId, unsampled.id]))), { statusCode: 409 });
 
   await db.pool.query(`INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
-    availability,engagement_score,content_evidence_key,content_version_fetched_at)
+    availability,engagement_score,content_evidence_key,content_version_fetched_at,has_text,eligible_text)
     SELECT gen_random_uuid(),$1,'post','r6-boundary-' || i,'Solar battery charging',
-      TIMESTAMPTZ '2026-01-01' + (i % 90) * INTERVAL '1 day',NOW(),NOW(),'available',i % 100,'fixture',NOW()
+      TIMESTAMPTZ '2026-01-01' + (i % 90) * INTERVAL '1 day',NOW(),NOW(),'available',i % 100,'fixture',NOW(),true,true
     FROM generate_series(1,50000) i`, [platform.id]);
   await db.pool.query(`INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
     SELECT $1,id,NOW(),NOW() FROM content WHERE external_id LIKE 'r6-boundary-%' AND external_id <> 'r6-boundary-50000'`, [sourceId]);

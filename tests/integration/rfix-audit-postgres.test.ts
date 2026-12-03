@@ -11,7 +11,6 @@ const password = "audit-fixture-password";
 
 test("PG16 machine key and collection schedule audits commit with their writes", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, password, "owner@audit.test");
   const adminId = randomUUID();
   const viewerId = randomUUID();
@@ -28,6 +27,7 @@ test("PG16 machine key and collection schedule audits commit with their writes",
   const app = await buildApp({ pool: db.pool, origin, secureCookies: false,
     sessionSecret: "audit-fixture-secret-".repeat(2), providers: [new KaixContentConnector({ networkEnabled: false })] });
   t.after(() => app.close());
+  t.after(db.close);
   const login = async (email: string) => {
     const response = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { origin }, payload: { email, password } });
     assert.equal(response.statusCode, 200, response.body);

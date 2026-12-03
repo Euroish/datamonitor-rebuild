@@ -91,7 +91,6 @@ function makePost(
 
 test("content, feed and monitor reads isolate private batches; paused monitors reject new collects", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
 
   const origin = "http://visibility.test";
@@ -106,6 +105,7 @@ test("content, feed and monitor reads isolate private batches; paused monitors r
     publicRegistration: true,
   });
   t.after(() => app.close());
+  t.after(db.close);
 
   const ownerHeaders = await loginAs(app, origin, "owner@example.test", "fixture-password-123");
   for (const email of ["viewer-a@example.test", "viewer-b@example.test"]) {

@@ -13,7 +13,6 @@ const nextPassword = "another-long-unique-test-password";
 
 test("PG16 email ownership, password reset, invitation binding, and atomic challenge consumption", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, initialPassword, "owner@example.test");
   const sent = new Map<string, { token: string; purpose: string }>();
   const app = await buildApp({
@@ -28,6 +27,7 @@ test("PG16 email ownership, password reset, invitation binding, and atomic chall
     },
   });
   t.after(() => app.close());
+  t.after(db.close);
   const post = (url: string, payload: object, cookie?: string, remoteAddress?: string) =>
     app.inject({ method: "POST", url, payload, headers: { origin, ...(cookie ? { cookie } : {}) }, remoteAddress });
   const login = (email: string, password: string) => post("/v1/auth/login", { email, password });
@@ -82,7 +82,6 @@ test("PG16 email ownership, password reset, invitation binding, and atomic chall
 
 test("PG16 public email signup grants bounded self-service without granting operations access", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   const sent = new Map<string, string>();
   const kaix = new KaixContentConnector({ networkEnabled: true, apiToken: "fixture-only" }, async () => {
     throw new Error("This signup fixture must not contact a supplier");
@@ -99,6 +98,7 @@ test("PG16 public email signup grants bounded self-service without granting oper
     },
   });
   t.after(() => app.close());
+  t.after(db.close);
   const post = (url: string, payload: object, cookie?: string) => app.inject({
     method: "POST", url, payload, headers: { origin, ...(cookie ? { cookie } : {}) },
   });

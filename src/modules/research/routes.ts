@@ -3,9 +3,7 @@ import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool } from "pg";
 import { IdempotencyHeaders, ParamsId } from "../../../packages/contracts/src/common";
 import {
-  AnalysisScopeInput,
   CreateResearchTaskInput,
-  L2ComparisonInput,
   MentionMatrixInput,
   MentionMatrixResponse,
   MonitorMentionMatrixInput,
@@ -19,10 +17,8 @@ import {
 } from "../../../packages/contracts/src/research";
 import type { CpuExecutor } from "../../platform/cpu-executor";
 import { AppError } from "../../shared/errors";
-import { runL2ResearchComparison } from "./comparison";
 import { runMonitorResearchDiscovery, runResearchDiscovery } from "./discovery";
 import { runMentionMatrix, runMonitorMentionMatrix } from "./mention-matrix";
-import { runL1ResearchOverview } from "./overview";
 import { getProjectResearchScopeTree } from "./scope";
 import {
   cancelResearchTask,
@@ -66,14 +62,6 @@ export async function researchRoutes(
   api.get("/v1/projects/:id/research/scope",
     { onRequest: startDeadline, config: readAuth, schema: { params: ParamsId } },
     (request) => getProjectResearchScopeTree(pool, request.actor!, request.params.id, signals.get(request)));
-
-  api.post("/v1/projects/:id/research/l1",
-    { onRequest: startDeadline, config: browserAuth, schema: { params: ParamsId, body: AnalysisScopeInput } },
-    (request) => runL1ResearchOverview(pool, request.actor!, request.params.id, request.body, signals.get(request)));
-
-  api.post("/v1/projects/:id/research/l2",
-    { onRequest: startDeadline, config: browserAuth, schema: { params: ParamsId, body: L2ComparisonInput } },
-    (request) => runL2ResearchComparison(pool, request.actor!, request.params.id, request.body, cpuExecutor, signals.get(request)));
 
   api.post("/v1/projects/:id/research/discovery",
     { onRequest: startDeadline, config: browserAuth, schema: { params: ParamsId, body: ResearchDiscoveryInput, response: { 200: ResearchDiscoveryResponse } } },

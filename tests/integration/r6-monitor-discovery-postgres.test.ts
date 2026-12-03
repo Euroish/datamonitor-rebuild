@@ -13,11 +13,11 @@ import { testDatabase } from "../helpers/database";
 
 test("monitor discovery and matrix use the authorized stored scope without creating projects or collection jobs", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   const origin = "http://monitor-research.test";
   const secret = "monitor-research-fixture-secret".repeat(2);
   const app = await buildApp({ pool: db.pool, origin, sessionSecret: secret, secureCookies: false, providers: [], publicRead: true });
   t.after(() => app.close());
+  t.after(db.close);
 
   const viewerId = randomUUID();
   const otherId = randomUUID();
@@ -55,8 +55,8 @@ test("monitor discovery and matrix use the authorized stored scope without creat
   const texts = ["coffee grinder breaks", "hiddenprivate secret", "coffee grinder works", "coffee manual grinder", "outsidemonitor secret", "tea infuser"];
   for (const [index, id] of contents.entries()) {
     await db.pool.query(`INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
-      availability,engagement_score,content_evidence_key,content_version_fetched_at)
-      VALUES($1,$2,'post',$3,$4,$5,$6,NOW(),'available',0,$3,NOW())`,
+      availability,engagement_score,content_evidence_key,content_version_fetched_at,has_text,eligible_text)
+      VALUES($1,$2,'post',$3,$4,$5,$6,NOW(),'available',0,$3,NOW(),true,true)`,
     [id, platform.id, `r6-monitor-${index}`, texts[index], index === 5 ? null : `2026-01-0${index + 1}T00:00:00Z`,
       index === 5 ? "2026-01-03T12:00:00Z" : "2026-01-10T00:00:00Z"]);
     const sourceId = index === 3 ? sources[1] : index === 4 ? sources[2] : sources[0];
@@ -231,7 +231,7 @@ test("monitor discovery and matrix use the authorized stored scope without creat
 
   const executor = (change: () => Promise<unknown>): CpuExecutor => ({
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      const ready = typeof job === "function" ? await job() : job;
+      const ready = job;
       const output = analyzeResearchDiscovery(ready.workerData as DiscoveryAnalysisJob);
       await change();
       return output as T;
@@ -240,7 +240,7 @@ test("monitor discovery and matrix use the authorized stored scope without creat
   });
   const matrixExecutor = (change: () => Promise<unknown>): CpuExecutor => ({
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      const ready = typeof job === "function" ? await job() : job;
+      const ready = job;
       const output = analyzeMentionMatrix(ready.workerData as MentionAnalysisJob);
       await change();
       return output as T;

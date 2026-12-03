@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Pool } from "pg";
 import { buildApp } from "../../apps/api/src/app";
-import type { Actor } from "../../packages/contracts/src/access";
 import { bootstrapOwner } from "../../src/modules/access/sql";
-import { runL1ResearchOverview } from "../../src/modules/research/overview";
 import type { CpuExecutor } from "../../src/platform/cpu-executor";
 import { AppError } from "../../src/shared/errors";
 import { transaction } from "../../src/storage/db";
@@ -40,38 +37,6 @@ test("cancelled research DB work releases pool waiters and stops active SQL", as
   }
   assert.equal(running, false, "client disconnect must actually terminate the PostgreSQL statement");
 
-  let release!: () => void, bothStarted!: () => void, entered = 0;
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  const startedBoth = new Promise<void>(resolve => { bothStarted = resolve; });
-  const blockedPool = new Proxy(db.pool, { get(target, property) {
-    if (property === "connect") return async () => {
-      const client = await target.connect();
-      return new Proxy(client, { get(inner, key) {
-        if (key === "query") return async (...args: unknown[]) => {
-          const result = await Reflect.apply(inner.query, inner, args);
-          if (args[0] === "BEGIN") { if (++entered === 2) bothStarted(); await gate; }
-          return result;
-        };
-        const value: unknown = Reflect.get(inner, key, inner);
-        return typeof value === "function" ? value.bind(inner) : value;
-      } });
-    };
-    const value: unknown = Reflect.get(target, property, target);
-    return typeof value === "function" ? value.bind(target) : value;
-  } });
-  const actor: Actor = { userId: randomUUID(), sessionId: randomUUID(), email: "fixture@example.test",
-    role: "owner", clientKind: "browser", scopes: [], allowedSourceIds: null };
-  const projectId = randomUUID();
-  const activeOverviews = Promise.allSettled([runL1ResearchOverview(blockedPool, actor, projectId), runL1ResearchOverview(blockedPool, actor, projectId)]);
-  try {
-    await startedBoth;
-    await assert.rejects(runL1ResearchOverview(blockedPool, actor, projectId), { statusCode: 503 });
-  } finally {
-    release();
-    await activeOverviews;
-  }
-  await assert.rejects(runL1ResearchOverview(db.pool, actor, projectId), { statusCode: 404 });
-
   await t.test("a live HTTP request times out and aborts admitted work", { timeout: 40_000 }, async (subtest) => {
     await bootstrapOwner(db.pool, "fixture-password-123", "deadline@example.test");
     let markEntered!: (signal: AbortSignal) => void;
@@ -102,9 +67,12 @@ test("cancelled research DB work releases pool waiters and stops active SQL", as
     assert.equal(login.status, 200);
     const cookie = login.headers.get("set-cookie")?.split(";")[0];
     assert.ok(cookie);
+    const created = await app.inject({ method: "POST", url: "/v1/projects", headers: { origin, cookie },
+      payload: { name: "Deadline fixture", sourceIds: [], datasetMode: "batch", visibility: "private" } });
+    assert.equal(created.statusCode, 200, created.body);
     subtest.mock.timers.enable({ apis: ["setTimeout"] });
     try {
-      const response = fetch(`${base}/v1/projects/${randomUUID()}/research/discovery`, {
+      const response = fetch(`${base}/v1/projects/${created.json().id}/research/discovery`, {
         method: "POST", headers: { origin, cookie, "content-type": "application/json" }, body: "{}",
         signal: AbortSignal.timeout(35_000),
       });
