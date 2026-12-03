@@ -103,8 +103,8 @@ function sampleProjection(ctx: ScopedResearchContext) {
     ${textAvailable("LEFT(c.title, 512)", "LEFT(c.body_text, 4000)")} AS eligible_text`;
 }
 function selectedRecords(scopeLimit: number | null) {
-  return `SELECT d.* FROM dedup_content d ORDER BY d.id
-    ${scopeLimit === null ? "" : `LIMIT ${scopeLimit + 1}`}`;
+  return `SELECT d.* FROM dedup_content d
+    ${scopeLimit === null ? "" : `ORDER BY d.id LIMIT ${scopeLimit + 1}`}`;
 }
 async function readScopeIdentity(client: PoolClient, actor: Actor, ctx: ScopedResearchContext, scopeLimit: number | null) {
   if (ctx.scope.emptySelection) return { scope_count: 0, scope_fingerprint: emptyScopeFingerprint };
@@ -169,9 +169,9 @@ export async function loadResearchSample(
          COUNT(*)::int AS "totalCount", COUNT(*) FILTER (WHERE has_text)::int AS "availableTextCount"
        FROM selected WHERE ts IS NOT NULL GROUP BY 1
      ) SELECT ${scopeIdentity},
-       (SELECT COUNT(*)::int FROM selected WHERE has_text) AS available_text_count,
-       (SELECT COUNT(*)::int FROM selected WHERE eligible_text) AS eligible_text_count,
-       (SELECT COUNT(*)::int FROM selected WHERE ts IS NULL) AS undated_count,
+       COUNT(*) FILTER (WHERE has_text)::int AS available_text_count,
+       COUNT(*) FILTER (WHERE eligible_text)::int AS eligible_text_count,
+       COUNT(*) FILTER (WHERE ts IS NULL)::int AS undated_count,
        (SELECT COALESCE(json_agg(p ORDER BY p.platform), '[]'::json) FROM (
          SELECT platform, COUNT(*)::int AS "totalCount", COUNT(*) FILTER (WHERE has_text)::int AS "availableTextCount"
          FROM selected GROUP BY platform
@@ -195,7 +195,7 @@ export async function loadResearchSample(
     undated_sample_count: number;
   }>(
     `${selectedCte}, tiers AS (
-       SELECT s.*,
+       SELECT s.id, s.platform, s.ts,
          CASE WHEN ts IS NULL THEN 0 ELSE NTILE(3) OVER (PARTITION BY platform, (ts IS NULL) ORDER BY ts, id) END AS time_tier,
          NTILE(3) OVER (PARTITION BY platform ORDER BY COALESCE(engagement_score, 0), id) AS engagement_tier,
          md5(id::text || ':' || ${seedParam}::text) AS sample_hash
@@ -204,7 +204,8 @@ export async function loadResearchSample(
        SELECT t.*, ROW_NUMBER() OVER (PARTITION BY platform, time_tier, engagement_tier ORDER BY sample_hash, id) AS stratum_rank
        FROM tiers t
      ), ranked AS MATERIALIZED (
-       SELECT s.*, ROW_NUMBER() OVER (ORDER BY stratum_rank, sample_hash, id) AS sample_ord FROM stratified s
+       SELECT s.id, s.platform, s.ts, s.time_tier, s.engagement_tier,
+         ROW_NUMBER() OVER (ORDER BY stratum_rank, sample_hash, id) AS sample_ord FROM stratified s
      ), ${selection === "all" ? `full_size AS MATERIALIZED (
        SELECT COALESCE(SUM(COALESCE(octet_length(c.title), 0)::bigint + COALESCE(octet_length(c.body_text), 0) +
          COALESCE(octet_length(c.author_handle), 0) + COALESCE(octet_length(ref.value->>'kind'), 0) +
