@@ -9,4 +9,4 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-继续开发先看[当前状态](docs/status.md)与[二开重构主计划](docs/plans/v2-reconstruction.md)：[R Fix](docs/plans/r-fix.md) 与 R6 首阶段后端已部署：完整授权存量统计及最多 5,000 条分层文本投影分析；真实长正文规模、生产浏览器和 R7 客户端联验仍待完成。启动、PG16 集成和编译冒烟见[开发手册](docs/development.md)；现行架构、API 契约和运行手册见[文档索引](docs/README.md)。
+继续开发先看[当前状态](docs/status.md)与[二开重构主计划](docs/plans/v2-reconstruction.md)：[R Fix](docs/plans/r-fix.md) 与 R6 首阶段后端已部署：完整授权存量统计及最多 5,000 条分层文本投影分析；项目研究已通过真实浏览器、115,045 条完整范围与实际 5,000 条文本/证据验收；监测入口真实语料、R7 客户端及并发/性能联验仍待完成。启动、PG16 集成和编译冒烟见[开发手册](docs/development.md)；现行架构、API 契约和运行手册见[文档索引](docs/README.md)。
