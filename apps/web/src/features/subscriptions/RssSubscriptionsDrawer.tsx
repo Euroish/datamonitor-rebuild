@@ -713,8 +713,26 @@ export default function RssSubscriptionsDrawer({
                   检查链接
                 </Button>
               </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11.5px] text-[var(--color-ink-muted)]">一键试试：</span>
+                {[
+                  { label: "Cloudflare Blog", url: "https://blog.cloudflare.com/rss/" },
+                  { label: "GitHub Blog", url: "https://github.blog/feed/" },
+                  { label: "Hugging Face", url: "https://huggingface.co/blog/feed.xml" },
+                  { label: "Simon Willison", url: "https://simonwillison.net/atom/everything/" },
+                ].map((preset) => (
+                  <button
+                    key={preset.url}
+                    type="button"
+                    onClick={() => setRawUrl(preset.url)}
+                    className="cursor-pointer rounded-full bg-[var(--color-inset)] px-2.5 py-0.5 text-[11.5px] text-[var(--color-ink-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-ink)]"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
               <p className="text-[12px] text-[var(--color-ink-muted)]">
-                粘贴博客首页或 RSS 地址后按回车，先看最近文章，满意后再加入订阅。
+                点上方推荐源或粘贴博客链接，先看最近更新的文章，满意后再加入订阅。
               </p>
             </form>
 

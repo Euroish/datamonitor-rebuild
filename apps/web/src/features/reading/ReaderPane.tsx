@@ -1,7 +1,19 @@
-import { Bookmark, ExternalLink, Languages, Link2, Sparkles, ThumbsUp } from "lucide-react";
+import {
+  ArrowLeft,
+  Bookmark,
+  ExternalLink,
+  Images,
+  Languages,
+  Link2,
+  Loader2,
+  MessageSquare,
+  Sparkles,
+  ThumbsUp,
+} from "lucide-react";
 import * as m from "motion/react-m";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import type { ContentTranslationDto } from "@/api/contracts";
 import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
 import { ImageLightbox } from "@/ui/ImageLightbox";
@@ -13,33 +25,54 @@ interface ReaderPaneProps {
   compact?: boolean;
   isBookmarked: boolean;
   isUseful: boolean;
-  showOriginalLang: boolean;
+  preferChinese: boolean;
   onToggleLang: () => void;
   onToggleBookmark: () => void;
   onToggleUseful: () => void;
+  isDetailLoading?: boolean;
+  isThreadLoading?: boolean;
+  isTranslating?: boolean;
+  onRequestTranslation?: () => void;
+  backBannerLabel?: string | null;
+  onBackFromItem?: () => void;
+  commentTranslations?: Readonly<Record<string, ContentTranslationDto>>;
+  showTranslatedComments?: boolean;
+  translatingComments?: boolean;
+  onToggleTranslateComments?: () => void;
 }
 
 /**
- * Warm paper editorial reader with GPU reading progress hairline, click-to-zoom lightbox,
- * bilingual summary toggle, and smooth crossfade transitions.
+ * Warm paper editorial reader with GPU reading progress hairline, multi-image gallery + lightbox,
+ * detail Chinese summary/keyPoints toggle, full cleaned body, and translatable discussion thread.
  */
 export function ReaderPane({
   article,
   compact = false,
   isBookmarked,
   isUseful,
-  showOriginalLang,
+  preferChinese,
   onToggleLang,
   onToggleBookmark,
   onToggleUseful,
+  isDetailLoading = false,
+  isThreadLoading = false,
+  isTranslating = false,
+  onRequestTranslation,
+  backBannerLabel,
+  onBackFromItem,
+  commentTranslations,
+  showTranslatedComments = false,
+  translatingComments = false,
+  onToggleTranslateComments,
 }: ReaderPaneProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [readProgress, setReadProgress] = useState(0);
-  const [coverBroken, setCoverBroken] = useState(false);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [brokenUrls, setBrokenUrls] = useState<Record<string, boolean>>({});
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
 
   useEffect(() => {
-    setCoverBroken(false);
+    setBrokenUrls({});
+    setLightboxSrc(null);
     setReadProgress(0);
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
@@ -64,15 +97,54 @@ export function ReaderPane({
     }
   };
 
-  const hasBilingual = Boolean(article.originalHeadline || article.originalTldr);
+  const validImages = useMemo(
+    () => article.images.filter((img) => !brokenUrls[img.url]),
+    [article.images, brokenUrls],
+  );
+  const primaryImage = validImages[0] ?? null;
+  const extraImages = validImages.slice(1);
+
+  const hasReadyTranslation =
+    article.translationStatus === "ready" &&
+    Boolean(article.originalHeadline || article.originalTldr || article.keyPoints.length > 0);
+  const canRequestLiveTranslation =
+    article.isLiveRecord &&
+    !hasReadyTranslation &&
+    article.translationStatus !== "not_needed" &&
+    Boolean(onRequestTranslation);
+
   const displayHeadline =
-    showOriginalLang && article.originalHeadline ? article.originalHeadline : article.headline;
+    !preferChinese && article.originalHeadline ? article.originalHeadline : article.headline;
   const displayTldr =
-    showOriginalLang && article.originalTldr ? article.originalTldr : article.tldr;
+    !preferChinese && article.originalTldr ? article.originalTldr : article.tldr;
+  const firstBodyParagraph = article.body[0] ?? "";
+  const tldrDuplicatesBody =
+    !hasReadyTranslation &&
+    Boolean(displayTldr) &&
+    Boolean(firstBodyParagraph) &&
+    firstBodyParagraph.startsWith(displayTldr.slice(0, Math.min(48, displayTldr.length)));
+  const showSummaryBox =
+    (Boolean(displayTldr) && !tldrDuplicatesBody) ||
+    (preferChinese && article.keyPoints.length > 0);
   const authorInitial = article.authorHandle.replace(/^[@u/]+/, "").slice(0, 1).toUpperCase();
+  const hasRealCommentsToTranslate = article.comments.some((c) => Boolean(c.id));
 
   return (
     <div className="relative flex h-full flex-col">
+      {backBannerLabel && onBackFromItem ? (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-canvas)] px-5 py-2 text-[12.5px]">
+          <button
+            type="button"
+            onClick={onBackFromItem}
+            className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-[var(--color-ink)] transition-colors hover:text-[var(--color-accent)]"
+          >
+            <ArrowLeft className="size-3.5" />
+            <span>{backBannerLabel}</span>
+          </button>
+          <span className="text-[11.5px] text-[var(--color-ink-muted)]">独立打开的帖子</span>
+        </div>
+      ) : null}
+
       {!compact ? (
         <div className="relative flex h-13 shrink-0 items-center justify-between gap-3 bg-[var(--color-paper)]/90 px-7 backdrop-blur-md">
           <div className="flex min-w-0 items-center gap-2 text-[12.5px] text-[var(--color-ink-muted)]">
@@ -90,16 +162,32 @@ export function ReaderPane({
             <Badge variant="neutral">{article.completeness}</Badge>
           </div>
 
-          <div className="flex items-center gap-1">
-            {hasBilingual ? (
+          <div className="flex shrink-0 items-center gap-1">
+            {hasReadyTranslation ? (
               <Button
                 variant="ghost"
                 size="sm"
-                active={showOriginalLang}
+                active={preferChinese}
                 onClick={onToggleLang}
                 icon={<Languages className="size-3.5" />}
               >
-                {showOriginalLang ? "查看中文" : "对照原文"}
+                {preferChinese ? "对照原文" : "查看中文"}
+              </Button>
+            ) : canRequestLiveTranslation ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={isTranslating}
+                onClick={onRequestTranslation}
+                icon={
+                  isTranslating ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Languages className="size-3.5" />
+                  )
+                }
+              >
+                {isTranslating ? "翻译中…" : "翻译摘要"}
               </Button>
             ) : null}
             <Button
@@ -116,15 +204,9 @@ export function ReaderPane({
               size="sm"
               active={isBookmarked}
               onClick={onToggleBookmark}
-              icon={
-                <Bookmark
-                  className={`size-3.5 ${
-                    isBookmarked ? "fill-[var(--color-accent)] text-[var(--color-accent)]" : ""
-                  }`}
-                />
-              }
+              icon={<Bookmark className={`size-3.5 ${isBookmarked ? "fill-current" : ""}`} />}
             >
-              {isBookmarked ? "已收藏" : "收藏"}
+              {isBookmarked ? "已存" : "稍后读"}
             </Button>
             <Button
               variant="ghost"
@@ -133,48 +215,115 @@ export function ReaderPane({
               onClick={handleCopyLink}
               icon={<Link2 className="size-3.5" />}
             />
-            <Button
-              variant="secondary"
-              size="sm"
-              render={<a href={article.url} target="_blank" rel="noreferrer" />}
-              icon={<ExternalLink className="size-3.5" />}
-            >
-              原文
-            </Button>
+            {article.url && article.url !== "#" ? (
+              <a
+                href={article.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="tactile-press inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] px-2.5 text-[12px] font-medium text-[var(--color-ink-secondary)] transition-colors hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
+              >
+                原文
+                <ExternalLink className="size-3" />
+              </a>
+            ) : null}
           </div>
 
-          {/* 2px GPU-composited reading scroll progress hairline */}
+          {/* GPU-accelerated reading progress hairline */}
           <div
             aria-hidden="true"
-            style={{ transform: `scaleX(${readProgress})` }}
-            className="pointer-events-none absolute right-0 bottom-0 left-0 h-[2px] origin-left bg-[var(--color-accent)]/65 transition-transform duration-100 ease-out"
-          />
+            className="pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] bg-[var(--color-border-subtle)]"
+          >
+            <div
+              className="h-full origin-left bg-[var(--color-accent)] transition-transform duration-75 ease-out"
+              style={{ transform: `scaleX(${readProgress})` }}
+            />
+          </div>
         </div>
-      ) : null}
+      ) : (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] pb-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="neutral">{article.completeness}</Badge>
+            {hasReadyTranslation ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                active={preferChinese}
+                onClick={onToggleLang}
+                icon={<Languages className="size-3.5" />}
+              >
+                {preferChinese ? "看原文" : "看中文"}
+              </Button>
+            ) : canRequestLiveTranslation ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={isTranslating}
+                onClick={onRequestTranslation}
+                icon={
+                  isTranslating ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <Languages className="size-3.5" />
+                  )
+                }
+              >
+                {isTranslating ? "翻译中…" : "翻译摘要"}
+              </Button>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="ghost"
+              size="sm"
+              active={isBookmarked}
+              onClick={onToggleBookmark}
+              icon={<Bookmark className={`size-3.5 ${isBookmarked ? "fill-current" : ""}`} />}
+            >
+              {isBookmarked ? "已存" : "稍后读"}
+            </Button>
+            {article.url && article.url !== "#" ? (
+              <a
+                href={article.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-7 items-center gap-1 rounded-[var(--radius-control)] bg-[var(--color-inset)] px-2.5 text-[12px] font-medium text-[var(--color-ink)] hover:bg-[var(--color-border-subtle)]"
+              >
+                查看原网页
+                <ExternalLink className="size-3" />
+              </a>
+            ) : null}
+          </div>
+        </div>
+      )}
 
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className={compact ? "space-y-6" : "flex-1 overflow-y-auto px-8 pt-6 pb-20 xl:px-14"}
+        className={`min-h-0 flex-1 overflow-y-auto ${compact ? "px-1 pb-6" : "px-7 pt-8 pb-16 sm:px-10"}`}
       >
-        <m.div
+        <m.article
           key={article.id}
-          initial={{ opacity: 0.72, y: 4 }}
+          initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.18, ease: EASE_EDITORIAL }}
-          className={compact ? "space-y-6" : "mx-auto max-w-[660px] space-y-7"}
+          transition={{ duration: 0.2, ease: EASE_EDITORIAL }}
+          className="mx-auto max-w-[680px] space-y-6"
         >
-          <header className="space-y-4">
-            <h1 className="text-[23px] leading-[1.38] font-semibold tracking-[-0.025em] text-balance text-[var(--color-ink)] sm:text-[27px]">
+          {/* Editorial Headline & Author Metadata */}
+          <header className="space-y-3">
+            <h1 className="text-[22px] leading-[1.35] font-semibold tracking-[-0.024em] text-[var(--color-ink)] sm:text-[25px]">
               {displayHeadline}
             </h1>
-
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12.5px] text-[var(--color-ink-muted)] tabular-nums">
-              <span className="inline-flex items-center gap-2">
-                <span className="inline-flex size-6 items-center justify-center rounded-full bg-[var(--color-inset)] text-[11px] font-semibold text-[var(--color-ink-secondary)]">
-                  {authorInitial}
+            {preferChinese && article.originalHeadline && article.originalHeadline !== displayHeadline ? (
+              <p className="text-[13px] leading-[1.5] text-[var(--color-ink-muted)]">
+                {article.originalHeadline}
+              </p>
+            ) : null}
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--color-ink-muted)] tabular-nums">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="inline-flex size-5 items-center justify-center rounded-full bg-[var(--color-inset)] text-[10px] font-semibold text-[var(--color-ink-secondary)]">
+                  {authorInitial || "S"}
                 </span>
-                <span className="font-medium text-[var(--color-ink-body)]">
+                <span className="font-medium text-[var(--color-ink-secondary)]">
                   {article.authorHandle}
                 </span>
               </span>
@@ -186,101 +335,223 @@ export function ReaderPane({
                   ? `发布时间未知（${article.publishedLabel}）`
                   : `发布于 ${article.publishedLabel}`}
               </span>
-              <span aria-hidden="true" className="opacity-45">
-                ·
-              </span>
-              <span>{article.corroborationCount} 处来源</span>
+              {article.corroborationCount > 1 ? (
+                <>
+                  <span aria-hidden="true" className="opacity-45">
+                    ·
+                  </span>
+                  <span>{article.corroborationCount} 处来源</span>
+                </>
+              ) : null}
             </div>
           </header>
 
-          {/* Borderless Warm Paper TL;DR Inset */}
-          <div
-            data-slot="editorial-tldr"
-            className="rounded-[var(--radius-panel)] bg-[var(--color-inset)] px-5 py-4"
-          >
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-ink-secondary)]">
-                <Sparkles className="size-3.5 text-[var(--color-accent)]" />
-                <span>摘要</span>
-              </span>
-              {hasBilingual ? (
-                <span className="text-[11px] text-[var(--color-ink-muted)]">
-                  {showOriginalLang ? "英文原文摘要" : "中文摘要"}
+          {/* Warm Paper Summary & Key Points (hidden when untranslated snippet duplicates body[0]) */}
+          {showSummaryBox ? (
+            <div
+              data-slot="editorial-tldr"
+              className="rounded-[var(--radius-panel)] bg-[var(--color-inset)] px-5 py-4"
+            >
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-ink-secondary)]">
+                  <Sparkles className="size-3.5 text-[var(--color-accent)]" />
+                  <span>{preferChinese && article.keyPoints.length > 0 ? "中文要点与摘要" : "摘要"}</span>
                 </span>
+                {hasReadyTranslation ? (
+                  <span className="text-[11px] text-[var(--color-ink-muted)]">
+                    {preferChinese ? "已译为中文" : "原文摘要"}
+                  </span>
+                ) : null}
+              </div>
+              {displayTldr ? (
+                <p className="text-[14.5px] leading-[1.76] text-[var(--color-ink-body)]">
+                  {displayTldr}
+                </p>
+              ) : null}
+              {preferChinese && article.keyPoints.length > 0 ? (
+                <ul className="mt-2.5 space-y-1.5 border-t border-[var(--color-border-subtle)] pt-2.5 text-[13.5px] leading-[1.65] text-[var(--color-ink-body)]">
+                  {article.keyPoints.map((pt, i) => (
+                    <li key={i} className="flex items-start gap-2">
+                      <span
+                        aria-hidden="true"
+                        className="mt-2 size-1.5 shrink-0 rounded-full bg-[var(--color-accent)]"
+                      />
+                      <span>{pt}</span>
+                    </li>
+                  ))}
+                </ul>
               ) : null}
             </div>
-            <p className="text-[14.5px] leading-[1.78] text-[var(--color-ink-body)]">
-              {displayTldr}
-            </p>
-          </div>
-
-          {/* Click-to-zoom Soft Editorial Cover */}
-          {article.coverUrl && !coverBroken ? (
-            <figure>
-              <button
-                type="button"
-                onClick={() => setLightboxOpen(true)}
-                aria-label="点击放大查看封面插图"
-                className="group block w-full cursor-zoom-in overflow-hidden rounded-[var(--radius-panel)] bg-[var(--color-inset)] ring-1 ring-[var(--color-border-subtle)] outline-none"
-              >
-                <img
-                  src={article.coverUrl}
-                  alt={article.headline}
-                  referrerPolicy="no-referrer"
-                  onError={() => setCoverBroken(true)}
-                  className="aspect-[16/9] w-full object-cover transition-transform duration-300 ease-[var(--sift-ease-out)] group-hover:scale-[1.015]"
-                />
-              </button>
-            </figure>
           ) : null}
 
-          <div className="space-y-5 text-[16px] leading-[1.88] text-[var(--color-ink-body)]">
-            {article.body.map((paragraph, idx) => (
-              <p key={idx}>{paragraph}</p>
-            ))}
-          </div>
+          {/* Primary Cover + Multi-Image Crawled RSS/Reddit Gallery */}
+          {primaryImage ? (
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setLightboxSrc(primaryImage.url)}
+                aria-label="点击放大查看封面图"
+                className="group relative block w-full cursor-zoom-in overflow-hidden rounded-[var(--radius-panel)] bg-[var(--color-inset)] ring-1 ring-black/[0.05] focus-visible:ring-2 focus-visible:ring-[var(--color-accent)] focus-visible:outline-none"
+              >
+                <img
+                  src={primaryImage.url}
+                  alt={primaryImage.altText || displayHeadline}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={() =>
+                    setBrokenUrls((prev) => ({ ...prev, [primaryImage.url]: true }))
+                  }
+                  className="max-h-[380px] w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.015]"
+                />
+                <span className="pointer-events-none absolute right-3 bottom-3 inline-flex items-center gap-1 rounded-full bg-[#1C1917]/68 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 backdrop-blur-xs transition-opacity group-hover:opacity-100">
+                  <Images className="size-3" />
+                  {validImages.length > 1 ? `查看大图（共 ${validImages.length} 张）` : "点击查看大图"}
+                </span>
+              </button>
 
-          <section className="space-y-4 border-t border-[var(--color-border-subtle)] pt-7">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--color-ink)]">
-                社区讨论与上下文
-              </h2>
-              <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">
-                已收录 {article.collectedComments} 条 / 平台报告 {article.reportedComments} 条
-              </span>
+              {extraImages.length > 0 ? (
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                  {extraImages.map((img, idx) => (
+                    <button
+                      key={img.url}
+                      type="button"
+                      onClick={() => setLightboxSrc(img.url)}
+                      aria-label={`查看第 ${idx + 2} 张配图`}
+                      className="group aspect-[4/3] cursor-zoom-in overflow-hidden rounded-[10px] bg-[var(--color-inset)] ring-1 ring-black/[0.05]"
+                    >
+                      <img
+                        src={img.url}
+                        alt={img.altText || `配图 ${idx + 2}`}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        onError={() => setBrokenUrls((prev) => ({ ...prev, [img.url]: true }))}
+                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
+                      />
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
+          ) : null}
 
-            {article.comments.length > 0 ? (
-              <div className="divide-y divide-[var(--color-border-subtle)]">
-                {article.comments.map((comment, idx) => (
-                  <div key={idx} className="py-3.5 first:pt-1 last:pb-0">
-                    <div className="mb-1.5 flex items-center justify-between text-[12px] text-[var(--color-ink-muted)] tabular-nums">
-                      <span className="font-medium text-[var(--color-ink-body)]">
-                        {comment.author}
-                      </span>
-                      <span>
-                        {comment.time} · 赞同 {comment.score}
-                      </span>
-                    </div>
-                    <p className="text-[14px] leading-[1.72] text-[var(--color-ink-secondary)]">
-                      {comment.text}
-                    </p>
-                  </div>
-                ))}
+          {/* Full Cleaned Body Text */}
+          <div className="space-y-4 text-[15.5px] leading-[1.85] text-[var(--color-ink-body)]">
+            {isDetailLoading && article.body.length <= 1 ? (
+              <div className="space-y-3 py-2" aria-label="正在加载正文">
+                <div className="h-4 w-11/12 animate-pulse rounded bg-[var(--color-inset)]" />
+                <div className="h-4 w-full animate-pulse rounded bg-[var(--color-inset)]" />
+                <div className="h-4 w-4/5 animate-pulse rounded bg-[var(--color-inset)]" />
               </div>
+            ) : article.body.length > 0 ? (
+              article.body.map((para, idx) => <p key={idx}>{para}</p>)
             ) : (
-              <p className="rounded-[var(--radius-tile)] bg-[var(--color-canvas)] px-4 py-3 text-[13px] text-[var(--color-ink-muted)]">
-                该条目当前仅保留主帖与基础互动计数，点击右上角「原文」可前往源站点查看完整讨论串。
+              <p className="text-[14px] text-[var(--color-ink-muted)]">
+                该条目当前仅收录了标题或链接，可点击右上角「原文」直接阅读完整网页。
               </p>
             )}
+          </div>
+
+          {/* Real Discussion & Thread Comments */}
+          <section
+            aria-label="相关评论"
+            className="border-t border-[var(--color-border-subtle)] pt-6"
+          >
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <MessageSquare className="size-4 text-[var(--color-ink-muted)]" />
+                <h2 className="text-[14px] font-semibold text-[var(--color-ink)]">相关评论</h2>
+                {isThreadLoading ? (
+                  <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-ink-muted)]">
+                    <Loader2 className="size-3 animate-spin" />
+                    加载评论…
+                  </span>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2">
+                {hasRealCommentsToTranslate && onToggleTranslateComments ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    active={showTranslatedComments}
+                    disabled={translatingComments}
+                    onClick={onToggleTranslateComments}
+                    icon={
+                      translatingComments ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <Languages className="size-3.5" />
+                      )
+                    }
+                  >
+                    {showTranslatedComments ? "看评论原文" : "翻译评论"}
+                  </Button>
+                ) : null}
+                <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">
+                  已收录 {article.collectedComments} 条 · 平台共 {article.reportedComments} 条
+                </span>
+              </div>
+            </div>
+
+            {article.comments.length === 0 ? (
+              <p className="rounded-[var(--radius-panel)] bg-[var(--color-canvas)] px-4 py-3 text-[13px] text-[var(--color-ink-muted)]">
+                暂未抓取到该帖评论。
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {article.comments.map((comment, idx) => {
+                  const tr = comment.id ? commentTranslations?.[comment.id] : undefined;
+                  const translatedBody =
+                    showTranslatedComments && tr?.status === "ready"
+                      ? (tr.summary || tr.title || comment.text)
+                      : comment.text;
+                  const indentPx = Math.min(comment.depth ?? 0, 3) * 16;
+
+                  return (
+                    <div
+                      key={comment.id ?? `${comment.author}-${idx}`}
+                      style={indentPx > 0 ? { marginLeft: `${indentPx}px` } : undefined}
+                      className="rounded-[var(--radius-panel)] bg-[var(--color-canvas)] px-4 py-3.5"
+                    >
+                      <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px] text-[var(--color-ink-muted)]">
+                        <span className="flex items-center gap-1.5">
+                          <span className="font-medium text-[var(--color-ink)]">
+                            {comment.author}
+                          </span>
+                          {comment.isOp ? <Badge variant="accent">楼主</Badge> : null}
+                          <span className="opacity-45">·</span>
+                          <span>{comment.time}</span>
+                        </span>
+                        <span className="tabular-nums">赞 {comment.score}</span>
+                      </div>
+                      <p className="text-[14px] leading-[1.72] text-[var(--color-ink-body)]">
+                        {translatedBody}
+                      </p>
+                      {showTranslatedComments &&
+                      tr?.status === "ready" &&
+                      translatedBody !== comment.text ? (
+                        <p className="mt-1.5 text-[12px] leading-[1.55] text-[var(--color-ink-muted)]">
+                          原文：{comment.text}
+                        </p>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
-        </m.div>
+        </m.article>
       </div>
 
       <ImageLightbox
-        src={lightboxOpen ? article.coverUrl : null}
-        caption={article.headline}
-        onClose={() => setLightboxOpen(false)}
+        src={lightboxSrc}
+        caption={displayHeadline}
+        images={validImages.map((img) => ({
+          url: img.url,
+          alt: img.altText || displayHeadline,
+        }))}
+        onClose={() => setLightboxSrc(null)}
       />
     </div>
   );

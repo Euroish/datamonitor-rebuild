@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Grid2x2,
   HelpCircle,
+  Languages,
   Loader2,
   Plus,
   RefreshCw,
@@ -22,6 +23,10 @@ import type {
 } from "@/api/contracts";
 import { runMonitorDiscovery, runMonitorMentionMatrix } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
+import {
+  useContentTranslations,
+  useTranslationPreference,
+} from "@/features/translation/useContentTranslations";
 import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
 import { DataTable, type EditorialColumnDef } from "@/ui/DataTable";
@@ -145,6 +150,8 @@ function platformText(platform: string): string {
  */
 export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMatrixViewProps) {
   const { isAuthenticated, authGeneration } = useAuthSession();
+  const { preferChinese, toggleMode } = useTranslationPreference();
+  const [analysisMode, setAnalysisMode] = useState<"sampled" | "all">("sampled");
 
   const [discovery, setDiscovery] = useState<MonitorResearchDiscoveryResponse>(DEMO_R6_DISCOVERY);
   const [matrix, setMatrix] = useState<MonitorMentionMatrixResponse>(DEMO_R6_MATRIX);
@@ -200,6 +207,18 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
     if (drawerFocus?.kind !== "discovery" || drawerFocus.itemKind !== "phrase") return null;
     return discovery.phrases.find((p) => p.phrase === drawerFocus.key) ?? null;
   }, [drawerFocus, discovery.phrases]);
+
+  const activeEvidenceIds = useMemo(() => {
+    if (activeCell) return activeCell.evidence.map((ev) => ev.contentId);
+    const list = activeDiscoveryKeyword?.evidence ?? activeDiscoveryPhrase?.evidence ?? [];
+    return list.map((ev) => ev.contentId);
+  }, [activeCell, activeDiscoveryKeyword, activeDiscoveryPhrase]);
+
+  const evidenceTranslations = useContentTranslations({
+    ids: activeEvidenceIds,
+    variant: "card",
+    enabled: !isDemoMode && drawerOpen && preferChinese && activeEvidenceIds.length > 0,
+  });
 
   const openCell = (cell: MatrixCellRecord) => {
     setDrawerFocus({
@@ -319,10 +338,10 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
     try {
       const scope = buildMonitorScope();
       const [discRes, matrixRes] = await Promise.all([
-        runMonitorDiscovery(monitorId, { scope }, authGeneration),
+        runMonitorDiscovery(monitorId, { scope, analysisMode }, authGeneration),
         runMonitorMentionMatrix(
           monitorId,
-          { scope, objects, attributes },
+          { scope, analysisMode, objects, attributes },
           authGeneration,
         ),
       ]);
@@ -357,11 +376,13 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
         monitorId,
         {
           scope: buildMonitorScope(),
+          analysisMode,
           objects,
           attributes,
           evidence: {
             objectLabel: activeCell.objectLabel,
             attributeLabel: activeCell.attributeLabel,
+            resultId: matrix.resultId,
             offset: activeCell.evidence.length,
             limit: 10,
             expectedFingerprint: matrix.analysisFingerprint,
@@ -481,10 +502,12 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
         monitorId,
         {
           scope: buildMonitorScope(),
+          analysisMode,
           objects,
           attributes,
           review: {
             claim: finalClaim,
+            resultId: matrix.resultId,
             expectedFingerprint: matrix.analysisFingerprint,
             entries: reviewEntries.slice(0, 100),
           },
@@ -609,21 +632,32 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
             {isDemoMode ? <Badge variant="accent">演示数据</Badge> : null}
           </div>
 
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={loadingMatrix}
-            onClick={() => void handleRecomputeMatrix()}
-            icon={
-              loadingMatrix ? (
-                <Loader2 className="size-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="size-3.5" />
-              )
-            }
-          >
+          <div className="flex flex-wrap items-center gap-2">
+            <CossTabs
+              ariaLabel="分析范围模式"
+              value={analysisMode}
+              onChange={setAnalysisMode}
+              options={[
+                { value: "sampled", label: "抽样快看" },
+                { value: "all", label: "全量分析" },
+              ]}
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={loadingMatrix}
+              onClick={() => void handleRecomputeMatrix()}
+              icon={
+                loadingMatrix ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="size-3.5" />
+                )
+              }
+            >
             {loadingMatrix ? "统计中…" : "重新统计"}
           </Button>
+          </div>
         </div>
 
         {/* Step 1: Hot Discovery Terms */}
@@ -935,6 +969,14 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
                   单人最多发了 {activeCell.largestAuthorContentCount} 篇
                 </Badge>
               ) : null}
+              <button
+                type="button"
+                onClick={toggleMode}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--color-inset)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--color-ink-secondary)] hover:text-[var(--color-ink)]"
+              >
+                <Languages className="size-3" />
+                {preferChinese ? "中文对照" : "仅看原文"}
+              </button>
             </div>
           ) : null
         }
@@ -1029,6 +1071,18 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
 
                       <div className="rounded-[var(--radius-tile)] bg-[var(--color-inset)]/65 px-3.5 py-3">
                         <HighlightedExcerpt evidence={ev} />
+                        {preferChinese &&
+                        evidenceTranslations.map[ev.contentId]?.status === "ready" &&
+                        (evidenceTranslations.map[ev.contentId]?.summary ||
+                          evidenceTranslations.map[ev.contentId]?.title) ? (
+                          <p className="mt-2 border-t border-[var(--color-border-subtle)] pt-2 text-[12.5px] leading-[1.6] text-[var(--color-ink-secondary)]">
+                            <span className="mr-1.5 rounded-[4px] bg-[var(--color-accent-soft)] px-1 py-0.5 text-[10.5px] font-medium text-[var(--color-accent)]">
+                              中文摘要
+                            </span>
+                            {evidenceTranslations.map[ev.contentId]?.summary ||
+                              evidenceTranslations.map[ev.contentId]?.title}
+                          </p>
+                        ) : null}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">

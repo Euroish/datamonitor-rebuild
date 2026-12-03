@@ -1,0 +1,202 @@
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
+import {
+  contentDetailQueryOptions,
+  contentThreadQueryOptions,
+  contentTranslationQueryOptions,
+} from "@/api/queries";
+import { useAuthSession } from "@/app/AuthSessionProvider";
+import {
+  isRealContentUuid,
+  useContentTranslations,
+  useTranslationPreference,
+} from "@/features/translation/useContentTranslations";
+import { Drawer } from "@/ui/Drawer";
+import { ReaderPane } from "./ReaderPane";
+import { mapContentDetailToReadingItem, type ReadingItem } from "./types";
+
+export interface PostReaderDrawerSeed {
+  id: string;
+  platform: string;
+  title: string;
+  snippet?: string | null;
+  url?: string | null;
+  publishedAt?: string | null;
+  community?: string | null;
+  authorHandle?: string | null;
+  imageUrl?: string | null;
+}
+
+interface PostReaderDrawerProps {
+  seed: PostReaderDrawerSeed | null;
+  onClose: () => void;
+}
+
+/**
+ * Shared in-app Post Reader Drawer used by Open Topics and Monitors so clicking any post
+ * opens full text, crawled images, thread comments, and Chinese translation without tab-bounce.
+ */
+export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
+  const { authGeneration } = useAuthSession();
+  const { preferChinese, toggleMode } = useTranslationPreference();
+  const [bookmarked, setBookmarked] = useState(false);
+  const [useful, setUseful] = useState(false);
+  const [manualTranslate, setManualTranslate] = useState(false);
+  const [showTranslatedComments, setShowTranslatedComments] = useState(false);
+
+  const realId = seed && isRealContentUuid(seed.id) ? seed.id : null;
+
+  useEffect(() => {
+    setBookmarked(false);
+    setUseful(false);
+    setManualTranslate(false);
+    setShowTranslatedComments(false);
+  }, [seed?.id]);
+
+  const detailQuery = useQuery(contentDetailQueryOptions(realId, authGeneration, Boolean(realId)));
+  const threadQuery = useQuery(contentThreadQueryOptions(realId, authGeneration, Boolean(realId)));
+
+  const shouldTranslateDetail = Boolean(
+    realId &&
+      (manualTranslate ||
+        (preferChinese &&
+          detailQuery.data &&
+          detailQuery.data.translation?.status !== "ready" &&
+          detailQuery.data.translation?.status !== "not_needed" &&
+          detailQuery.data.translation?.status !== "unavailable")),
+  );
+
+  const detailTranslationQuery = useQuery(
+    contentTranslationQueryOptions(realId, "detail", authGeneration, shouldTranslateDetail),
+  );
+
+  useEffect(() => {
+    if (manualTranslate && detailTranslationQuery.data) {
+      if (detailTranslationQuery.data.status === "unavailable") {
+        toast.info("当前服务器未开启自动翻译服务（MTranServer），已保留原文展示");
+      } else if (detailTranslationQuery.data.status === "ready") {
+        toast.success("已生成中文摘要与要点");
+      }
+      setManualTranslate(false);
+    }
+  }, [manualTranslate, detailTranslationQuery.data]);
+
+  const fallbackItem = useMemo<ReadingItem | null>(() => {
+    if (!seed) return null;
+    const isReddit = seed.platform === "reddit";
+    const isX = seed.platform === "x";
+    return {
+      id: seed.id,
+      platform: seed.platform,
+      isLiveRecord: Boolean(realId),
+      cardLayout: seed.imageUrl ? "hero_media" : "link_preview",
+      lane: seed.platform === "web" ? "info" : "social",
+      sourceLabel: isReddit ? "Reddit" : isX ? "X" : "文章",
+      sourceMono: isReddit ? "r/" : isX ? "X" : "W",
+      sourceTone: isReddit
+        ? "bg-[#C85A32]/[0.11] text-[#B84A24]"
+        : isX
+          ? "bg-[#1C1917]/[0.08] text-[#2E2A27]"
+          : "bg-[#2557D6]/[0.1] text-[#2557D6]",
+      community: seed.community ?? null,
+      authorHandle: seed.authorHandle ?? (isReddit ? "Reddit 用户" : "作者"),
+      publishedLabel: seed.publishedAt
+        ? new Date(seed.publishedAt).toLocaleString("zh-CN", {
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : "时间未知",
+      isFetchedTimeOnly: !seed.publishedAt,
+      completeness: seed.snippet ? "RSS 摘要" : "仅标题",
+      headline: seed.title,
+      tldr: seed.snippet ?? "",
+      keyPoints: [],
+      translationStatus: null,
+      body: seed.snippet ? [seed.snippet] : [],
+      coverUrl: seed.imageUrl ?? null,
+      images: seed.imageUrl ? [{ url: seed.imageUrl, altText: seed.title }] : [],
+      corroborationCount: 1,
+      primaryMetric: seed.platform.toUpperCase(),
+      commentsLabel: "暂无评论",
+      collectedComments: 0,
+      reportedComments: 0,
+      comments: [],
+      url: seed.url ?? "#",
+    };
+  }, [seed, realId]);
+
+  const article = useMemo<ReadingItem | null>(() => {
+    if (detailQuery.data) {
+      return mapContentDetailToReadingItem(
+        detailQuery.data.content,
+        detailTranslationQuery.data ?? detailQuery.data.translation ?? null,
+        threadQuery.data?.nodes,
+        fallbackItem,
+      );
+    }
+    return fallbackItem;
+  }, [detailQuery.data, detailTranslationQuery.data, threadQuery.data?.nodes, fallbackItem]);
+
+  const commentIds = useMemo(
+    () => (article?.comments ?? []).map((c) => c.id).filter(isRealContentUuid),
+    [article],
+  );
+  const commentTranslations = useContentTranslations({
+    ids: commentIds,
+    variant: "card",
+    enabled: showTranslatedComments && commentIds.length > 0,
+  });
+
+  useEffect(() => {
+    if (showTranslatedComments && !commentTranslations.isFetching && commentTranslations.hasUnavailable) {
+      toast.info("当前服务器未开启自动翻译服务（MTranServer），评论保持原文显示");
+      setShowTranslatedComments(false);
+    }
+  }, [showTranslatedComments, commentTranslations.isFetching, commentTranslations.hasUnavailable]);
+
+  return (
+    <Drawer
+      open={seed !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      size="wide"
+      title={article?.sourceLabel ?? "帖子详情"}
+      description={article?.community ?? "完整正文、配图与原帖评论"}
+    >
+      {article ? (
+        <ReaderPane
+          article={article}
+          compact
+          isBookmarked={bookmarked}
+          isUseful={useful}
+          preferChinese={preferChinese}
+          onToggleLang={toggleMode}
+          onToggleBookmark={() => {
+            setBookmarked((prev) => !prev);
+            toast.success(bookmarked ? "已取消稍后读" : "已加入稍后读");
+          }}
+          onToggleUseful={() => {
+            setUseful((prev) => !prev);
+            if (!useful) toast.success("已记录「有用」反馈");
+          }}
+          isDetailLoading={detailQuery.isFetching}
+          isThreadLoading={threadQuery.isFetching}
+          isTranslating={detailTranslationQuery.isFetching}
+          onRequestTranslation={() => {
+            if (!realId) return;
+            setManualTranslate(true);
+            if (!preferChinese) toggleMode();
+          }}
+          commentTranslations={commentTranslations.map}
+          showTranslatedComments={showTranslatedComments}
+          translatingComments={commentTranslations.isFetching}
+          onToggleTranslateComments={() => setShowTranslatedComments((prev) => !prev)}
+        />
+      ) : null}
+    </Drawer>
+  );
+}

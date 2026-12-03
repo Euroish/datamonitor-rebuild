@@ -265,6 +265,16 @@ export async function contentRoutes(
           ? cachedDetail
           : await loadCachedTranslationsByContentIds(pool, [row.id], DEFAULT_TRANSLATION_TARGET_LANG, "card");
         translation = cachedCard.get(row.id) ?? null;
+        if (!cachedDetail.size && translator?.enabled) {
+          void translateVisibleContentById(
+            pool,
+            translator,
+            request.actor!,
+            row.id,
+            { variant: "detail", targetLang: DEFAULT_TRANSLATION_TARGET_LANG, signal: shutdown },
+            resolveContentVisibility,
+          ).catch(() => undefined);
+        }
       }
       return {
         content: contentFromRow(row),

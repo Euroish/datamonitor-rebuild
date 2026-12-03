@@ -1,12 +1,18 @@
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { Bookmark, Layers, MessageSquare, RefreshCw } from "lucide-react";
+import {
+  Bookmark,
+  Image as ImageIcon,
+  Languages,
+  Layers,
+  Loader2,
+  MessageSquare,
+  RefreshCw,
+} from "lucide-react";
 import * as m from "motion/react-m";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
 import { SPRING_SNAPPY } from "@/ui/MotionShell";
 import { FeedListSkeleton } from "@/ui/Skeleton";
-import { Sparkline } from "@/ui/Sparkline";
 import { StateNotice } from "@/ui/StateNotice";
 import { CossTabs } from "@/ui/Tabs";
 import type { LaneFilter, ReadingItem } from "./types";
@@ -17,20 +23,59 @@ interface FeedListPaneProps {
   activeId: string | null;
   lane: LaneFilter;
   onLaneChange: (lane: LaneFilter) => void;
+  preferChinese: boolean;
+  onTogglePreferChinese: () => void;
   bookmarkedIds: Readonly<Record<string, boolean>>;
   isLoading: boolean;
   isFetching: boolean;
   isDemoPreview: boolean;
   errorMessage: string | null;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
   onRefresh: () => void;
   onSelect: (id: string) => void;
 }
 
-function SafeThumb({ src }: { src: string }) {
+function HeroFeedCover({
+  src,
+  alt,
+  imageCount,
+}: {
+  src: string;
+  alt: string;
+  imageCount: number;
+}) {
   const [broken, setBroken] = useState(false);
   if (broken) return null;
   return (
-    <div className="h-[64px] w-[86px] shrink-0 overflow-hidden rounded-[9px] bg-[var(--color-inset)] ring-1 ring-black/[0.04]">
+    <div className="relative mt-2.5 overflow-hidden rounded-[10px] bg-[var(--color-inset)] ring-1 ring-black/[0.05]">
+      <div className="aspect-[16/9] w-full overflow-hidden">
+        <img
+          src={src}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setBroken(true)}
+          className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.02]"
+        />
+      </div>
+      {imageCount > 1 ? (
+        <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full bg-[#1C1917]/72 px-2 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-xs">
+          <ImageIcon className="size-3" />
+          {imageCount} 图
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function SafeThumb({ src, imageCount }: { src: string; imageCount: number }) {
+  const [broken, setBroken] = useState(false);
+  if (broken) return null;
+  return (
+    <div className="relative h-[74px] w-[104px] shrink-0 overflow-hidden rounded-[10px] bg-[var(--color-inset)] ring-1 ring-black/[0.05]">
       <img
         src={src}
         alt=""
@@ -38,14 +83,20 @@ function SafeThumb({ src }: { src: string }) {
         decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setBroken(true)}
-        className="h-full w-full object-cover"
+        className="h-full w-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03]"
       />
+      {imageCount > 1 ? (
+        <span className="absolute right-1 bottom-1 rounded-[5px] bg-[#1C1917]/72 px-1.5 py-0.5 text-[9.5px] font-medium text-white tabular-nums">
+          +{imageCount - 1}
+        </span>
+      ) : null}
     </div>
   );
 }
 
 /**
- * Virtualized warm-alabaster Feed List pane with spring active highlight & honest loading/empty/error states.
+ * Virtualized warm-alabaster Feed List pane with editorial RSS/Reddit imagery,
+ * balanced information density, inline translation switch, and smooth active highlight.
  */
 export function FeedListPane({
   viewTitle,
@@ -53,41 +104,64 @@ export function FeedListPane({
   activeId,
   lane,
   onLaneChange,
+  preferChinese,
+  onTogglePreferChinese,
   bookmarkedIds,
   isLoading,
   isFetching,
   isDemoPreview,
   errorMessage,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
   onRefresh,
   onSelect,
 }: FeedListPaneProps) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-
-  const rowVirtualizer = useVirtualizer({
-    count: items.length,
-    getScrollElement: () => scrollRef.current,
-    estimateSize: () => 148,
-    overscan: 5,
-  });
+  const mediaCount = items.filter((item) => item.coverUrl !== null).length;
 
   return (
     <section
-      aria-label="信息流列表"
-      data-slot="folo-feed-list"
-      className="flex h-full w-full shrink-0 flex-col bg-[var(--color-canvas)] lg:w-[376px] lg:border-r lg:border-[var(--color-border-subtle)] xl:w-[396px]"
+      aria-label="内容列表"
+      data-slot="feed-list-pane"
+      className="flex h-full min-h-0 flex-col bg-[var(--color-canvas)]"
     >
-      <div className="flex h-13 shrink-0 items-center justify-between gap-2 px-4">
-        <div className="flex items-center gap-2">
-          <h1 className="text-[14.5px] font-semibold tracking-[-0.018em] text-[var(--color-ink)]">
-            {viewTitle}
-          </h1>
-          <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">
-            {items.length}
-          </span>
-          {isDemoPreview ? <Badge variant="accent">演示数据</Badge> : null}
+      {/* Clean two-row balanced header: title + language/refresh on top, content filter below */}
+      <div className="shrink-0 space-y-2 border-b border-[var(--color-border-subtle)] px-4 pt-3 pb-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <h1 className="truncate text-[15px] font-semibold tracking-[-0.015em] text-[var(--color-ink)]">
+              {viewTitle}
+            </h1>
+            {isDemoPreview ? <Badge variant="accent">演示数据</Badge> : null}
+            {!isLoading && items.length > 0 ? (
+              <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
+                {items.length} 条
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              active={preferChinese}
+              onClick={onTogglePreferChinese}
+              title={preferChinese ? "当前优先展示中文翻译，点击切回原文" : "当前展示原文，点击开启中文翻译"}
+              icon={<Languages className="size-3.5" />}
+            >
+              {preferChinese ? "中文" : "原文"}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="刷新内容流"
+              onClick={onRefresh}
+              icon={<RefreshCw className={`size-3.5 ${isFetching ? "animate-spin" : ""}`} />}
+            />
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center justify-between gap-2">
           <CossTabs
             ariaLabel="内容形态筛选"
             value={lane}
@@ -96,14 +170,11 @@ export function FeedListPane({
               { value: "all", label: "全部" },
               { value: "info", label: "文章" },
               { value: "social", label: "帖子" },
+              {
+                value: "media",
+                label: mediaCount > 0 ? `有图 ${mediaCount}` : "有图",
+              },
             ]}
-          />
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="刷新内容流"
-            onClick={onRefresh}
-            icon={<RefreshCw className={`size-3.5 ${isFetching ? "animate-spin" : ""}`} />}
           />
         </div>
       </div>
@@ -128,38 +199,48 @@ export function FeedListPane({
           <StateNotice
             kind="empty"
             title="当前筛选下暂无条目"
-            description="尝试切换到「全部」或添加新的自定义 RSS 订阅源以充实阅读流。"
+            description={
+              lane === "media"
+                ? "当前列表里暂时没有带封面的文章，切回「全部」可查看所有内容。"
+                : "切换上方标签或点右上角刷新。"
+            }
+            action={
+              lane !== "all" ? (
+                <Button size="sm" variant="secondary" onClick={() => onLaneChange("all")}>
+                  查看全部
+                </Button>
+              ) : undefined
+            }
           />
         </div>
       ) : (
-        <div ref={scrollRef} className="flex-1 overflow-y-auto px-2.5 pb-4">
-          <div style={{ height: `${rowVirtualizer.getTotalSize()}px`, position: "relative" }}>
-            {rowVirtualizer.getVirtualItems().map((vRow) => {
-              const article = items[vRow.index];
-              if (!article) return null;
+        <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2.5">
+          <div className="space-y-2">
+            {items.map((article, index) => {
               const isSelected = activeId === article.id;
               const isSaved = Boolean(bookmarkedIds[article.id]);
+              const isHeroVisual =
+                Boolean(article.coverUrl) &&
+                (article.cardLayout === "hero_media" || index === 0);
+              const displayHeadline =
+                !preferChinese && article.originalHeadline
+                  ? article.originalHeadline
+                  : article.headline;
+              const displayTldr =
+                !preferChinese && article.originalTldr ? article.originalTldr : article.tldr;
+              const isTranslated =
+                preferChinese &&
+                article.translationStatus === "ready" &&
+                Boolean(article.originalHeadline || article.originalTldr);
 
               return (
-                <div
-                  key={article.id}
-                  data-index={vRow.index}
-                  ref={rowVirtualizer.measureElement}
-                  style={{
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    width: "100%",
-                    transform: `translateY(${vRow.start}px)`,
-                  }}
-                  className="pb-1.5"
-                >
+                <div key={article.id}>
                   <button
                     type="button"
                     data-slot="folo-feed-item"
                     onClick={() => onSelect(article.id)}
                     className={`group relative block w-full cursor-pointer rounded-[var(--radius-tile)] px-3.5 py-3 text-left transition-colors ${
-                      isSelected ? "" : "hover:bg-white/65"
+                      isSelected ? "" : "hover:bg-white/70"
                     }`}
                   >
                     {isSelected ? (
@@ -167,11 +248,12 @@ export function FeedListPane({
                         layoutId="active-feed-tile"
                         transition={SPRING_SNAPPY}
                         aria-hidden="true"
-                        className="pointer-events-none absolute inset-0 rounded-[var(--radius-tile)] bg-[var(--color-surface)] shadow-[var(--shadow-tile)]"
+                        className="pointer-events-none absolute inset-0 rounded-[var(--radius-tile)] bg-[var(--color-surface)] shadow-[var(--shadow-tile)] ring-1 ring-[var(--color-border-subtle)]"
                       />
                     ) : null}
 
                     <div className="relative z-10">
+                      {/* Top meta row: source + time + saved dot */}
                       <div className="mb-1.5 flex items-center justify-between gap-2 text-[11.5px] text-[var(--color-ink-muted)]">
                         <span className="flex min-w-0 items-center gap-1.5">
                           {isSelected ? (
@@ -188,7 +270,7 @@ export function FeedListPane({
                           <span className="truncate font-medium text-[var(--color-ink-secondary)]">
                             {article.community ?? article.sourceLabel}
                           </span>
-                          <span aria-hidden="true" className="opacity-50">
+                          <span aria-hidden="true" className="opacity-45">
                             ·
                           </span>
                           <span
@@ -199,31 +281,58 @@ export function FeedListPane({
                             {article.publishedLabel}
                           </span>
                         </span>
-                        {isSaved ? (
-                          <Bookmark className="size-3.5 shrink-0 fill-[var(--color-accent)] text-[var(--color-accent)]" />
-                        ) : null}
+                        <span className="flex shrink-0 items-center gap-1.5">
+                          {isTranslated ? (
+                            <span className="rounded-[4px] bg-[var(--color-accent-soft)] px-1 py-0.5 text-[10px] font-medium text-[var(--color-accent)]">
+                              译
+                            </span>
+                          ) : article.translationStatus === "pending" && preferChinese ? (
+                            <span className="text-[10px] text-[var(--color-ink-muted)]">译中…</span>
+                          ) : null}
+                          {isSaved ? (
+                            <Bookmark className="size-3.5 shrink-0 fill-[var(--color-accent)] text-[var(--color-accent)]" />
+                          ) : null}
+                        </span>
                       </div>
 
-                      <div className="flex items-start gap-3">
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <h2 className="line-clamp-2 text-[14px] leading-[1.48] font-semibold tracking-[-0.012em] text-[var(--color-ink)]">
-                            {article.headline}
+                      {/* Content block: Hero 16:9 image OR balanced right-thumb layout */}
+                      {isHeroVisual && article.coverUrl ? (
+                        <div className="space-y-1">
+                          <h2 className="line-clamp-2 text-[14.5px] leading-[1.45] font-semibold tracking-[-0.012em] text-[var(--color-ink)]">
+                            {displayHeadline}
                           </h2>
-                          <p className="line-clamp-2 text-[12.5px] leading-[1.6] text-[var(--color-ink-secondary)]">
-                            {article.tldr}
-                          </p>
+                          {displayTldr ? (
+                            <p className="line-clamp-2 text-[12.5px] leading-[1.58] text-[var(--color-ink-secondary)]">
+                              {displayTldr}
+                            </p>
+                          ) : null}
+                          <HeroFeedCover
+                            src={article.coverUrl}
+                            alt={displayHeadline}
+                            imageCount={article.images.length}
+                          />
                         </div>
+                      ) : (
+                        <div className="flex items-start gap-3">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <h2 className="line-clamp-2 text-[14px] leading-[1.48] font-semibold tracking-[-0.012em] text-[var(--color-ink)]">
+                              {displayHeadline}
+                            </h2>
+                            {displayTldr ? (
+                              <p className="line-clamp-2 text-[12.5px] leading-[1.58] text-[var(--color-ink-secondary)]">
+                                {displayTldr}
+                              </p>
+                            ) : null}
+                          </div>
 
-                        {article.coverUrl ? <SafeThumb src={article.coverUrl} /> : null}
-                      </div>
+                          {article.coverUrl ? (
+                            <SafeThumb src={article.coverUrl} imageCount={article.images.length} />
+                          ) : null}
+                        </div>
+                      )}
 
-                      <div className="mt-2.5 flex items-center gap-3 text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
-                        <Sparkline
-                          values={article.sparkline}
-                          width={44}
-                          height={14}
-                          accent={isSelected}
-                        />
+                      {/* Clean scannable footer: zero fake sparklines */}
+                      <div className="mt-2 flex items-center gap-3 text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
                         <span>{article.primaryMetric}</span>
                         <span className="inline-flex items-center gap-1">
                           <MessageSquare className="size-3 opacity-65" />
@@ -232,7 +341,7 @@ export function FeedListPane({
                         {article.corroborationCount > 1 ? (
                           <span className="inline-flex items-center gap-1">
                             <Layers className="size-3 opacity-65" />
-                            {article.corroborationCount} 源
+                            {article.corroborationCount} 处来源
                           </span>
                         ) : null}
                       </div>
@@ -242,6 +351,20 @@ export function FeedListPane({
               );
             })}
           </div>
+
+          {hasMore && onLoadMore ? (
+            <div className="pt-2 pb-4 text-center">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={loadingMore}
+                onClick={onLoadMore}
+                icon={loadingMore ? <Loader2 className="size-3.5 animate-spin" /> : undefined}
+              >
+                {loadingMore ? "正在加载更多…" : "加载更多内容"}
+              </Button>
+            </div>
+          ) : null}
         </div>
       )}
     </section>

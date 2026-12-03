@@ -16,10 +16,14 @@ import {
   Search,
   Sparkles,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { contentSearchQueryOptions } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
+import {
+  useContentTranslations,
+  useTranslationPreference,
+} from "@/features/translation/useContentTranslations";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -32,6 +36,7 @@ interface CommandPaletteProps {
 
 /**
  * Global `⌘K` / `Ctrl+K` Command Palette powered by `cmdk` + Base UI Dialog.
+ * Clicking any search result opens it cleanly inside Reading (`/?item=<id>`) with a clear back link.
  */
 export function CommandPalette({
   open,
@@ -43,6 +48,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const navigate = useNavigate();
   const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
+  const { preferChinese } = useTranslationPreference();
   const [rawQuery, setRawQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
 
@@ -58,6 +64,12 @@ export function CommandPalette({
 
   const searchQuery = useQuery(contentSearchQueryOptions(debouncedQuery, authGeneration));
   const liveHits = searchQuery.data?.items ?? [];
+  const hitIds = useMemo(() => liveHits.map((item) => item.id), [liveHits]);
+  const hitTranslations = useContentTranslations({
+    ids: hitIds,
+    variant: "card",
+    enabled: open && preferChinese && hitIds.length > 0,
+  });
 
   const runAndClose = (fn: () => void) => {
     onOpenChange(false);
@@ -90,38 +102,43 @@ export function CommandPalette({
 
               <Command.List className="max-h-[380px] overflow-y-auto p-2">
                 <Command.Empty className="px-3 py-8 text-center text-[13px] text-[var(--color-ink-muted)]">
-                  {searchQuery.isFetching
-                    ? "正在搜索帖子…"
-                    : "没有找到匹配的帖子或操作"}
+                  {searchQuery.isFetching ? "正在搜索帖子…" : "没有找到匹配的帖子或操作"}
                 </Command.Empty>
 
                 {liveHits.length > 0 ? (
                   <Command.Group
-                    heading="找到的帖子"
+                    heading="找到的帖子（点选在站内阅读）"
                     className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--color-ink-muted)]"
                   >
-                    {liveHits.map((item) => (
-                      <Command.Item
-                        key={item.id}
-                        value={`${item.title ?? ""} ${item.id}`}
-                        onSelect={() => {
-                          if (item.url) {
-                            window.open(item.url, "_blank", "noopener,noreferrer");
-                          } else {
-                            void navigate(`/?item=${item.id}`);
-                          }
-                          onOpenChange(false);
-                        }}
-                        className="flex cursor-pointer items-center justify-between gap-3 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
-                      >
-                        <span className="truncate font-medium">
-                          {item.title ?? item.text?.slice(0, 72) ?? "无标题帖子"}
-                        </span>
-                        <span className="shrink-0 text-[11.5px] text-[var(--color-ink-muted)]">
-                          {item.platform}
-                        </span>
-                      </Command.Item>
-                    ))}
+                    {liveHits.map((item) => {
+                      const tr = hitTranslations.map[item.id];
+                      const displayTitle =
+                        preferChinese && tr?.status === "ready" && tr.title
+                          ? tr.title
+                          : (item.title ?? item.text?.slice(0, 72) ?? "无标题帖子");
+                      return (
+                        <Command.Item
+                          key={item.id}
+                          value={`${displayTitle} ${item.title ?? ""} ${item.id}`}
+                          onSelect={() => {
+                            onOpenChange(false);
+                            void navigate(`/?item=${encodeURIComponent(item.id)}`);
+                          }}
+                          className="flex cursor-pointer items-center justify-between gap-3 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
+                        >
+                          <span className="truncate font-medium">{displayTitle}</span>
+                          <span className="shrink-0 text-[11.5px] text-[var(--color-ink-muted)]">
+                            {item.platform === "web"
+                              ? "文章"
+                              : item.platform === "reddit"
+                                ? "Reddit"
+                                : item.platform === "x"
+                                  ? "X"
+                                  : item.platform}
+                          </span>
+                        </Command.Item>
+                      );
+                    })}
                   </Command.Group>
                 ) : null}
 
@@ -143,7 +160,7 @@ export function CommandPalette({
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <Sparkles className="size-4 text-[var(--color-ink-secondary)]" />
-                    <span>全部推荐（今日阅读）</span>
+                    <span>今日阅读</span>
                   </Command.Item>
                   <Command.Item
                     value="我的订阅 关注动态"
@@ -158,7 +175,7 @@ export function CommandPalette({
                     onSelect={() => runAndClose(() => navigate("/?mode=hot"))}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
-                    <Flame className="size-4 text-[var(--color-ink-secondary)]" />
+                    <Flame className="size-4 text-[var(--color-accent)]" />
                     <span>全网热门</span>
                   </Command.Item>
                   <Command.Item
@@ -170,59 +187,51 @@ export function CommandPalette({
                     <span>稍后读</span>
                   </Command.Item>
                   <Command.Item
-                    value="监测 话题对比 热力图 趋势"
+                    value="监测工作台 趋势 分析 对比"
                     onSelect={() => runAndClose(() => navigate("/monitors"))}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
-                    <Activity className="size-4 text-[var(--color-series-blue)]" />
-                    <span>监测与话题对比</span>
-                  </Command.Item>
-                  <Command.Item
-                    value="返回阅读"
-                    onSelect={() => runAndClose(() => navigate("/"))}
-                    className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
-                  >
-                    <BookOpen className="size-4 text-[var(--color-ink-secondary)]" />
-                    <span>阅读首页</span>
+                    <Activity className="size-4 text-[var(--color-ink-secondary)]" />
+                    <span>监测台（趋势与话题对比）</span>
                   </Command.Item>
                 </Command.Group>
 
                 <Command.Group
-                  heading="常用操作"
-                  className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--color-ink-muted)]"
+                  heading="快捷操作"
+                  className="mt-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--color-ink-muted)]"
                 >
                   <Command.Item
-                    value="新建监测 追踪话题 补抓历史帖子"
-                    onSelect={() => runAndClose(onOpenMonitorWizard)}
-                    className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
-                  >
-                    <Radar className="size-4 text-[var(--color-series-blue)]" />
-                    <span>新建监测 / 补抓历史帖子</span>
-                  </Command.Item>
-                  <Command.Item
-                    value="添加博客订阅 管理 RSS OPML 导入"
+                    value="添加订阅 RSS 博客 OPML"
                     onSelect={() => runAndClose(onOpenRssDrawer)}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <Rss className="size-4 text-[var(--color-accent)]" />
-                    <span>管理博客订阅（RSS / OPML）</span>
+                    <span>添加订阅（RSS / 博客 / OPML）</span>
+                  </Command.Item>
+                  <Command.Item
+                    value="新建监测 关键词 补抓历史帖子"
+                    onSelect={() => runAndClose(onOpenMonitorWizard)}
+                    className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
+                  >
+                    <Radar className="size-4 text-[var(--color-accent)]" />
+                    <span>新建监测或补抓历史帖子</span>
                   </Command.Item>
                   <Command.Item
                     value="使用引导 帮助 下一步"
                     onSelect={() => runAndClose(onOpenGuide)}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
-                    <HelpCircle className="size-4 text-[var(--color-accent)]" />
-                    <span>打开下一步使用引导</span>
+                    <HelpCircle className="size-4 text-[var(--color-ink-secondary)]" />
+                    <span>打开「下一步怎么用」提示</span>
                   </Command.Item>
                   <Command.Item
-                    value="折叠 展开 侧边栏 专注"
+                    value="收起或展开侧栏"
                     onSelect={() => runAndClose(onToggleSidebar)}
                     className="flex cursor-pointer items-center justify-between gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <span className="flex items-center gap-2.5">
                       <PanelLeft className="size-4 text-[var(--color-ink-secondary)]" />
-                      <span>收起 / 展开左侧栏</span>
+                      <span>收起 / 展开侧栏</span>
                     </span>
                     <kbd className="rounded-[5px] bg-[var(--color-inset)] px-1.5 py-0.5 font-sans text-[11px] text-[var(--color-ink-muted)]">
                       [
@@ -230,20 +239,24 @@ export function CommandPalette({
                   </Command.Item>
                   {!isAuthenticated ? (
                     <Command.Item
-                      value="登录 账号"
-                      onSelect={() =>
-                        runAndClose(() =>
-                          openAuthPrompt("登录后可保存收藏、管理订阅源与新建监测。"),
-                        )
-                      }
+                      value="登录账号"
+                      onSelect={() => runAndClose(() => openAuthPrompt("登录后可管理订阅与监测"))}
                       className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                     >
-                      <LogIn className="size-4 text-[var(--color-ink-secondary)]" />
+                      <LogIn className="size-4 text-[var(--color-accent)]" />
                       <span>登录账号</span>
                     </Command.Item>
                   ) : null}
                 </Command.Group>
               </Command.List>
+
+              <div className="flex items-center justify-between border-t border-[var(--color-border-subtle)] bg-[var(--color-canvas)] px-4 py-2 text-[11px] text-[var(--color-ink-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <BookOpen className="size-3.5" />
+                  阅读快捷键：J/K 切换 · B 稍后读 · O 打开原文
+                </span>
+                <span>Enter 确认</span>
+              </div>
             </Command>
           </BaseDialog.Popup>
         </div>

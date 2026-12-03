@@ -106,14 +106,29 @@ function candidateImage(
   };
 }
 
+function firstSrcsetUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const first = raw.split(",")[0]?.trim().split(/\s+/)[0]?.trim();
+  return first || undefined;
+}
+
 function extractFirstHtmlImage(html: string | undefined, baseUrl: string): ExtractedWebImage | null {
   if (!html || !html.includes("<img")) return null;
   const $ = load(html);
   for (const el of $("img").toArray()) {
     const img = $(el);
-    const src = img.attr("src") ?? img.attr("data-src");
-    const found = candidateImage(src, baseUrl, img.attr("width"), img.attr("height"), img.attr("alt"));
-    if (found) return found;
+    const candidates = [
+      img.attr("data-original"),
+      img.attr("data-lazy-src"),
+      img.attr("data-src"),
+      img.attr("src"),
+      firstSrcsetUrl(img.attr("data-srcset")),
+      firstSrcsetUrl(img.attr("srcset")),
+    ];
+    for (const src of candidates) {
+      const found = candidateImage(src, baseUrl, img.attr("width"), img.attr("height"), img.attr("alt"));
+      if (found) return found;
+    }
   }
   return null;
 }

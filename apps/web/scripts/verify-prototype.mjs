@@ -87,7 +87,7 @@ try {
   await page.screenshot({ path: path.join(OUT_DIR, "reading-guide-1440x900.png"), fullPage: false });
 
   // Dismiss Floating Guide cleanly
-  await page.locator('button[aria-label="收起引导窗口"]').click();
+  await page.locator('button[aria-label="收起使用引导"]').click();
   await page.waitForSelector('[data-slot="floating-guide-trigger"]', { timeout: 5_000 });
   await page.waitForTimeout(180);
 
@@ -166,7 +166,7 @@ try {
   await page.waitForTimeout(200);
 
   // Module C: R6 Discovery & Mention Matrix Comparison
-  await page.getByRole("button", { name: /话题对比/ }).click();
+  await page.getByRole("tab", { name: /话题对比/ }).click();
   await page.waitForSelector('[data-slot="r6-discovery-matrix"]', { timeout: 5_000 });
   await page.waitForSelector('[data-slot="echart-canvas"] canvas', { timeout: 5_000 });
   await page.waitForTimeout(380);
@@ -233,7 +233,7 @@ try {
   if (mMonOverflow > 1) throw new Error(`Monitors 390 overflow: ${mMonOverflow}px`);
   await mPage.screenshot({ path: path.join(OUT_DIR, "monitors-390x844.png"), fullPage: false });
 
-  await mPage.getByRole("button", { name: /话题对比/ }).click();
+  await mPage.getByRole("tab", { name: /话题对比/ }).click();
   await mPage.waitForSelector('[data-slot="r6-discovery-matrix"]', { timeout: 5_000 });
   await mPage.waitForTimeout(350);
   const mR6Overflow = await mPage.evaluate(

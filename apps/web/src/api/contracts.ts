@@ -19,13 +19,24 @@ import type {
   UserRssSubscriptionPatch,
   UserRssSubscriptionQuota,
 } from "@contracts/collection";
-import type { Content } from "@contracts/content";
-import type { FeedCardDto, FeedModeValue, FeedStreamResponse } from "@contracts/feed";
+import type {
+  Content,
+  ContentTranslationBatchResponse,
+  ContentTranslationDto,
+  ContentTranslationVariantValue,
+} from "@contracts/content";
+import type {
+  FeedCardDto,
+  FeedEventTypeValue,
+  FeedModeValue,
+  FeedStreamResponse,
+} from "@contracts/feed";
 import type {
   IntelMonitorDto,
   MonitorConfigValue,
   MonitorCreateBody,
   MonitorKindValue,
+  MonitorOverview,
   MonitorPlanPreview,
 } from "@contracts/intelligence";
 import type {
@@ -44,7 +55,10 @@ import type {
 export type {
   Actor,
   CollectionSourcePreview,
+  ContentTranslationDto,
+  ContentTranslationVariantValue,
   FeedCardDto,
+  FeedEventTypeValue,
   FeedModeValue,
   IntelMonitorDto,
   MonitorConfigValue,
@@ -64,6 +78,7 @@ export type {
 
 export type FeedStreamResponseDto = Static<typeof FeedStreamResponse>;
 export type ContentRecordDto = Static<typeof Content>;
+export type ContentTranslationBatchResponseDto = Static<typeof ContentTranslationBatchResponse>;
 export type OpenTopicListResponseDto = Static<typeof OpenTopicListResponse>;
 export type OpenTopicResponseDto = Static<typeof OpenTopicResponse>;
 export type UserRssPreviewRequest = Static<typeof UserRssPreviewInput>;
@@ -74,6 +89,71 @@ export type UserRssSubscriptionPatchRequest = Static<typeof UserRssSubscriptionP
 export type UserRssSubscriptionQuotaDto = Static<typeof UserRssSubscriptionQuota>;
 export type MonitorCreateRequest = Static<typeof MonitorCreateBody>;
 export type MonitorPlanPreviewDto = Static<typeof MonitorPlanPreview>;
+export type MonitorOverviewDto = Static<typeof MonitorOverview>;
+
+/** Exact response payload of GET /v1/content/:id */
+export interface ContentDetailResponse {
+  content: ContentRecordDto;
+  translation: ContentTranslationDto | null;
+}
+
+/** Exact response payload of GET /v1/content/:id/thread */
+export interface ContentThreadNode {
+  item: ContentRecordDto;
+  depth: number;
+  isOp: boolean;
+  parentId: string | null;
+  contextMissing: boolean;
+  matched: boolean;
+}
+
+export interface ContentThreadResponse {
+  root: ContentRecordDto;
+  nodes: ContentThreadNode[];
+  contextMissing: boolean;
+  capped: boolean;
+}
+
+/** Exact item shape of GET /v1/intelligence/monitors/:id/posts (src/modules/intelligence/analytics.ts) */
+export interface MonitorPostItem {
+  id: string;
+  platform: string;
+  kind: string;
+  externalId: string;
+  title: string | null;
+  cleanExcerpt: string | null;
+  url: string | null;
+  publishedAt: string | null;
+  authorHandle: string | null;
+  authorDisplayName: string | null;
+  authorAvatarUrl: string | null;
+  authorVerified: boolean;
+  authorFollowers: number | null;
+  communityName: string | null;
+  flair: string | null;
+  externalDomain: string | null;
+  intentTag: string | null;
+  hashtags: string[];
+  hasMedia: boolean;
+  primaryMediaUrl: string | null;
+  metricScore: number | null;
+  metricComments: number | null;
+  metricViews: number | null;
+  metricLikes: number | null;
+  metricReposts: number | null;
+  metricBookmarks: number | null;
+  upvoteRatio: number | null;
+  engagementScore: number;
+  discussionRatio: number;
+  velocityScore: number;
+  engagementRate: number | null;
+}
+
+export interface MonitorPostsResponse {
+  totalCount: number;
+  nextOffset: number | null;
+  items: MonitorPostItem[];
+}
 
 /** Exact response payload of DELETE /v1/sources/subscriptions/:id */
 export interface UserRssUnsubscribeResponse {

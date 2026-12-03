@@ -419,9 +419,9 @@ export async function translateVisibleContentBatch(
   const { translations, pendingIds } = await ensureTranslationsForItems(pool, translator, visible, {
     targetLang,
     variant,
-    maxInlineCount: 12,
-    maxBackgroundCount: 28,
-    maxWaitMs: 1200,
+    maxInlineCount: 16,
+    maxBackgroundCount: 24,
+    maxWaitMs: 1400,
     fillMissing: options.fillMissing !== false,
     signal: options.signal,
   });

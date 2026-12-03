@@ -1,27 +1,33 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  ArrowLeft,
   ArrowUpRight,
   Bookmark,
+  BookOpen,
   Calendar,
   Check,
   Compass,
   Globe,
-  Hash,
+  Languages,
   Search,
   Share2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
-import { ApiError } from "@/api/client";
-import type { OpenTopicQueryValue, OpenTopicResponseDto } from "@/api/contracts";
+import type { OpenTopicResponseDto } from "@/api/contracts";
 import {
   openTopicDetailQueryOptions,
   openTopicsListQueryOptions,
   saveOpenTopicQuery,
 } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
+import { PostReaderDrawer, type PostReaderDrawerSeed } from "@/features/reading/PostReaderDrawer";
+import {
+  useContentTranslations,
+  useTranslationPreference,
+} from "@/features/translation/useContentTranslations";
 import { Badge } from "@/ui/Badge";
 import { BarList } from "@/ui/BarList";
 import { Button } from "@/ui/Button";
@@ -36,122 +42,136 @@ function formatDayShort(day: string): string {
 }
 
 function formatPostTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(
-    d.getMinutes(),
-  ).padStart(2, "0")}`;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 10);
+  return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")} ${String(
+    date.getHours(),
+  ).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
 function platformLabel(platform: string): string {
   if (platform === "reddit") return "Reddit";
   if (platform === "x") return "X";
-  if (platform === "rss") return "博客";
+  if (platform === "web") return "文章";
   return platform;
 }
 
 /**
- * R Open — Authorized Open Topic Exploration (/topics & /topics/:slug).
- * - Zero login required to browse 7-day post trends, filter communities, search titles, and inspect source posts.
- * - URL query params (`from`, `to`, `community`, `query`) stay in sync for link sharing and mobile back navigation.
- * - Sign-in is requested on demand ONLY when the visitor clicks "保存查询".
+ * R Open: Zero-login public topic exploration workspace (`/topics` and `/topics/:slug`).
+ * - Backed by GET /v1/open/topics and GET /v1/open/topics/:slug.
+ * - Includes batch Chinese translation via /v1/content/translations and in-app PostReaderDrawer.
  */
 export default function OpenTopicsPage() {
-  const { slug: routeSlug } = useParams<{ slug?: string }>();
+  const { slug: routeSlug } = useParams();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { isAuthenticated, authGeneration, openAuthPrompt } = useAuthSession();
+  const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
+  const { preferChinese, toggleMode } = useTranslationPreference();
 
-  const urlCommunity = searchParams.get("community") || null;
-  const urlQuery = searchParams.get("query") || "";
-  const urlFrom = searchParams.get("from") || undefined;
-  const urlTo = searchParams.get("to") || undefined;
-  const urlDay = searchParams.get("day") || null;
+  const activeCommunity = searchParams.get("community") || null;
+  const activeDay = searchParams.get("day") || null;
+  const activeQuery = searchParams.get("query") || "";
 
-  const [searchDraft, setSearchDraft] = useState(urlQuery);
-  const [extraPosts, setExtraPosts] = useState<OpenTopicResponseDto["evidence"]>([]);
-  const [cursor, setCursor] = useState<string | undefined>(undefined);
+  const [searchDraft, setSearchDraft] = useState(activeQuery);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [extraEvidence, setExtraEvidence] = useState<OpenTopicResponseDto["evidence"]>([]);
   const [saving, setSaving] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [readerSeed, setReaderSeed] = useState<PostReaderDrawerSeed | null>(null);
 
   useEffect(() => {
-    setSearchDraft(urlQuery);
-  }, [urlQuery]);
+    setSearchDraft(activeQuery);
+  }, [activeQuery]);
 
-  const listQuery = useQuery(openTopicsListQueryOptions());
-  const hasLiveTopics = (listQuery.data?.topics.length ?? 0) > 0;
-  const isDemoMode = !hasLiveTopics && !listQuery.isLoading;
+  const listQuery = useQuery(openTopicsListQueryOptions(authGeneration));
+  const liveTopics = listQuery.data?.topics ?? [];
+  const hasLiveTopics = liveTopics.length > 0;
+  const isDemoMode = !listQuery.isLoading && !hasLiveTopics;
 
-  const topicSummaries = hasLiveTopics ? listQuery.data!.topics : DEMO_OPEN_TOPIC_LIST.topics;
+  const topicSummaries = hasLiveTopics ? liveTopics : DEMO_OPEN_TOPIC_LIST.topics;
   const activeSlug =
     routeSlug && topicSummaries.some((t) => t.slug === routeSlug)
       ? routeSlug
       : (topicSummaries[0]?.slug ?? null);
 
-  // Build exact API window: if user clicked a single UTC day bar, narrow `[from, to)` to that UTC day
-  const apiParams: OpenTopicQueryValue = useMemo(() => {
-    let from = urlFrom;
-    let to = urlTo;
-    if (urlDay) {
-      from = `${urlDay}T00:00:00.000Z`;
-      const next = new Date(`${urlDay}T00:00:00.000Z`);
-      if (!Number.isNaN(next.getTime())) {
-        next.setUTCDate(next.getUTCDate() + 1);
-        to = next.toISOString();
-      }
-    }
+  const dayRange = useMemo(() => {
+    if (!activeDay) return { from: undefined, to: undefined };
     return {
-      ...(from ? { from } : {}),
-      ...(to ? { to } : {}),
-      ...(urlCommunity ? { community: urlCommunity } : {}),
-      ...(urlQuery.trim() ? { query: urlQuery.trim() } : {}),
-      ...(cursor ? { cursor } : {}),
-      limit: 20,
+      from: `${activeDay}T00:00:00.000Z`,
+      to: `${activeDay}T23:59:59.999Z`,
     };
-  }, [urlFrom, urlTo, urlDay, urlCommunity, urlQuery, cursor]);
+  }, [activeDay]);
+
+  useEffect(() => {
+    setCursor(null);
+    setExtraEvidence([]);
+  }, [activeSlug, activeCommunity, activeDay, activeQuery]);
 
   const detailQuery = useQuery(
-    openTopicDetailQueryOptions(activeSlug, apiParams, hasLiveTopics && Boolean(activeSlug)),
+    openTopicDetailQueryOptions(
+      hasLiveTopics ? activeSlug : null,
+      {
+        from: dayRange.from,
+        to: dayRange.to,
+        community: activeCommunity ?? undefined,
+        query: activeQuery || undefined,
+        cursor: cursor ?? undefined,
+        limit: 20,
+      },
+      authGeneration,
+    ),
   );
 
-  // Reset pagination when topic or filters change
   useEffect(() => {
-    setCursor(undefined);
-    setExtraPosts([]);
-  }, [activeSlug, urlDay, urlCommunity, urlQuery, urlFrom, urlTo]);
+    if (!cursor || !detailQuery.data) return;
+    setExtraEvidence((prev) => {
+      const seen = new Set(prev.map((item) => item.id));
+      const fresh = detailQuery.data.evidence.filter((item) => !seen.has(item.id));
+      return fresh.length > 0 ? [...prev, ...fresh] : prev;
+    });
+  }, [cursor, detailQuery.data]);
 
-  const topicDetail: OpenTopicResponseDto | null = useMemo(() => {
-    if (hasLiveTopics) {
-      return detailQuery.data ?? null;
-    }
-    if (!activeSlug) return null;
-    const base = DEMO_OPEN_TOPICS[activeSlug] ?? Object.values(DEMO_OPEN_TOPICS)[0];
+  const demoDetail = useMemo<OpenTopicResponseDto | null>(() => {
+    if (!isDemoMode || !activeSlug) return null;
+    const base =
+      DEMO_OPEN_TOPICS[activeSlug] ?? Object.values(DEMO_OPEN_TOPICS)[0] ?? null;
     if (!base) return null;
     return filterDemoOpenTopic(base, {
-      day: urlDay,
-      community: urlCommunity,
-      query: urlQuery,
+      day: activeDay,
+      community: activeCommunity,
+      query: activeQuery,
     });
-  }, [hasLiveTopics, detailQuery.data, activeSlug, urlDay, urlCommunity, urlQuery]);
+  }, [isDemoMode, activeSlug, activeDay, activeCommunity, activeQuery]);
 
-  const displayedPosts = useMemo(() => {
+  const topicDetail: OpenTopicResponseDto | null = hasLiveTopics
+    ? (detailQuery.data ?? null)
+    : demoDetail;
+
+  const visibleEvidence = useMemo(() => {
     if (!topicDetail) return [];
-    if (extraPosts.length === 0) return topicDetail.evidence;
-    const seen = new Set(extraPosts.map((p) => p.id));
-    return [...extraPosts, ...topicDetail.evidence.filter((p) => !seen.has(p.id))];
-  }, [topicDetail, extraPosts]);
+    if (!cursor) return topicDetail.evidence;
+    return extraEvidence.length > 0 ? extraEvidence : topicDetail.evidence;
+  }, [topicDetail, cursor, extraEvidence]);
+
+  // Universal batch translation for Open Topics evidence posts
+  const evidenceIds = useMemo(() => visibleEvidence.map((item) => item.id), [visibleEvidence]);
+  const evidenceTranslations = useContentTranslations({
+    ids: evidenceIds,
+    variant: "card",
+    enabled: !isDemoMode && preferChinese && evidenceIds.length > 0,
+  });
 
   const updateFilterParams = (patch: Record<string, string | null>) => {
     const next = new URLSearchParams(searchParams);
     for (const [k, v] of Object.entries(patch)) {
-      if (!v) next.delete(k);
-      else next.set(k, v);
+      if (v) next.set(k, v);
+      else next.delete(k);
     }
     setSearchParams(next, { replace: false });
   };
 
   const handleSelectTopic = (slug: string) => {
-    navigate(`/topics/${slug}`);
+    void navigate(`/topics/${encodeURIComponent(slug)}`);
   };
 
   const handleSearchSubmit = (e: FormEvent) => {
@@ -160,11 +180,11 @@ export default function OpenTopicsPage() {
   };
 
   const handleToggleDay = (day: string) => {
-    updateFilterParams({ day: urlDay === day ? null : day, from: null, to: null });
+    updateFilterParams({ day: activeDay === day ? null : day });
   };
 
   const handleToggleCommunity = (community: string) => {
-    updateFilterParams({ community: urlCommunity === community ? null : community });
+    updateFilterParams({ community: activeCommunity === community ? null : community });
   };
 
   const handleClearFilters = () => {
@@ -173,124 +193,112 @@ export default function OpenTopicsPage() {
   };
 
   const handleCopyShareLink = async () => {
-    if (!topicDetail) return;
-    const url = new URL(window.location.href);
-    url.pathname = `/topics/${topicDetail.topic.slug}`;
-    url.searchParams.set("from", topicDetail.topic.window.from);
-    url.searchParams.set("to", topicDetail.topic.window.to);
-    if (urlCommunity) url.searchParams.set("community", urlCommunity);
-    if (urlQuery.trim()) url.searchParams.set("query", urlQuery.trim());
     try {
-      await navigator.clipboard.writeText(url.toString());
+      await navigator.clipboard.writeText(window.location.href);
       setCopiedLink(true);
-      toast.success("已复制分享链接（包含当前时间范围与筛选条件）");
-      window.setTimeout(() => setCopiedLink(false), 2000);
+      toast.success("已复制当前话题链接，可直接分享给他人");
+      window.setTimeout(() => setCopiedLink(false), 1800);
     } catch {
-      toast.info("请直接复制浏览器地址栏链接分享");
+      toast.error("复制失败，请手动复制浏览器地址栏");
     }
   };
 
   const handleSaveQuery = async () => {
     if (!topicDetail) return;
     if (!isAuthenticated) {
-      openAuthPrompt("登录后可保存这个话题查询，下次打开直接续看。");
+      openAuthPrompt("登录后可把当前话题和筛选条件保存到你的工作区");
       return;
     }
-
     setSaving(true);
     try {
-      const nameParts = [topicDetail.topic.question.slice(0, 42)];
-      if (urlCommunity) nameParts.push(`r/${urlCommunity}`);
-      if (urlQuery.trim()) nameParts.push(`"${urlQuery.trim()}"`);
+      const labelParts = [topicDetail.topic.question];
+      if (activeCommunity) labelParts.push(activeCommunity);
+      if (activeQuery) labelParts.push(`「${activeQuery}」`);
       await saveOpenTopicQuery(
-        nameParts.join(" · ").slice(0, 96),
+        labelParts.join(" · ").slice(0, 120),
         {
           slug: topicDetail.topic.slug,
-          from: topicDetail.topic.window.from,
-          to: topicDetail.topic.window.to,
-          ...(urlCommunity ? { community: urlCommunity } : {}),
-          ...(urlQuery.trim() ? { query: urlQuery.trim() } : {}),
+          from: dayRange.from ?? topicDetail.topic.window.from,
+          to: dayRange.to ?? topicDetail.topic.window.to,
+          community: activeCommunity ?? undefined,
+          query: activeQuery || undefined,
         },
         authGeneration,
       );
-      toast.success("已保存到你的常用查询");
+      toast.success("已保存到你的工作区查询");
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "保存查询失败，请稍后重试";
-      toast.error(message);
+      toast.error(err instanceof Error ? err.message : "保存查询失败");
     } finally {
       setSaving(false);
     }
   };
 
-  const dailyBuckets = useMemo(
-    () =>
-      (topicDetail?.buckets ?? []).map((b) => ({
+  const dailyChartOption = useMemo(() => {
+    if (!topicDetail) return null;
+    return buildChartOption("topic-daily-bar", {
+      buckets: topicDetail.buckets.map((b) => ({
         day: b.day,
         label: formatDayShort(b.day),
         count: b.count,
       })),
-    [topicDetail?.buckets],
-  );
-
-  const dailyChartOption = useMemo(
-    () =>
-      buildChartOption("topic-daily-bar", {
-        buckets: dailyBuckets,
-        focusedDay: urlDay,
-        accentHex: "#C85A32",
-      }),
-    [dailyBuckets, urlDay],
-  );
+      focusedDay: activeDay,
+    });
+  }, [topicDetail, activeDay]);
 
   const communityRows = useMemo(() => {
     if (!topicDetail) return [];
-    const total = topicDetail.communities.reduce((acc, c) => acc + c.count, 0) || 1;
-    return topicDetail.communities
-      .filter((c): c is { community: string; count: number } => Boolean(c.community))
-      .map((c) => ({
-        key: c.community,
-        label: `r/${c.community}`,
-        value: c.count,
-        sharePct: (c.count / total) * 100,
-        icon: <Hash className="size-3.5 text-[var(--color-ink-muted)]" />,
-      }));
+    const valid = topicDetail.communities.filter(
+      (c): c is { community: string; count: number } => Boolean(c.community),
+    );
+    const total = valid.reduce((acc, c) => acc + c.count, 0) || 1;
+    return valid.map((c) => ({
+      key: c.community,
+      label: c.community,
+      value: c.count,
+      sharePct: (c.count / total) * 100,
+    }));
   }, [topicDetail]);
 
-  const hasActiveFilters = Boolean(urlDay || urlCommunity || urlQuery.trim());
+  const hasActiveFilters = Boolean(activeCommunity || activeDay || activeQuery);
+  const showCommunities = communityRows.length > 0;
 
   return (
     <div
       data-slot="open-topics-workspace"
       className="h-full w-full overflow-y-auto bg-[var(--color-canvas)]"
     >
-      <div className="mx-auto max-w-[1160px] space-y-5 px-5 pt-6 pb-16 sm:px-8">
-        {/* Top editorial banner: heading leads cleanly without eyebrow kickers */}
-        <header className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 space-y-2">
-            <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--color-ink)] sm:text-[25px]">
-              {topicDetail?.topic.question ?? "公开话题"}
-            </h1>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-accent-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--color-accent)]">
-                <Compass className="size-3" />
-                免登录公开浏览
-              </span>
-              {isDemoMode ? <Badge variant="accent">演示数据</Badge> : null}
-              {topicDetail?.topic.coverage.monitorPaused ? (
-                <Badge variant="caution">采集已暂停 · 仍可查已收录帖子</Badge>
-              ) : null}
-              <span className="text-[13px] text-[var(--color-ink-secondary)]">
-                点柱状图某一天或右侧社区，下方直接筛选原帖
-              </span>
-            </div>
-          </div>
+      <div className="mx-auto max-w-[1160px] space-y-5 px-5 pt-5 pb-16 sm:px-8">
+        {/* Clear breadcrumb back to Reading + action controls */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--color-ink-muted)] transition-colors hover:text-[var(--color-ink)]"
+          >
+            <ArrowLeft className="size-3.5" />
+            <span>返回阅读</span>
+          </Link>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              active={preferChinese}
+              onClick={toggleMode}
+              icon={<Languages className="size-3.5" />}
+            >
+              {preferChinese ? "中文摘要" : "显示原文"}
+            </Button>
             <Button
               size="sm"
               variant="secondary"
               onClick={() => void handleCopyShareLink()}
-              icon={copiedLink ? <Check className="size-3.5 text-[var(--color-positive)]" /> : <Share2 className="size-3.5" />}
+              icon={
+                copiedLink ? (
+                  <Check className="size-3.5 text-[var(--color-positive)]" />
+                ) : (
+                  <Share2 className="size-3.5" />
+                )
+              }
             >
               {copiedLink ? "已复制链接" : "分享当前视图"}
             </Button>
@@ -304,14 +312,31 @@ export default function OpenTopicsPage() {
               {saving ? "保存中…" : "保存查询"}
             </Button>
           </div>
+        </div>
+
+        {/* Clean editorial heading */}
+        <header className="space-y-2">
+          <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--color-ink)] sm:text-[25px]">
+            {topicDetail?.topic.question ?? "公开话题"}
+          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-accent-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--color-accent)]">
+              <Compass className="size-3" />
+              免登录公开浏览
+            </span>
+            {isDemoMode ? <Badge variant="accent">演示数据</Badge> : null}
+            {topicDetail?.topic.coverage.monitorPaused ? (
+              <Badge variant="caution">采集已暂停 · 仍可查已收录帖子</Badge>
+            ) : null}
+            <span className="text-[13px] text-[var(--color-ink-secondary)]">
+              点柱状图某一天或右侧社区，下方直接筛选原帖；点帖子即可在站内看正文与评论
+            </span>
+          </div>
         </header>
 
         {/* Topic Switcher Pills */}
         {topicSummaries.length > 1 ? (
-          <nav
-            aria-label="切换公开话题"
-            className="flex flex-wrap items-center gap-2"
-          >
+          <nav aria-label="切换公开话题" className="flex flex-wrap items-center gap-2">
             {topicSummaries.map((item) => {
               const active = item.slug === activeSlug;
               return (
@@ -364,12 +389,11 @@ export default function OpenTopicsPage() {
             }
           />
         ) : topicDetail ? (
-          /* Single unified editorial sheet: Trend + Communities + Search + Posts */
           <section
             aria-label="话题趋势与原帖"
             className="overflow-hidden rounded-[var(--radius-sheet)] bg-[var(--color-paper)] shadow-[var(--shadow-sheet)] ring-1 ring-[var(--color-border)]"
           >
-            {/* Honest summary bar */}
+            {/* Honest summary strip */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border-subtle)] bg-[var(--color-inset)]/45 px-6 py-3.5 text-[12.5px]">
               <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[var(--color-ink-secondary)]">
                 <span className="inline-flex items-baseline gap-1.5">
@@ -398,204 +422,280 @@ export default function OpenTopicsPage() {
             {/* Chart + Community split */}
             <div
               className={`grid grid-cols-1 border-b border-[var(--color-border-subtle)] ${
-                communityRows.length > 0 ? "lg:grid-cols-12" : ""
+                showCommunities ? "lg:grid-cols-12" : ""
               }`}
             >
               <div
                 className={`px-6 py-5 ${
-                  communityRows.length > 0
-                    ? "lg:col-span-7 lg:border-r lg:border-[var(--color-border-subtle)]"
+                  showCommunities
+                    ? "lg:col-span-8 lg:border-r lg:border-[var(--color-border-subtle)]"
                     : ""
                 }`}
               >
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <div>
                     <h2 className="text-[14.5px] font-semibold text-[var(--color-ink)]">
-                      每天有多少新帖子
+                      最近 7 天每天有多少帖子
                     </h2>
                     <p className="text-[12px] text-[var(--color-ink-muted)]">
-                      点任意一天的柱子，下方只看当天帖子
+                      点击任意柱子，只看那一天的讨论原帖
                     </p>
                   </div>
-                  {urlDay ? (
+                  {activeDay ? (
                     <button
                       type="button"
                       onClick={() => updateFilterParams({ day: null })}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--color-accent-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--color-accent)]"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--color-accent-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--color-accent)]"
                     >
-                      已选 {urlDay}
+                      只看 {formatDayShort(activeDay)}
                       <X className="size-3" />
                     </button>
                   ) : null}
                 </div>
 
-                {dailyBuckets.length > 0 ? (
+                {dailyChartOption ? (
                   <EChartView
                     option={dailyChartOption}
-                    height={232}
+                    height={224}
                     ariaLabel="近 7 天每日帖子数柱状图"
-                    onPointClick={(ev) => {
-                      const bucket = dailyBuckets[ev.dataIndex];
-                      if (bucket) handleToggleDay(bucket.day);
+                    onPointClick={(point) => {
+                      const clickedBucket = topicDetail.buckets[point.dataIndex];
+                      if (point.dataIndex >= 0 && clickedBucket) {
+                        handleToggleDay(clickedBucket.day);
+                      }
                     }}
                   />
-                ) : (
-                  <div className="py-10 text-center text-[13px] text-[var(--color-ink-muted)]">
-                    当前筛选范围内没有帖子
-                  </div>
-                )}
+                ) : null}
               </div>
 
-              {communityRows.length > 0 ? (
-                <div className="px-6 py-5 lg:col-span-5">
+              {showCommunities ? (
+                <div className="px-6 py-5 lg:col-span-4">
                   <div className="mb-3 flex items-center justify-between gap-2">
                     <div>
                       <h2 className="text-[14.5px] font-semibold text-[var(--color-ink)]">
-                        主要分布在哪些社区
+                        讨论集中在哪些社区
                       </h2>
                       <p className="text-[12px] text-[var(--color-ink-muted)]">
-                        点社区名称筛选对应帖子
+                        点社区名筛选下方帖子
                       </p>
                     </div>
-                    {urlCommunity ? (
-                      <button
-                        type="button"
-                        onClick={() => updateFilterParams({ community: null })}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--color-accent-soft)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--color-accent)]"
-                      >
-                        r/{urlCommunity}
-                        <X className="size-3" />
-                      </button>
+                    {topicDetail.communitiesTruncated ? (
+                      <Badge variant="neutral">前 8 个</Badge>
                     ) : null}
                   </div>
                   <BarList
                     items={communityRows}
                     accentColor="amber"
-                    focusedKey={urlCommunity}
-                    onSelect={handleToggleCommunity}
+                    focusedKey={activeCommunity}
+                    onSelect={(key) => handleToggleCommunity(key)}
                   />
                 </div>
               ) : null}
             </div>
 
-            {/* Search bar + active filters */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border-subtle)] px-6 py-4">
+            {/* Search & Active Filters Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border-subtle)] px-6 py-3.5">
               <form
                 onSubmit={handleSearchSubmit}
                 className="flex min-w-[240px] flex-1 items-center gap-2 sm:max-w-[440px]"
               >
                 <div className="relative flex-1">
-                  <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-[var(--color-ink-muted)]" />
+                  <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-[var(--color-ink-muted)]" />
                   <input
                     type="search"
                     value={searchDraft}
                     onChange={(e) => setSearchDraft(e.target.value)}
-                    placeholder="在这个话题的帖子标题里搜索关键词…"
-                    aria-label="在当前话题内搜索帖子标题"
-                    className="h-9.5 w-full rounded-[var(--radius-control)] bg-[var(--color-inset)] pr-3 pl-9 text-[13.5px] text-[var(--color-ink)] ring-1 ring-transparent transition-all placeholder:text-[var(--color-ink-muted)] focus:bg-[var(--color-paper)] focus:ring-[var(--color-border-strong)] focus:outline-none"
+                    placeholder="按帖子标题搜关键词（按回车筛选）…"
+                    aria-label="按标题搜索公开帖子"
+                    className="h-9 w-full rounded-[var(--radius-control)] bg-[var(--color-canvas)] pr-3 pl-9 text-[13px] text-[var(--color-ink)] ring-1 ring-[var(--color-border)] placeholder:text-[var(--color-ink-muted)] focus:ring-2 focus:ring-[var(--color-accent)] focus:outline-none"
                   />
                 </div>
-                <Button type="submit" size="sm" variant="secondary">
-                  搜索
+                <Button size="sm" variant="secondary" type="submit">
+                  筛选
                 </Button>
               </form>
 
-              <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--color-ink-muted)]">
-                <span className="tabular-nums">
-                  显示 <strong className="text-[var(--color-ink)]">{displayedPosts.length}</strong> 篇帖子
-                </span>
-                {hasActiveFilters ? (
-                  <Button size="sm" variant="ghost" onClick={handleClearFilters}>
-                    清除筛选
-                  </Button>
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                {activeDay ? (
+                  <button
+                    type="button"
+                    onClick={() => updateFilterParams({ day: null })}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--color-accent-soft)] px-2.5 py-1 font-medium text-[var(--color-accent)]"
+                  >
+                    日期：{formatDayShort(activeDay)}
+                    <X className="size-3" />
+                  </button>
                 ) : null}
+                {activeCommunity ? (
+                  <button
+                    type="button"
+                    onClick={() => updateFilterParams({ community: null })}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--color-accent-soft)] px-2.5 py-1 font-medium text-[var(--color-accent)]"
+                  >
+                    社区：{activeCommunity}
+                    <X className="size-3" />
+                  </button>
+                ) : null}
+                {activeQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchDraft("");
+                      updateFilterParams({ query: null });
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--color-accent-soft)] px-2.5 py-1 font-medium text-[var(--color-accent)]"
+                  >
+                    标题含「{activeQuery}」
+                    <X className="size-3" />
+                  </button>
+                ) : null}
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={handleClearFilters}
+                    className="cursor-pointer text-[var(--color-ink-muted)] underline-offset-2 hover:text-[var(--color-ink)] hover:underline"
+                  >
+                    清除全部
+                  </button>
+                ) : (
+                  <span className="text-[var(--color-ink-muted)] tabular-nums">
+                    当前列出 {visibleEvidence.length} 篇帖子
+                    {evidenceTranslations.hasPending ? " · 正在翻译标题…" : ""}
+                  </span>
+                )}
               </div>
             </div>
 
-            {/* Source posts list */}
-            {displayedPosts.length === 0 ? (
+            {/* Clean divided list of posts — clicking opens in-app PostReaderDrawer */}
+            {visibleEvidence.length === 0 ? (
               <div className="p-6">
                 <StateNotice
                   kind="empty"
-                  title="没有符合条件的帖子"
-                  description="当前只在已收录的公开标题内搜索，不会触发额外抓取。你可以换个词或清除日期、社区筛选。"
+                  title="当前条件下没有匹配的帖子"
+                  description="可以清除日期、社区或标题词筛选，重新查看这个话题的全部公开帖子。"
                   action={
                     hasActiveFilters ? (
                       <Button size="sm" variant="primary" onClick={handleClearFilters}>
-                        查看全部帖子
+                        清除筛选
                       </Button>
                     ) : undefined
                   }
                 />
               </div>
             ) : (
-              <div className="divide-y divide-[var(--color-border-subtle)]">
-                {displayedPosts.map((post) => (
-                  <article
-                    key={post.id}
-                    className="group flex flex-col gap-2 px-6 py-4 transition-colors hover:bg-[var(--color-inset)]/40 sm:flex-row sm:items-start sm:justify-between sm:gap-5"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--color-ink-muted)]">
-                        <span className="font-medium text-[var(--color-ink-secondary)]">
-                          {platformLabel(post.platform)}
-                        </span>
-                        {post.community ? (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleCommunity(post.community!)}
-                            className="cursor-pointer rounded-full bg-[var(--color-inset)] px-2 py-0.5 text-[11.5px] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink)]"
-                          >
-                            r/{post.community}
-                          </button>
-                        ) : null}
-                        <span className="tabular-nums">{formatPostTime(post.eventAt)}</span>
-                      </div>
-                      <h3 className="text-[15px] font-semibold leading-[1.45] text-[var(--color-ink)]">
-                        {post.title || "（无标题帖子）"}
-                      </h3>
-                      {post.excerpt ? (
-                        <p className="line-clamp-2 max-w-[72ch] text-[13.5px] leading-[1.6] text-[var(--color-ink-secondary)]">
-                          {post.excerpt}
-                        </p>
-                      ) : null}
-                    </div>
+              <div className="divide-y divide-[var(--color-border-subtle)] px-6">
+                {visibleEvidence.map((post) => {
+                  const tr = evidenceTranslations.map[post.id];
+                  const showZh = preferChinese && tr?.status === "ready";
+                  const fallbackTitle = post.title ?? post.excerpt?.slice(0, 84) ?? "无标题帖子";
+                  const displayTitle = showZh && tr?.title ? tr.title : fallbackTitle;
+                  const displaySummary = (showZh && tr?.summary) || post.excerpt || null;
 
-                    {post.url ? (
-                      <a
-                        href={post.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="tactile-press inline-flex shrink-0 items-center gap-1 self-start rounded-full bg-[var(--color-inset)] px-3 py-1.5 text-[12.5px] font-medium text-[var(--color-ink-secondary)] transition-colors hover:bg-[var(--color-primary)] hover:text-[var(--color-primary-foreground)]"
+                  return (
+                    <article
+                      key={post.id}
+                      className="flex flex-col gap-2 py-4 transition-colors sm:flex-row sm:items-start sm:justify-between sm:gap-5"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReaderSeed({
+                            id: post.id,
+                            platform: post.platform,
+                            title: fallbackTitle,
+                            snippet: displaySummary,
+                            url: post.url,
+                            publishedAt: post.eventAt,
+                            community: post.community,
+                          })
+                        }
+                        className="group min-w-0 flex-1 cursor-pointer space-y-1.5 text-left"
                       >
-                        看原帖
-                        <ArrowUpRight className="size-3.5" />
-                      </a>
-                    ) : null}
-                  </article>
-                ))}
+                        <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--color-ink-muted)]">
+                          <span className="font-medium text-[var(--color-ink-secondary)]">
+                            {platformLabel(post.platform)}
+                          </span>
+                          {post.community ? (
+                            <>
+                              <span aria-hidden="true" className="opacity-45">
+                                ·
+                              </span>
+                              <span className="text-[var(--color-ink-secondary)]">
+                                {post.community}
+                              </span>
+                            </>
+                          ) : null}
+                          <span aria-hidden="true" className="opacity-45">
+                            ·
+                          </span>
+                          <span className="tabular-nums">{formatPostTime(post.eventAt)}</span>
+                          {showZh ? <Badge variant="accent">已译中文</Badge> : null}
+                        </div>
+
+                        <h3 className="text-[15px] leading-[1.45] font-semibold text-[var(--color-ink)] transition-colors group-hover:text-[var(--color-accent)]">
+                          {displayTitle}
+                        </h3>
+                        {displaySummary ? (
+                          <p className="line-clamp-2 text-[13px] leading-[1.6] text-[var(--color-ink-secondary)]">
+                            {displaySummary}
+                          </p>
+                        ) : null}
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-2 text-[12px] text-[var(--color-ink-muted)] tabular-nums sm:pt-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            setReaderSeed({
+                              id: post.id,
+                              platform: post.platform,
+                              title: fallbackTitle,
+                              snippet: displaySummary,
+                              url: post.url,
+                              publishedAt: post.eventAt,
+                              community: post.community,
+                            })
+                          }
+                          icon={<BookOpen className="size-3.5" />}
+                        >
+                          站内读
+                        </Button>
+                        {post.url ? (
+                          <a
+                            href={post.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-[var(--radius-control)] bg-[var(--color-inset)] px-2.5 py-1 font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-border-subtle)]"
+                          >
+                            原帖
+                            <ArrowUpRight className="size-3.5" />
+                          </a>
+                        ) : null}
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             )}
 
-            {/* Cursor pagination */}
-            {topicDetail.nextCursor ? (
+            {hasLiveTopics && topicDetail.nextCursor ? (
               <div className="border-t border-[var(--color-border-subtle)] px-6 py-4 text-center">
                 <Button
                   size="sm"
                   variant="secondary"
                   disabled={detailQuery.isFetching}
-                  onClick={() => {
-                    setExtraPosts(displayedPosts);
-                    setCursor(topicDetail.nextCursor ?? undefined);
-                  }}
+                  onClick={() => setCursor(topicDetail.nextCursor)}
                 >
-                  {detailQuery.isFetching ? "加载中…" : "加载更多帖子"}
+                  {detailQuery.isFetching ? "正在加载更多帖子…" : "加载更多帖子"}
                 </Button>
               </div>
             ) : null}
           </section>
         ) : null}
       </div>
+
+      <PostReaderDrawer seed={readerSeed} onClose={() => setReaderSeed(null)} />
     </div>
   );
 }

@@ -799,8 +799,13 @@ export default function MonitorWizardDrawer({
                 </div>
               ) : null}
 
-              {/* Compact Parameters */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {/* Simplified disclosure: sensible defaults ready out of the box */}
+              <details className="rounded-[var(--radius-tile)] bg-[var(--color-inset)]/55 px-3.5 py-2.5">
+                <summary className="cursor-pointer list-none text-[12px] font-medium text-[var(--color-ink-secondary)] select-none hover:text-[var(--color-ink)]">
+                  高级设置（默认：每 {scheduleIntervalHours} 小时 · {dailyItemBudget} 条/日 ·{" "}
+                  {monitorSort === "new" ? "最新帖子" : monitorSort === "hot" ? "热门帖子" : "高赞帖子"}）
+                </summary>
+                <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div>
                   <label
                     htmlFor="monitor-name-override"
@@ -893,7 +898,8 @@ export default function MonitorWizardDrawer({
                     </select>
                   </div>
                 </div>
-              </div>
+                </div>
+              </details>
 
               <div className="flex justify-end">
                 <Button

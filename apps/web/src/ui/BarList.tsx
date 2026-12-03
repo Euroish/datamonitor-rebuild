@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-interface BarListItem {
+export interface BarListItem {
   key: string;
   label: string;
   secondary?: string;
