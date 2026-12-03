@@ -30,6 +30,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
       availability,engagement_score,content_evidence_key,content_version_fetched_at)
     SELECT gen_random_uuid(),$1,'post','r6-full-' || n,
       CASE WHEN n=705 THEN repeat('x',4100) || '. I contacted Jackery support.'
+           WHEN n=4 THEN 'Jackery support was responsive. I need Jackery support to answer.'
            WHEN n%4=0 THEN 'Jackery support was responsive.'
            WHEN n%4=1 THEN 'Jackery support did not reply.'
            WHEN n%4=2 THEN 'Jackery works. Support was helpful.'
@@ -68,6 +69,24 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   assert.equal(projectApi.statusCode, 200, projectApi.body);
   assert.equal(projectApi.json().cells[0].evidence.length, 5);
   assert.equal(projectApi.json().method.projection, "postgres_full_title_body_v1");
+  const needsInput = { ...input, identifyNeedExpressions: true };
+  const needs = await runMentionMatrix(db.pool, actor, projectId, needsInput, cpu);
+  const candidate = needs.cells[0].needExpressionCandidates!;
+  assert.equal(candidate.contentCount, 1);
+  const evidence = candidate.evidence[0];
+  const needsPage = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
+    payload: { ...needsInput, evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 0, limit: 5,
+      needExpressionsOnly: true, resultId: needs.resultId, expectedFingerprint: needs.analysisFingerprint } } });
+  assert.equal(needsPage.statusCode, 200, needsPage.body);
+  assert.deepEqual(needsPage.json().cells[0].needExpressionCandidates.evidence[0], evidence);
+  const review = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
+    payload: { ...needsInput, review: { claim: "The user needs support", resultId: needs.resultId,
+      expectedFingerprint: needs.analysisFingerprint, entries: [{ objectLabel: "Jackery", attributeLabel: "support", verdict: "supports",
+        reference: { contentId: evidence.contentId, field: evidence.field, projectionSha256: evidence.projectionSha256,
+          objectStart: evidence.objectMatch.start, objectEnd: evidence.objectMatch.end,
+          attributeStart: evidence.attributeMatch.start, attributeEnd: evidence.attributeMatch.end } }] } } });
+  assert.equal(review.statusCode, 200, review.body);
+  assert.deepEqual(review.json().cells[0].review.evidence[0].evidence, evidence);
   const monitorApi = await app.inject({ method: "POST", url: `/v1/intelligence/monitors/${monitorId}/research/mention-matrix`,
     headers, payload: input });
   assert.equal(monitorApi.statusCode, 200, monitorApi.body);

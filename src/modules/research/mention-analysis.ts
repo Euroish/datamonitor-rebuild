@@ -3,6 +3,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import type { MentionMatrixRequest, MentionMatrixResponse } from "../../../packages/contracts/src/research";
 import { fail } from "../../shared/errors";
 import { EvidenceIndexWriter } from "./evidence-index";
+import { findNeedExpressions, needExpressionContext, type NeedExpressionMatch } from "./need-expressions";
 import { hasResearchText, type ResearchTextDocument } from "./text-sample";
 
 type Definition = MentionMatrixRequest["objects"][number];
@@ -14,6 +15,7 @@ export interface MentionAnalysisJob {
   attributes: Definition[];
   documents: ResearchTextDocument[];
   collectEvidenceIndex?: boolean;
+  identifyNeedExpressions?: boolean;
 }
 
 export function normalizeMentionDefinitions(definitions: Definition[]): Definition[] {
@@ -68,7 +70,7 @@ function matchesInSentence(sentence: string, offset: number, aliases: ReturnType
   return matches.sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
-function nearbyPair(objects: Match[], attributes: Match[]): [Match, Match] | null {
+function nearbyPair(objects: Match[], attributes: Match[], cue?: NeedExpressionMatch): [Match, Match] | null {
   const preceding = (left: Match[], right: Match[]): [Match, Match] | null => {
     const byEnd = [...left].sort((a, b) => a.end - b.end);
     let i = 0;
@@ -78,7 +80,9 @@ function nearbyPair(objects: Match[], attributes: Match[]): [Match, Match] | nul
         if (!closest || byEnd[i].start > closest.start) closest = byEnd[i];
         i++;
       }
-      if (closest && later.end - closest.start <= 400) return [closest, later];
+      if (closest && Math.max(later.end, cue?.end ?? later.end) - Math.min(closest.start, cue?.start ?? closest.start) <= 400) {
+        return [closest, later];
+      }
     }
     return null;
   };
@@ -97,6 +101,21 @@ function safeBoundary(text: string, index: number, direction: "before" | "after"
     }
   }
   return index;
+}
+
+function mentionEvidence(
+  doc: ResearchTextDocument, field: "title" | "body_text", text: string, fieldTruncated: boolean,
+  sentence: { index: number; segment: string }, pair: [Match, Match], hash: string, cue?: NeedExpressionMatch,
+): Cell["evidence"][number] {
+  const start = safeBoundary(text, Math.max(sentence.index, Math.min(pair[0].start, pair[1].start, cue?.start ?? Infinity) - 60), "before");
+  const end = safeBoundary(text, Math.min(sentence.index + sentence.segment.length, Math.max(pair[0].end, pair[1].end, cue?.end ?? 0) + 60), "after");
+  return {
+    contentId: doc.id, platform: doc.platform, field, projectionSha256: hash, fieldTruncated,
+    excerpt: text.slice(start, end), excerptStart: start, excerptEnd: end,
+    excerptTruncated: start > sentence.index || end < sentence.index + sentence.segment.length,
+    objectMatch: pair[0], attributeMatch: pair[1],
+    ...(cue ? { needExpressionMatch: cue, needExpressionContext: needExpressionContext(text, start, end) } : {}),
+  };
 }
 
 function percentage(numerator: number, denominator: number): number | null {
@@ -181,9 +200,17 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] & { eviden
     largestThreadContentCount: 0,
     evidence: [],
     evidenceTruncated: false,
+    ...(job.identifyNeedExpressions ? { needExpressionCandidates: {
+      contentCount: 0, ambiguousEvidenceCount: 0, sampleSharePct: null,
+      distinctPlatformHandles: 0, unknownAuthorCount: 0, largestAuthorContentCount: 0,
+      distinctExplicitThreads: 0, unknownThreadCount: 0, largestThreadContentCount: 0,
+      evidence: [], evidenceTruncated: false,
+    } } : {}),
   })));
-  const evidenceIndex = job.collectEvidenceIndex ? new EvidenceIndexWriter(cells.length, 9) : undefined;
+  const evidenceIndex = job.collectEvidenceIndex ? new EvidenceIndexWriter(cells.length * (job.identifyNeedExpressions ? 2 : 1), 9) : undefined;
   const counts = cells.map(() => ({ authors: new Map<string, number>(), threads: new Map<string, number>() }));
+  const needCounts = job.identifyNeedExpressions
+    ? cells.map(() => ({ authors: new Map<string, number>(), threads: new Map<string, number>() })) : [];
   const objectCounts = objects.map(() => ({
     total: 0, ambiguous: 0, overlapping: 0, unknownAuthors: 0, unknownThreads: 0,
     authors: new Map<string, number>(), threads: new Map<string, number>(),
@@ -193,6 +220,7 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] & { eviden
 
   for (const [docIndex, doc] of job.documents.entries()) {
     const found = new Set<number>();
+    const foundNeeds = new Set<number>();
     const foundObjects = new Set<number>();
     const ambiguousObjects = new Set<number>();
     const authorKey = doc.author_handle?.trim() ? JSON.stringify([doc.platform, doc.author_handle]) : null;
@@ -207,38 +235,56 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] & { eviden
       for (const sentence of segmenter.segment(text)) {
         const objectMatches = objects.map((aliases) => matchesInSentence(sentence.segment, sentence.index, aliases));
         const attributeMatches = attributes.map((aliases) => matchesInSentence(sentence.segment, sentence.index, aliases));
+        const cues = job.identifyNeedExpressions ? findNeedExpressions(sentence.segment, sentence.index) : [];
         for (let oi = 0; oi < objects.length; oi++) {
           if (!objectMatches[oi].length) continue;
           foundObjects.add(oi);
           if (objectMatches[oi].some((match) => match.ambiguous)) ambiguousObjects.add(oi);
           for (let ai = 0; ai < attributes.length; ai++) {
             const cellIndex = oi * attributes.length + ai;
-            if (found.has(cellIndex) || !attributeMatches[ai].length) continue;
-            const pair = nearbyPair(objectMatches[oi], attributeMatches[ai]);
-            if (!pair) continue;
-            found.add(cellIndex);
-            evidenceIndex?.append(cellIndex, docIndex, field === "title" ? 0 : 1, sentence.index,
-              sentence.index + sentence.segment.length, pair[0].start, pair[0].end, pair[1].start, pair[1].end,
-              Number(pair[0].ambiguous) | (Number(pair[1].ambiguous) << 1));
+            if (!attributeMatches[ai].length) continue;
             const cell = cells[cellIndex];
-            const count = counts[cellIndex];
-            cell.contentCount++;
-            if (pair[0].ambiguous || pair[1].ambiguous) cell.ambiguousEvidenceCount++;
-            if (authorKey) count.authors.set(authorKey, (count.authors.get(authorKey) ?? 0) + 1);
-            else cell.unknownAuthorCount++;
-            if (threadKey) count.threads.set(threadKey, (count.threads.get(threadKey) ?? 0) + 1);
-            else cell.unknownThreadCount++;
-            if (cell.evidence.length >= 4) continue;
-            hash ??= createHash("sha256").update(text, "utf8").digest("hex");
-            const start = safeBoundary(text, Math.max(sentence.index, Math.min(pair[0].start, pair[1].start) - 60), "before");
-            const end = safeBoundary(text, Math.min(sentence.index + sentence.segment.length, Math.max(pair[0].end, pair[1].end) + 60), "after");
-            const evidence = {
-              contentId: doc.id, platform: doc.platform, field, projectionSha256: hash, fieldTruncated,
-              excerpt: text.slice(start, end), excerptStart: start, excerptEnd: end,
-              excerptTruncated: start > sentence.index || end < sentence.index + sentence.segment.length,
-              objectMatch: pair[0], attributeMatch: pair[1],
-            };
-            cell.evidence.push(evidence);
+            if (found.has(cellIndex) && (!cell.needExpressionCandidates || foundNeeds.has(cellIndex) || !cues.length)) continue;
+            const pair = found.has(cellIndex) ? null : nearbyPair(objectMatches[oi], attributeMatches[ai]);
+            if (pair) {
+              found.add(cellIndex);
+              evidenceIndex?.append(cellIndex, docIndex, field === "title" ? 0 : 1, sentence.index,
+                sentence.index + sentence.segment.length, pair[0].start, pair[0].end, pair[1].start, pair[1].end,
+                Number(pair[0].ambiguous) | (Number(pair[1].ambiguous) << 1));
+              const count = counts[cellIndex];
+              cell.contentCount++;
+              if (pair[0].ambiguous || pair[1].ambiguous) cell.ambiguousEvidenceCount++;
+              if (authorKey) count.authors.set(authorKey, (count.authors.get(authorKey) ?? 0) + 1);
+              else cell.unknownAuthorCount++;
+              if (threadKey) count.threads.set(threadKey, (count.threads.get(threadKey) ?? 0) + 1);
+              else cell.unknownThreadCount++;
+              if (cell.evidence.length < 4) {
+                hash ??= createHash("sha256").update(text, "utf8").digest("hex");
+                cell.evidence.push(mentionEvidence(doc, field, text, fieldTruncated, sentence, pair, hash));
+              }
+            }
+            if (!cell.needExpressionCandidates || foundNeeds.has(cellIndex)) continue;
+            for (const cue of cues) {
+              const needPair = nearbyPair(objectMatches[oi], attributeMatches[ai], cue);
+              if (!needPair) continue;
+              foundNeeds.add(cellIndex);
+              evidenceIndex?.append(cells.length + cellIndex, docIndex, field === "title" ? 0 : 1, sentence.index,
+                sentence.index + sentence.segment.length, needPair[0].start, needPair[0].end, needPair[1].start, needPair[1].end,
+                Number(needPair[0].ambiguous) | (Number(needPair[1].ambiguous) << 1));
+              const candidate = cell.needExpressionCandidates;
+              const count = needCounts[cellIndex];
+              candidate.contentCount++;
+              if (needPair[0].ambiguous || needPair[1].ambiguous) candidate.ambiguousEvidenceCount++;
+              if (authorKey) count.authors.set(authorKey, (count.authors.get(authorKey) ?? 0) + 1);
+              else candidate.unknownAuthorCount++;
+              if (threadKey) count.threads.set(threadKey, (count.threads.get(threadKey) ?? 0) + 1);
+              else candidate.unknownThreadCount++;
+              if (candidate.evidence.length < 4) {
+                hash ??= createHash("sha256").update(text, "utf8").digest("hex");
+                candidate.evidence.push(mentionEvidence(doc, field, text, fieldTruncated, sentence, needPair, hash, cue));
+              }
+              break;
+            }
           }
         }
       }
@@ -273,6 +319,16 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] & { eviden
     cell.largestAuthorContentCount = Math.max(0, ...authors.values());
     cell.distinctExplicitThreads = threads.size;
     cell.largestThreadContentCount = Math.max(0, ...threads.values());
+    if (cell.needExpressionCandidates) {
+      const candidate = cell.needExpressionCandidates;
+      const need = needCounts[i];
+      candidate.sampleSharePct = percentage(candidate.contentCount, withTextCount);
+      candidate.distinctPlatformHandles = need.authors.size;
+      candidate.largestAuthorContentCount = Math.max(0, ...need.authors.values());
+      candidate.distinctExplicitThreads = need.threads.size;
+      candidate.largestThreadContentCount = Math.max(0, ...need.threads.values());
+      candidate.evidenceTruncated = candidate.contentCount > candidate.evidence.length;
+    }
   }
   return evidenceIndex ? Object.assign(cells, { evidenceIndex: evidenceIndex.encode() }) : cells;
 }

@@ -337,6 +337,7 @@ const MentionReviewReference = Type.Object({
 export const MentionMatrixInput = Type.Object({
   scope: AnalysisScopeInput,
   analysisMode: Type.Optional(Type.Union([Type.Literal("sampled"), Type.Literal("all")])),
+  identifyNeedExpressions: Type.Optional(Type.Boolean()),
   objects: Type.Array(MentionDefinition, { minItems: 1, maxItems: 6 }),
   attributes: Type.Array(MentionDefinition, { minItems: 1, maxItems: 8 }),
   evidence: Type.Optional(Type.Object({
@@ -345,6 +346,7 @@ export const MentionMatrixInput = Type.Object({
     resultId: Id,
     offset: Type.Integer({ minimum: 0, maximum: 10000 }),
     limit: Type.Integer({ minimum: 1, maximum: 100 }),
+    needExpressionsOnly: Type.Optional(Type.Boolean()),
     expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
   }, { additionalProperties: false })),
   review: Type.Optional(Type.Object({
@@ -397,6 +399,12 @@ const MentionEvidence = Type.Object({
   excerptTruncated: Type.Boolean(),
   objectMatch: MentionMatch,
   attributeMatch: MentionMatch,
+  needExpressionMatch: Type.Optional(Type.Object({
+    text: Type.String(), start: Type.Integer({ minimum: 0 }), end: Type.Integer({ minimum: 0 }),
+  })),
+  needExpressionContext: Type.Optional(Type.Object({
+    text: Type.String(), start: Type.Integer({ minimum: 0 }), end: Type.Integer({ minimum: 0 }), truncated: Type.Boolean(),
+  })),
 });
 
 export const ResearchScopeStatistics = Type.Object({
@@ -458,6 +466,10 @@ export const MentionMatrixResponse = Type.Object({
   }),
   objects: Type.Array(MentionDefinition),
   attributes: Type.Array(MentionDefinition),
+  needExpressionMethod: Type.Optional(Type.Object({
+    version: Type.Literal("explicit-need-cues-v1"),
+    notes: Type.Array(Type.String()),
+  })),
   review: Type.Union([Type.Null(), Type.Object({
     claim: Type.String(),
     method: Type.Literal("user_provided_assessments"),
@@ -470,6 +482,7 @@ export const MentionMatrixResponse = Type.Object({
     attributeLabel: Type.String(),
     offset: Type.Integer({ minimum: 0 }),
     limit: Type.Integer({ minimum: 1 }),
+    needExpressionsOnly: Type.Optional(Type.Boolean()),
     hasMore: Type.Boolean(),
   })]),
   statistics: ResearchScopeStatistics,
@@ -548,6 +561,19 @@ export const MentionMatrixResponse = Type.Object({
     largestThreadContentCount: Type.Integer({ minimum: 0 }),
     evidence: Type.Array(MentionEvidence),
     evidenceTruncated: Type.Boolean(),
+    needExpressionCandidates: Type.Optional(Type.Object({
+      contentCount: Type.Integer({ minimum: 0 }),
+      ambiguousEvidenceCount: Type.Integer({ minimum: 0 }),
+      sampleSharePct: Type.Union([Type.Number(), Type.Null()]),
+      distinctPlatformHandles: Type.Integer({ minimum: 0 }),
+      unknownAuthorCount: Type.Integer({ minimum: 0 }),
+      largestAuthorContentCount: Type.Integer({ minimum: 0 }),
+      distinctExplicitThreads: Type.Integer({ minimum: 0 }),
+      unknownThreadCount: Type.Integer({ minimum: 0 }),
+      largestThreadContentCount: Type.Integer({ minimum: 0 }),
+      evidence: Type.Array(MentionEvidence),
+      evidenceTruncated: Type.Boolean(),
+    })),
   })),
 }, { additionalProperties: false });
 export type MentionMatrixResponse = Static<typeof MentionMatrixResponse>;

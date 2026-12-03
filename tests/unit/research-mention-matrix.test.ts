@@ -71,6 +71,44 @@ test("literal co-mentions retain negation and opposing evidence without assignin
   }
 });
 
+test("need-expression candidates retain later sentences, negation and exact evidence without changing co-mentions", () => {
+  const documents = [
+    document(1, "Model A leak is discussed. 😀 I want Model A leak fixed.", { author_handle: "alice" }),
+    document(2, "I don't want Model A leak again.", { author_handle: "alice" }),
+    document(3, "我希望 Model A 不再 leak。", { platform: "x" }),
+    document(4, "Model A leak. I want a replacement."),
+    document(5, `I need ${"x".repeat(401)} Model A leak.`),
+  ];
+  const base = { objects: [object], attributes: [attribute], documents, collectEvidenceIndex: true };
+  const [plain] = analyzeMentionMatrix(base);
+  const analyzed = analyzeMentionMatrix({ ...base, identifyNeedExpressions: true });
+  const [cell] = analyzed;
+  const candidate = cell.needExpressionCandidates!;
+  assert.equal(plain.needExpressionCandidates, undefined);
+  assert.equal(cell.contentCount, plain.contentCount);
+  assert.equal(cell.contentCount, 5);
+  assert.equal(candidate.contentCount, 3);
+  assert.equal(candidate.sampleSharePct, 60);
+  assert.equal(candidate.distinctPlatformHandles, 1);
+  assert.equal(candidate.unknownAuthorCount, 1);
+  assert.equal(candidate.largestAuthorContentCount, 2);
+  assert.deepEqual(candidate.evidence.map((item) => item.needExpressionMatch?.text), ["I want", "I don't want", "我希望"]);
+  const firstBase = evidenceRecords(Buffer.from(analyzed.evidenceIndex![0], "base64"), 9, 0, 1)[0];
+  const firstNeed = evidenceRecords(Buffer.from(analyzed.evidenceIndex![1], "base64"), 9, 0, 1)[0];
+  assert.equal(firstBase[0], firstNeed[0]);
+  assert.notEqual(firstBase[2], firstNeed[2], "the first co-mention must not hide a later need expression");
+  for (const evidence of candidate.evidence) {
+    const text = documents.find((doc) => doc.id === evidence.contentId)!.body_text!;
+    const cue = evidence.needExpressionMatch!;
+    assert.equal(text.slice(cue.start, cue.end), cue.text);
+    assert.equal(text.slice(evidence.excerptStart, evidence.excerptEnd), evidence.excerpt);
+    assert.ok(evidence.excerptStart <= cue.start && evidence.excerptEnd >= cue.end);
+    const context = evidence.needExpressionContext!;
+    assert.equal(context.text, text.slice(context.start, context.end));
+    assert.ok(context.start <= evidence.excerptStart && context.end >= evidence.excerptEnd);
+  }
+});
+
 test("CJK, overlapping aliases, ambiguous entities, long sentences and UTF-16 excerpt boundaries", () => {
   const job: MentionAnalysisJob = {
     objects: [{ label: "first", aliases: ["超级杯", "杯"] }, { label: "second", aliases: ["杯"] }],
@@ -250,7 +288,8 @@ test("definitions reject empty or duplicate labels and deduplicate aliases", () 
 test("mention analysis also runs through the shared CPU worker", async (t) => {
   const cpu = createCpuExecutor();
   t.after(() => cpu.stop());
-  const job: MentionAnalysisJob = { objects: [object], attributes: [attribute], documents: [document(1, "Model A leak.")] };
+  const job: MentionAnalysisJob = { objects: [object], attributes: [attribute], identifyNeedExpressions: true, collectEvidenceIndex: true,
+    documents: [document(1, "I want Model A leak fixed.")] };
   const result = await cpu.run({
     sourceEntry: "src/modules/research/mention-analysis.ts",
     compiledEntry: "dist/src/modules/research/mention-analysis.js",
