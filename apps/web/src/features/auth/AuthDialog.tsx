@@ -167,18 +167,30 @@ export function AuthDialog() {
             />
           </label>
 
-          {session?.turnstileSiteKey ? <Button variant="ghost" size="sm" disabled={submitting} onClick={() => {
-            resetForm();
-            setRegistering(true);
-          }}>{session.publicRegistration ? "创建账号" : "使用邀请码注册"}</Button> : null}
-
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <Button variant="ghost" size="sm" onClick={() => handleClose(false)}>
-              暂不登录
-            </Button>
-            <Button type="submit" variant="primary" size="sm" disabled={submitting}>
-              {submitting ? "登录中…" : "登录"}
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <div>
+              {session?.turnstileSiteKey ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={submitting}
+                  onClick={() => {
+                    resetForm();
+                    setRegistering(true);
+                  }}
+                >
+                  {session.publicRegistration ? "没有账号？免费注册" : "使用邀请码注册"}
+                </Button>
+              ) : null}
+            </div>
+            <div className="flex items-center gap-2">
+              <Button variant="ghost" size="sm" onClick={() => handleClose(false)}>
+                暂不登录
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={submitting}>
+                {submitting ? "登录中…" : "登录"}
+              </Button>
+            </div>
           </div>
         </form>
       )}

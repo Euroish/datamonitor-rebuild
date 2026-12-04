@@ -5,11 +5,14 @@ import {
   Download,
   Flame,
   Languages,
+  Layers,
   Play,
+  Radar,
   RefreshCw,
   Search,
   Sparkles,
   Square,
+  TrendingUp,
   Zap,
 } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -20,8 +23,12 @@ import type {
   AdhocResearchScopeRequest,
   DeepDiscoveryPreviewResponse,
   DeepDiscoverySummary,
+  L3SentimentSummary,
+  L3TopicSummary,
   NeedBucket,
+  ResearchTaskTypeValue,
 } from "@/api/contracts";
+import { monitorsListQueryOptions } from "@/api/queries";
 import {
   cancelResearchTask,
   previewAdhocDiscovery,
@@ -43,6 +50,7 @@ import { Button } from "@/ui/Button";
 import { SkeletonBlock } from "@/ui/Skeleton";
 import { StateNotice } from "@/ui/StateNotice";
 import { CossTabs } from "@/ui/Tabs";
+import { SentimentSummaryPanel, TopicSummaryPanel } from "./ExploreAnalyticsPanels";
 import { ExploreEvidenceDrawer } from "./ExploreEvidenceDrawer";
 import { CURIOSITY_STARTERS, SAMPLE_DISCOVERY_SUMMARY } from "./exploreModel";
 import { ExplorePainPointsView } from "./ExplorePainPointsView";
@@ -69,6 +77,30 @@ function isDeepDiscoverySummary(summary: unknown): summary is DeepDiscoverySumma
   );
 }
 
+function isSentimentSummary(summary: unknown): summary is L3SentimentSummary {
+  return Boolean(
+    summary &&
+      typeof summary === "object" &&
+      "taskType" in summary &&
+      (summary as { taskType?: string }).taskType === "sentiment",
+  );
+}
+
+function isTopicSummary(summary: unknown): summary is L3TopicSummary {
+  return Boolean(
+    summary &&
+      typeof summary === "object" &&
+      "taskType" in summary &&
+      (summary as { taskType?: string }).taskType === "topic_modeling",
+  );
+}
+
+function taskTypeLabel(taskType: ResearchTaskTypeValue): string {
+  if (taskType === "sentiment") return "情绪";
+  if (taskType === "topic_modeling") return "主题";
+  return "探索";
+}
+
 export default function ExplorePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
@@ -84,6 +116,7 @@ export default function ExplorePage() {
   const [windowOpt, setWindowOpt] = useState<WindowOption>("30d");
   const [platformOpt, setPlatformOpt] = useState<PlatformOption>("all");
   const [painSignalOnly, setPainSignalOnly] = useState(false);
+  const [launchTaskType, setLaunchTaskType] = useState<ResearchTaskTypeValue>("discovery");
 
   const [perspective, setPerspective] = useState<ExplorePerspective>("curiosity");
   const [activeBucket, setActiveBucket] = useState<NeedBucket | null>(null);
@@ -131,21 +164,24 @@ export default function ExplorePage() {
     [queryInput, communityFilter, platformOpt, windowOpt, painSignalOnly, scopeTarget.kind],
   );
 
+  const monitorsQuery = useQuery(monitorsListQueryOptions(authGeneration, isAuthenticated));
+  const liveMonitors = monitorsQuery.data?.monitors ?? [];
+
   // Recent tasks list (authenticated only)
   const tasksListQuery = useQuery(
     researchTasksListQueryOptions(scopeTarget, authGeneration, isAuthenticated),
   );
-  const discoveryTasks = useMemo(
-    () => (tasksListQuery.data?.tasks ?? []).filter((t) => t.taskType === "discovery"),
+  const recentTasks = useMemo(
+    () => tasksListQuery.data?.tasks ?? [],
     [tasksListQuery.data],
   );
 
-  // Auto-select latest completed discovery task if none selected yet and user didn't enter a fresh query
+  // Auto-select latest completed task if none selected yet and user didn't enter a fresh query
   useEffect(() => {
-    if (!activeTaskId && !sampleMode && discoveryTasks.length > 0 && !initialQ) {
-      setActiveTaskId(discoveryTasks[0]!.id);
+    if (!activeTaskId && !sampleMode && recentTasks.length > 0 && !initialQ) {
+      setActiveTaskId(recentTasks[0]!.id);
     }
-  }, [activeTaskId, sampleMode, discoveryTasks, initialQ]);
+  }, [activeTaskId, sampleMode, recentTasks, initialQ]);
 
   const taskStatusQuery = useQuery(
     researchTaskStatusQueryOptions(
@@ -173,14 +209,26 @@ export default function ExplorePage() {
     return isDeepDiscoverySummary(raw) ? raw : null;
   }, [taskResultQuery.data]);
 
+  const liveSentimentSummary = useMemo(() => {
+    const raw = taskResultQuery.data?.result.summary;
+    return isSentimentSummary(raw) ? raw : null;
+  }, [taskResultQuery.data]);
+
+  const liveTopicSummary = useMemo(() => {
+    const raw = taskResultQuery.data?.result.summary;
+    return isTopicSummary(raw) ? raw : null;
+  }, [taskResultQuery.data]);
+
   const activeSummary: DeepDiscoverySummary | null = sampleMode
     ? SAMPLE_DISCOVERY_SUMMARY
     : liveSummary;
 
   const translationTarget = useMemo(() => {
-    if (sampleMode || !activeTaskId || !isTaskReady) return null;
+    if (sampleMode || !activeTaskId || !isTaskReady || activeTask?.taskType !== "discovery") {
+      return null;
+    }
     return `${researchTasksBasePath(scopeTarget)}/${activeTaskId}`;
-  }, [sampleMode, activeTaskId, isTaskReady, scopeTarget]);
+  }, [sampleMode, activeTaskId, isTaskReady, activeTask?.taskType, scopeTarget]);
 
   const researchTranslations = useResearchTranslations({
     target: translationTarget,
@@ -236,30 +284,50 @@ export default function ExplorePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialQ, initialCommunity, isAuthenticated]);
 
-  const handleLaunchDiscovery = async () => {
+  const handleLaunchDiscovery = async (overrideType?: ResearchTaskTypeValue) => {
+    const taskType = overrideType ?? launchTaskType;
     if (!isAuthenticated) {
-      openAuthPrompt("登录后即可发起零 LLM 深度发现与痛点分析任务");
+      openAuthPrompt("登录后即可发起零 LLM 深度分析任务");
       return;
     }
     setSubmitting(true);
     setSampleMode(false);
     try {
       const scope = buildScope();
-      const idempotencyKey = `explore-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+      const idempotencyKey = `explore-${taskType}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
       const res = await submitResearchTask(
         scopeTarget,
-        { taskType: "discovery", scope },
+        {
+          taskType,
+          scope,
+          ...(taskType === "topic_modeling" ? { config: { numTopics: 6 } } : {}),
+        },
         idempotencyKey,
         authGeneration,
       );
       setActiveTaskId(res.task.id);
       void queryClient.invalidateQueries({ queryKey: ["research", "tasks"] });
-      toast.success("已提交深度发现任务，结果生成后将自动呈现");
+      toast.success(
+        taskType === "sentiment"
+          ? "已提交情绪极性趋势任务，完成后将自动呈现"
+          : taskType === "topic_modeling"
+            ? "已提交主题聚类图谱任务，完成后将自动呈现"
+            : "已提交深度发现任务，结果生成后将自动呈现",
+      );
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "提交分析任务失败，请重试");
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSelectScopeMonitor = (nextMonitorId: string | null) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (nextMonitorId) nextParams.set("monitorId", nextMonitorId);
+    else nextParams.delete("monitorId");
+    setActiveTaskId(null);
+    setPreviewState({ loading: false, data: null, error: null });
+    setSearchParams(nextParams, { replace: false });
   };
 
   const handleNextHopQuery = (nextQuery: string, nextCommunity?: string) => {
@@ -331,7 +399,7 @@ export default function ExplorePage() {
                 <span>{monitorIdParam ? "监测范围深度探索" : "好奇心探索与痛点发现"}</span>
               </h1>
               <p className="mt-1.5 max-w-[66ch] text-[13.5px] leading-[1.6] text-[var(--color-ink-secondary)]">
-                输入任意好奇的话题、产品、社区或疑问，秒查授权存量并一键生成四块探索结论与五大商业需求痛点——全程可追溯原帖与评论上下文。
+                输入任意好奇的话题、产品、社区或疑问，秒查授权存量并一键生成四块探索结论、五大商业痛点、情绪趋势或主题聚类图谱——全程可追溯原帖上下文。
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -467,6 +535,44 @@ export default function ExplorePage() {
             ) : null}
           </div>
 
+          {/* Scope Switcher (Ad-hoc vs Live Monitors) */}
+          {isAuthenticated && liveMonitors.length > 0 ? (
+            <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[12px] text-[var(--color-ink-muted)]">
+                <Radar className="size-3.5" />
+                <span>分析范围：</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => handleSelectScopeMonitor(null)}
+                className={`cursor-pointer rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
+                  !monitorIdParam
+                    ? "bg-[var(--color-primary)] text-[var(--color-primary-foreground)]"
+                    : "bg-[var(--color-inset)] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink)]"
+                }`}
+              >
+                全库自由探索
+              </button>
+              {liveMonitors.slice(0, 6).map((mon) => {
+                const selected = monitorIdParam === mon.id;
+                return (
+                  <button
+                    key={mon.id}
+                    type="button"
+                    onClick={() => handleSelectScopeMonitor(mon.id)}
+                    className={`cursor-pointer rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
+                      selected
+                        ? "bg-[var(--color-accent)] text-white"
+                        : "bg-[var(--color-inset)] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink)]"
+                    }`}
+                  >
+                    {mon.name}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
           {/* Curiosity Starter Chips */}
           <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--color-border)] pt-3.5">
             <span className="text-[12px] text-[var(--color-ink-muted)]">探索灵感：</span>
@@ -539,28 +645,61 @@ export default function ExplorePage() {
                 </Button>
               ) : null}
               {previewState.data.availableTextCount > 0 ? (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={submitting}
-                  onClick={() => void handleLaunchDiscovery()}
-                >
-                  <Play className="size-3.5" />
-                  <span>{submitting ? "提交中…" : "生成深度结论"}</span>
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-[var(--radius-control)] bg-[var(--color-inset)] p-0.5 text-[12px]">
+                    {(
+                      [
+                        { id: "discovery", label: "深度痛点", icon: <Sparkles className="size-3" /> },
+                        { id: "sentiment", label: "情绪趋势", icon: <TrendingUp className="size-3" /> },
+                        { id: "topic_modeling", label: "主题聚类", icon: <Layers className="size-3" /> },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setLaunchTaskType(opt.id)}
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 font-medium transition-colors ${
+                          launchTaskType === opt.id
+                            ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
+                            : "text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"
+                        }`}
+                      >
+                        {opt.icon}
+                        <span>{opt.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={submitting}
+                    onClick={() => void handleLaunchDiscovery()}
+                  >
+                    <Play className="size-3.5" />
+                    <span>
+                      {submitting
+                        ? "提交中…"
+                        : launchTaskType === "sentiment"
+                          ? "生成情绪趋势"
+                          : launchTaskType === "topic_modeling"
+                            ? "生成主题聚类"
+                            : "生成深度结论"}
+                    </span>
+                  </Button>
+                </div>
               ) : null}
             </div>
           </section>
         ) : null}
 
         {/* Recent Durable Tasks Strip */}
-        {!sampleMode && isAuthenticated && discoveryTasks.length > 0 ? (
+        {!sampleMode && isAuthenticated && recentTasks.length > 0 ? (
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-[var(--color-ink-muted)]">
               <Clock className="size-3.5" />
-              <span>最近探索：</span>
+              <span>最近分析：</span>
             </span>
-            {discoveryTasks.slice(0, 6).map((task) => {
+            {recentTasks.slice(0, 8).map((task) => {
               const selected = task.id === activeTaskId;
               return (
                 <button
@@ -573,7 +712,8 @@ export default function ExplorePage() {
                       : "bg-[var(--color-surface)] text-[var(--color-ink-secondary)] shadow-[var(--shadow-xs)] hover:text-[var(--color-ink)]"
                   }`}
                 >
-                  <span className="tabular-nums">
+                  <span className="font-medium">{taskTypeLabel(task.taskType)}</span>
+                  <span className="tabular-nums opacity-85">
                     {new Date(task.createdAt).toLocaleTimeString("zh-CN", {
                       hour: "2-digit",
                       minute: "2-digit",
@@ -721,6 +861,17 @@ export default function ExplorePage() {
               />
             )}
           </div>
+        ) : !sampleMode && liveSentimentSummary ? (
+          <SentimentSummaryPanel
+            summary={liveSentimentSummary}
+            onOpenContent={handleOpenContent}
+          />
+        ) : !sampleMode && liveTopicSummary ? (
+          <TopicSummaryPanel
+            summary={liveTopicSummary}
+            onOpenContent={handleOpenContent}
+            onNextHopQuery={(term) => handleNextHopQuery(term)}
+          />
         ) : !isTaskRunning && !taskResultQuery.isLoading ? (
           <StateNotice
             kind="empty"

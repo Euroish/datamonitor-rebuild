@@ -1,19 +1,15 @@
 import {
-  AlertTriangle,
-  Check,
   CheckCircle2,
+  Flame,
   Grid2x2,
-  HelpCircle,
-  Languages,
   Loader2,
   Plus,
   RefreshCw,
   Sparkles,
   Table2,
   X,
-  XCircle,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { ApiError } from "@/api/client";
 import type {
@@ -23,52 +19,26 @@ import type {
 } from "@/api/contracts";
 import { runMonitorDiscovery, runMonitorMentionMatrix } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
-import {
-  useTranslationPreference,
-} from "@/features/translation/useContentTranslations";
-import { Badge } from "@/ui/Badge";
+import { useTranslationPreference } from "@/features/translation/useContentTranslations";
 import { useResearchTranslations } from "@/features/translation/useResearchTranslations";
+import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
 import { DataTable, type EditorialColumnDef } from "@/ui/DataTable";
-import { Drawer } from "@/ui/Drawer";
 import { StateNotice } from "@/ui/StateNotice";
 import { CossTabs } from "@/ui/Tabs";
 import { EChartView } from "@/viz/EChartView";
 import { buildChartOption } from "@/viz/registry";
 import { DEMO_R6_DISCOVERY, DEMO_R6_MATRIX } from "./r6DemoFixtures";
-import { buildEvidenceVerdictKey, buildMentionMatrixChartData, sliceMentionExcerpt } from "./r6Utils";
+import {
+  R6EvidenceDrawer,
+  type EvidencePopulation,
+  type MatrixCellRecord,
+  type MatrixEvidenceRecord,
+  type VerdictValue,
+} from "./R6EvidenceDrawer";
+import { buildEvidenceVerdictKey, buildMentionMatrixChartData } from "./r6Utils";
 
-type VerdictValue = "supports" | "contradicts" | "uncertain" | "irrelevant";
-type MatrixCellRecord = MonitorMentionMatrixResponse["cells"][number];
-type MatrixEvidenceRecord = MatrixCellRecord["evidence"][number];
 type MatrixDefinition = MonitorMentionMatrixRequest["objects"][number];
-
-const VERDICT_META: Array<{
-  value: VerdictValue;
-  label: string;
-  activeClass: string;
-}> = [
-  {
-    value: "supports",
-    label: "符合判断",
-    activeClass: "bg-[var(--color-positive)] text-white border-transparent",
-  },
-  {
-    value: "contradicts",
-    label: "相反案例",
-    activeClass: "bg-[var(--color-danger)] text-white border-transparent",
-  },
-  {
-    value: "uncertain",
-    label: "不好判断",
-    activeClass: "bg-[var(--color-caution)] text-white border-transparent",
-  },
-  {
-    value: "irrelevant",
-    label: "不相关",
-    activeClass: "bg-[var(--color-primary)] text-[var(--color-primary-foreground)] border-transparent",
-  },
-];
 
 interface R6DiscoveryMatrixViewProps {
   monitorId: string | null;
@@ -78,53 +48,6 @@ interface R6DiscoveryMatrixViewProps {
 type DrawerFocus =
   | { kind: "cell"; objectLabel: string; attributeLabel: string }
   | { kind: "discovery"; itemKind: "keyword" | "phrase"; key: string };
-
-function HighlightedExcerpt({ evidence }: { evidence: MatrixEvidenceRecord }) {
-  const segments = sliceMentionExcerpt({
-    excerpt: evidence.excerpt,
-    excerptStart: evidence.excerptStart,
-    objectMatch: evidence.objectMatch,
-    attributeMatch: evidence.attributeMatch,
-  });
-
-  return (
-    <p className="text-[13.5px] leading-[1.7] text-[var(--color-ink-body)]">
-      {segments.map((seg, idx) => {
-        if (seg.kind === "object") {
-          return (
-            <mark
-              key={idx}
-              className="rounded-[4px] bg-[#C85A32]/16 px-1 py-0.5 font-semibold text-[#9A3412]"
-            >
-              {seg.text}
-            </mark>
-          );
-        }
-        if (seg.kind === "attribute") {
-          return (
-            <mark
-              key={idx}
-              className="rounded-[4px] bg-[#2557D6]/14 px-1 py-0.5 font-semibold text-[#1E40AF]"
-            >
-              {seg.text}
-            </mark>
-          );
-        }
-        if (seg.kind === "overlap") {
-          return (
-            <mark
-              key={idx}
-              className="rounded-[4px] bg-[#6D4AFF]/16 px-1 py-0.5 font-semibold text-[#5B21B6]"
-            >
-              {seg.text}
-            </mark>
-          );
-        }
-        return <span key={idx}>{seg.text}</span>;
-      })}
-    </p>
-  );
-}
 
 function makeDefinition(raw: string): MatrixDefinition {
   const parts = raw
@@ -136,26 +59,21 @@ function makeDefinition(raw: string): MatrixDefinition {
   return { label, aliases };
 }
 
-function platformText(platform: string): string {
-  if (platform === "reddit") return "Reddit";
-  if (platform === "x") return "X";
-  if (platform === "rss") return "博客";
-  return platform;
-}
-
 /**
  * Unified R6 Discovery & Mention Matrix Comparison View.
- * - Wired directly to `POST /v1/intelligence/monitors/:id/research/mention-matrix` (98d0fbf) — zero project setup.
- * - Single cohesive editorial sheet with 3 clear steps: ① 热议词 → ② 对比设置 → ③ 对比热力图/明细表.
+ * - Wired directly to `POST /v1/intelligence/monitors/:id/research/{discovery,mention-matrix}`.
+ * - Supports `identifyNeedExpressions` + `population` (`co_mentions` | `need_expressions`) review.
+ * - Zero silent demo fallback: requires live monitor or explicit opt-in sample toggle.
  */
 export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMatrixViewProps) {
-  const { isAuthenticated, authGeneration } = useAuthSession();
+  const { isAuthenticated, authGeneration, openAuthPrompt } = useAuthSession();
   const { preferChinese, toggleMode } = useTranslationPreference();
   const [analysisMode, setAnalysisMode] = useState<"sampled" | "all">("sampled");
+  const [identifyNeedExpressions, setIdentifyNeedExpressions] = useState(true);
 
-  const [discovery, setDiscovery] = useState<MonitorResearchDiscoveryResponse>(DEMO_R6_DISCOVERY);
-  const [matrix, setMatrix] = useState<MonitorMentionMatrixResponse>(DEMO_R6_MATRIX);
-  const [isDemoMode, setIsDemoMode] = useState<boolean>(() => !isAuthenticated || !monitorId);
+  const [sampleMode, setSampleMode] = useState(false);
+  const [liveDiscovery, setLiveDiscovery] = useState<MonitorResearchDiscoveryResponse | null>(null);
+  const [liveMatrix, setLiveMatrix] = useState<MonitorMentionMatrixResponse | null>(null);
 
   const [discoveryTab, setDiscoveryTab] = useState<"keywords" | "phrases">("keywords");
   const [matrixViewMode, setMatrixViewMode] = useState<"heatmap" | "table">("heatmap");
@@ -172,13 +90,32 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
 
   const [drawerFocus, setDrawerFocus] = useState<DrawerFocus | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [evidencePopulation, setEvidencePopulation] = useState<EvidencePopulation>("co_mentions");
 
   const [claimText, setClaimText] = useState("");
   const [pendingVerdicts, setPendingVerdicts] = useState<Record<string, VerdictValue>>({});
   const [submittingReview, setSubmittingReview] = useState(false);
 
+  const isDemoMode = sampleMode && (!isAuthenticated || !monitorId);
+  const discovery = isDemoMode ? DEMO_R6_DISCOVERY : liveDiscovery;
+  const matrix = isDemoMode ? DEMO_R6_MATRIX : liveMatrix;
+
+  useEffect(() => {
+    setLiveDiscovery(null);
+    setLiveMatrix(null);
+    setPendingVerdicts({});
+    setFingerprintConflict(null);
+    setComputeError(null);
+    if (isAuthenticated && monitorId) {
+      setSampleMode(false);
+    }
+  }, [monitorId, isAuthenticated]);
+
   const { chartInput, orderedCells } = useMemo(
-    () => buildMentionMatrixChartData(matrix),
+    () =>
+      matrix
+        ? buildMentionMatrixChartData(matrix)
+        : { chartInput: { objects: [], attributes: [], cells: [] }, orderedCells: [] },
     [matrix],
   );
 
@@ -188,7 +125,7 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
   );
 
   const activeCell = useMemo(() => {
-    if (drawerFocus?.kind !== "cell") return null;
+    if (!matrix || drawerFocus?.kind !== "cell") return null;
     return (
       matrix.cells.find(
         (c) =>
@@ -196,32 +133,57 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
           c.attributeLabel === drawerFocus.attributeLabel,
       ) ?? null
     );
-  }, [drawerFocus, matrix.cells]);
+  }, [drawerFocus, matrix]);
 
   const activeDiscoveryKeyword = useMemo(() => {
-    if (drawerFocus?.kind !== "discovery" || drawerFocus.itemKind !== "keyword") return null;
+    if (!discovery || drawerFocus?.kind !== "discovery" || drawerFocus.itemKind !== "keyword") {
+      return null;
+    }
     return discovery.keywords.find((k) => k.term === drawerFocus.key) ?? null;
-  }, [drawerFocus, discovery.keywords]);
+  }, [drawerFocus, discovery]);
 
   const activeDiscoveryPhrase = useMemo(() => {
-    if (drawerFocus?.kind !== "discovery" || drawerFocus.itemKind !== "phrase") return null;
+    if (!discovery || drawerFocus?.kind !== "discovery" || drawerFocus.itemKind !== "phrase") {
+      return null;
+    }
     return discovery.phrases.find((p) => p.phrase === drawerFocus.key) ?? null;
-  }, [drawerFocus, discovery.phrases]);
+  }, [drawerFocus, discovery]);
 
   const resultBase = monitorId ? `/intelligence/monitors/${monitorId}/research/results` : null;
   const termTranslations = useResearchTranslations({
-    target: resultBase ? `${resultBase}/${discovery.resultId}` : null,
-    fingerprint: discovery.analysisFingerprint, kind: "discovery", section: "terms",
-    enabled: !isDemoMode && preferChinese,
+    target: resultBase && discovery ? `${resultBase}/${discovery.resultId}` : null,
+    fingerprint: discovery?.analysisFingerprint ?? "",
+    kind: "discovery",
+    section: "terms",
+    enabled: !isDemoMode && preferChinese && Boolean(discovery),
   });
-  const selectedEvidence = activeCell?.evidence ?? activeDiscoveryKeyword?.evidence ?? activeDiscoveryPhrase?.evidence ?? [];
-  const evidenceBucket = activeCell ? matrix.cells.indexOf(activeCell) : activeDiscoveryKeyword
-    ? discovery.keywords.indexOf(activeDiscoveryKeyword)
-    : activeDiscoveryPhrase ? discovery.keywords.length + discovery.phrases.indexOf(activeDiscoveryPhrase) : undefined;
+
+  const selectedEvidence =
+    activeCell && evidencePopulation === "need_expressions" && activeCell.needExpressionCandidates
+      ? activeCell.needExpressionCandidates.evidence
+      : activeCell?.evidence ??
+        activeDiscoveryKeyword?.evidence ??
+        activeDiscoveryPhrase?.evidence ??
+        [];
+  const evidenceBucket =
+    activeCell && matrix
+      ? matrix.cells.indexOf(activeCell)
+      : activeDiscoveryKeyword && discovery
+        ? discovery.keywords.indexOf(activeDiscoveryKeyword)
+        : activeDiscoveryPhrase && discovery
+          ? discovery.keywords.length + discovery.phrases.indexOf(activeDiscoveryPhrase)
+          : undefined;
   const evidenceTranslations = useResearchTranslations({
-    target: resultBase ? `${resultBase}/${activeCell ? matrix.resultId : discovery.resultId}` : null,
-    fingerprint: activeCell ? matrix.analysisFingerprint : discovery.analysisFingerprint,
-    kind: activeCell ? "mention_matrix" : "discovery", section: "evidence", bucket: evidenceBucket,
+    target:
+      resultBase && (activeCell ? matrix : discovery)
+        ? `${resultBase}/${activeCell ? matrix!.resultId : discovery!.resultId}`
+        : null,
+    fingerprint: activeCell
+      ? (matrix?.analysisFingerprint ?? "")
+      : (discovery?.analysisFingerprint ?? ""),
+    kind: activeCell ? "mention_matrix" : "discovery",
+    section: "evidence",
+    bucket: evidenceBucket,
     evidenceLimit: Math.max(1, Math.min(40, selectedEvidence.length)),
     enabled: !isDemoMode && drawerOpen && preferChinese && selectedEvidence.length > 0,
   });
@@ -232,6 +194,11 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
       objectLabel: cell.objectLabel,
       attributeLabel: cell.attributeLabel,
     });
+    if (cell.needExpressionCandidates && cell.needExpressionCandidates.contentCount > 0) {
+      setEvidencePopulation("need_expressions");
+    } else {
+      setEvidencePopulation("co_mentions");
+    }
     setDrawerOpen(true);
   };
 
@@ -292,51 +259,12 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
     setFingerprintConflict(null);
     setComputeError(null);
 
-    if (!isAuthenticated || !monitorId) {
-      const nextCells: MatrixCellRecord[] = [];
-      for (const obj of objects) {
-        for (const attr of attributes) {
-          const existing = matrix.cells.find(
-            (c) => c.objectLabel === obj.label && c.attributeLabel === attr.label,
-          );
-          if (existing) {
-            nextCells.push(existing);
-          } else {
-            nextCells.push({
-              objectLabel: obj.label,
-              attributeLabel: attr.label,
-              objectMentionCount: 0,
-              objectUnknownAuthorCount: 0,
-              objectUnknownThreadCount: 0,
-              objectAmbiguousAliasCount: 0,
-              objectMultiMentionCount: 0,
-              contentCount: 0,
-              ambiguousEvidenceCount: 0,
-              sampleSharePct: 0,
-              shareOfObjectMentionsPct: null,
-              sensitivity: { withoutLargestKnownAuthor: null, withoutLargestExplicitThread: null },
-              review: null,
-              distinctPlatformHandles: 0,
-              unknownAuthorCount: 0,
-              largestAuthorContentCount: 0,
-              distinctExplicitThreads: 0,
-              unknownThreadCount: 0,
-              largestThreadContentCount: 0,
-              evidence: [],
-              evidenceTruncated: false,
-            });
-          }
-        }
-      }
-      setMatrix((prev) => ({
-        ...prev,
-        objects,
-        attributes,
-        cells: nextCells,
-        generatedAt: new Date().toISOString(),
-      }));
-      setIsDemoMode(true);
-      toast.success("已更新演示对比矩阵");
+    if (!isAuthenticated) {
+      openAuthPrompt("登录后即可对当前监测执行热词与同句共现矩阵统计");
+      return;
+    }
+    if (!monitorId) {
+      toast.info("请先选择一个监测后再执行实时对比统计");
       return;
     }
 
@@ -347,14 +275,18 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
         runMonitorDiscovery(monitorId, { scope, analysisMode }, authGeneration),
         runMonitorMentionMatrix(
           monitorId,
-          { scope, analysisMode, objects, attributes },
+          { scope, analysisMode, identifyNeedExpressions, objects, attributes },
           authGeneration,
         ),
       ]);
-      setDiscovery(discRes);
-      setMatrix(matrixRes);
-      setIsDemoMode(false);
-      toast.success("已按最新帖子重新统计");
+      setLiveDiscovery(discRes);
+      setLiveMatrix(matrixRes);
+      setSampleMode(false);
+      toast.success(
+        identifyNeedExpressions
+          ? "已按最新帖子重新统计（含需求痛点候选识别）"
+          : "已按最新帖子重新统计",
+      );
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {
         setComputeError("当前时间范围帖子超过 10 万条上限，请缩短天数后重试。");
@@ -369,11 +301,11 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
   };
 
   const handleLoadMoreCellEvidence = async () => {
-    if (!activeCell) return;
-    if (isDemoMode || !isAuthenticated || !monitorId) {
-      toast.info("当前为演示数据，登录后可按页查看更多原帖。");
-      return;
-    }
+    if (!activeCell || !matrix || !monitorId || !isAuthenticated || isDemoMode) return;
+    const needOnly = evidencePopulation === "need_expressions" && Boolean(activeCell.needExpressionCandidates);
+    const currentList = needOnly
+      ? (activeCell.needExpressionCandidates?.evidence ?? [])
+      : activeCell.evidence;
 
     setLoadingMoreEvidence(true);
     setFingerprintConflict(null);
@@ -383,38 +315,65 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
         {
           scope: buildMonitorScope(),
           analysisMode,
+          identifyNeedExpressions,
           objects,
           attributes,
           evidence: {
             objectLabel: activeCell.objectLabel,
             attributeLabel: activeCell.attributeLabel,
             resultId: matrix.resultId,
-            offset: activeCell.evidence.length,
-            limit: 10,
+            offset: currentList.length,
+            limit: 12,
+            needExpressionsOnly: needOnly || undefined,
             expectedFingerprint: matrix.analysisFingerprint,
           },
         },
         authGeneration,
       );
-      setMatrix((prev) => ({
-        ...nextRes,
-        cells: nextRes.cells.map((cell) => {
-          if (
-            cell.objectLabel === activeCell.objectLabel &&
-            cell.attributeLabel === activeCell.attributeLabel
-          ) {
+      setLiveMatrix((prev) => {
+        if (!prev) return nextRes;
+        return {
+          ...nextRes,
+          cells: nextRes.cells.map((cell) => {
+            if (
+              cell.objectLabel !== activeCell.objectLabel ||
+              cell.attributeLabel !== activeCell.attributeLabel
+            ) {
+              return (
+                prev.cells.find(
+                  (p) => p.objectLabel === cell.objectLabel && p.attributeLabel === cell.attributeLabel,
+                ) ?? cell
+              );
+            }
+            if (needOnly && activeCell.needExpressionCandidates && cell.needExpressionCandidates) {
+              const seen = new Set(
+                activeCell.needExpressionCandidates.evidence.map(
+                  (e) => `${e.contentId}:${e.objectMatch.start}`,
+                ),
+              );
+              const merged = [
+                ...activeCell.needExpressionCandidates.evidence,
+                ...cell.needExpressionCandidates.evidence.filter(
+                  (e) => !seen.has(`${e.contentId}:${e.objectMatch.start}`),
+                ),
+              ];
+              return {
+                ...cell,
+                needExpressionCandidates: {
+                  ...cell.needExpressionCandidates,
+                  evidence: merged,
+                },
+              };
+            }
             const seen = new Set(activeCell.evidence.map((e) => `${e.contentId}:${e.objectMatch.start}`));
             const merged = [
               ...activeCell.evidence,
               ...cell.evidence.filter((e) => !seen.has(`${e.contentId}:${e.objectMatch.start}`)),
             ];
             return { ...cell, evidence: merged };
-          }
-          return prev.cells.find(
-            (p) => p.objectLabel === cell.objectLabel && p.attributeLabel === cell.attributeLabel,
-          ) ?? cell;
-        }),
-      }));
+          }),
+        };
+      });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setFingerprintConflict("监测里刚有新帖子入库，需要点「重新统计」后再翻页，你已选的标记会保留。");
@@ -432,16 +391,19 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
   };
 
   const handleSubmitReview = async () => {
-    const entries = Object.entries(pendingVerdicts);
-    if (entries.length === 0) {
-      toast.error("请先至少给 1 篇帖子选择判断标签");
+    if (!matrix) return;
+    if (isDemoMode || !isAuthenticated || !monitorId) {
+      toast.info("当前为示例模式，登录后即可对真实监测帖子提交人工核对汇总");
       return;
     }
-    const finalClaim = claimText.trim() || "人工核对同句提及帖子";
 
     const reviewEntries: NonNullable<MonitorMentionMatrixRequest["review"]>["entries"] = [];
     for (const cell of matrix.cells) {
-      for (const ev of cell.evidence) {
+      const pool =
+        evidencePopulation === "need_expressions" && cell.needExpressionCandidates
+          ? cell.needExpressionCandidates.evidence
+          : cell.evidence;
+      for (const ev of pool) {
         const key = buildEvidenceVerdictKey(cell.objectLabel, cell.attributeLabel, ev);
         const verdict = pendingVerdicts[key];
         if (!verdict) continue;
@@ -462,49 +424,12 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
       }
     }
 
-    if (reviewEntries.length === 0) return;
-
-    if (isDemoMode || !isAuthenticated || !monitorId) {
-      const totalCandidates = matrix.cells.reduce((acc, c) => acc + c.contentCount, 0);
-      setMatrix((prev) => ({
-        ...prev,
-        review: {
-          claim: finalClaim,
-          method: "user_provided_assessments",
-          population: "co_mentions",
-          candidateCount: totalCandidates,
-          reviewFingerprint: "demo-review-ok",
-          reviewedCount: reviewEntries.length,
-          unreviewedCandidateCount: Math.max(0, totalCandidates - reviewEntries.length),
-        },
-        cells: prev.cells.map((cell) => {
-          const cellEntries = reviewEntries.filter(
-            (a) => a.objectLabel === cell.objectLabel && a.attributeLabel === cell.attributeLabel,
-          );
-          if (cellEntries.length === 0) return cell;
-          return {
-            ...cell,
-            review: {
-              candidateCount: cell.contentCount,
-              supports: cellEntries.filter((a) => a.verdict === "supports").length,
-              contradicts: cellEntries.filter((a) => a.verdict === "contradicts").length,
-              uncertain: cellEntries.filter((a) => a.verdict === "uncertain").length,
-              irrelevant: cellEntries.filter((a) => a.verdict === "irrelevant").length,
-              unreviewed: Math.max(0, cell.contentCount - cellEntries.length),
-              evidence: cellEntries
-                .map((a) => {
-                  const matched = cell.evidence.find((e) => e.contentId === a.reference.contentId);
-                  return matched ? { verdict: a.verdict, evidence: matched } : null;
-                })
-                .filter((x): x is { verdict: VerdictValue; evidence: MatrixEvidenceRecord } => x !== null),
-            },
-          };
-        }),
-      }));
-      toast.success(`已汇总 ${reviewEntries.length} 条人工核对结果`);
+    if (reviewEntries.length === 0) {
+      toast.error("请先在当前证据池里至少给 1 篇帖子选择判断标签");
       return;
     }
 
+    const finalClaim = claimText.trim() || "人工核对同句提及帖子";
     setSubmittingReview(true);
     setFingerprintConflict(null);
     try {
@@ -513,24 +438,24 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
         {
           scope: buildMonitorScope(),
           analysisMode,
+          identifyNeedExpressions,
           objects,
           attributes,
           review: {
             claim: finalClaim,
             resultId: matrix.resultId,
             expectedFingerprint: matrix.analysisFingerprint,
+            population: evidencePopulation,
             entries: reviewEntries.slice(0, 100),
           },
         },
         authGeneration,
       );
-      setMatrix(nextRes);
+      setLiveMatrix(nextRes);
       toast.success(`已核对并汇总 ${reviewEntries.length} 条帖子标记`);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setFingerprintConflict(
-          "数据刚有更新，请先点顶部「重新统计」，你的标记草稿已保留在当前页面。",
-        );
+        setFingerprintConflict("数据刚有更新，请先点顶部「重新统计」，你的标记草稿已保留在当前页面。");
       } else {
         toast.error(err instanceof Error ? err.message : "提交标记失败");
       }
@@ -564,6 +489,21 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
             {row.original.objectMentionCount === 0 ? "—" : `${row.original.contentCount} 篇`}
           </span>
         ),
+      },
+      {
+        id: "needCandidates",
+        header: "需求/痛点候选",
+        meta: { align: "right" },
+        enableSorting: false,
+        cell: ({ row }) => {
+          const nc = row.original.needExpressionCandidates;
+          if (!nc) return <span className="text-[12px] text-[var(--color-ink-muted)]">—</span>;
+          return nc.contentCount > 0 ? (
+            <Badge variant="caution">{nc.contentCount} 篇</Badge>
+          ) : (
+            <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">0 篇</span>
+          );
+        },
       },
       {
         accessorKey: "shareOfObjectMentionsPct",
@@ -601,6 +541,30 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
 
   const pendingCount = Object.keys(pendingVerdicts).length;
 
+  if (!isAuthenticated || !monitorId) {
+    if (!sampleMode) {
+      return (
+        <StateNotice
+          kind="empty"
+          title={isAuthenticated ? "请先选择一个监测对象" : "登录后开启话题对比与痛点矩阵"}
+          description="选择一个真实监测后，系统会统计近 7/14/30 天的热议词，并按同句共现 + 需求痛点表达生成可核对的原帖对比矩阵。"
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              {!isAuthenticated ? (
+                <Button size="sm" variant="primary" onClick={() => openAuthPrompt("登录后即可运行监测对比分析")}>
+                  立即登录
+                </Button>
+              ) : null}
+              <Button size="sm" variant="secondary" onClick={() => setSampleMode(true)}>
+                体验示例对比矩阵
+              </Button>
+            </div>
+          }
+        />
+      );
+    }
+  }
+
   return (
     <div data-slot="r6-discovery-matrix" className="space-y-4">
       {computeError ? (
@@ -629,20 +593,49 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
         />
       ) : null}
 
-      {/* Unified Single Editorial Analysis Sheet */}
       <section className="overflow-hidden rounded-[var(--radius-sheet)] bg-[var(--color-paper)] shadow-[var(--shadow-sheet)] ring-1 ring-[var(--color-border)]">
-        {/* Top Honest Summary Strip */}
+        {/* Top Controls & Summary Strip */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border-subtle)] bg-[var(--color-inset)]/45 px-6 py-3.5">
           <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--color-ink-secondary)]">
-            <span className="font-medium text-[var(--color-ink)] tabular-nums">
-              已分析 {matrix.sampling.sampledCount} / {matrix.sampling.totalInScope.toLocaleString("zh-CN")} 篇帖子
-            </span>
-            <span className="text-[var(--color-ink-subtle)]">·</span>
-            <span>按同一句话同时提及统计（非好坏或情绪判断）</span>
-            {isDemoMode ? <Badge variant="accent">演示数据</Badge> : null}
+            {matrix ? (
+              <>
+                <span className="font-medium text-[var(--color-ink)] tabular-nums">
+                  已分析 {matrix.sampling.sampledCount} / {matrix.sampling.totalInScope.toLocaleString("zh-CN")} 篇帖子
+                </span>
+                <span className="text-[var(--color-ink-subtle)]">·</span>
+                <span>按同句共现与需求表达统计</span>
+              </>
+            ) : (
+              <span>配置对比对象与关注方面后，点击右侧「立即统计」读取真实监测数据</span>
+            )}
+            {isDemoMode ? (
+              <>
+                <Badge variant="accent">示例对比矩阵</Badge>
+                <button
+                  type="button"
+                  onClick={() => setSampleMode(false)}
+                  className="cursor-pointer text-[12px] text-[var(--color-ink-muted)] underline hover:text-[var(--color-ink)]"
+                >
+                  退出示例
+                </button>
+              </>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIdentifyNeedExpressions((v) => !v)}
+              aria-pressed={identifyNeedExpressions}
+              className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[var(--radius-control)] border px-2.5 text-[12px] font-medium transition-colors ${
+                identifyNeedExpressions
+                  ? "border-[var(--color-accent)]/40 bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
+                  : "border-[var(--color-border)] bg-[var(--color-paper)] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink)]"
+              }`}
+            >
+              <Flame className="size-3.5" />
+              <span>需求痛点识别</span>
+            </button>
             <CossTabs
               ariaLabel="分析范围模式"
               value={analysisMode}
@@ -654,7 +647,7 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
             />
             <Button
               size="sm"
-              variant="secondary"
+              variant="primary"
               disabled={loadingMatrix}
               onClick={() => void handleRecomputeMatrix()}
               icon={
@@ -665,144 +658,139 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
                 )
               }
             >
-            {loadingMatrix ? "统计中…" : "重新统计"}
-          </Button>
+              {loadingMatrix ? "统计中…" : matrix ? "重新统计" : "立即统计"}
+            </Button>
           </div>
         </div>
 
         {/* Step 1: Hot Discovery Terms */}
-        <div className="border-b border-[var(--color-border-subtle)] px-6 py-5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <span className="inline-flex size-5.5 items-center justify-center rounded-full bg-[var(--color-inset)] text-[11.5px] font-semibold text-[var(--color-ink)]">
-                1
-              </span>
+        {discovery ? (
+          <div className="border-b border-[var(--color-border-subtle)] px-6 py-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-[14.5px] font-semibold text-[var(--color-ink)]">
                   最近都在聊什么（热议词）
                 </h2>
                 <p className="text-[12px] text-[var(--color-ink-muted)]">
-                  点词看原帖，或直接加入下方对比
+                  点词看原帖，或一键加入下方对比对象 / 关注方面
                 </p>
               </div>
+              <CossTabs
+                ariaLabel="热议词切换"
+                value={discoveryTab}
+                onChange={setDiscoveryTab}
+                options={[
+                  {
+                    value: "keywords",
+                    label: `热词 (${discovery.keywords.length})`,
+                    icon: <Sparkles className="size-3.5" />,
+                  },
+                  { value: "phrases", label: `常见搭配 (${discovery.phrases.length})` },
+                ]}
+              />
             </div>
 
-            <CossTabs
-              ariaLabel="热议词切换"
-              value={discoveryTab}
-              onChange={setDiscoveryTab}
-              options={[
-                {
-                  value: "keywords",
-                  label: `热词 (${discovery.keywords.length})`,
-                  icon: <Sparkles className="size-3.5" />,
-                },
-                { value: "phrases", label: `常见搭配 (${discovery.phrases.length})` },
-              ]}
-            />
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {discoveryTab === "keywords"
-              ? discovery.keywords.map((kw) => (
-                  <div
-                    key={kw.term}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-inset)]/80 py-1 pr-1.5 pl-3 text-[12.5px] transition-colors hover:bg-[var(--color-inset)]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => openDiscoveryItem("keyword", kw.term)}
-                      className="inline-flex cursor-pointer items-center gap-1.5 text-left"
+            <div className="flex flex-wrap gap-2">
+              {discoveryTab === "keywords"
+                ? discovery.keywords.map((kw) => (
+                    <div
+                      key={kw.term}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-inset)]/80 py-1 pr-1.5 pl-3 text-[12.5px] transition-colors hover:bg-[var(--color-inset)]"
                     >
-                      <span className="font-semibold text-[var(--color-ink)]">{kw.term}</span>
-                       {preferChinese && termTranslations.glosses.get(kw.term) ? <span>{termTranslations.glosses.get(kw.term)}</span> : null}
-                      <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
-                        {kw.contentCount} 篇
+                      <button
+                        type="button"
+                        onClick={() => openDiscoveryItem("keyword", kw.term)}
+                        className="cursor-pointer font-medium text-[var(--color-ink)] hover:text-[var(--color-accent)]"
+                      >
+                        {kw.term}
+                        {preferChinese && termTranslations.glosses.get(kw.term) ? (
+                          <span className="ml-1 text-[11.5px] font-normal text-[var(--color-ink-secondary)]">
+                            · {termTranslations.glosses.get(kw.term)}
+                          </span>
+                        ) : null}
+                      </button>
+                      <span className="text-[11px] text-[var(--color-ink-muted)] tabular-nums">
+                        {kw.contentCount}
                       </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => addObjectDefinition(kw.term)}
-                      title={`把 ${kw.term} 加入对比对象`}
-                      className="cursor-pointer rounded-full bg-[var(--color-paper)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-accent)] shadow-[var(--shadow-xs)] hover:bg-[var(--color-accent)] hover:text-white"
+                      <button
+                        type="button"
+                        onClick={() => addObjectDefinition(kw.term)}
+                        className="cursor-pointer rounded-full bg-[var(--color-paper)] px-1.5 py-0.5 text-[10.5px] text-[var(--color-ink-secondary)] ring-1 ring-[var(--color-border)] hover:text-[var(--color-accent)]"
+                        title="加为对比对象"
+                      >
+                        +对象
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addAttributeDefinition(kw.term)}
+                        className="cursor-pointer rounded-full bg-[var(--color-paper)] px-1.5 py-0.5 text-[10.5px] text-[var(--color-ink-secondary)] ring-1 ring-[var(--color-border)] hover:text-[var(--color-ink)]"
+                        title="加为关注方面"
+                      >
+                        +方面
+                      </button>
+                    </div>
+                  ))
+                : discovery.phrases.map((ph) => (
+                    <div
+                      key={ph.phrase}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-inset)]/80 py-1 pr-1.5 pl-3 text-[12.5px] transition-colors hover:bg-[var(--color-inset)]"
                     >
-                      +对比
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => addAttributeDefinition(kw.term)}
-                      title={`把 ${kw.term} 加入关注方面`}
-                      className="cursor-pointer rounded-full bg-[var(--color-paper)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-series-blue)] shadow-[var(--shadow-xs)] hover:bg-[var(--color-series-blue)] hover:text-white"
-                    >
-                      +方面
-                    </button>
-                  </div>
-                ))
-              : discovery.phrases.map((ph) => (
-                  <div
-                    key={ph.phrase}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-inset)]/80 py-1 pr-1.5 pl-3 text-[12.5px] transition-colors hover:bg-[var(--color-inset)]"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => openDiscoveryItem("phrase", ph.phrase)}
-                      className="inline-flex cursor-pointer items-center gap-1.5 text-left"
-                    >
-                      <span className="font-semibold text-[var(--color-ink)]">{ph.phrase}</span>
-                       {preferChinese && termTranslations.glosses.get(ph.phrase) ? <span>{termTranslations.glosses.get(ph.phrase)}</span> : null}
-                      <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
-                        {ph.contentCount} 篇
+                      <button
+                        type="button"
+                        onClick={() => openDiscoveryItem("phrase", ph.phrase)}
+                        className="cursor-pointer font-medium text-[var(--color-ink)] hover:text-[var(--color-accent)]"
+                      >
+                        {ph.phrase}
+                        {preferChinese && termTranslations.glosses.get(ph.phrase) ? (
+                          <span className="ml-1 text-[11.5px] font-normal text-[var(--color-ink-secondary)]">
+                            · {termTranslations.glosses.get(ph.phrase)}
+                          </span>
+                        ) : null}
+                      </button>
+                      <span className="text-[11px] text-[var(--color-ink-muted)] tabular-nums">
+                        {ph.contentCount}
                       </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => addAttributeDefinition(ph.phrase)}
-                      className="cursor-pointer rounded-full bg-[var(--color-paper)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-series-blue)] shadow-[var(--shadow-xs)] hover:bg-[var(--color-series-blue)] hover:text-white"
-                    >
-                      +方面
-                    </button>
-                  </div>
-                ))}
-          </div>
-        </div>
-
-        {/* Step 2: Objects & Attributes Picker */}
-        <div className="grid grid-cols-1 divide-y divide-[var(--color-border-subtle)] border-b border-[var(--color-border-subtle)] lg:grid-cols-2 lg:divide-x lg:divide-y-0">
-          <div className="space-y-3 px-6 py-4.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex size-5.5 items-center justify-center rounded-full bg-[var(--color-accent-soft)] text-[11.5px] font-semibold text-[var(--color-accent)]">
-                  2
-                </span>
-                <span className="text-[13.5px] font-semibold text-[var(--color-ink)]">
-                  想对比的对象（{objects.length}/6）
-                </span>
-              </div>
-              <span className="text-[11.5px] text-[var(--color-ink-muted)]">逗号可填别名</span>
+                      <button
+                        type="button"
+                        onClick={() => addAttributeDefinition(ph.phrase)}
+                        className="cursor-pointer rounded-full bg-[var(--color-paper)] px-1.5 py-0.5 text-[10.5px] text-[var(--color-ink-secondary)] ring-1 ring-[var(--color-border)] hover:text-[var(--color-ink)]"
+                      >
+                        +方面
+                      </button>
+                    </div>
+                  ))}
             </div>
+          </div>
+        ) : null}
 
+        {/* Step 2: Objects & Attributes Composer */}
+        <div className="grid grid-cols-1 gap-5 border-b border-[var(--color-border-subtle)] px-6 py-5 lg:grid-cols-2">
+          <div className="space-y-2.5">
+            <h2 className="text-[14px] font-semibold text-[var(--color-ink)]">
+              对比对象（最多 6 个，可用逗号写别名）
+            </h2>
             <div className="flex flex-wrap gap-1.5">
               {objects.map((obj) => (
                 <span
                   key={obj.label}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-accent-soft)] py-1 pr-2 pl-3 text-[12.5px] font-medium text-[var(--color-accent)]"
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--color-accent-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--color-accent)]"
                 >
                   <span>{obj.label}</span>
+                  {obj.aliases.length > 1 ? (
+                    <span className="text-[11px] opacity-75">+{obj.aliases.length - 1}</span>
+                  ) : null}
                   <button
                     type="button"
+                    onClick={() => setObjects((prev) => prev.filter((o) => o.label !== obj.label))}
+                    className="ml-0.5 cursor-pointer rounded-full p-0.5 hover:bg-black/10"
                     aria-label={`移除 ${obj.label}`}
-                    onClick={() =>
-                      setObjects((prev) => prev.filter((item) => item.label !== obj.label))
-                    }
-                    className="cursor-pointer rounded-full p-0.5 hover:bg-black/10"
                   >
                     <X className="size-3" />
                   </button>
                 </span>
               ))}
             </div>
-
-            <div className="flex items-center gap-2">
+            <div className="flex gap-2">
               <input
                 type="text"
                 value={newObjectDraft}
@@ -813,7 +801,7 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
                     addObjectDefinition(newObjectDraft);
                   }
                 }}
-                placeholder="输入对象名，如 llama.cpp, llamacpp"
+                placeholder="输入对比对象，如 Cursor, cursor ide"
                 className="h-9 flex-1 rounded-[var(--radius-control)] bg-[var(--color-inset)] px-3 text-[13px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)] focus:bg-[var(--color-paper)] focus:ring-1 focus:ring-[var(--color-border-strong)] focus:outline-none"
               />
               <Button
@@ -827,36 +815,34 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
             </div>
           </div>
 
-          <div className="space-y-3 px-6 py-4.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[13.5px] font-semibold text-[var(--color-ink)]">
-                想看的方面（{attributes.length}/8）
-              </span>
-              <span className="text-[11.5px] text-[var(--color-ink-muted)]">逗号可填同义词</span>
-            </div>
-
+          <div className="space-y-2.5">
+            <h2 className="text-[14px] font-semibold text-[var(--color-ink)]">
+              关注方面（最多 8 个）
+            </h2>
             <div className="flex flex-wrap gap-1.5">
               {attributes.map((attr) => (
                 <span
                   key={attr.label}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#2557D6]/10 py-1 pr-2 pl-3 text-[12.5px] font-medium text-[#2557D6]"
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--color-inset)] px-2.5 py-1 text-[12px] font-medium text-[var(--color-ink-secondary)]"
                 >
                   <span>{attr.label}</span>
+                  {attr.aliases.length > 1 ? (
+                    <span className="text-[11px] opacity-70">+{attr.aliases.length - 1}</span>
+                  ) : null}
                   <button
                     type="button"
-                    aria-label={`移除 ${attr.label}`}
                     onClick={() =>
-                      setAttributes((prev) => prev.filter((item) => item.label !== attr.label))
+                      setAttributes((prev) => prev.filter((a) => a.label !== attr.label))
                     }
-                    className="cursor-pointer rounded-full p-0.5 hover:bg-black/10"
+                    className="ml-0.5 cursor-pointer rounded-full p-0.5 hover:bg-black/10"
+                    aria-label={`移除 ${attr.label}`}
                   >
                     <X className="size-3" />
                   </button>
                 </span>
               ))}
             </div>
-
-            <div className="flex items-center gap-2">
+            <div className="flex gap-2">
               <input
                 type="text"
                 value={newAttributeDraft}
@@ -867,7 +853,7 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
                     addAttributeDefinition(newAttributeDraft);
                   }
                 }}
-                placeholder="输入关注方面，如 价格, cost, pricing"
+                placeholder="输入关注方面，如 价格, pricing, cost"
                 className="h-9 flex-1 rounded-[var(--radius-control)] bg-[var(--color-inset)] px-3 text-[13px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)] focus:bg-[var(--color-paper)] focus:ring-1 focus:ring-[var(--color-border-strong)] focus:outline-none"
               />
               <Button
@@ -885,18 +871,11 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
         {/* Step 3: Heatmap / Table Matrix */}
         <div className="px-6 py-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <span className="inline-flex size-5.5 items-center justify-center rounded-full bg-[var(--color-primary)] text-[11.5px] font-semibold text-[var(--color-primary-foreground)]">
-                3
-              </span>
-              <div>
-                <h2 className="text-[14.5px] font-semibold text-[var(--color-ink)]">
-                  话题对比矩阵
-                </h2>
-                <p className="text-[12px] text-[var(--color-ink-muted)]">
-                  上行是帖子数，下行是占该对象讨论的比例 · 点任意格子看原帖并做标记
-                </p>
-              </div>
+            <div>
+              <h2 className="text-[14.5px] font-semibold text-[var(--color-ink)]">话题对比矩阵</h2>
+              <p className="text-[12px] text-[var(--color-ink-muted)]">
+                点任意格子查看同句原帖与需求痛点候选，并可直接打标签核对
+              </p>
             </div>
 
             <CossTabs
@@ -910,7 +889,21 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
             />
           </div>
 
-          {matrixViewMode === "heatmap" ? (
+          {!matrix ? (
+            <div className="rounded-[var(--radius-tile)] bg-[var(--color-inset)]/45 px-5 py-10 text-center">
+              <p className="text-[13.5px] font-medium text-[var(--color-ink)]">
+                准备好按上述对象与维度对比当前监测帖子
+              </p>
+              <p className="mt-1 text-[12.5px] text-[var(--color-ink-muted)]">
+                点击右上角「立即统计」即可生成同句共现热力图与需求痛点候选列表。
+              </p>
+              <div className="mt-4">
+                <Button size="sm" variant="primary" disabled={loadingMatrix} onClick={() => void handleRecomputeMatrix()}>
+                  {loadingMatrix ? "统计中…" : "立即统计"}
+                </Button>
+              </div>
+            </div>
+          ) : matrixViewMode === "heatmap" ? (
             <EChartView
               option={heatmapOption}
               height={Math.max(256, objects.length * 74 + 78)}
@@ -933,11 +926,12 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
             />
           )}
 
-          {matrix.review ? (
+          {matrix?.review ? (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-tile)] bg-[var(--color-positive-soft)] px-4 py-2.5 text-[12.5px] text-[var(--color-positive)]">
               <span className="inline-flex items-center gap-1.5 font-medium">
                 <CheckCircle2 className="size-4" />
-                已完成人工核对：{matrix.review.reviewedCount} 篇（论点：{matrix.review.claim}）
+                已完成人工核对（{matrix.review.population === "need_expressions" ? "需求痛点池" : "全部共现池"}）：
+                {matrix.review.reviewedCount} 篇 · {matrix.review.claim}
               </span>
               <span className="tabular-nums opacity-85">
                 待核对 {matrix.review.unreviewedCandidateCount} 篇
@@ -947,227 +941,28 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
         </div>
       </section>
 
-      {/* Elevated Evidence & Manual Review Drawer */}
-      <Drawer
+      <R6EvidenceDrawer
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
-        size="wide"
-        title={
-          activeCell
-            ? `${activeCell.objectLabel} × ${activeCell.attributeLabel}`
-            : activeDiscoveryKeyword
-              ? `热词「${activeDiscoveryKeyword.term}」相关原帖`
-              : activeDiscoveryPhrase
-                ? `常见搭配「${activeDiscoveryPhrase.phrase}」相关原帖`
-                : "原帖核对"
-        }
-        description={
-          activeCell
-            ? "下面高亮了帖子中同时提到两者的原句，看完后可以顺手打上你的判断标记。"
-            : "以下是系统在当前样本里找到的原句片段。"
-        }
-        headerMeta={
-          activeCell ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="accent">{activeCell.contentCount} 篇帖子</Badge>
-              {activeCell.shareOfObjectMentionsPct !== null ? (
-                <Badge variant="neutral">
-                  占「{activeCell.objectLabel}」讨论 {activeCell.shareOfObjectMentionsPct.toFixed(1)}%
-                </Badge>
-              ) : null}
-              <Badge variant="neutral">{activeCell.distinctPlatformHandles} 位作者</Badge>
-              {activeCell.largestAuthorContentCount >= 4 ? (
-                <Badge variant="caution">
-                  单人最多发了 {activeCell.largestAuthorContentCount} 篇
-                </Badge>
-              ) : null}
-              <button
-                type="button"
-                onClick={toggleMode}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--color-inset)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--color-ink-secondary)] hover:text-[var(--color-ink)]"
-              >
-                <Languages className="size-3" />
-                {preferChinese ? "中文对照" : "仅看原文"}
-              </button>
-            </div>
-          ) : null
-        }
-        footer={
-          activeCell ? (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">
-                已标记 <strong className="text-[var(--color-ink)]">{pendingCount}</strong> 篇帖子（结果仅当前会话汇总，不自动改写数据）
-              </span>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={submittingReview || pendingCount === 0}
-                onClick={() => void handleSubmitReview()}
-                icon={
-                  submittingReview ? (
-                    <Loader2 className="size-3.5 animate-spin" />
-                  ) : (
-                    <Check className="size-3.5" />
-                  )
-                }
-              >
-                {submittingReview ? "汇总中…" : "汇总我的标记"}
-              </Button>
-            </div>
-          ) : undefined
-        }
-      >
-        {preferChinese && (evidenceTranslations.pending || evidenceTranslations.error) ? <p role="status" className="mb-3 text-[12px] text-[var(--color-ink-muted)]">
-          {evidenceTranslations.error ? "译文暂不可用，分析结果与原文不受影响。" : "正在翻译本页引文，分析已完成。"}
-        </p> : null}
-        {activeCell ? (
-          <div className="space-y-5">
-            {/* Sensitivity warning if a single author dominates */}
-            {activeCell.sensitivity.withoutLargestKnownAuthor ? (
-              <div className="flex items-start gap-2.5 rounded-[var(--radius-tile)] bg-[var(--color-inset)] px-3.5 py-3 text-[12.5px] text-[var(--color-ink-secondary)]">
-                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-[var(--color-caution)]" />
-                <span>
-                  去掉发帖最多的那位作者后，比例为{" "}
-                  <strong className="text-[var(--color-ink)] tabular-nums">
-                    {activeCell.sensitivity.withoutLargestKnownAuthor.remainingSharePctMin !== null
-                      ? `${activeCell.sensitivity.withoutLargestKnownAuthor.remainingSharePctMin.toFixed(1)}%`
-                      : "—"}
-                  </strong>
-                  ，可以用来检查结论是否被单人刷屏影响。
-                </span>
-              </div>
-            ) : null}
-
-            {/* Optional Note / Claim for review */}
-            <div className="space-y-1.5">
-              <label
-                htmlFor="r6-claim-input"
-                className="block text-[12.5px] font-medium text-[var(--color-ink)]"
-              >
-                你想核对的观点（可选）
-              </label>
-              <input
-                id="r6-claim-input"
-                type="text"
-                value={claimText}
-                onChange={(e) => setClaimText(e.target.value)}
-                placeholder={`例如：大家提到 ${activeCell.objectLabel} 的 ${activeCell.attributeLabel} 时，主要在吐槽什么？`}
-                className="h-9.5 w-full rounded-[var(--radius-control)] bg-[var(--color-inset)] px-3 text-[13px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)] focus:bg-[var(--color-paper)] focus:ring-1 focus:ring-[var(--color-border-strong)] focus:outline-none"
-              />
-            </div>
-
-            {/* Evidence Post List */}
-            {activeCell.evidence.length === 0 ? (
-              <StateNotice
-                kind="empty"
-                title="暂时没有匹配的帖子"
-                description="可以点顶部「重新统计」或放宽别名后重试。"
-              />
-            ) : (
-              <div className="divide-y divide-[var(--color-border-subtle)]">
-                {activeCell.evidence.map((ev) => {
-                  const key = buildEvidenceVerdictKey(
-                    activeCell.objectLabel,
-                    activeCell.attributeLabel,
-                    ev,
-                  );
-                  const selected = pendingVerdicts[key];
-                  const translatedQuote = evidenceTranslations.quotes.get(`${ev.contentId}:${ev.projectionSha256}:${ev.excerpt}`);
-
-                  return (
-                    <article key={key} className="space-y-3 py-4 first:pt-0">
-                      <div className="flex items-center justify-between gap-2 text-[12px] text-[var(--color-ink-muted)]">
-                        <span className="font-medium text-[var(--color-ink-secondary)]">
-                          {platformText(ev.platform)} · {ev.field === "title" ? "标题" : "正文"}
-                        </span>
-                        <span className="font-mono text-[11px] opacity-75">
-                          #{ev.contentId.slice(-6)}
-                        </span>
-                      </div>
-
-                      <div className="rounded-[var(--radius-tile)] bg-[var(--color-inset)]/65 px-3.5 py-3">
-                        <HighlightedExcerpt evidence={ev} />
-                        {preferChinese && translatedQuote ? (
-                          <p className="mt-2 border-t border-[var(--color-border-subtle)] pt-2 text-[12.5px] leading-[1.6] text-[var(--color-ink-secondary)]">
-                            <span className="mr-1.5 rounded-[4px] bg-[var(--color-accent-soft)] px-1 py-0.5 text-[10.5px] font-medium text-[var(--color-accent)]">
-                              引文中文对照
-                            </span>
-                            {translatedQuote}
-                          </p>
-                        ) : null}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {VERDICT_META.map((item) => {
-                          const isSelected = selected === item.value;
-                          return (
-                            <button
-                              key={item.value}
-                              type="button"
-                              onClick={() => setEvidenceVerdict(activeCell, ev, item.value)}
-                              aria-pressed={isSelected}
-                              className={`tactile-press inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-all ${
-                                isSelected
-                                  ? item.activeClass
-                                  : "border-[var(--color-border)] bg-[var(--color-paper)] text-[var(--color-ink-secondary)] hover:bg-[var(--color-inset)] hover:text-[var(--color-ink)]"
-                              }`}
-                            >
-                              {item.value === "supports" ? (
-                                <Check className="size-3" />
-                              ) : item.value === "contradicts" ? (
-                                <XCircle className="size-3" />
-                              ) : item.value === "uncertain" ? (
-                                <HelpCircle className="size-3" />
-                              ) : null}
-                              <span>{item.label}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-
-            {activeCell.evidenceTruncated ? (
-              <div className="pt-1 text-center">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  disabled={loadingMoreEvidence}
-                  onClick={() => void handleLoadMoreCellEvidence()}
-                >
-                  {loadingMoreEvidence ? "加载中…" : "加载更多原帖"}
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        ) : activeDiscoveryKeyword || activeDiscoveryPhrase ? (
-          <div className="divide-y divide-[var(--color-border-subtle)]">
-            {(activeDiscoveryKeyword?.evidence ?? activeDiscoveryPhrase?.evidence ?? []).map(
-              (ev, i) => (
-                <article key={`${ev.contentId}-${i}`} className="space-y-2 py-4 first:pt-0">
-                  <div className="flex items-center justify-between text-[12px] text-[var(--color-ink-muted)]">
-                    <span className="font-medium text-[var(--color-ink-secondary)]">
-                      {platformText(ev.platform)} · {ev.field === "title" ? "标题" : "正文"}
-                    </span>
-                    <span className="font-mono text-[11px] opacity-75">
-                      #{ev.contentId.slice(-6)}
-                    </span>
-                  </div>
-                  <p className="rounded-[var(--radius-tile)] bg-[var(--color-inset)]/65 px-3.5 py-3 text-[13.5px] leading-[1.7] text-[var(--color-ink-body)]">
-                    {ev.excerpt}
-                  </p>
-                  {preferChinese && evidenceTranslations.quotes.get(`${ev.contentId}:${ev.projectionSha256}:${ev.excerpt}`) ? <p lang="zh-CN" className="px-3.5 text-[13.5px] leading-[1.7] text-[var(--color-ink-secondary)]">
-                    {evidenceTranslations.quotes.get(`${ev.contentId}:${ev.projectionSha256}:${ev.excerpt}`)}
-                  </p> : null}
-                </article>
-              ),
-            )}
-          </div>
-        ) : null}
-      </Drawer>
+        isDemoMode={isDemoMode}
+        activeCell={activeCell}
+        activeDiscoveryKeyword={activeDiscoveryKeyword}
+        activeDiscoveryPhrase={activeDiscoveryPhrase}
+        population={evidencePopulation}
+        onPopulationChange={setEvidencePopulation}
+        preferChinese={preferChinese}
+        onToggleChinese={toggleMode}
+        evidenceTranslations={evidenceTranslations}
+        claimText={claimText}
+        onClaimTextChange={setClaimText}
+        pendingVerdicts={pendingVerdicts}
+        onSelectVerdict={setEvidenceVerdict}
+        pendingCount={pendingCount}
+        submittingReview={submittingReview}
+        onSubmitReview={() => void handleSubmitReview()}
+        loadingMoreEvidence={loadingMoreEvidence}
+        onLoadMoreEvidence={() => void handleLoadMoreCellEvidence()}
+      />
     </div>
   );
 }

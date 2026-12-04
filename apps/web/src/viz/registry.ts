@@ -7,6 +7,12 @@ import {
   type TermTrendsChartInput,
 } from "./charts/discoveryCharts";
 import { buildMentionMatrixOption, type MentionMatrixChartInput } from "./charts/matrixChart";
+import {
+  buildSentimentTrendOption,
+  buildTopicClustersBarOption,
+  type SentimentTrendChartInput,
+  type TopicClustersChartInput,
+} from "./charts/researchAnalyticsCharts";
 import { buildTopicDailyBarOption, type TopicDailyBarChartInput } from "./charts/topicDailyChart";
 import { buildMonitorTrendOption, type MonitorTrendChartInput } from "./charts/trendChart";
 import { VIZ_THEME, type VizTheme } from "./theme";
@@ -23,6 +29,8 @@ interface ChartInputMap {
   "topic-daily-bar": TopicDailyBarChartInput;
   "need-buckets-bar": NeedBucketsChartInput;
   "term-trends-line": TermTrendsChartInput;
+  "sentiment-trend": SentimentTrendChartInput;
+  "topic-clusters-bar": TopicClustersChartInput;
 }
 
 type ChartKind = keyof ChartInputMap;
@@ -39,6 +47,8 @@ const REGISTRY: { [K in ChartKind]: ChartBuilder<K> } = {
   "topic-daily-bar": buildTopicDailyBarOption,
   "need-buckets-bar": buildNeedBucketsBarOption,
   "term-trends-line": buildTermTrendsLineOption,
+  "sentiment-trend": buildSentimentTrendOption,
+  "topic-clusters-bar": buildTopicClustersBarOption,
 };
 
 export function buildChartOption<K extends ChartKind>(
