@@ -1,6 +1,6 @@
 import { Type, type Static } from "@sinclair/typebox";
 import { DateTime, Id, Kind, Platform, SourceLocalePattern } from "./common";
-import type { DeepDiscoverySummary } from "./research-findings";
+import type { DeepDiscoverySummary, DeepResearchDocument, NeedFinding } from "./research-findings";
 import { TranslationFragment } from "./content";
 
 export const ResearchTranslationQuery = Type.Object({
@@ -686,6 +686,39 @@ export const ResearchTaskParams = Type.Object(
   },
   { additionalProperties: false },
 );
+
+export const ResearchEvidenceExportQuery = Type.Object({
+  format: Type.Optional(Type.Union([Type.Literal("json"), Type.Literal("markdown")])),
+}, { additionalProperties: false });
+
+export interface ResearchEvidenceExportItem {
+  contentId: string;
+  platform: DeepResearchDocument["platform"];
+  authorHandle: string | null;
+  community: string | null;
+  url: string | null;
+  publishedAt: string | null;
+  metrics: DeepResearchDocument["metrics"];
+  radar: DeepDiscoverySummary["radar"][number] | null;
+  findings: NeedFinding[];
+}
+
+export interface ResearchEvidencePack {
+  schemaVersion: "pain-evidence-v1";
+  task: { id: string; scopeKind: ResearchTaskStatusRecord["scopeKind"]; generation: number };
+  scope: ResearchTaskResultRecord["scope"];
+  analysis: DeepDiscoverySummary;
+  coverage: {
+    selection: "all_task_need_findings";
+    contentCount: number;
+    findingCount: number;
+    includesDuplicates: true;
+    truncated: false;
+  };
+  items: ResearchEvidenceExportItem[];
+  caveats: string[];
+  complete: true;
+}
 
 export const ResearchTaskEvidenceQuery = Type.Object(
   {

@@ -15,7 +15,7 @@ import type {
 } from "../../../packages/contracts/src/research";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
-import { refreshBrowserActor, refreshMachineReadActor } from "../access/index";
+import { refreshBrowserActor, refreshMachineActor } from "../access/index";
 import {
   batchMembership,
   contentVisibility,
@@ -654,7 +654,7 @@ export async function getProjectResearchScopeTree(
     await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await client.query("SET LOCAL statement_timeout = '8000'");
     const currentActor = actor.clientKind === "browser"
-      ? await refreshBrowserActor(client, actor) : await refreshMachineReadActor(client, actor);
+      ? await refreshBrowserActor(client, actor) : await refreshMachineActor(client, actor);
     const ctx = await resolveResearchContext(client, currentActor, projectId, {});
     const baseResponse: ResearchScopeTreeResponse = {
       project: {

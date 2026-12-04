@@ -8,7 +8,7 @@
 
 前端代码位于独立工作树 `/opt/datamonitor-rebuild-web/apps/web`，代码级索引见其 `apps/web/MAP.md` 与 `apps/web/DESIGN.md`。
 
-| 模块 | 当前已落地事实 | 与 `main@04a3234` 的差异 |
+| 模块 | 当前已落地事实 | 与已部署 `main@99cad6a` 的差异 |
 |---|---|---|
 | **技术栈与门禁** | React 19、TypeScript strict、Vite 6、React Router v7、Tailwind v4、Base UI、Vaul、TanStack Query v5、TanStack Table v9、ECharts v6、Motion (`LazyMotion`)、cmdk、sonner、knip、Vitest、Playwright、DEV `react-grab`。 | 独立 `package.json` 与 `check` 门禁（`typecheck && knip && test && build && check:budget`），零污染后端。 |
 | **视觉系统与主壳** | Warm Editorial Paper 暖纸色阶（`#F2EFEA`/`#FDFCFA`/`#F4F1EA`/`#1C1917`/`#C85A32`）；3 模式主 Dock（`阅读 \| 话题 \| 监测`）、可折叠左侧栏（`[`）、全局 `⌘K` 检索面板、按需认证与 `202` MFA 弹窗。 | 已定型为温润纸感基线，替代早期冷蓝白草案。 |
@@ -62,9 +62,9 @@
 
 ## 4. 上线切片交付计划（R7.1 → R7.4）
 
-### R7.1 · 同步 `main@04a3234` 契约与去演示回退
+### R7.1 · 同步 R6.0（`main@99cad6a`）契约与去演示回退
 
-1. 将 `feat/r7-web` 同步至 `main@04a3234`，通过 `@contracts/research` 直接消费 `identifyNeedExpressions` 与 `review.population`（`co_mentions | need_expressions`）。
+1. 将 `feat/r7-web` 同步至已部署 R6.0 基线 `main@99cad6a`（包含 `04a3234` 契约），通过 `@contracts/research` 直接消费 `identifyNeedExpressions` 与 `review.population`（`co_mentions | need_expressions`）。不恢复已下线的项目 L1/L2 接口。
 2. 在 `R6DiscoveryMatrixView` 补齐需求表达线索开关、上下文摘录展示及分集合人工判断切换。
 3. 核查全部 API hook：非 DEV 模式下严禁请求失败后静默回退至演示数据，严格区分网络错误、空范围与 DEV 预览态。
 
@@ -82,13 +82,15 @@
 
 ---
 
-### R7.3 · 接入 R6 异步深层分析视图（随 R6.1–R6.2 迭代）
+### R7.3 · 接入 R6 好奇心探索与需求痛点工作区（随 R6.1–R6.2 迭代）
 
-1. 接入 R6.1 监测器原生异步任务入口（`/v1/intelligence/monitors/:id/research/tasks*`），实现非锁屏阶段进度条与离开/返回无缝恢复。
-2. 随 R6.2 消费单一 `deep_synthesis` 版本化结果，在同一视图切换展示**痛点需求榜**、**竞品优劣矩阵**与**带逐句引用简报**，统一通过「证据焦点」联动右侧原文抽屉。
-3. 显式展示 `totalScopedCount`、`selectedCount`、`droppedUngroundedCount`、估算/实际模型费用与数据新鲜度。
+1. **同一监测/搜索入口提供双视角切换（共享同一底层结果，零重复请求）：**
+   - **探索结论视角：** 输入任意感兴趣话题或从阅读流一键进入 → 秒看存量四块结论卡（发生了什么 / 共鸣与争议原声 / 关联延伸词与社区外链 / 独立作者可信度）→ 存量不足时同页一键预览并触发按需补采，点词/点社区即可继续下一跳探索。
+   - **需求痛点视角：** 展示五大需求分桶（替代/求推荐/流程卡点/定价摩擦/对比）、Monroe Log-Odds 未知痛点与新兴词榜、高争议/高收藏需求雷达、评论区高频替代品外链与受众社区，支持一键带入 `mention-matrix` 深挖及触发监测器异步情感/NMF 主题任务。
+   - 所有图表、结论卡与分桶行统一通过「证据焦点」联动右侧原文与评论上下文抽屉。冷启动先展示轻量统计与异步进度；只有通过重验的有效结果可秒显。争议与负向线索不自动标记为反方立场。
+2. 随 R6.2 接入一键导出高密度痛点/探索证据包；若后端开启可选 `pain_point_synthesis` 开关，在同一工作区增量展示归并后的痛点需求榜、竞品弱点矩阵与带逐句引用的直接回答简报，并显式呈现 `totalScopedCount`、`selectedCount`、`uniqueAuthorCount`、`droppedUngroundedCount` 与实际费用。
 
-**退出条件：** 固定数据集贯穿“监测 → 提交异步深分析 → 切换阅读不锁屏 → 查看痛点/矩阵/简报 → 点结论查原文 → 切号清缓存”。
+**退出条件：** 固定数据集贯穿“输入好奇话题 → 秒看存量四块结论 → 按需预览/补采 → 切换痛点分桶与未知痛点榜 → 点图查评论上下文与原文 → 导出证据包（及可选简报）→ 切号清缓存”。
 
 ---
 

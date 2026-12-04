@@ -13,6 +13,8 @@ import type { CpuExecutor } from "../../src/platform/cpu-executor";
 import { afterFirstCommit, testDatabase } from "../helpers/database";
 import { transaction } from "../../src/storage/db";
 import { createContentTranslationRuntime } from "../../src/modules/content/index";
+import { exportResearchEvidence } from "../../src/modules/research/evidence-export";
+import type { ResearchEvidencePack } from "../../packages/contracts/src/research";
 
 async function fixture(t: TestContext, cpuExecutor?: CpuExecutor) {
   const db = await testDatabase();
@@ -399,6 +401,7 @@ test("task input reads share SQL admission and queued cancellation", async t => 
     status: (signal: AbortSignal) => getResearchTask(f.db.pool, f.actor, source, id, signal),
     result: (signal: AbortSignal) => getResearchTaskResult(f.db.pool, f.actor, source, id, signal),
     evidence: (signal: AbortSignal) => getResearchTaskEvidence(f.db.pool, f.actor, source, id, {}, signal),
+    export: (signal: AbortSignal) => exportResearchEvidence(f.db.pool, f.actor, source, id, {}, async () => {}, signal),
   };
   for (const [name, action] of Object.entries(actions)) await t.test(name, async () => {
     let release!: () => void;
@@ -457,6 +460,138 @@ test("publication revalidation shares SQL admission with interactive reads", asy
     await Promise.allSettled([...holders, ...probes]);
   }
   assert.equal((await f.poll(submitted.json().task.id)).status, "succeeded");
+});
+
+test("evidence export streams a full 5000-record task and requires export rather than read scope", async t => {
+  const f = await fixture(t);
+  // Source-bound keys can only access enabled monitors under the existing monitor policy.
+  await f.db.pool.query("UPDATE intel_monitor SET enabled=true WHERE id=$1", [f.monitorId]);
+  await f.db.pool.query(`WITH inserted AS (
+    INSERT INTO content(id,source_id,kind,external_id,body_text,author_handle,url,created_at_source,first_seen_at,last_seen_at,
+      availability,has_text,eligible_text)
+    SELECT gen_random_uuid(),source_id,'post','r62-'||n,'😀 looking for a tool: too expensive.','one-author',
+      'https://example.org/'||n,'2026-01-01T00:00:00Z',NOW(),NOW(),'available',true,true
+    FROM content CROSS JOIN generate_series(1,4997) n WHERE id=$1 RETURNING id
+  ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
+    SELECT $2,id,NOW(),NOW() FROM inserted`, [f.ids[0], f.sources[0]]);
+  const submitted = await f.app.inject({ method: "POST", url: f.url, headers: { ...f.ownHeaders, "idempotency-key": randomUUID() }, payload: { taskType: "discovery" } });
+  assert.equal(submitted.statusCode, 202, submitted.body);
+  const id = submitted.json().task.id;
+  assert.equal((await f.poll(id)).status, "succeeded");
+  const url = `${f.url}/${id}/export`;
+  assert.equal((await f.app.inject({ url })).statusCode, 401);
+  assert.equal((await f.app.inject({ url, headers: { authorization: `Bearer ${f.machine.token}` } })).statusCode, 403);
+  assert.equal((await f.app.inject({ url, headers: f.headers(f.other.token) })).statusCode, 404);
+  assert.equal((await f.app.inject({ url: `${url}?limit=300`, headers: f.ownHeaders })).statusCode, 400);
+  assert.equal((await f.app.inject({ url: `${url}?format=pdf`, headers: f.ownHeaders })).statusCode, 400);
+  const machine = await createSession(f.db.pool, f.userId, "machine", ["export"], [f.sources[0], f.sources[1]], 1);
+  const response = await f.app.inject({ url, headers: { authorization: `Bearer ${machine.token}` } });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.match(response.headers["content-disposition"]!, /attachment; filename="pain-evidence-.*\.json"/);
+  assert.equal(response.headers["cache-control"], "no-store");
+  const pack = response.json<ResearchEvidencePack>();
+  assert.ok(pack.items.length > 400);
+  assert.equal(pack.analysis.selectedCount, 5000);
+  assert.equal(pack.items.filter(item => item.authorHandle === "one-author").length, 4997);
+  assert.ok(pack.items.some(item => item.findings.some(finding => finding.duplicateOf !== null)));
+  assert.equal(pack.items.length, pack.analysis.needs.rawMatchedCount);
+  assert.equal(pack.items.flatMap(item => item.findings).length, pack.coverage.findingCount);
+  assert.equal(pack.coverage.truncated, false);
+  assert.equal(pack.complete, true);
+  assert.ok(pack.items.every(item => item.publishedAt === null || item.publishedAt.endsWith("Z")));
+  assert.ok(pack.items.filter(item => item.authorHandle === "one-author").every(item => item.metrics.score === null));
+  assert.ok(!response.body.includes("private secret complaint"));
+  assert.ok(!response.body.includes("outside monitor complaint"));
+  assert.ok(!response.body.includes("execution_session_id"));
+  assert.ok(!response.body.includes("allowed_source_ids"));
+  assert.equal((await f.app.inject({ url: `${f.url}/${id}/result`, headers: { authorization: `Bearer ${machine.token}` } })).statusCode, 403);
+  const md = await f.app.inject({ url: `${url}?format=markdown`, headers: f.ownHeaders });
+  assert.equal(md.statusCode, 200, md.body);
+  assert.match(md.headers["content-disposition"]!, /\.md"$/);
+  assert.match(md.headers["content-type"]!, /^text\/markdown/);
+  assert.equal((md.body.match(/^## \d+\./gm) ?? []).length, pack.items.length);
+  const checks: string[] = [];
+  await exportResearchEvidence(afterFirstCommit(f.db.pool, async () => {}, sql => checks.push(sql)), f.actor,
+    { monitorId: f.monitorId }, id, {}, async chunks => { for await (const _chunk of chunks) { /* drain */ } });
+  assert.equal(checks.filter(sql => sql.includes("AS scope_fingerprint")).length, 1, "export must not repeat full-scope validation per page");
+  const exportSql = checks.find(sql => sql.includes("jsonb_array_length(ti.findings_json)>0"));
+  assert.ok(exportSql);
+  const explained = await f.db.pool.query("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + exportSql,
+    [id, pack.items.slice(0, 50).map(item => item.contentId)]);
+  const plan = explained.rows[0]["QUERY PLAN"][0];
+  assert.equal(plan.Plan["Actual Rows"], 50);
+  assert.equal(plan.Plan["Temp Read Blocks"], 0);
+  assert.equal(plan.Plan["Temp Written Blocks"], 0);
+  t.diagnostic(`5000-record export, 50-row hydration: ${plan["Execution Time"]} ms; shared hits ${plan.Plan["Shared Hit Blocks"]}; no temporary I/O`);
+  await f.db.pool.query("UPDATE plan_collection_policy SET export_enabled=false WHERE plan_tier='free'");
+  assert.equal((await f.app.inject({ url, headers: f.ownHeaders })).statusCode, 403);
+  assert.equal((await f.app.inject({ url, headers: { authorization: `Bearer ${machine.token}` } })).statusCode, 200);
+  const origin = await f.app.listen({ host: "127.0.0.1", port: 0 });
+  const aborted = new AbortController();
+  const downloading = await fetch(origin + url, { headers: { authorization: `Bearer ${machine.token}` }, signal: aborted.signal });
+  assert.equal(downloading.status, 200);
+  const reader = downloading.body!.getReader();
+  assert.equal((await reader.read()).done, false);
+  aborted.abort();
+  await reader.cancel().catch(() => {});
+  for (let i = 0; i < 200 && f.db.pool.idleCount !== f.db.pool.totalCount; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(f.db.pool.idleCount, f.db.pool.totalCount, "disconnect must stop the export and release the research connection");
+  await f.db.pool.query("UPDATE app_session SET allowed_source_ids=$2 WHERE id=$1", [machine.id, [f.sources[0]]]);
+  assert.equal((await f.app.inject({ url, headers: { authorization: `Bearer ${machine.token}` } })).statusCode, 404);
+  assert.equal((await f.db.pool.query("SELECT id FROM source_collection_job")).rowCount, 0);
+});
+
+test("project and independent evidence downloads share ownership checks and do not admit other task types", async t => {
+  const f = await fixture(t), projectId = randomUUID();
+  await f.db.pool.query("UPDATE content SET body_text='looking for a tool: too expensive' WHERE id=$1", [f.ids[0]]);
+  await f.db.pool.query("INSERT INTO monitor_project(id,name,owner_user_id,visibility,dataset_mode) VALUES($1,'Export project',$2,'private','source_filter')", [projectId, f.userId]);
+  await f.db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2)", [projectId, f.sources[0]]);
+  for (const base of [`/v1/projects/${projectId}/research/tasks`, "/v1/research/tasks"]) {
+    const submitted = await f.app.inject({ method: "POST", url: base, headers: { ...f.ownHeaders, "idempotency-key": randomUUID() },
+      payload: { taskType: "discovery", scope: { sourceIds: [f.sources[0]] } } });
+    assert.equal(submitted.statusCode, 202, submitted.body);
+    const id = submitted.json().task.id;
+    assert.equal((await f.poll(id, base)).status, "succeeded");
+    const exported = await f.app.inject({ url: `${base}/${id}/export`, headers: f.ownHeaders });
+    assert.equal(exported.statusCode, 200, exported.body);
+    assert.ok(exported.json().items.some((item: { contentId: string }) => item.contentId === f.ids[0]));
+    assert.equal((await f.app.inject({ url: `${base}/${id}/export`, headers: f.headers(f.other.token) })).statusCode, 404);
+    assert.equal((await f.app.inject({ url: `${f.url}/${id}/export`, headers: f.ownHeaders })).statusCode, 404);
+    await f.db.pool.query("UPDATE intel_research_task SET expires_at=NOW()-interval '1 second' WHERE id=$1", [id]);
+    assert.equal((await f.app.inject({ url: `${base}/${id}/export`, headers: f.ownHeaders })).statusCode, 410);
+  }
+  const submitted = await f.app.inject({ method: "POST", url: f.url, headers: { ...f.ownHeaders, "idempotency-key": randomUUID() }, payload: { taskType: "sentiment" } });
+  const id = submitted.json().task.id;
+  assert.equal((await f.poll(id)).status, "succeeded");
+  assert.equal((await f.app.inject({ url: `${f.url}/${id}/export`, headers: f.ownHeaders })).statusCode, 422);
+});
+
+test("export revalidates parent access, original text and behavior inputs before any download", async t => {
+  const f = await fixture(t);
+  await f.db.pool.query(`UPDATE content SET kind='comment',body_text='looking for a tool: too expensive',
+    content_references='[{"kind":"post","externalId":"r61-content-1","relation":"reply_to"}]' WHERE id=$1`, [f.ids[0]]);
+  const submitted = await f.app.inject({ method: "POST", url: f.url, headers: { ...f.ownHeaders, "idempotency-key": randomUUID() },
+    payload: { taskType: "discovery", scope: { kinds: ["comment"] } } });
+  const id = submitted.json().task.id;
+  assert.equal((await f.poll(id)).status, "succeeded");
+  const get = () => f.app.inject({ url: `${f.url}/${id}/export`, headers: f.ownHeaders });
+  const original = await get();
+  assert.equal(original.statusCode, 200, original.body);
+  assert.equal(original.json().items[0].findings[0].context.parent.contentId, f.ids[1]);
+  const batch = randomUUID();
+  await f.db.pool.query("INSERT INTO collection_batch(id,collection_source_id,created_by_user_id,label,item_count,visibility) VALUES($1,$2,$3,'Withdraw parent',1,'private')", [batch, f.sources[1], f.otherId]);
+  await f.db.pool.query("INSERT INTO collection_batch_item(batch_id,content_id) VALUES($1,$2)", [batch, f.ids[1]]);
+  const revoked = await get();
+  assert.equal(revoked.statusCode, 409, revoked.body);
+  assert.equal(revoked.headers["content-disposition"], undefined);
+  await f.db.pool.query("DELETE FROM collection_batch WHERE id=$1", [batch]);
+  assert.equal((await get()).statusCode, 200);
+  await f.db.pool.query("UPDATE content SET metric_bookmarks=42 WHERE id=$1", [f.ids[0]]);
+  assert.equal((await get()).statusCode, 409);
+  await f.db.pool.query("UPDATE content SET metric_bookmarks=NULL,body_text='changed input' WHERE id=$1", [f.ids[0]]);
+  assert.equal((await get()).statusCode, 409);
+  await f.db.pool.query("UPDATE intel_research_task SET status='queued' WHERE id=$1", [id]);
+  assert.equal((await get()).statusCode, 409);
 });
 
 test("task lists reuse input checks only within their repeatable-read snapshot", async t => {

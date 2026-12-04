@@ -1,3 +1,5 @@
+import { Readable } from "node:stream";
+import { finished } from "node:stream/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool } from "pg";
@@ -6,6 +8,7 @@ import type { Actor } from "../../../packages/contracts/src/access";
 import type { ContentTranslationRuntime } from "../content/index";
 import type { ResearchSampleSource } from "./sample-snapshot";
 import { readResearchTranslations, submitResearchTranslations } from "./translations";
+import { exportResearchEvidence } from "./evidence-export";
 import { IdempotencyHeaders, ParamsId } from "../../../packages/contracts/src/common";
 import {
   CreateResearchTaskInput,
@@ -24,6 +27,7 @@ import {
   ResearchDiscoveryInput,
   ResearchDiscoveryResponse,
   ResearchTaskEvidenceQuery,
+  ResearchEvidenceExportQuery,
   ResearchTaskParams,
   ResearchTranslationQuery,
   ResearchTranslations,
@@ -74,6 +78,32 @@ export async function researchRoutes(
     reply.raw.once("finish", () => { clearTimeout(timer); reply.raw.off("close", close); });
     done();
   };
+
+  for (const entry of [
+    { prefix: "/v1/projects/:id/research/tasks", params: ResearchTaskParams, source: (_actor: Actor, id?: string): ResearchSampleSource => id! },
+    { prefix: "/v1/intelligence/monitors/:id/research/tasks", params: ResearchTaskParams, source: (_actor: Actor, id?: string): ResearchSampleSource => ({ monitorId: id! }) },
+    { prefix: "/v1/research/tasks", params: ResearchTaskIdParams, source: (actor: Actor): ResearchSampleSource => ({ adhocOwnerId: actor.userId }) },
+  ]) {
+    api.get(`${entry.prefix}/:taskId/export`, {
+      onRequest: startDeadline,
+      config: { auth: { access: "authenticated", machineScope: "export" } },
+      schema: { params: entry.params, querystring: ResearchEvidenceExportQuery },
+    }, async (request, reply) => {
+      await exportResearchEvidence(pool, request.actor!, entry.source(request.actor!, "id" in request.params ? request.params.id : undefined),
+        request.params.taskId, request.query, async (chunks, signal) => {
+          const markdown = request.query.format === "markdown";
+          const stream = Readable.from(chunks);
+          reply.header("Content-Disposition", `attachment; filename="pain-evidence-${request.params.taskId}.${markdown ? "md" : "json"}"`)
+            .type(markdown ? "text/markdown; charset=utf-8" : "application/json; charset=utf-8").send(stream);
+          try {
+            await finished(stream, { cleanup: true, signal });
+          } finally {
+            stream.destroy();
+          }
+        }, signals.get(request));
+      return reply;
+    });
+  }
 
   const translationParams = Type.Object({
     taskId: ResearchTaskIdParams.properties.taskId,
