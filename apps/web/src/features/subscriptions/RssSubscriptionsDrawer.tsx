@@ -122,35 +122,6 @@ function formatShortTime(iso: string | null): string {
   ).padStart(2, "0")}`;
 }
 
-function buildDemoPreview(normalizedUrl: string): CollectionSourcePreview {
-  const host = new URL(normalizedUrl).hostname.replace(/^www\./, "");
-  const isFeedLike = /rss|atom|feed|\.xml$/i.test(normalizedUrl);
-  return {
-    mode: isFeedLike ? "fetched" : "validated",
-    target: { type: "feed", url: normalizedUrl },
-    providerEnabled: true,
-    feeds: isFeedLike
-      ? [normalizedUrl]
-      : [`https://${host}/feed.xml`, `https://${host}/atom.xml`],
-    items: isFeedLike
-      ? [
-          {
-            url: `${normalizedUrl}#entry-1`,
-            title: `${host}：低延迟流式索引与边缘缓存实战复盘`,
-            publishedAt: "2026-12-01T11:20:00.000Z",
-            summary: "分享了在低内存机器上优化查询延迟的实测经验，以及缓存失效时的排查思路。",
-          },
-          {
-            url: `${normalizedUrl}#entry-2`,
-            title: `${host}：为什么我们把批处理改成了按需增量更新`,
-            publishedAt: "2026-11-29T08:45:00.000Z",
-            summary: "记录了从定时全量刷新迁移到增量更新后的资源变化和踩坑总结。",
-          },
-        ]
-      : [],
-  };
-}
-
 /**
  * Custom RSS Sniffing & Subscriptions Management Drawer.
  * - Aligns strictly with `/v1/sources/subscriptions/*` (`UserRssPreviewInput`, `SourcePreview`,
@@ -209,15 +180,13 @@ export default function RssSubscriptionsDrawer({
     rssSubscriptionsQueryOptions(authGeneration, open && isAuthenticated),
   );
 
-  const isDemoMode = !isAuthenticated;
-  const items = isDemoMode ? demoItems : (subscriptionsQuery.data?.items ?? []);
-  const quota: UserRssSubscriptionQuotaDto = isDemoMode
-    ? {
-        used: demoItems.length,
-        limit: DEMO_QUOTA.limit,
-        remaining: Math.max(0, DEMO_QUOTA.limit - demoItems.length),
-      }
-    : (subscriptionsQuery.data?.quota ?? { used: 0, limit: 20, remaining: 20 });
+  const isDemoMode = false;
+  const items = isAuthenticated ? (subscriptionsQuery.data?.items ?? []) : [];
+  const quota: UserRssSubscriptionQuotaDto = subscriptionsQuery.data?.quota ?? {
+    used: 0,
+    limit: 20,
+    remaining: 20,
+  };
 
   const availableGroups = useMemo(() => {
     const set = new Set<string>();
@@ -250,9 +219,7 @@ export default function RssSubscriptionsDrawer({
     }
 
     if (!isAuthenticated) {
-      const demoPreview = buildDemoPreview(normalized);
-      setSelectedFeedUrl(demoPreview.feeds[0] ?? normalized);
-      setPreviewState({ loading: false, data: demoPreview, isDemo: true, error: null });
+      openAuthPrompt("预览并订阅个人 RSS 源需要先登录账号");
       return;
     }
 

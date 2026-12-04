@@ -146,12 +146,34 @@ export function CommandPalette({
                   heading="去哪里"
                   className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-[var(--color-ink-muted)]"
                 >
+                  {rawQuery.trim().length >= 2 ? (
+                    <Command.Item
+                      value={`探索 深挖 痛点 ${rawQuery.trim()}`}
+                      onSelect={() =>
+                        runAndClose(() =>
+                          navigate(`/explore?q=${encodeURIComponent(rawQuery.trim())}`),
+                        )
+                      }
+                      className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] font-medium text-[var(--color-accent)] outline-none data-[selected=true]:bg-[var(--color-accent-soft)]"
+                    >
+                      <Compass className="size-4" />
+                      <span>在探索页深挖「{rawQuery.trim()}」的结论与痛点</span>
+                    </Command.Item>
+                  ) : null}
                   <Command.Item
-                    value="公开话题 7天趋势 探索 免登录"
-                    onSelect={() => runAndClose(() => navigate("/topics"))}
+                    value="好奇心探索 需求痛点 深度发现 explore"
+                    onSelect={() => runAndClose(() => navigate("/explore"))}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <Compass className="size-4 text-[var(--color-accent)]" />
+                    <span>好奇心探索与痛点发现（零门槛深度分析）</span>
+                  </Command.Item>
+                  <Command.Item
+                    value="公开话题 7天趋势 免登录"
+                    onSelect={() => runAndClose(() => navigate("/topics"))}
+                    className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
+                  >
+                    <Compass className="size-4 text-[var(--color-ink-secondary)]" />
                     <span>公开话题（免登录看 7 天趋势与原帖）</span>
                   </Command.Item>
                   <Command.Item

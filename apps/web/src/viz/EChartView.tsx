@@ -1,6 +1,7 @@
 import { BarChart, HeatmapChart, LineChart } from "echarts/charts";
 import {
   GridComponent,
+  LegendComponent,
   MarkAreaComponent,
   TooltipComponent,
   VisualMapComponent,
@@ -15,6 +16,7 @@ echarts.use([
   BarChart,
   HeatmapChart,
   GridComponent,
+  LegendComponent,
   TooltipComponent,
   MarkAreaComponent,
   VisualMapComponent,

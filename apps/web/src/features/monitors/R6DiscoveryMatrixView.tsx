@@ -465,14 +465,17 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
     if (reviewEntries.length === 0) return;
 
     if (isDemoMode || !isAuthenticated || !monitorId) {
+      const totalCandidates = matrix.cells.reduce((acc, c) => acc + c.contentCount, 0);
       setMatrix((prev) => ({
         ...prev,
         review: {
           claim: finalClaim,
           method: "user_provided_assessments",
+          population: "co_mentions",
+          candidateCount: totalCandidates,
           reviewFingerprint: "demo-review-ok",
           reviewedCount: reviewEntries.length,
-          unreviewedCandidateCount: Math.max(0, prev.cells.length * 4 - reviewEntries.length),
+          unreviewedCandidateCount: Math.max(0, totalCandidates - reviewEntries.length),
         },
         cells: prev.cells.map((cell) => {
           const cellEntries = reviewEntries.filter(
@@ -482,6 +485,7 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
           return {
             ...cell,
             review: {
+              candidateCount: cell.contentCount,
               supports: cellEntries.filter((a) => a.verdict === "supports").length,
               contradicts: cellEntries.filter((a) => a.verdict === "contradicts").length,
               uncertain: cellEntries.filter((a) => a.verdict === "uncertain").length,

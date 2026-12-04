@@ -50,7 +50,14 @@
     reverse_proxy {$API_UPSTREAM:app:3000}
   }
   handle {
-    header Cache-Control no-store
-    respond 404
+    root * /srv/web
+    @hashedAssets path /assets/*
+    header @hashedAssets Cache-Control "public, max-age=31536000, immutable"
+    @htmlRevalidate {
+      not path /assets/*
+    }
+    header @htmlRevalidate Cache-Control "no-cache"
+    try_files {path} /index.html
+    file_server
   }
 }

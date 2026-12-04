@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   Bookmark,
+  Compass,
   ExternalLink,
   Images,
   Languages,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import * as m from "motion/react-m";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import type { ContentTranslationDto } from "@/api/contracts";
 import { Badge } from "@/ui/Badge";
@@ -70,6 +72,7 @@ export function ReaderPane({
   commentLimit = 20,
   onShowMoreComments,
 }: ReaderPaneProps) {
+  const navigate = useNavigate();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [readProgress, setReadProgress] = useState(0);
   const [brokenUrls, setBrokenUrls] = useState<Record<string, boolean>>({});
@@ -212,6 +215,22 @@ export function ReaderPane({
               icon={<Bookmark className={`size-3.5 ${isBookmarked ? "fill-current" : ""}`} />}
             >
               {isBookmarked ? "已存" : "稍后读"}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                const seedTopic = (article.originalHeadline || article.headline || "").slice(0, 64).trim();
+                const params = new URLSearchParams();
+                if (seedTopic) params.set("q", seedTopic);
+                if (article.community && article.community.startsWith("r/")) {
+                  params.set("community", article.community);
+                }
+                void navigate(`/explore?${params.toString()}`);
+              }}
+              icon={<Compass className="size-3.5 text-[var(--color-accent)]" />}
+            >
+              深挖话题
             </Button>
             <Button
               variant="ghost"

@@ -4,7 +4,12 @@
  * Never hand-write duplicate DTO interfaces in `apps/web`.
  */
 import type { Static } from "@sinclair/typebox";
-import type { Actor, AccountEmailStart, AccountRegistrationAccepted, AccountRegistrationFinish } from "@contracts/access";
+import type {
+  AccountEmailStart,
+  AccountRegistrationAccepted,
+  AccountRegistrationFinish,
+  Actor,
+} from "@contracts/access";
 import type {
   CollectionSourcePreview,
   ResearchCollectionRestriction,
@@ -47,21 +52,41 @@ import type {
   OpenTopicSavedQueryValue,
 } from "@contracts/open-topics";
 import type {
+  AdhocDiscoveryPreviewInput,
+  AdhocResearchScopeRequest,
+  CreateAdhocResearchTaskRequest,
+  CreateMonitorResearchTaskRequest,
+  MonitorDiscoveryPreviewInput,
   MonitorMentionMatrixRequest,
   MonitorMentionMatrixResponse,
   MonitorResearchDiscoveryRequest,
   MonitorResearchDiscoveryResponse,
+  ResearchTaskEvidenceQuery,
+  ResearchTaskResultRecord,
+  ResearchTaskStatusRecord,
   ResearchTranslations,
 } from "@contracts/research";
+import type {
+  DeepDiscoverySummary,
+  NeedBucket,
+  NeedFinding,
+  TextReference,
+} from "@contracts/research-findings";
 
 export type ResearchTranslationsDto = Static<typeof ResearchTranslations>;
+export type AdhocDiscoveryPreviewRequest = Static<typeof AdhocDiscoveryPreviewInput>;
+export type MonitorDiscoveryPreviewRequest = Static<typeof MonitorDiscoveryPreviewInput>;
+export type ResearchTaskEvidenceQueryValue = Static<typeof ResearchTaskEvidenceQuery>;
 
 export type {
-  TranslationFragmentDto,
   Actor,
+  AdhocResearchScopeRequest,
   CollectionSourcePreview,
   ContentTranslationDto,
   ContentTranslationVariantValue,
+  CreateAdhocResearchTaskRequest,
+  CreateMonitorResearchTaskRequest,
+  DeepDiscoverySummary,
   FeedCardDto,
   FeedEventTypeValue,
   FeedModeValue,
@@ -72,12 +97,18 @@ export type {
   MonitorMentionMatrixResponse,
   MonitorResearchDiscoveryRequest,
   MonitorResearchDiscoveryResponse,
+  NeedBucket,
+  NeedFinding,
   OpenTopicQueryValue,
   OpenTopicSavedQueryValue,
   ResearchCollectionRestriction,
   ResearchPlanCollectRequest,
   ResearchPlanPreviewRequest,
+  ResearchTaskResultRecord,
+  ResearchTaskStatusRecord,
   SourceTarget,
+  TextReference,
+  TranslationFragmentDto,
   UserRssSubscriptionDto,
 };
 
@@ -226,6 +257,51 @@ export interface ResearchPlanPreviewResponse {
 export interface ResearchPlanCollectResponse {
   jobId: string;
   sourceId: string;
+}
+
+/** Exact response payload of POST /v1/{research|intelligence/monitors/:id/research}/discovery/preview */
+export interface DeepDiscoveryPreviewResponse {
+  totalScopedCount: number;
+  availableTextCount: number;
+  latestStoredAt: string | null;
+  reusableTask: ResearchTaskStatusRecord | null;
+  methodVersion: string;
+  freshness: {
+    staleAfterHours: number;
+    needsCollection: boolean;
+  };
+  collection: {
+    previewPath: string;
+    collectPath: string;
+    requiresConfirmation: boolean;
+    automaticCollection: boolean;
+  };
+  analysis: {
+    taskType: "discovery";
+    coldStart: "submit_async_task";
+  };
+}
+
+/** Exact response payload of GET /v1/{research|intelligence/monitors/:id/research}/tasks */
+export interface ResearchTaskListResponse {
+  dataVersion: string;
+  tasks: ResearchTaskStatusRecord[];
+}
+
+export interface ResearchTaskEnvelope {
+  task: ResearchTaskStatusRecord;
+}
+
+export interface ResearchTaskResultEnvelope {
+  result: ResearchTaskResultRecord;
+}
+
+export interface ResearchDiscoveryEvidenceResponse {
+  task: ResearchTaskStatusRecord;
+  total: number;
+  limit: number;
+  offset: number;
+  items: NeedFinding[];
 }
 
 /** Exact response payload of GET /v1/auth/session (src/modules/access/routes.ts) */

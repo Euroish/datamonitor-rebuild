@@ -2,30 +2,27 @@
 
 ## Core Shell & Entry (`src/main.tsx`, `src/app/`)
 - `src/main.tsx` — React 19 root, `MotionShell`, `QueryClientProvider`, `AuthSessionProvider`, `Toaster` (`sonner`), DEV `react-grab`
-- `src/app/router.tsx` — Routes: `/` (Editorial Reading, 0 KB ECharts), `/topics` & `/topics/:slug` (lazy R Open Topics), `/monitors` (lazy Analytics + ECharts + R6 Matrix)
-- `src/app/AppShell.tsx` — Unified 3-mode Dock (`阅读 | 话题 | 监测`), collapsible Context Nav (`[`), `⌘K` CommandPalette, contextual `FloatingGuide`, lazy RSS & Monitor drawers, `AuthDialog`
-- `src/app/AuthSessionProvider.tsx` — Exact `/v1/auth/session` `{ user, publicRead, publicRegistration }` owner + per-action `openAuthPrompt`
+- `src/app/router.tsx` — 4-mode router: `/` (Reading), `/explore` (lazy R6.1 Curiosity & Pain-Point Studio), `/topics` & `/topics/:slug` (lazy Open Topics), `/monitors` (lazy Monitors & Matrix)
+- `src/app/AppShell.tsx` + `AppContextSidebar.tsx` — 4-mode Dock (`阅读 | 探索 | 话题 | 监测`), live sidebar navigator (zero fake items), `⌘K` CommandPalette, `FloatingGuide`, lazy RSS/Monitor drawers, `AuthDialog`
+- `src/app/AuthSessionProvider.tsx` — Sole `/v1/auth/session` `{ user, publicRead, publicRegistration }` owner + on-demand `openAuthPrompt`
 
 ## API & Shared Contracts (Zero Handwritten DTOs)
-- `src/api/contracts.ts` — `import type` from `@contracts/*` (`access`, `content`, `feed`, `collection`, `intelligence`, `open-topics`, `research`)
+- `src/api/contracts.ts` — `import type` from `@contracts/*` (`access`, `content`, `feed`, `collection`, `intelligence`, `open-topics`, `research`, `research-findings`)
 - `src/api/client.ts` — Same-origin `/api/v1` client, `AbortSignal`, `202`/`409`/`429`, `Retry-After` poller, `HeavyQueryGate <= 2`
-- `src/api/queries.ts` — Centralized TanStack Query factories & typed mutations (Reading stream + pagination + events, `/v1/content/:id`, `/thread`, `/translation`, `/translations` batch, Open Topics `/v1/open/topics*`, saved queries `/v1/workspace/queries`, RSS subscriptions, monitors preview/create/overview/posts, projectless backfill `df79752`, R6 monitor discovery & monitor mention-matrix `7161345`)
-- `src/api/queryClient.ts` — Singleton QueryClient (`authGeneration` cache wipe, no blind focus refetch)
+- `src/api/queries.ts` — Feed, content/thread, Open Topics, workspace queries, RSS subscriptions, monitors, collection plans, legacy monitor matrix/discovery
+- `src/api/researchApi.ts` — R6.1 unified ad-hoc (`/v1/research/*`) & monitor (`/v1/intelligence/monitors/:id/research/*`) preview, async tasks, results, evidence, cancel/retry
+- `src/api/queryClient.ts` — Singleton QueryClient (`authGeneration` cache wipe)
 
-## Design System & Interactive Primitives (`src/styles/`, `src/ui/`)
+## Design System & Visualization (`src/styles/`, `src/ui/`, `src/viz/`)
 - `styles/tokens.css` + `global.css` — Warm linen/paper/ink palette (`#F2EFEA`/`#FDFCFA`/`#F4F1EA`/`#1C1917`/`#C85A32`)
-- `ui/MotionShell.tsx` (LazyMotion + springs) | `ui/CommandPalette.tsx` (`cmdk`) | `ui/FloatingGuide.tsx` (contextual non-blocking next-step dock) | `ui/Dialog.tsx` (Base UI) | `ui/DataTable.tsx` (TanStack Table)
-- `ui/Button.tsx` | `ui/Tabs.tsx` | `ui/Badge.tsx` | `ui/Drawer.tsx` (lazy Vaul with sticky footer) | `ui/PopoverMenu.tsx` | `ui/ImageLightbox.tsx` (multi-image gallery zoom) | `ui/Skeleton.tsx` | `ui/BarList.tsx` | `ui/StateNotice.tsx`
-
-## Extensible Visualization Engine (`src/viz/`) — Strictly Lazy-Loaded Off Reading
-- `viz/theme.ts` — Sole minimalist ECharts theme harmonized to warm editorial paper
-- `viz/registry.ts` — Pure builders: `charts/{trendChart,breakdownChart,matrixChart,topicDailyChart}.ts`
-- `viz/EChartView.tsx` — Modular `echarts/core` Canvas wrapper (`ResizeObserver`, `dispose`)
+- `ui/` — `MotionShell`, `CommandPalette`, `FloatingGuide`, `Dialog`, `Drawer`/`DrawerImpl`, `DataTable`, `Button`, `Tabs`, `Badge`, `PopoverMenu`, `ImageLightbox`, `Skeleton`, `BarList`, `StateNotice`
+- `viz/` — `theme.ts`, `EChartView.tsx`, `registry.ts`, `charts/{trendChart,breakdownChart,matrixChart,topicDailyChart,discoveryCharts}.ts`
 
 ## Modular Workspaces (`src/features/`)
-- `features/auth/{AuthDialog,RegistrationForm,Turnstile}.tsx` — On-demand sign-in/MFA + email-code public/invited registration; in-memory challenges, explicit Turnstile, resend and separate login
-- `features/translation/useContentTranslations.ts` — Global synced `中文/原文` preference + batched `GET /v1/content/translations` hook with bounded `pendingIds` polling across Reading, Comments, Open Topics, Monitors, R6 Evidence, and `⌘K` Search
-- `features/reading/{ReadingPage,FeedListPane,ReaderPane,PostReaderDrawer,types,demoFixtures,editorialCovers}.ts(x)` — 0 KB ECharts; visual 16:9 RSS hero covers + thumbnails + `"有图"` filter + full `/v1/content/:id` & `/thread` hydration + multi-image lightbox + `/?item=<id>` deep-link
-- `features/topics/{OpenTopicsPage,demoTopics}.ts(x)` — Zero-login R Open 7-day post trend, community filter, title search, batch translation, in-app `PostReaderDrawer`, shareable URL & on-demand save
-- `features/subscriptions/{RssSubscriptionsDrawer,parseOpml}.ts(x)` — Lazy RSS preview, OPML batch import, quota 409 & group management
-- `features/monitors/{MonitorsPage,MonitorWizardDrawer,parseMonitorPrompt,R6DiscoveryMatrixView,r6Utils,r6DemoFixtures,demoMetrics}.ts(x)` — Trend KPI tabs + 3-step monitor & backfill wizard + monitor-level R6 Discovery & Mention Matrix (dual-line heatmap + DataTable + sticky-footer review drawer)
+- `features/auth/{AuthDialog,RegistrationForm,Turnstile}.tsx` — Sign-in, 202 MFA, email-code public & invited registration
+- `features/translation/{useContentTranslations,useResearchTranslations,useTranslationPage,ContentBodyTranslation}.ts(x)` — Global synced `中文/原文` across content, threads, and research results/tasks
+- `features/reading/{ReadingPage,FeedListPane,ReaderPane,PostReaderDrawer,types,demoFixtures,editorialCovers}.ts(x)` — Editorial feed, rich media, one-hop `深挖话题` → `/explore`, thread reader
+- `features/explore/{ExplorePage,ExploreVerdictCards,ExplorePainPointsView,ExploreEvidenceDrawer,exploreModel}.ts(x)` — R6.1 Curiosity 4-block verdict + 5 commercial need buckets + Monroe terms + behavioral radar + Evidence Focus drawer + opt-in sample report
+- `features/topics/{OpenTopicsPage,demoTopics}.ts(x)` — Zero-login R Open 7-day trend, honest empty state + opt-in sample preview
+- `features/subscriptions/{RssSubscriptionsDrawer,parseOpml}.ts(x)` — Authenticated RSS sniffing, OPML batch import, quota 409
+- `features/monitors/{MonitorsPage,MonitorWizardDrawer,parseMonitorPrompt,R6DiscoveryMatrixView,r6Utils,r6DemoFixtures,demoMetrics}.ts(x)` — Live monitors overview, honest onboarding empty state, `/explore?monitorId=` handoff, R6 mention matrix

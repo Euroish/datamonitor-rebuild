@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import * as m from "motion/react-m";
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import type { MonitorOverviewDto, MonitorPostItem } from "@/api/contracts";
 import {
   monitorOverviewQueryOptions,
@@ -166,11 +166,13 @@ function buildLiveKpiMetrics(overview: MonitorOverviewDto): Record<KpiMetricId, 
  * - Wires live GET /v1/intelligence/monitors/:id/overview & /posts + universal translation + in-app PostReaderDrawer.
  */
 export default function MonitorsPage() {
-  const { isAuthenticated, authGeneration } = useAuthSession();
+  const { isAuthenticated, authGeneration, openAuthPrompt } = useAuthSession();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [sampleMonitorMode, setSampleMonitorMode] = useState(false);
   const { preferChinese, toggleMode } = useTranslationPreference();
 
-  const routeMonitorId = searchParams.get("id");
+  const routeMonitorId = searchParams.get("m") ?? searchParams.get("id");
   const workspaceView: "overview" | "compare" =
     searchParams.get("view") === "compare" ? "compare" : "overview";
 
@@ -450,8 +452,19 @@ export default function MonitorsPage() {
               </h1>
               {isLiveMode ? (
                 <Badge variant="positive">实时监测 · {liveMonitorCount} 个追踪中</Badge>
+              ) : sampleMonitorMode ? (
+                <>
+                  <Badge variant="accent">示例监测面板</Badge>
+                  <button
+                    type="button"
+                    onClick={() => setSampleMonitorMode(false)}
+                    className="cursor-pointer text-[12px] font-medium text-[var(--color-accent)] underline"
+                  >
+                    退出示例
+                  </button>
+                </>
               ) : (
-                <Badge variant="accent">演示数据</Badge>
+                <Badge variant="neutral">尚未创建监测器</Badge>
               )}
             </div>
             <p className="text-[13px] text-[var(--color-ink-secondary)]">
@@ -471,6 +484,17 @@ export default function MonitorsPage() {
                 { value: "compare", label: "话题对比" },
               ]}
             />
+            {activeLiveMonitor ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  void navigate(`/explore?monitorId=${encodeURIComponent(activeLiveMonitor.id)}`)
+                }
+              >
+                深度探索与痛点
+              </Button>
+            ) : null}
             <Button
               size="sm"
               variant="secondary"
@@ -518,7 +542,50 @@ export default function MonitorsPage() {
           </nav>
         ) : null}
 
-        {workspaceView === "compare" ? (
+        {!isLiveMode && !sampleMonitorMode && !monitorsQuery.isLoading ? (
+          <StateNotice
+            kind={monitorsQuery.isError ? "error" : "empty"}
+            title={
+              !isAuthenticated
+                ? "登录后创建并管理你的持续监测器"
+                : monitorsQuery.isError
+                  ? "监测列表加载失败"
+                  : "还没有运行中的监测器"
+            }
+            description={
+              !isAuthenticated
+                ? "持续监测器会自动按计划抓取你关注的关键词、Subreddit 或 X 账号；免登录也可先去「阅读」或「话题」浏览。"
+                : monitorsQuery.isError
+                  ? (monitorsQuery.error instanceof Error
+                      ? monitorsQuery.error.message
+                      : "请稍后重试。")
+                  : "输入关键词、r/Subreddit 或 @账号 10 秒预览配额并启动自动监测，也可以先去「好奇心探索」直接分析现有存量。"
+            }
+            action={
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    if (!isAuthenticated) {
+                      openAuthPrompt("登录后即可创建持续监测与按需补采");
+                      return;
+                    }
+                    setWizardState({ open: true, tab: "monitor" });
+                  }}
+                >
+                  {isAuthenticated ? "新建第一个监测器" : "登录 / 邮箱注册"}
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => void navigate("/explore")}>
+                  去好奇心探索
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setSampleMonitorMode(true)}>
+                  体验示例面板
+                </Button>
+              </div>
+            }
+          />
+        ) : workspaceView === "compare" ? (
           <R6DiscoveryMatrixView
             monitorId={activeLiveMonitor?.id ?? null}
             windowRange={windowRange}

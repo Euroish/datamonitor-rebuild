@@ -132,7 +132,9 @@ export function ReadingPage() {
     enabled: preferChinese && pendingStreamIds.length > 0,
   });
 
-  const isDemoPreview = !streamQuery.isLoading && !streamQuery.isError && liveCards.length === 0;
+  const [showSampleReading, setShowSampleReading] = useState(false);
+  const isDemoPreview =
+    showSampleReading && !streamQuery.isLoading && !streamQuery.isError && liveCards.length === 0;
 
   const articles = useMemo<readonly ReadingItem[]>(() => {
     if (liveCards.length > 0) {
@@ -483,8 +485,21 @@ export function ReadingPage() {
             }}
           />
         ) : (
-          <div className="flex h-full items-center justify-center p-8 text-[13.5px] text-[var(--color-ink-muted)]">
-            从左侧列表选择任意文章或帖子开始阅读
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-[13.5px] text-[var(--color-ink-muted)]">
+            <p>
+              {liveCards.length === 0 && !streamQuery.isLoading && !streamQuery.isError
+                ? "当前阅读流暂无可展示内容。"
+                : "从左侧列表选择任意文章或帖子开始阅读"}
+            </p>
+            {liveCards.length === 0 && !streamQuery.isLoading && !streamQuery.isError ? (
+              <button
+                type="button"
+                onClick={() => setShowSampleReading(true)}
+                className="cursor-pointer rounded-full bg-[var(--color-inset)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-hover)]"
+              >
+                体验示例阅读内容
+              </button>
+            ) : null}
           </div>
         )}
       </section>

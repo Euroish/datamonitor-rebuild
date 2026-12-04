@@ -36,17 +36,52 @@ export function FloatingGuide({
   const location = useLocation();
   const navigate = useNavigate();
 
-  const workspace = location.pathname.startsWith("/topics")
-    ? "topics"
-    : location.pathname.startsWith("/monitors")
-      ? "monitors"
-      : "reading";
+  const workspace = location.pathname.startsWith("/explore")
+    ? "explore"
+    : location.pathname.startsWith("/topics")
+      ? "topics"
+      : location.pathname.startsWith("/monitors")
+        ? "monitors"
+        : "reading";
 
   const content = useMemo<{
     heading: string;
     summary: string;
     actions: GuideAction[];
   }>(() => {
+    if (workspace === "explore") {
+      return {
+        heading: "好奇心探索与痛点发现 · 怎么玩",
+        summary: "无需建项目，输入任意话题先免费预览存量，一键生成四块探索结论与五大商业痛点，点任意词条顺藤摸瓜。",
+        actions: [
+          {
+            id: "explore-monitor",
+            step: "1",
+            title: "存量不够？显式估价后按需补采",
+            detail: "系统绝不暗中触发付费抓取，你可先看预估配额再决定是否补采。",
+            ctaLabel: "新建监测 / 补采",
+            icon: <Radar className="size-3.5 text-[var(--color-series-blue)]" />,
+            onClick: () => {
+              onOpenChange(false);
+              onOpenMonitorWizard();
+            },
+          },
+          {
+            id: "explore-reading",
+            step: "2",
+            title: "从阅读流顺藤摸瓜",
+            detail: "在任意文章或帖子顶部点「深挖话题」，直接把上下文带回探索页。",
+            ctaLabel: "去阅读流",
+            icon: <Sparkles className="size-3.5 text-[var(--color-accent)]" />,
+            onClick: () => {
+              onOpenChange(false);
+              navigate("/");
+            },
+          },
+        ],
+      };
+    }
+
     if (workspace === "topics") {
       return {
         heading: "公开话题 · 3 步快速看懂",

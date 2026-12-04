@@ -83,12 +83,17 @@ export default function OpenTopicsPage() {
     setSearchDraft(activeQuery);
   }, [activeQuery]);
 
+  const [sampleTopicsMode, setSampleTopicsMode] = useState(false);
   const listQuery = useQuery(openTopicsListQueryOptions(authGeneration));
   const liveTopics = listQuery.data?.topics ?? [];
   const hasLiveTopics = liveTopics.length > 0;
-  const isDemoMode = !listQuery.isLoading && !hasLiveTopics;
+  const isDemoMode = sampleTopicsMode && !hasLiveTopics;
 
-  const topicSummaries = hasLiveTopics ? liveTopics : DEMO_OPEN_TOPIC_LIST.topics;
+  const topicSummaries = hasLiveTopics
+    ? liveTopics
+    : sampleTopicsMode
+      ? DEMO_OPEN_TOPIC_LIST.topics
+      : [];
   const activeSlug =
     routeSlug && topicSummaries.some((t) => t.slug === routeSlug)
       ? routeSlug
@@ -324,7 +329,18 @@ export default function OpenTopicsPage() {
               <Compass className="size-3" />
               免登录公开浏览
             </span>
-            {isDemoMode ? <Badge variant="accent">演示数据</Badge> : null}
+            {isDemoMode ? (
+              <>
+                <Badge variant="accent">示例话题</Badge>
+                <button
+                  type="button"
+                  onClick={() => setSampleTopicsMode(false)}
+                  className="cursor-pointer text-[12px] font-medium text-[var(--color-accent)] underline"
+                >
+                  退出示例
+                </button>
+              </>
+            ) : null}
             {topicDetail?.topic.coverage.monitorPaused ? (
               <Badge variant="caution">采集已暂停 · 仍可查已收录帖子</Badge>
             ) : null}
@@ -333,6 +349,34 @@ export default function OpenTopicsPage() {
             </span>
           </div>
         </header>
+
+        {/* Honest empty state when no public topics are published yet */}
+        {!listQuery.isLoading && !hasLiveTopics && !sampleTopicsMode ? (
+          <StateNotice
+            kind={listQuery.isError ? "error" : "empty"}
+            title={listQuery.isError ? "公开话题加载失败" : "当前尚未上架公开话题"}
+            description={
+              listQuery.isError
+                ? (listQuery.error instanceof Error ? listQuery.error.message : "请稍后重试。")
+                : "你可以直接前往「好奇心探索」输入任意感兴趣的问题秒查存量，也可以先体验示例话题了解界面。"
+            }
+            action={
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="primary" onClick={() => void navigate("/explore")}>
+                  去好奇心探索
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => setSampleTopicsMode(true)}>
+                  体验示例话题
+                </Button>
+                {listQuery.isError ? (
+                  <Button size="sm" variant="ghost" onClick={() => void listQuery.refetch()}>
+                    重试
+                  </Button>
+                ) : null}
+              </div>
+            }
+          />
+        ) : null}
 
         {/* Topic Switcher Pills */}
         {topicSummaries.length > 1 ? (

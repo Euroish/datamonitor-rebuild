@@ -1,5 +1,11 @@
 import type { EChartsCoreOption } from "echarts/core";
 import { buildBreakdownBarOption, type BreakdownBarChartInput } from "./charts/breakdownChart";
+import {
+  buildNeedBucketsBarOption,
+  buildTermTrendsLineOption,
+  type NeedBucketsChartInput,
+  type TermTrendsChartInput,
+} from "./charts/discoveryCharts";
 import { buildMentionMatrixOption, type MentionMatrixChartInput } from "./charts/matrixChart";
 import { buildTopicDailyBarOption, type TopicDailyBarChartInput } from "./charts/topicDailyChart";
 import { buildMonitorTrendOption, type MonitorTrendChartInput } from "./charts/trendChart";
@@ -15,6 +21,8 @@ interface ChartInputMap {
   "breakdown-bar": BreakdownBarChartInput;
   "mention-matrix": MentionMatrixChartInput;
   "topic-daily-bar": TopicDailyBarChartInput;
+  "need-buckets-bar": NeedBucketsChartInput;
+  "term-trends-line": TermTrendsChartInput;
 }
 
 type ChartKind = keyof ChartInputMap;
@@ -29,6 +37,8 @@ const REGISTRY: { [K in ChartKind]: ChartBuilder<K> } = {
   "breakdown-bar": buildBreakdownBarOption,
   "mention-matrix": buildMentionMatrixOption,
   "topic-daily-bar": buildTopicDailyBarOption,
+  "need-buckets-bar": buildNeedBucketsBarOption,
+  "term-trends-line": buildTermTrendsLineOption,
 };
 
 export function buildChartOption<K extends ChartKind>(
