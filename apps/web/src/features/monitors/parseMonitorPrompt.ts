@@ -177,12 +177,18 @@ export function buildMonitorCreateBody(
     scheduleIntervalHours: number;
     dailyItemBudget: number;
     sort: "new" | "top" | "hot";
+    minLikes?: number;
+    minComments?: number;
+    minCommentScore?: number;
   },
 ): MonitorCreateRequest {
   const config: MonitorConfigValue = {
     platforms: intent.platforms,
     scheduleMode: "per_source",
     sort: options.sort,
+    ...(options.minLikes !== undefined ? { minLikes: options.minLikes } : {}),
+    ...(options.minComments !== undefined ? { minComments: options.minComments } : {}),
+    ...(options.minCommentScore !== undefined ? { minCommentScore: options.minCommentScore } : {}),
     ...(intent.keywords.length > 0 ? { keywords: intent.keywords } : {}),
     ...(intent.competitorKeywords.length > 0
       ? { competitorKeywords: intent.competitorKeywords }

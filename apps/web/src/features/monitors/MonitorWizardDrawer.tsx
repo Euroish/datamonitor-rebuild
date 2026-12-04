@@ -85,6 +85,14 @@ const FILTER_MODE_LABELS: Record<"native" | "post_filter" | "unsupported", strin
  *   `POST /v1/research/collection-plans/preview`, and `POST /v1/research/collection-plans/collect` (no `projectId`).
  * - Enforces explicit read-only preview -> explicit 2nd-step user confirmation -> Idempotency-Key submission.
  */
+function parseOptionalFilterInt(raw: string, max: number): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(n) || n < 0) return undefined;
+  return Math.min(max, n);
+}
+
 export default function MonitorWizardDrawer({
   open,
   initialTab = "monitor",
@@ -108,6 +116,9 @@ export default function MonitorWizardDrawer({
   const [scheduleIntervalHours, setScheduleIntervalHours] = useState(12);
   const [dailyItemBudget, setDailyItemBudget] = useState(500);
   const [monitorSort, setMonitorSort] = useState<"new" | "top" | "hot">("new");
+  const [monitorMinLikes, setMonitorMinLikes] = useState("");
+  const [monitorMinComments, setMonitorMinComments] = useState("");
+  const [monitorMinCommentScore, setMonitorMinCommentScore] = useState("");
 
   const [monitorPreview, setMonitorPreview] = useState<{
     loading: boolean;
@@ -136,7 +147,17 @@ export default function MonitorWizardDrawer({
     setMonitorConfirmed(false);
     setMonitorReceipt(null);
     setMonitorIdempotencyKey(createIdempotencyKey("mon"));
-  }, [monitorInput, monitorNameOverride, preferredPlatforms, scheduleIntervalHours, dailyItemBudget, monitorSort]);
+  }, [
+    monitorInput,
+    monitorNameOverride,
+    preferredPlatforms,
+    scheduleIntervalHours,
+    dailyItemBudget,
+    monitorSort,
+    monitorMinLikes,
+    monitorMinComments,
+    monitorMinCommentScore,
+  ]);
 
   // --- Tab 2: Projectless Follow / Backfill Wizard (df79752) ---
   const [backfillInput, setBackfillInput] = useState("r/LocalLLaMA");
@@ -144,6 +165,9 @@ export default function MonitorWizardDrawer({
   const [backfillDays, setBackfillDays] = useState<7 | 14 | 30>(14);
   const [backfillLimit, setBackfillLimit] = useState<100 | 300 | 500>(300);
   const [includeComments, setIncludeComments] = useState(false);
+  const [backfillMinLikes, setBackfillMinLikes] = useState("");
+  const [backfillMinComments, setBackfillMinComments] = useState("");
+  const [backfillMinCommentScore, setBackfillMinCommentScore] = useState("");
 
   const [backfillPreview, setBackfillPreview] = useState<{
     loading: boolean;
@@ -173,7 +197,16 @@ export default function MonitorWizardDrawer({
     setBackfillConfirmed(false);
     setBackfillReceipt(null);
     setBackfillIdempotencyKey(createIdempotencyKey("col"));
-  }, [backfillInput, backfillPlatform, backfillDays, backfillLimit, includeComments]);
+  }, [
+    backfillInput,
+    backfillPlatform,
+    backfillDays,
+    backfillLimit,
+    includeComments,
+    backfillMinLikes,
+    backfillMinComments,
+    backfillMinCommentScore,
+  ]);
 
   const abortRef = useRef<AbortController | null>(null);
 
@@ -217,6 +250,9 @@ export default function MonitorWizardDrawer({
         scheduleIntervalHours,
         dailyItemBudget,
         sort: monitorSort,
+        minLikes: parseOptionalFilterInt(monitorMinLikes, 1_000_000),
+        minComments: parseOptionalFilterInt(monitorMinComments, 100_000),
+        minCommentScore: parseOptionalFilterInt(monitorMinCommentScore, 1_000_000),
       });
       const data = await previewMonitorPlan(body, authGeneration, controller.signal);
       setMonitorPreview({ loading: false, data, isDemo: false, error: null });
@@ -265,6 +301,9 @@ export default function MonitorWizardDrawer({
       scheduleIntervalHours,
       dailyItemBudget,
       sort: monitorSort,
+      minLikes: parseOptionalFilterInt(monitorMinLikes, 1_000_000),
+      minComments: parseOptionalFilterInt(monitorMinComments, 100_000),
+      minCommentScore: parseOptionalFilterInt(monitorMinCommentScore, 1_000_000),
     });
 
     if (!isAuthenticated) {
@@ -331,6 +370,18 @@ export default function MonitorWizardDrawer({
       const now = new Date();
       const from = new Date(now.getTime() - backfillDays * 86_400_000).toISOString();
       const to = now.toISOString();
+      const backfillHints = {
+        ...(parseOptionalFilterInt(backfillMinLikes, 1_000_000) !== undefined
+          ? { minLikes: parseOptionalFilterInt(backfillMinLikes, 1_000_000) }
+          : {}),
+        ...(parseOptionalFilterInt(backfillMinComments, 100_000) !== undefined
+          ? { minComments: parseOptionalFilterInt(backfillMinComments, 100_000) }
+          : {}),
+        ...(parsedBackfill.platform === "reddit" &&
+        parseOptionalFilterInt(backfillMinCommentScore, 1_000_000) !== undefined
+          ? { minCommentScore: parseOptionalFilterInt(backfillMinCommentScore, 1_000_000) }
+          : {}),
+      };
       const data = await previewResearchCollectionPlan(
         {
           platform: parsedBackfill.platform,
@@ -341,6 +392,7 @@ export default function MonitorWizardDrawer({
           limit: backfillLimit,
           includeComments,
           ...(includeComments ? { maxCommentsPerPost: 25 } : {}),
+          ...(Object.keys(backfillHints).length > 0 ? { queryHints: backfillHints } : {}),
         },
         authGeneration,
         controller.signal,
@@ -403,6 +455,18 @@ export default function MonitorWizardDrawer({
       const now = new Date();
       const from = new Date(now.getTime() - backfillDays * 86_400_000).toISOString();
       const to = now.toISOString();
+      const backfillHints = {
+        ...(parseOptionalFilterInt(backfillMinLikes, 1_000_000) !== undefined
+          ? { minLikes: parseOptionalFilterInt(backfillMinLikes, 1_000_000) }
+          : {}),
+        ...(parseOptionalFilterInt(backfillMinComments, 100_000) !== undefined
+          ? { minComments: parseOptionalFilterInt(backfillMinComments, 100_000) }
+          : {}),
+        ...(parsedBackfill.platform === "reddit" &&
+        parseOptionalFilterInt(backfillMinCommentScore, 1_000_000) !== undefined
+          ? { minCommentScore: parseOptionalFilterInt(backfillMinCommentScore, 1_000_000) }
+          : {}),
+      };
       // Per df79752: omit projectId (creates private batch without implicit project); pass matchedSource.id as sourceId
       const payload: ResearchPlanCollectRequest = {
         ...(backfillPreview.data.matchedSource?.id
@@ -416,6 +480,7 @@ export default function MonitorWizardDrawer({
         limit: backfillLimit,
         includeComments,
         ...(includeComments ? { maxCommentsPerPost: 25 } : {}),
+        ...(Object.keys(backfillHints).length > 0 ? { queryHints: backfillHints } : {}),
       };
       const receipt = await collectResearchPlan(payload, backfillIdempotencyKey, authGeneration);
       setBackfillReceipt({
@@ -685,6 +750,66 @@ export default function MonitorWizardDrawer({
                       <option value="hot">热门帖子</option>
                       <option value="top">高赞帖子</option>
                     </select>
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2 grid grid-cols-1 gap-2.5 border-t border-[var(--color-border-subtle)] pt-2.5 sm:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor="monitor-min-likes"
+                      className="mb-1 block text-[11.5px] font-medium text-[var(--color-ink-muted)]"
+                    >
+                      帖子最低赞（选填）
+                    </label>
+                    <input
+                      id="monitor-min-likes"
+                      type="number"
+                      min={0}
+                      max={1000000}
+                      inputMode="numeric"
+                      value={monitorMinLikes}
+                      onChange={(e) => setMonitorMinLikes(e.target.value)}
+                      placeholder="不限"
+                      className="h-8.5 w-full rounded-[8px] bg-[var(--color-surface)] px-2.5 text-[12.5px] text-[var(--color-ink)] ring-1 ring-[var(--color-border)] outline-none tabular-nums placeholder:text-[var(--color-ink-muted)]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="monitor-min-comments"
+                      className="mb-1 block text-[11.5px] font-medium text-[var(--color-ink-muted)]"
+                    >
+                      最少评论数（选填）
+                    </label>
+                    <input
+                      id="monitor-min-comments"
+                      type="number"
+                      min={0}
+                      max={100000}
+                      inputMode="numeric"
+                      value={monitorMinComments}
+                      onChange={(e) => setMonitorMinComments(e.target.value)}
+                      placeholder="不限"
+                      className="h-8.5 w-full rounded-[8px] bg-[var(--color-surface)] px-2.5 text-[12.5px] text-[var(--color-ink)] ring-1 ring-[var(--color-border)] outline-none tabular-nums placeholder:text-[var(--color-ink-muted)]"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="monitor-min-comment-score"
+                      className="mb-1 block text-[11.5px] font-medium text-[var(--color-ink-muted)]"
+                    >
+                      评论最低赞 · Reddit（选填）
+                    </label>
+                    <input
+                      id="monitor-min-comment-score"
+                      type="number"
+                      min={0}
+                      max={1000000}
+                      inputMode="numeric"
+                      value={monitorMinCommentScore}
+                      onChange={(e) => setMonitorMinCommentScore(e.target.value)}
+                      placeholder="不限，独立过滤评论"
+                      className="h-8.5 w-full rounded-[8px] bg-[var(--color-surface)] px-2.5 text-[12.5px] text-[var(--color-ink)] ring-1 ring-[var(--color-border)] outline-none tabular-nums placeholder:text-[var(--color-ink-muted)]"
+                    />
                   </div>
                 </div>
                 </div>
@@ -976,6 +1101,71 @@ export default function MonitorWizardDrawer({
                 />
                 <span>同时补采评论（单帖最多 25 条，将相应增加资源估算）</span>
               </label>
+
+              <div className="grid grid-cols-1 gap-2.5 rounded-[var(--radius-tile)] bg-[var(--color-inset)]/55 p-3 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="backfill-min-likes"
+                    className="mb-1 block text-[11.5px] font-medium text-[var(--color-ink-muted)]"
+                  >
+                    帖子最低赞（选填）
+                  </label>
+                  <input
+                    id="backfill-min-likes"
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    inputMode="numeric"
+                    value={backfillMinLikes}
+                    onChange={(e) => setBackfillMinLikes(e.target.value)}
+                    placeholder="不限"
+                    className="h-8.5 w-full rounded-[8px] bg-[var(--color-surface)] px-2.5 text-[12.5px] text-[var(--color-ink)] ring-1 ring-[var(--color-border)] outline-none tabular-nums placeholder:text-[var(--color-ink-muted)]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="backfill-min-comments"
+                    className="mb-1 block text-[11.5px] font-medium text-[var(--color-ink-muted)]"
+                  >
+                    最少评论数（选填）
+                  </label>
+                  <input
+                    id="backfill-min-comments"
+                    type="number"
+                    min={0}
+                    max={100000}
+                    inputMode="numeric"
+                    value={backfillMinComments}
+                    onChange={(e) => setBackfillMinComments(e.target.value)}
+                    placeholder="不限"
+                    className="h-8.5 w-full rounded-[8px] bg-[var(--color-surface)] px-2.5 text-[12.5px] text-[var(--color-ink)] ring-1 ring-[var(--color-border)] outline-none tabular-nums placeholder:text-[var(--color-ink-muted)]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="backfill-min-comment-score"
+                    className="mb-1 block text-[11.5px] font-medium text-[var(--color-ink-muted)]"
+                  >
+                    评论最低赞 · Reddit（选填）
+                  </label>
+                  <input
+                    id="backfill-min-comment-score"
+                    type="number"
+                    min={0}
+                    max={1000000}
+                    inputMode="numeric"
+                    disabled={parsedBackfill?.platform !== "reddit"}
+                    value={backfillMinCommentScore}
+                    onChange={(e) => setBackfillMinCommentScore(e.target.value)}
+                    placeholder={
+                      parsedBackfill?.platform === "reddit"
+                        ? "不限，独立过滤评论"
+                        : "仅 Reddit 支持"
+                    }
+                    className="h-8.5 w-full rounded-[8px] bg-[var(--color-surface)] px-2.5 text-[12.5px] text-[var(--color-ink)] ring-1 ring-[var(--color-border)] outline-none tabular-nums placeholder:text-[var(--color-ink-muted)] disabled:opacity-50"
+                  />
+                </div>
+              </div>
 
               <div className="flex justify-end">
                 <Button
