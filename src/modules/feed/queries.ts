@@ -394,31 +394,55 @@ export async function loadTopCommentsForPosts(
     `WITH targets AS (
        SELECT (v->>'id')::uuid AS post_id, (v->>'platformId')::uuid AS platform_id, v->>'kind' AS kind, v->>'externalId' AS external_id
        FROM UNNEST($1::jsonb[]) AS input(v)
-     )
-     SELECT t.post_id, cm.author, cm.body_text, cm.score
-     FROM targets t
-     JOIN LATERAL (
-       SELECT
-         COALESCE(c.content_author->>'handle', c.author_handle, 'anon') AS author,
-         COALESCE(c.clean_excerpt, left(c.body_text, 200)) AS body_text,
-         COALESCE(c.metric_score, c.metric_likes) AS score
-       FROM content c
+     ),
+     matched AS MATERIALIZED (
+       SELECT DISTINCT
+         t.post_id,
+         c.id AS comment_id,
+         c.engagement_score,
+         c.sort_score
+       FROM targets t
+       CROSS JOIN LATERAL (
+         SELECT c.id, c.source_id, c.engagement_score, COALESCE(c.metric_score, c.metric_likes, 0) AS sort_score
+         FROM content c
+         WHERE c.content_references @> jsonb_build_array(jsonb_build_object('relation', 'thread_root', 'kind', t.kind, 'externalId', t.external_id))
+           AND c.availability = 'available'
+           AND c.kind = 'comment'
+           AND c.body_text IS NOT NULL
+         UNION
+         SELECT c.id, c.source_id, c.engagement_score, COALESCE(c.metric_score, c.metric_likes, 0) AS sort_score
+         FROM content c
+         WHERE c.content_references @> jsonb_build_array(jsonb_build_object('relation', 'reply_to', 'kind', t.kind, 'externalId', t.external_id))
+           AND c.availability = 'available'
+           AND c.kind = 'comment'
+           AND c.body_text IS NOT NULL
+       ) c
        WHERE c.source_id = t.platform_id
-         AND c.availability = 'available'
-         AND c.kind = 'comment'
-         AND c.body_text IS NOT NULL
-         AND (
-           c.content_references @> jsonb_build_array(jsonb_build_object('relation', 'thread_root', 'kind', t.kind, 'externalId', t.external_id))
-           OR c.content_references @> jsonb_build_array(jsonb_build_object('relation', 'reply_to', 'kind', t.kind, 'externalId', t.external_id))
-         )
          AND EXISTS (
-           SELECT 1 FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id
-           WHERE d.content_id=c.id AND cs.state='active' AND cs.feed_lane IN ('discussion','release','news')
-             AND ($3::uuid[] IS NULL OR cs.id=ANY($3::uuid[]))${visSql}
+           SELECT 1 FROM content_discovery d JOIN collection_source cs ON cs.id = d.collection_source_id
+           WHERE d.content_id = c.id AND cs.state = 'active' AND cs.feed_lane IN ('discussion', 'release', 'news')
+             AND ($3::uuid[] IS NULL OR cs.id = ANY($3::uuid[]))${visSql}
          )
-       ORDER BY c.engagement_score DESC, COALESCE(c.metric_score, c.metric_likes, 0) DESC, c.id
-       LIMIT $2
-     ) cm ON TRUE`,
+     ),
+     ranked AS (
+       SELECT
+         m.post_id,
+         m.comment_id,
+         ROW_NUMBER() OVER (
+           PARTITION BY m.post_id
+           ORDER BY m.engagement_score DESC, m.sort_score DESC, m.comment_id
+         ) AS rn
+       FROM matched m
+     )
+     SELECT
+       r.post_id,
+       COALESCE(c.content_author->>'handle', c.author_handle, 'anon') AS author,
+       COALESCE(c.clean_excerpt, left(c.body_text, 200)) AS body_text,
+       COALESCE(c.metric_score, c.metric_likes) AS score
+     FROM ranked r
+     JOIN content c ON c.id = r.comment_id
+     WHERE r.rn <= $2
+     ORDER BY r.post_id, r.rn`,
     values,
   );
   for (const row of rows) {

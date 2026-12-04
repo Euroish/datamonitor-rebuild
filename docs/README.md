@@ -6,7 +6,7 @@
 
 1. 先读[当前状态](status.md)，核对生产镜像、迁移号与各线实际进度。
 2. 再读[主开发路线](plans/v2-reconstruction.md)，确认当前阶段优先级与模块边界。
-3. 按任务选择计划：[R6 深层分析](plans/deep-analysis-r6.md)、[R7 Web 产品化](plans/web-productization-r7.md)、[R Reg 邮箱验证码注册](plans/email-registration-r-reg.md) 或 [R Trans 中文阅读层](plans/translation-r-trans.md)。
+3. 生产阅读缺陷先读 [R Bug 修复计划](plans/r-bug.md)。其他任务按范围选择 [R6 深层分析](plans/deep-analysis-r6.md)、[R7 Web 产品化](plans/web-productization-r7.md)、[R Reg 邮箱验证码注册](plans/email-registration-r-reg.md) 或 [R Trans 中文阅读层](plans/translation-r-trans.md)。
 4. 涉及接口或数据库变更时，对照[API 契约](contracts.md)、[后端架构](architecture.md)与[核心不变量](invariants.md)。
 
 ## 现行事实文档（活体维护）
@@ -24,6 +24,7 @@
 | 文档 | 职责 |
 |---|---|
 | [主开发路线](plans/v2-reconstruction.md) | 总体阶段映射、停滞复盘、推进顺序与工程禁令 |
+| [R Bug 修复计划](plans/r-bug.md) | 已部署阅读链路的根因、最小改动、同步/异步边界与并发验收。RB-01 已部署并经用户验收，其余待实施。 |
 | [R6 计划](plans/deep-analysis-r6.md) | R6.0 SQL/轮询/多线程/僵尸代码治本，R6.1–R6.2 监测异步与单一综合分析 |
 | [R7 Web 产品化计划](plans/web-productization-r7.md) | `feat/r7-web` 现状、视觉与技术规范、R7.1–R7.4 联调与上线切流 |
 | [R Reg 邮箱验证码注册](plans/email-registration-r-reg.md) | 注册接口、异步发信、验证码事务与发布门禁。源码已验证，未部署。 |
