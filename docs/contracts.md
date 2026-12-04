@@ -32,6 +32,8 @@
 
 ## 3. 采集、检索与导出
 
+- Reddit 来源目标、采集 `queryHints` 与监测 `config` 支持 `minCommentScore`（0–1,000,000，含边界）。该门槛仅过滤评论，独立于帖子 `minLikes` 与 `minComments`；配置门槛时缺失指标不视为零。Kaix 与 Red Crawler 在入库前过滤，分阶段评论和自动水合继承来源门槛。过滤为本地处理，不承诺减少上游收费。X 不接受独立评论门槛；混合平台监测只向 Reddit 来源传递此字段。不追溯删除既有内容。
+
 - `/v1/sources/:id/collect` 和 `/ingest` 用 `Idempotency-Key`；同源同键同体复用回执，异体返回 `409`。摄入每批 `1..100` 条、解压后不超过 1 MiB。受限机器摄入还必须绑定来源。已知付费 Run 只读原 Run；配置的切备并不是任意失败均可重试。
 - 付费 `unknown` 阻断来源并占用远端槽，不能凭确认潜在费用直接重试或解封。浏览器管理员按 `admin_mfa` 策略调用 `POST /v1/source-jobs/:id/reconcile`，核对确属该任务的 Run 后提交 `{ "runId": "…", "verifiedRunBelongsToJob": true }`，只续读该 Run；或确认远端已终止后提交 `{ "confirmedRemoteTerminal": true }`，适用于无 Run 的未决启动及本地 failed/cancelled、已知 Run 仍为 running 的回执。完整供应商账户 Run 列表确认没有创建对应 Run 时可提交 `{ "confirmedRemoteRunAbsent": true }`，但只接受本次派发的本地 provider 调用已结束并持久记录的无 Run 未决启动；lease 过期、取消或进程重启本身不是该证明，旧回执没有这一记录时不能走此路径。本地调用结束不证明远端请求不会延迟生效，管理员还须独立确认供应商侧处理已结束及列表完整。确认终态或不存在均保留回执，需要新采集时须另建任务并重新授权和预算。
 - 关键词样本和基础分析无需项目：用同一筛选和 `from`/`to` 调用 `/v1/content` 与 `/v1/content/facets`。研究采集先调用 `/v1/research/collection-plans/preview` 查看可见存量、字段权限和费用；用户确认后才调用 `…/collect`，并用同一 `Idempotency-Key` 重试确认。预览如有 `matchedSource.id`，提交应传该值作为 `sourceId`。两步都可省略 `projectId`；此时产物是发起人名下的私有批次，不隐式建项目。提交与 Worker 派发重验授权和预算；套餐不开通手动采集不影响存量读取。全站社媒上限当前为每日 20,000 资源预留单位，不等同独立内容数。
