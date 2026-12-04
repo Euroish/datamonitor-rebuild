@@ -8,7 +8,7 @@ import type {
   FeedPreferencesPatch,
   FeedStreamQuery,
 } from "../../../packages/contracts/src/feed";
-import type { TextTranslator } from "../../platform/text-translator";
+import type { ContentTranslationRuntime } from "../content/index";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import {
@@ -119,7 +119,7 @@ async function loadSummarySourcesForIds(
   if (!pickedRows.length) return [];
   const ids = pickedRows.map((r) => r.id);
   const { rows } = await pool.query<{ id: string; body_text: string | null }>(
-    "SELECT id, LEFT(body_text, 4000) AS body_text FROM content WHERE id = ANY($1::uuid[])",
+    "SELECT id, body_text FROM content WHERE id = ANY($1::uuid[])",
     [ids],
   );
   const bodyById = new Map(rows.map((r) => [r.id, r.body_text]));
@@ -137,7 +137,7 @@ export async function readFeedStream(
   query: Static<typeof FeedStreamQuery>,
   excludeIds: readonly string[],
   resolveContentVisibility?: ContentVisibilityResolver,
-  translator?: TextTranslator,
+  translator?: ContentTranslationRuntime,
 ) {
   const state = await loadUserFeedState(pool, actor);
   const mode = query.mode ?? "foryou";
@@ -172,10 +172,6 @@ export async function readFeedStream(
   const { translations, pendingIds } = await ensureTranslationsForItems(pool, translator, summarySources, {
     targetLang: DEFAULT_TRANSLATION_TARGET_LANG,
     variant: "card",
-    maxInlineCount: 6,
-    maxBackgroundCount: 20,
-    maxWaitMs: 300,
-    fillMissing: Boolean(translator?.enabled),
   });
   return {
     mode,
@@ -203,7 +199,7 @@ export async function readFeedHotBoard(
   actor: Actor,
   query: Static<typeof FeedHotQuery>,
   resolveContentVisibility?: ContentVisibilityResolver,
-  translator?: TextTranslator,
+  translator?: ContentTranslationRuntime,
 ) {
   const windowName = query.window ?? "24h";
   const hours = windowName === "6h" ? 6 : windowName === "48h" ? 48 : windowName === "7d" ? 168 : 24;
@@ -242,10 +238,6 @@ export async function readFeedHotBoard(
   const { translations } = await ensureTranslationsForItems(pool, translator, summarySources, {
     targetLang: DEFAULT_TRANSLATION_TARGET_LANG,
     variant: "card",
-    maxInlineCount: 6,
-    maxBackgroundCount: 24,
-    maxWaitMs: 300,
-    fillMissing: Boolean(translator?.enabled),
   });
   return {
     window: windowName,

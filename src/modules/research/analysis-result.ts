@@ -102,6 +102,26 @@ export async function readAnalysisResult<T, R>(
   return loaded.outcome.value;
 }
 
+export async function withAnalysisTranslationResult<T>(
+  pool: Pool, actor: Actor, source: LinkedResearchSource, kind: Kind, resultId: string, fingerprint: string,
+  signal: AbortSignal | undefined, read: (db: PoolClient, response: unknown, dependencies: ResearchSampleDependencies) => Promise<T>, readOnly = true,
+): Promise<T> {
+  return withResearchRead(readSignal => transaction(pool, async db => {
+    await configureResearchSampleRead(db, readOnly);
+    const [projectId, monitorId] = sourceIds(source);
+    const { rows: [row] } = await db.query<{
+      scope_json: Scope; dependencies_json: ResearchSampleDependencies; response_json: unknown; expired: boolean;
+    }>(`SELECT scope_json,dependencies_json,response_json,expires_at<=clock_timestamp() AS expired
+       FROM intel_research_analysis_result WHERE id=$1 AND owner_user_id=$2
+         AND project_id IS NOT DISTINCT FROM $3::uuid AND monitor_id IS NOT DISTINCT FROM $4::uuid AND kind=$5 AND fingerprint=$6`,
+      [resultId, actor.userId, projectId, monitorId, kind, fingerprint]);
+    if (!row) fail(409, "Research result not found");
+    if (row.expired || !row.response_json || !row.dependencies_json) fail(410, "Research result expired");
+    await validateResearchSample(db, actor, source, row.scope_json, row.dependencies_json, true);
+    return read(db, row.response_json, row.dependencies_json);
+  }, readSignal), signal);
+}
+
 export async function readEvidenceBuckets(client: PoolClient, resultId: string, buckets: number[]): Promise<Map<number, Buffer>> {
   if (!buckets.length) return new Map();
   const { rows } = await client.query<{ bucket: number; index_bytes: Buffer }>(

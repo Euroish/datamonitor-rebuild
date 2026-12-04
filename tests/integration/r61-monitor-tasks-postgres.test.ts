@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
 import { buildApp } from "../../apps/api/src/app";
+import { refreshBrowserActor } from "../../src/modules/access/index";
 import { createSession } from "../../src/modules/access/sql";
 import type { Actor } from "../../packages/contracts/src/access";
 import { cancelResearchTask, createResearchTask, createResearchTaskRuntime, getResearchTask, getResearchTaskEvidence, getResearchTaskResult, listResearchTasks, retryResearchTask, type ResearchTaskRuntime } from "../../src/modules/research/tasks";
@@ -11,11 +12,14 @@ import { runCpuJob } from "../../src/modules/research/worker";
 import type { CpuExecutor } from "../../src/platform/cpu-executor";
 import { afterFirstCommit, testDatabase } from "../helpers/database";
 import { transaction } from "../../src/storage/db";
+import { createContentTranslationRuntime } from "../../src/modules/content/index";
 
 async function fixture(t: TestContext, cpuExecutor?: CpuExecutor) {
   const db = await testDatabase();
   const origin = "http://r61-tasks.test", secret = "r61-monitor-task-fixture-secret".repeat(2);
-  const app = await buildApp({ pool: db.pool, origin, sessionSecret: secret, secureCookies: false, providers: [], cpuExecutor });
+  const translations = createContentTranslationRuntime({ provider: "fixture", enabled: true,
+    async translateTexts(input) { return input.texts.map(text => `中文:${text}`); } }, refreshBrowserActor);
+  const app = await buildApp({ pool: db.pool, origin, sessionSecret: secret, secureCookies: false, providers: [], cpuExecutor, translationRuntime: translations });
   t.after(async () => { await app.close(); await db.close(); });
   const userId = randomUUID(), otherId = randomUUID();
   await db.pool.query(`INSERT INTO app_user(id,email,role,status) VALUES
@@ -105,6 +109,25 @@ test("monitor sentiment and NMF tasks reuse the durable lifecycle without projec
   assert.equal(evidence.statusCode, 200, evidence.body);
   assert.equal(evidence.json().total, 3);
   assert.deepEqual(new Set(evidence.json().items.map((row: { id: string }) => row.id)), new Set(f.ids.slice(0, 3)));
+  const translationUrl = `${url}/${taskId}/translations`;
+  const coldTranslation = await app.inject({ url: translationUrl, headers: ownHeaders });
+  assert.equal(coldTranslation.statusCode, 200, coldTranslation.body);
+  const coldPage = coldTranslation.json();
+  assert.ok(coldPage.fragments.length > 0);
+  const translationInput = { generation: coldPage.generation, fingerprint: coldPage.fingerprint,
+    fragmentIds: coldPage.fragments.filter((f: { status: string }) => f.status === "deferred").slice(0, 8).map((f: { id: string }) => f.id) };
+  const submittedTranslation = await app.inject({ method: "POST", url: translationUrl, headers: ownHeaders, payload: translationInput });
+  assert.equal(submittedTranslation.statusCode, 202, submittedTranslation.body);
+  let readyPage = coldPage;
+  for (let i = 0; i < 100; i++) {
+    readyPage = (await app.inject({ url: translationUrl, headers: ownHeaders })).json();
+    if (readyPage.fragments.some((f: { status: string }) => f.status === "ready")) break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.ok(readyPage.fragments.some((f: { translation: string | null }) => f.translation?.startsWith("中文:")));
+  assert.equal((await app.inject({ url: translationUrl, headers: f.headers(f.other.token) })).statusCode, 404);
+  assert.equal((await app.inject({ url: translationUrl, headers: { authorization: `Bearer ${f.machine.token}` } })).statusCode, 200);
+  assert.equal((await app.inject({ method: "POST", url: translationUrl, headers: { authorization: `Bearer ${f.machine.token}` }, payload: translationInput })).statusCode, 403);
   const list = await app.inject({ url, headers: ownHeaders });
   assert.equal(list.statusCode, 200, list.body);
   assert.ok(list.json().tasks.some((row: { id: string }) => row.id === taskId));
@@ -128,12 +151,15 @@ test("monitor sentiment and NMF tasks reuse the durable lifecycle without projec
   const stale = await app.inject({ url: `${url}/${taskId}/result`, headers: ownHeaders });
   assert.equal(stale.statusCode, 409, stale.body);
   assert.equal((await app.inject({ url: `${url}/${taskId}/evidence`, headers: ownHeaders })).statusCode, 409);
+  assert.equal((await app.inject({ url: translationUrl, headers: ownHeaders })).statusCode, 409);
   assert.equal((await app.inject({ url: `${url}/${taskId}`, headers: ownHeaders })).json().task.sampleCount, null);
   const retried = await app.inject({ method: "POST", url: `${url}/${taskId}/retry`, headers: ownHeaders, payload: {} });
   assert.equal(retried.statusCode, 200, retried.body);
   assert.equal((await f.poll(taskId)).status, "succeeded");
+  assert.equal((await app.inject({ method: "POST", url: translationUrl, headers: ownHeaders, payload: translationInput })).statusCode, 409);
   assert.equal((await app.inject({ method: "DELETE", url: `${url}/${taskId}`, headers: ownHeaders })).statusCode, 200);
   assert.equal((await app.inject({ url: `${url}/${taskId}`, headers: ownHeaders })).statusCode, 404);
+  assert.equal((await app.inject({ url: translationUrl, headers: ownHeaders })).statusCode, 404);
   const counts = (await db.pool.query("SELECT (SELECT count(*) FROM monitor_project)::int AS projects,(SELECT count(*) FROM source_collection_job)::int AS jobs")).rows[0];
   assert.deepEqual(counts, { projects: 0, jobs: 0 });
 });

@@ -1,6 +1,11 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool } from "pg";
+import { Type } from "@sinclair/typebox";
+import type { Actor } from "../../../packages/contracts/src/access";
+import type { ContentTranslationRuntime } from "../content/index";
+import type { ResearchSampleSource } from "./sample-snapshot";
+import { readResearchTranslations, submitResearchTranslations } from "./translations";
 import { IdempotencyHeaders, ParamsId } from "../../../packages/contracts/src/common";
 import {
   CreateResearchTaskInput,
@@ -20,6 +25,9 @@ import {
   ResearchDiscoveryResponse,
   ResearchTaskEvidenceQuery,
   ResearchTaskParams,
+  ResearchTranslationQuery,
+  ResearchTranslations,
+  SubmitResearchTranslations,
 } from "../../../packages/contracts/src/research";
 import type { CpuExecutor } from "../../platform/cpu-executor";
 import { AppError } from "../../shared/errors";
@@ -44,6 +52,7 @@ export async function researchRoutes(
   pool: Pool,
   cpuExecutor: CpuExecutor,
   runtime: ResearchTaskRuntime,
+  translations: ContentTranslationRuntime,
 ) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
   const readAuth = { auth: { access: "authenticated" as const, machineScope: "read" as const } };
@@ -65,6 +74,34 @@ export async function researchRoutes(
     reply.raw.once("finish", () => { clearTimeout(timer); reply.raw.off("close", close); });
     done();
   };
+
+  const translationParams = Type.Object({
+    taskId: ResearchTaskIdParams.properties.taskId,
+    id: Type.Optional(ParamsId.properties.id),
+  });
+  for (const entry of [
+    { prefix: "/v1/projects/:id/research/tasks", source: (_actor: Actor, id?: string): ResearchSampleSource => id! },
+    { prefix: "/v1/intelligence/monitors/:id/research/tasks", source: (_actor: Actor, id?: string): ResearchSampleSource => ({ monitorId: id! }) },
+    { prefix: "/v1/research/tasks", source: (actor: Actor): ResearchSampleSource => ({ adhocOwnerId: actor.userId }) },
+    { prefix: "/v1/projects/:id/research/results", source: (_actor: Actor, id?: string): ResearchSampleSource => id!, result: true },
+    { prefix: "/v1/intelligence/monitors/:id/research/results", source: (_actor: Actor, id?: string): ResearchSampleSource => ({ monitorId: id! }), result: true },
+  ]) {
+    api.get(`${entry.prefix}/:taskId/translations`, {
+      onRequest: startDeadline, config: readAuth,
+      schema: { params: translationParams, querystring: ResearchTranslationQuery, response: { 200: ResearchTranslations } },
+    }, request => readResearchTranslations(pool, translations, request.actor!, {
+      source: entry.source(request.actor!, request.params.id), id: request.params.taskId, result: entry.result,
+    }, request.query, signals.get(request)));
+    api.post(`${entry.prefix}/:taskId/translations`, {
+      onRequest: startDeadline, config: { ...browserAuth, rateLimit: { max: 40, timeWindow: "1 minute" } },
+      schema: { params: translationParams, body: SubmitResearchTranslations },
+    }, async (request, reply) => {
+      const result = await submitResearchTranslations(pool, translations, request.actor!, {
+        source: entry.source(request.actor!, request.params.id), id: request.params.taskId, result: entry.result,
+      }, request.body, signals.get(request));
+      return reply.code(result.accepted ? 202 : 200).send(result);
+    });
+  }
 
   api.get("/v1/projects/:id/research/scope",
     { onRequest: startDeadline, config: readAuth, schema: { params: ParamsId } },

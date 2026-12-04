@@ -27,14 +27,17 @@ export interface MTranServerConfig {
 
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const MAX_PACKED_CHARS = 900;
-const RAW_URL_RE = /https?:\/\/[^\s<>()]+/g;
+const RAW_URL_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|https?:\/\/[^\s<>()]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s<>()]*)?|[@#][\w-]+|\b[ru]\/[A-Za-z0-9_-]+|\b[A-Za-z]*[a-z][A-Z][A-Za-z0-9]*\b|\b[A-Z][A-Z0-9_]{1,}\b|\b\d+(?:[.,]\d+)*(?:%|[a-zA-Z]+)?\b/g;
 
-async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+async function readBoundedText(response: Response, maxBytes: number, signal: AbortSignal): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) return "";
   const chunks: Uint8Array[] = [];
   let total = 0;
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
   try {
+    signal.throwIfAborted();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -47,6 +50,7 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
     }
     return Buffer.concat(chunks, total).toString("utf8");
   } finally {
+    signal.removeEventListener("abort", cancel);
     reader.releaseLock();
   }
 }
@@ -72,7 +76,9 @@ function restoreUrls(text: string, urls: readonly string[]): string {
   if (!urls.length) return text;
   let restored = text;
   for (let i = 0; i < urls.length; i++) {
-    restored = restored.replace(new RegExp(`URLTOKEN\\s*${i}\\s*END`, "gi"), urls[i]);
+    const token = new RegExp(`URLTOKEN\\s*${i}\\s*END`, "gi");
+    if (!token.test(restored)) throw new Error("Translator changed a protected identifier");
+    restored = restored.replace(token, () => urls[i]);
   }
   return restored;
 }
@@ -88,17 +94,28 @@ function cleanTranslatedOutput(text: string): string {
 function createConcurrencyLimiter(maxConcurrency: number) {
   let active = 0;
   const waiters: Array<() => void> = [];
-  return async <T>(fn: () => Promise<T>): Promise<T> => {
+  return async <T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> => {
+    signal.throwIfAborted();
     if (active >= maxConcurrency) {
-      await new Promise<void>((resolve) => waiters.push(resolve));
-    }
-    active++;
+      if (waiters.length >= 32) throw new Error("Translator queue is full");
+      await new Promise<void>((resolve, reject) => {
+        const start = () => { signal.removeEventListener("abort", abort); resolve(); };
+        const abort = () => {
+          const index = waiters.indexOf(start);
+          if (index >= 0) waiters.splice(index, 1);
+          reject(new Error("Translation cancelled"));
+        };
+        waiters.push(start);
+        signal.addEventListener("abort", abort, { once: true });
+      });
+    } else active++;
     try {
+      signal.throwIfAborted();
       return await fn();
     } finally {
-      active--;
       const next = waiters.shift();
       if (next) next();
+      else active--;
     }
   };
 }
@@ -122,7 +139,7 @@ export function createMTranServerTranslator(config: MTranServerConfig): TextTran
   const baseUrl = config.baseUrl.replace(/\/+$/, "");
   const endpoint = `${baseUrl}/translate`;
   const timeoutMs = Math.max(250, Math.min(15_000, config.timeoutMs ?? 2_000));
-  const maxConcurrency = Math.max(1, Math.min(4, config.maxConcurrency ?? 2));
+  const maxConcurrency = Math.max(1, Math.min(2, config.maxConcurrency ?? 2));
   const fetcher = config.fetcher ?? fetch;
   const runLimited = createConcurrencyLimiter(maxConcurrency);
 
@@ -136,26 +153,27 @@ export function createMTranServerTranslator(config: MTranServerConfig): TextTran
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (config.apiToken) headers.Authorization = config.apiToken;
 
-    const res = await runLimited(() =>
-      fetcher(endpoint, {
+    return runLimited(async () => {
+      const res = await fetcher(endpoint, {
         method: "POST",
         headers,
         signal: combinedSignal,
         body: JSON.stringify({ from, to, text: masked }),
-      }),
-    );
+      });
 
     if (!res.ok) {
       await res.body?.cancel();
       throw new Error(`MTranServer HTTP ${res.status}`);
     }
 
-    const rawBody = await readBoundedText(res, MAX_RESPONSE_BYTES);
+    const rawBody = await readBoundedText(res, MAX_RESPONSE_BYTES, combinedSignal);
     const parsed = JSON.parse(rawBody) as { result?: unknown };
     if (typeof parsed.result !== "string") {
       throw new Error("MTranServer returned invalid payload");
     }
+    combinedSignal.throwIfAborted();
     return cleanTranslatedOutput(restoreUrls(parsed.result, urls));
+    }, combinedSignal);
   }
 
   return {
@@ -189,7 +207,9 @@ export function createMTranServerTranslator(config: MTranServerConfig): TextTran
       }
 
       // Deterministic per-item fallback (bounded by maxConcurrency) guarantees exact 1:1 alignment.
-      return Promise.all(input.texts.map((t) => callSingle(t, from, to, input.signal)));
+      const translated: string[] = [];
+      for (const text of input.texts) translated.push(await callSingle(text, from, to, input.signal));
+      return translated;
     },
   };
 }

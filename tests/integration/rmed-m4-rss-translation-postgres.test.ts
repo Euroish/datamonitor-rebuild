@@ -5,8 +5,8 @@ import { buildApp } from "../../apps/api/src/app";
 import type { ContentTranslationDto } from "../../packages/contracts/src/content";
 import type { FeedStreamResponse } from "../../packages/contracts/src/feed";
 import { webSource } from "../../src/connectors/web/sources";
-import { bootstrapOwner } from "../../src/modules/access/index";
-import { commitContentBatch, prepareContentBatch } from "../../src/modules/content/index";
+import { bootstrapOwner, refreshBrowserActor } from "../../src/modules/access/index";
+import { commitContentBatch, prepareContentBatch, createContentTranslationRuntime } from "../../src/modules/content/index";
 import { prewarmTopFeedTranslations } from "../../src/modules/feed/index";
 import type { TextTranslator } from "../../src/platform/text-translator";
 import { transaction } from "../../src/storage/db";
@@ -203,7 +203,7 @@ test("PG16 M4 Slice 1: viewer custom RSS deduplicates shared crawl, enforces quo
   assert.equal(reactivated.state, "active");
 });
 
-test("PG16 M4 Slice 2: homepage fast-wait + PG cache + detail translate + prewarm preserve canonical text and cascade on delete", async (t) => {
+test("PG16 R Trans: reads stay cache-only; explicit submissions, body pages, version checks and prewarm share one runtime", async (t) => {
   const db = await testDatabase();
   const origin = "http://m4-tr.test";
 
@@ -217,15 +217,31 @@ test("PG16 M4 Slice 2: homepage fast-wait + PG cache + detail translate + prewar
     },
   };
 
+  const runtime = createContentTranslationRuntime(spyTranslator, refreshBrowserActor);
   const app = await buildApp({
     pool: db.pool,
     origin,
     publicRead: true,
-    translator: spyTranslator,
+    publicRegistration: true,
+    translationRuntime: runtime,
     sessionSecret: "m4-tr-fixture-secret".repeat(3),
   });
   t.after(() => app.close());
   t.after(db.close);
+
+  const cookie = await registerAndCookie(app, origin, "reader@m4.test", "viewer-pass-123");
+  const waitReady = async (id: string, variant = "card") => {
+    for (let i = 0; i < 100; i++) {
+      const response = await app.inject({ url: `/v1/content/${id}/translation?variant=${variant}` });
+      assert.equal(response.statusCode, 200, response.body);
+      if (response.json().status === "ready") return response.json() as ContentTranslationDto;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail("translation did not complete");
+  };
+  const submit = (dto: ContentTranslationDto) => app.inject({ method: "POST", url: "/v1/content/translations",
+    headers: { origin, cookie }, payload: { items: [{ contentId: dto.contentId, variant: dto.variant,
+      sourceVersion: dto.sourceVersion, fragmentIds: dto.fragments.filter(f => f.status === "deferred").map(f => f.id) }] } });
 
   const { rows: [webPlatform] } = await db.pool.query<{ id: string }>("SELECT id FROM source WHERE code='web'");
   const sourceId = randomUUID();
@@ -302,7 +318,7 @@ test("PG16 M4 Slice 2: homepage fast-wait + PG cache + detail translate + prewar
     );
   });
 
-  // 1. First homepage feed load translates EN card inline (3 keyPoints) and skips ZH card
+  // Cold GET returns original content without invoking the translator.
   const feedRes1 = await app.inject({ method: "GET", url: "/v1/feed/stream?limit=10" });
   assert.equal(feedRes1.statusCode, 200, feedRes1.body);
   const feed1 = feedRes1.json() as typeof FeedStreamResponse.static;
@@ -310,17 +326,19 @@ test("PG16 M4 Slice 2: homepage fast-wait + PG cache + detail translate + prewar
   const zhCard = feed1.items.find((c) => c.headline === zhTitle);
   assert.ok(enCard, "expected EN card in homepage feed");
   assert.ok(zhCard, "expected ZH card in homepage feed");
-  assert.equal(enCard.translation?.status, "ready");
-  assert.equal(enCard.translation?.variant, "card");
-  assert.equal(enCard.translation?.title, `中文:${enTitle}`);
-  assert.equal(enCard.translation?.keyPoints.length, 3, "card should extract and translate 3 diverse key sentences");
+  assert.equal(enCard.translation?.status, "deferred");
   assert.equal(zhCard.translation?.status, "not_needed");
-  assert.equal(translatorCalls, 1, "only EN card should invoke translator; ZH card skipped");
+  assert.equal(translatorCalls, 0);
+  assert.equal((await submit(enCard.translation!)).statusCode, 202);
+  const card = await waitReady(enCard.id);
+  assert.equal(card.title, `中文:${enTitle}`);
+  assert.equal(card.keyPoints.length, 3);
+  const cardCalls = translatorCalls;
 
   // 2. Second homepage load hits PG content_translation cache with 0 new translator calls
   const feedRes2 = await app.inject({ method: "GET", url: "/v1/feed/stream?limit=10" });
   assert.equal(feedRes2.statusCode, 200);
-  assert.equal(translatorCalls, 1, "cached EN card must not call translator again");
+  assert.equal(translatorCalls, cardCalls, "cached EN card must not call translator again");
 
   // 3. Detail-page on-demand translation produces expanded detail variant (up to 6 points)
   const detailTr = await app.inject({
@@ -328,20 +346,31 @@ test("PG16 M4 Slice 2: homepage fast-wait + PG cache + detail translate + prewar
     url: `/v1/content/${enCard.id}/translation?variant=detail`,
   });
   assert.equal(detailTr.statusCode, 200, detailTr.body);
-  const detailDto = detailTr.json() as ContentTranslationDto;
+  const coldDetail = detailTr.json() as ContentTranslationDto;
+  assert.notEqual(coldDetail.status, "pending");
+  assert.equal((await submit(coldDetail)).statusCode, 202);
+  const detailDto = await waitReady(enCard.id, "detail");
   assert.equal(detailDto.status, "ready");
   assert.equal(detailDto.variant, "detail");
   assert.ok(detailDto.keyPoints.length >= 4, "detail variant should expand beyond card key points");
-  assert.equal(translatorCalls, 2);
+  const detailCalls = translatorCalls;
+
+  const bodyRead = await app.inject({ url: `/v1/content/${enCard.id}/translation?variant=body&limit=2` });
+  assert.equal(bodyRead.statusCode, 200, bodyRead.body);
+  const body = bodyRead.json() as ContentTranslationDto;
+  assert.equal(body.fragments.map(f => f.text).join(""), enBody.slice(0, body.fragments.at(-1)!.end));
+  assert.ok(body.nextCursor);
+  const nextBody = await app.inject({ url: `/v1/content/${enCard.id}/translation?variant=body&limit=2&cursor=${body.nextCursor}` });
+  assert.equal(nextBody.json().fragments[0].start, body.fragments.at(-1)!.end);
 
   // Batch translation endpoint returns ready cached translations
   const batchRes = await app.inject({
     method: "GET",
-    url: `/v1/content/translations?ids=${enCard.id},${zhCard.id}&variant=card&fillMissing=false`,
+    url: `/v1/content/translations?ids=${enCard.id},${zhCard.id}&variant=card`,
   });
   assert.equal(batchRes.statusCode, 200, batchRes.body);
   assert.equal(batchRes.json().items.length, 2);
-  assert.equal(translatorCalls, 2, "batch cache lookup must not re-translate");
+  assert.equal(translatorCalls, detailCalls, "batch cache lookup must not re-translate");
 
   // 4. Canonical content.title & body_text must remain 100% unmodified
   const canonicalRow = (
@@ -386,9 +415,19 @@ test("PG16 M4 Slice 2: homepage fast-wait + PG cache + detail translate + prewar
       nowIso,
     );
   });
-  const prewarmResult = await prewarmTopFeedTranslations(db.pool, spyTranslator, { topWindow: 20, maxItems: 5 });
+  const prewarmResult = await prewarmTopFeedTranslations(db.pool, runtime, { topWindow: 20, maxItems: 5 });
   assert.equal(prewarmResult.translated, 1);
-  assert.equal(translatorCalls, 3);
+  for (let i = 0; i < 100 && runtime.stats().entries; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(translatorCalls > detailCalls);
+
+  await db.pool.query("UPDATE content SET body_text='Edited English body, with the original evidence replaced.' WHERE id=$1", [enCard.id]);
+  const changed = await app.inject({ url: `/v1/content/${enCard.id}/translation?variant=detail` });
+  assert.notEqual(changed.json().sourceVersion, detailDto.sourceVersion);
+  assert.notEqual(changed.json().status, "ready");
+  const staleSubmit = await app.inject({ method: "POST", url: "/v1/content/translations", headers: { origin, cookie },
+    payload: { items: [{ contentId: body.contentId, variant: body.variant, sourceVersion: body.sourceVersion,
+      fragmentIds: body.fragments.map(f => f.id) }] } });
+  assert.equal(staleSubmit.statusCode, 409);
 
   // 6. Soft-deleting / revoking content hides derivative translation (404), and hard-deleting cascades content_translation
   await db.pool.query("UPDATE content SET availability='deleted' WHERE id=$1", [enCard.id]);

@@ -222,14 +222,48 @@ export const ContentFacets = strictMerge([
 export const ContentTranslationVariant = Type.Union([
   Type.Literal("card"),
   Type.Literal("detail"),
+  Type.Literal("body"),
 ]);
 
 export const ContentTranslationStatus = Type.Union([
   Type.Literal("ready"),
   Type.Literal("pending"),
+  Type.Literal("deferred"),
   Type.Literal("not_needed"),
   Type.Literal("unavailable"),
 ]);
+
+export const TranslationFragment = Type.Object({
+  id: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  contentId: Id,
+  field: Type.String(),
+  path: Type.Optional(Type.String()),
+  queryTerm: Type.Optional(Type.String()),
+  start: Type.Integer({ minimum: 0 }),
+  end: Type.Integer({ minimum: 0 }),
+  projectionSha256: Type.String(),
+  sourceVersion: Type.String(),
+  segmentVersion: Type.String(),
+  sourceLang: NullableText,
+  targetLang: Type.Literal("zh-CN"),
+  text: Type.String(),
+  status: ContentTranslationStatus,
+  translation: NullableText,
+  reason: Type.Optional(Type.Union([Type.Literal("disabled"), Type.Literal("unsupported_language"), Type.Literal("failed"), Type.Literal("timeout")])),
+  retryable: Type.Optional(Type.Boolean()),
+  retryAfterMs: Type.Optional(Type.Integer({ minimum: 0 })),
+}, { additionalProperties: false });
+export type TranslationFragmentDto = Static<typeof TranslationFragment>;
+
+export const TranslationSelection = Type.Object({
+  contentId: Id,
+  variant: ContentTranslationVariant,
+  sourceVersion: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  fragmentIds: Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { minItems: 1, maxItems: 40, uniqueItems: true }),
+}, { additionalProperties: false });
+export const SubmitContentTranslations = Type.Object({
+  items: Type.Array(TranslationSelection, { minItems: 1, maxItems: 40 }),
+}, { additionalProperties: false });
 
 export const ContentTranslation = Type.Object(
   {
@@ -243,6 +277,9 @@ export const ContentTranslation = Type.Object(
     summary: NullableText,
     keyPoints: Type.Array(Type.String()),
     translatedAt: Type.Union([DateTime, Type.Null()]),
+    sourceVersion: Type.String(),
+    fragments: Type.Array(TranslationFragment, { maxItems: 40 }),
+    nextCursor: Type.Union([Type.String(), Type.Null()]),
   },
   { additionalProperties: false },
 );
@@ -251,6 +288,8 @@ export const ContentTranslationQuery = Type.Object(
   {
     variant: Type.Optional(ContentTranslationVariant),
     targetLang: Type.Optional(Type.Literal("zh-CN")),
+    cursor: Type.Optional(Type.String({ maxLength: 200 })),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 40 })),
   },
   { additionalProperties: false },
 );
@@ -260,7 +299,7 @@ export const ContentTranslationBatchQuery = Type.Object(
     ids: Type.String({ minLength: 36, maxLength: 1600 }),
     variant: Type.Optional(ContentTranslationVariant),
     targetLang: Type.Optional(Type.Literal("zh-CN")),
-    fillMissing: Type.Optional(Type.Boolean()),
+
   },
   { additionalProperties: false },
 );

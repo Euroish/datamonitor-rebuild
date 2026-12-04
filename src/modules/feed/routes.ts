@@ -7,7 +7,7 @@ import {
 } from "../../../packages/contracts/src/feed";
 import type { ContentVisibilityResolver } from "../content/index";
 import type { CpuExecutor } from "../../platform/cpu-executor";
-import type { TextTranslator } from "../../platform/text-translator";
+import type { ContentTranslationRuntime } from "../content/index";
 import { storyRoutes } from "./story-routes";
 import { fail } from "../../shared/errors";
 import {
@@ -32,7 +32,7 @@ export async function feedRoutes(
   cpuExecutor: CpuExecutor,
   shutdown: AbortSignal,
   resolveContentVisibility?: ContentVisibilityResolver,
-  translator?: TextTranslator,
+  translator?: ContentTranslationRuntime,
 ) {
   await storyRoutes(app, pool, cpuExecutor, shutdown, resolveContentVisibility);
   const api = app.withTypeProvider<TypeBoxTypeProvider>();

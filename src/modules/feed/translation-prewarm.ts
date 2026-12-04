@@ -1,10 +1,10 @@
 import type { Pool } from "pg";
-import type { TextTranslator } from "../../platform/text-translator";
-import { TRANSLATION_PROMPT_VERSION } from "../../shared/text/summary-extract";
+import type { Actor } from "../../../packages/contracts/src/access";
+import { contentVisibility } from "../collection/index";
 import {
-  DEFAULT_TRANSLATION_TARGET_LANG,
   ensureTranslationsForItems,
-  type TranslatableContentInput,
+  submitContentTranslations,
+  type ContentTranslationRuntime,
 } from "../content/index";
 
 export interface TranslationPrewarmer {
@@ -18,23 +18,24 @@ export interface TranslationPrewarmer {
  */
 export async function prewarmTopFeedTranslations(
   pool: Pool,
-  translator: TextTranslator,
+  translator: ContentTranslationRuntime,
   options: { topWindow?: number; maxItems?: number; signal?: AbortSignal } = {},
 ): Promise<{ scanned: number; translated: number }> {
   if (!translator.enabled) return { scanned: 0, translated: 0 };
   const topWindow = Math.max(10, Math.min(100, options.topWindow ?? 60));
-  const maxItems = Math.max(1, Math.min(25, options.maxItems ?? 12));
+  const maxItems = Math.max(1, Math.min(6, options.maxItems ?? 4));
 
+  const guest: Actor = { sessionId: "00000000-0000-0000-0000-000000000000", userId: "00000000-0000-0000-0000-000000000000",
+    email: "", role: "viewer", planTier: "free", clientKind: "browser", scopes: ["read"], allowedSourceIds: null };
+  const values: unknown[] = [];
+  const visible = contentVisibility(guest, { publicOnly: true }).contains(value => `$${values.push(value)}`, "c.id");
+  values.push(topWindow);
   const { rows } = await pool.query<{
-    id: string;
-    title: string | null;
-    body_text: string | null;
-    clean_excerpt: string | null;
-    language: string | null;
+    id: string; title: string | null; body_text: string | null; clean_excerpt: string | null; language: string | null;
   }>(
-    `WITH recent_top AS (
+    `WITH recent_top AS MATERIALIZED (
        SELECT DISTINCT ON (c.id)
-         c.id, c.title, LEFT(c.body_text, 4000) AS body_text, c.clean_excerpt, c.language,
+         c.id,
          (c.engagement_score + c.velocity_score) AS rank_score,
          COALESCE(c.created_at_source, c.first_seen_at) AS sort_time
        FROM content c
@@ -45,51 +46,37 @@ export async function prewarmTopFeedTranslations(
          AND c.availability <> 'deleted'
          AND COALESCE(c.created_at_source, c.first_seen_at) >= NOW() - INTERVAL '72 hours'
          AND COALESCE(LOWER(c.language), '') NOT LIKE 'zh%'
-         AND NOT EXISTS (
-           SELECT 1 FROM content_translation ct
-           WHERE ct.content_id = c.id
-             AND ct.target_lang = $1
-             AND ct.variant = 'card'
-             AND ct.prompt_version = $2
-             AND ct.status = 'ready'
-         )
+         AND ${visible}
        ORDER BY c.id, c.first_seen_at DESC
      )
-     SELECT id, title, body_text, clean_excerpt, language
-     FROM recent_top
-     ORDER BY rank_score DESC, sort_time DESC, id
-     LIMIT $3`,
-    [DEFAULT_TRANSLATION_TARGET_LANG, TRANSLATION_PROMPT_VERSION, topWindow],
+     , picked AS MATERIALIZED (
+       SELECT id FROM recent_top ORDER BY rank_score DESC, sort_time DESC, id LIMIT $${values.length}
+     ) SELECT c.id,c.title,c.body_text,c.clean_excerpt,c.language FROM picked JOIN content c ON c.id=picked.id`,
+    values,
   );
 
   if (!rows.length) return { scanned: 0, translated: 0 };
 
-  const candidates: TranslatableContentInput[] = rows.map((r) => ({
+  const candidates = rows.map((r) => ({
     id: r.id,
     title: r.title,
     text: r.body_text ?? r.clean_excerpt,
     language: r.language,
   }));
 
-  const { translations } = await ensureTranslationsForItems(pool, translator, candidates, {
-    targetLang: DEFAULT_TRANSLATION_TARGET_LANG,
-    variant: "card",
-    maxInlineCount: maxItems,
-    maxBackgroundCount: 0,
-    fillMissing: true,
-    signal: options.signal,
+  const { translations } = await ensureTranslationsForItems(pool, translator, candidates, { variant: "card" });
+  const items = [...translations.values()].slice(0, maxItems).flatMap(dto => {
+    const ids = dto.fragments.filter(f => f.status === "deferred").map(f => f.id);
+    return ids.length ? [{ contentId: dto.contentId, variant: "card" as const, sourceVersion: dto.sourceVersion, fragmentIds: ids }] : [];
   });
-
-  let translated = 0;
-  for (const dto of translations.values()) {
-    if (dto.status === "ready") translated++;
-  }
-  return { scanned: rows.length, translated };
+  if (items.length) await submitContentTranslations(pool, translator, guest, items,
+    actor => contentVisibility(actor, { publicOnly: true }), options.signal, true);
+  return { scanned: rows.length, translated: items.length };
 }
 
 export function startFeedTranslationPrewarmer(
   pool: Pool,
-  translator: TextTranslator,
+  translator: ContentTranslationRuntime,
   onError: (error: unknown) => void,
   options: { intervalMs?: number } = {},
 ): TranslationPrewarmer {

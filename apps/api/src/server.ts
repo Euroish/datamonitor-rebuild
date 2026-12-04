@@ -21,7 +21,9 @@ import { webSource } from "../../../src/connectors/web/sources";
 import { scrapeBadger } from "../../../src/connectors/x/scrapebadger";
 import { twitterApis } from "../../../src/connectors/x/twitterapis";
 import { createCpuExecutor } from "../../../src/platform/cpu-executor";
+import { refreshBrowserActor } from "../../../src/modules/access/index";
 import { createTranslatorFromEnv } from "../../../src/platform/text-translator";
+import { createContentTranslationRuntime, pruneContentTranslations } from "../../../src/modules/content/index";
 import { createPool } from "../../../src/storage/db";
 import { buildApp } from "./app";
 
@@ -75,13 +77,13 @@ export async function main() {
         strongerPasswords,
       );
     }
-    const translator = createTranslatorFromEnv(process.env);
+    const translator = createContentTranslationRuntime(createTranslatorFromEnv(process.env), refreshBrowserActor);
     const app = await buildApp({
       pool,
       researchPool: workerPool,
       cpuExecutor,
       providers,
-      translator,
+      translationRuntime: translator,
       credentialVault: vault,
       sessionSecret,
       strongerPasswords,
@@ -138,6 +140,7 @@ export async function main() {
       sessionCleanupRun = Promise.all([
         pruneAccessArtifacts(workerPool).catch(() => app.log.error("Access challenge and session cleanup failed")),
         pruneFeedArtifacts(workerPool).catch(() => app.log.error("Feed seen/event artifact cleanup failed")),
+        pruneContentTranslations(workerPool).catch(() => app.log.error("Translation cache cleanup failed")),
       ]).then(() => undefined).finally(() => { sessionCleanupRun = undefined; });
     }, 60 * 60 * 1000);
     sessionCleanup.unref();

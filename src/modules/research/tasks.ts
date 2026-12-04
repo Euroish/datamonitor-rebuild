@@ -590,8 +590,8 @@ export async function pruneResearchArtifacts(pool: Pool): Promise<{ tasks: numbe
   return { tasks: tasks.rowCount ?? 0, analyses: analyses.rowCount ?? 0 };
 }
 
-async function configureTaskRead(client: PoolClient) {
-  await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+async function configureTaskRead(client: PoolClient, readOnly = true) {
+  await client.query(`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ ${readOnly ? "READ ONLY" : "READ WRITE"}`);
   await client.query("SET LOCAL statement_timeout = '8000'");
 }
 
@@ -666,9 +666,16 @@ async function readResearchTaskResult(
 export async function getResearchTaskResult(
   pool: Pool, actor: Actor, source: ResearchSampleSource, taskId: string, signal?: AbortSignal,
 ): Promise<ResearchTaskResultRecord> {
-  return withResearchRead(readSignal => transaction(pool, async (client) => {
-    await configureTaskRead(client);
-    return readResearchTaskResult(client, actor, source, taskId);
+  return withResearchTaskResult(pool, actor, source, taskId, signal, async (_db, result) => result);
+}
+
+export async function withResearchTaskResult<T>(
+  pool: Pool, actor: Actor, source: ResearchSampleSource, taskId: string, signal: AbortSignal | undefined,
+  read: (db: PoolClient, result: ResearchTaskResultRecord) => Promise<T>, readOnly = true,
+): Promise<T> {
+  return withResearchRead(readSignal => transaction(pool, async client => {
+    await configureTaskRead(client, readOnly);
+    return read(client, await readResearchTaskResult(client, actor, source, taskId));
   }, readSignal), signal);
 }
 
