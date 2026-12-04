@@ -1,4 +1,3 @@
-import { parentPort, workerData } from "node:worker_threads";
 import {
   runSentimentAnalysisTask,
   runTopicDiscoveryTask,
@@ -13,7 +12,7 @@ type L3WorkerJob = {
   maxVocab: number;
 };
 
-async function run(job: L3WorkerJob) {
+export async function runCpuJob(job: L3WorkerJob) {
   if (job.taskType === "sentiment") {
     return runSentimentAnalysisTask(job.docs, { lang: job.lang });
   }
@@ -22,14 +21,4 @@ async function run(job: L3WorkerJob) {
     numTopics: job.numTopics,
     maxVocab: job.maxVocab,
   });
-}
-
-const port = parentPort;
-if (port) {
-  void run(workerData as L3WorkerJob).then(
-    (result) => port.postMessage(result),
-    (error: unknown) => {
-      throw error;
-    },
-  );
 }

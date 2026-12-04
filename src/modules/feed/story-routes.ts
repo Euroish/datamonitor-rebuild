@@ -106,7 +106,6 @@ export async function storyRoutes(
       compiledEntry: "dist/src/modules/feed/story-insights-worker.js",
       workerData: job,
       timeoutMs: 30_000,
-      memoryMb: 256,
       signal: shutdown,
     }).then((result) => {
       if (insights.get(key) !== pending) return;

@@ -12,6 +12,7 @@ import {
   createLoginThrottle,
   emailRoutes,
   findActor,
+  refreshBrowserActor,
   mfaRoutes,
   registerAccessModule,
   requireRecentMfa,
@@ -47,6 +48,7 @@ import { registerWorkspaceModule } from "../../../src/modules/workspace/index";
 import { createCpuExecutor, type CpuExecutor } from "../../../src/platform/cpu-executor";
 import type { DeclarativeRouteAuth } from "../../../src/platform/route-auth";
 import { createTranslatorFromEnv, type TextTranslator } from "../../../src/platform/text-translator";
+import { createContentTranslationRuntime, type ContentTranslationRuntime } from "../../../src/modules/content/index";
 import { fail } from "../../../src/shared/errors";
 import { resolveRoutePolicy } from "./route-policy";
 
@@ -120,6 +122,7 @@ export async function buildApp(options: {
   secureCookies?: boolean;
   providers?: ContentProvider[];
   translator?: TextTranslator;
+  translationRuntime?: ContentTranslationRuntime;
   credentialVault?: CredentialVault;
   logger?: boolean;
   rateLimitMax?: number;
@@ -198,9 +201,10 @@ export async function buildApp(options: {
     allowList: (request) => request.routeOptions?.url === "/healthz",
   });
   app.setErrorHandler((error, request, reply) => {
-    const failure = error as Error & { code?: string; statusCode?: number };
+    const failure = error as Error & { code?: string; statusCode?: number; retryAfterSeconds?: number };
     const statusCode = mapErrorStatus(failure.code, failure.statusCode);
-    if (statusCode === 503) reply.header("Retry-After", 1);
+    const retryAfter = failure.retryAfterSeconds ?? (statusCode === 503 ? 1 : undefined);
+    if (retryAfter !== undefined && !reply.hasHeader("Retry-After")) reply.header("Retry-After", retryAfter);
     const message =
       statusCode === 500
         ? "Internal server error"
@@ -214,7 +218,7 @@ export async function buildApp(options: {
         code: message === "cursor_scope_changed" ? message : statusCode === 503 ? "temporarily_unavailable" : `http_${statusCode}`,
         message,
         requestId: request.id,
-        retryable: statusCode === 503,
+        retryable: statusCode === 503 || failure.retryAfterSeconds !== undefined,
       },
     });
   });
@@ -272,6 +276,7 @@ export async function buildApp(options: {
   });
   if (options.accountEmail) {
     await emailRoutes(app, options.pool, options.accountEmail.provider, {
+      sessionSecret: options.sessionSecret,
       publicRegistration: options.accountEmail.publicRegistration,
       strongerPasswords: options.strongerPasswords,
     });
@@ -302,14 +307,14 @@ export async function buildApp(options: {
   await jobRoutes(app, options.pool, listProjectBatchIds, providers);
 
   const shutdown = new AbortController();
-  const translator = options.translator ?? createTranslatorFromEnv();
-  const cpuExecutor = options.cpuExecutor ?? createCpuExecutor({ concurrency: 1, maxQueued: 2 });
+  const translator = options.translationRuntime ?? createContentTranslationRuntime(options.translator ?? createTranslatorFromEnv(), refreshBrowserActor);
+  const cpuExecutor = options.cpuExecutor ?? createCpuExecutor();
   const researchRuntime = createResearchTaskRuntime(options.researchPool ?? options.pool, cpuExecutor,
     (error) => app.log.error({ err: error }, "Research task dispatch failed"));
   app.addHook("onReady", async () => { researchRuntime.start(); });
   app.addHook("preClose", async () => {
     shutdown.abort();
-    await researchRuntime.stop();
+    await Promise.all([researchRuntime.stop(), translator.stop()]);
     if (!options.cpuExecutor) await cpuExecutor.stop();
   });
   await registerContentModule(app, options.pool, shutdown.signal,
@@ -319,7 +324,7 @@ export async function buildApp(options: {
   await registerWorkspaceModule(app, options.pool, contentVisibility);
   await registerFeedModule(app, options.pool, cpuExecutor, shutdown.signal, contentVisibility, translator);
   await registerIntelligenceModule(app, options.pool, providers, assertProjectWritable);
-  await registerResearchModule(app, options.pool, cpuExecutor, researchRuntime);
+  await registerResearchModule(app, options.pool, cpuExecutor, researchRuntime, translator);
 
   app.get(
     "/v1/openapi.json",

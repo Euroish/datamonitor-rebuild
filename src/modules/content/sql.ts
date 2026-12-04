@@ -63,11 +63,13 @@ const sameVersion = `EXCLUDED.content_evidence_key=content.content_evidence_key
 const changed = `(${newer}) OR ((${sameVersion}) AND content.availability NOT IN ('deleted','removed') AND
   ((content.title IS NULL AND EXCLUDED.title IS NOT NULL) OR (content.body_text IS NULL AND EXCLUDED.body_text IS NOT NULL)))`;
 const enrichmentGuard = `content.enrichment_version > EXCLUDED.enrichment_version`;
+const nonWhitespace = String.raw`E'[^ \t\n\r\f\013\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]'`;
+const textFlag = (title: string, body: string) => `(COALESCE((${title}) ~ ${nonWhitespace},false) OR COALESCE((${body}) ~ ${nonWhitespace},false))`;
+const mergedText = (column: string) => `CASE WHEN ${newer} THEN CASE WHEN EXCLUDED.availability IN ('deleted','removed') THEN NULL ELSE COALESCE(EXCLUDED.${column},content.${column}) END ELSE CASE WHEN (${sameVersion}) AND content.availability NOT IN ('deleted','removed') THEN COALESCE(content.${column},EXCLUDED.${column}) ELSE content.${column} END END`;
 const assignments = [
-  ...["title", "body_text"].map(
-    (column) =>
-      `${column}=CASE WHEN ${newer} THEN CASE WHEN EXCLUDED.availability IN ('deleted','removed') THEN NULL ELSE COALESCE(EXCLUDED.${column},content.${column}) END ELSE CASE WHEN (${sameVersion}) AND content.availability NOT IN ('deleted','removed') THEN COALESCE(content.${column},EXCLUDED.${column}) ELSE content.${column} END END`,
-  ),
+  ...["title", "body_text"].map(column => `${column}=${mergedText(column)}`),
+  `has_text=${textFlag(mergedText("title"), mergedText("body_text"))}`,
+  `eligible_text=${textFlag(`LEFT((${mergedText("title")}),512)`, `LEFT((${mergedText("body_text")}),4000)`)}`,
   ...replacementColumns.map(
     (column) =>
       `${column}=CASE WHEN ${newer} THEN EXCLUDED.${column} ELSE content.${column} END`,
@@ -230,7 +232,7 @@ export async function commitContentBatch(
       author_handle,community_name,external_domain,hashtags,has_media,primary_media_url,card_layout,
       clean_excerpt,intent_tag,intent_confidence,enrichment_version,enrichment_source,
       metric_score,metric_comments,metric_views,metric_likes,metric_reposts,metric_bookmarks,upvote_ratio,
-      engagement_score,discussion_ratio,velocity_score,metrics_updated_at
+      engagement_score,discussion_ratio,velocity_score,metrics_updated_at,has_text,eligible_text
     )
     SELECT (v->>'id')::uuid,$1,v->>'externalId',v->>'kind',
       CASE WHEN v->>'availability' IN ('removed','deleted') THEN NULL ELSE v->>'title' END,
@@ -250,7 +252,9 @@ export async function commitContentBatch(
       CASE WHEN (v->>'publishedAt')::timestamptz IS NOT NULL
         THEN (COALESCE((v->'enriched'->>'engagementScore')::real,0) / GREATEST(1.0, EXTRACT(EPOCH FROM ((v->>'fetchedAt')::timestamptz - (v->>'publishedAt')::timestamptz)) / 3600.0))::real
         ELSE 0 END,
-      (v->>'fetchedAt')::timestamptz
+      (v->>'fetchedAt')::timestamptz,
+      v->>'availability' NOT IN ('removed','deleted') AND ${textFlag("v->>'title'", "v->>'text'")},
+      v->>'availability' NOT IN ('removed','deleted') AND ${textFlag("LEFT(v->>'title',512)", "LEFT(v->>'text',4000)")}
     FROM input
     ORDER BY (v->>'kind') COLLATE "C",(v->>'externalId') COLLATE "C"
     ON CONFLICT(source_id,kind,external_id) DO UPDATE SET ${assignments}

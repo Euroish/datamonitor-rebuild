@@ -1,40 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import type { Pool } from "pg";
-import type { Actor } from "../../packages/contracts/src/access";
 import { analyzeResearchDiscovery, type DiscoveryAnalysisJob } from "../../src/modules/research/discovery-analysis";
 import { evidenceRecords } from "../../src/modules/research/evidence-index";
-import { runMonitorResearchDiscovery, runResearchDiscovery } from "../../src/modules/research/discovery";
 import type { ResearchTextDocument } from "../../src/modules/research/text-sample";
-import { CpuExecutorBusyError, createCpuExecutor } from "../../src/platform/cpu-executor";
+import { createCpuExecutor } from "../../src/platform/cpu-executor";
 
 const document = (n: number, text: string | null, overrides: Partial<ResearchTextDocument> = {}): ResearchTextDocument => ({
   id: `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`,
   platform: "reddit", title: null, body_text: text, title_truncated: false, body_truncated: false,
   author_handle: null, thread_kind: null, thread_external_id: null, fingerprint: "fixture", ...overrides,
-});
-
-test("full discovery waits for CPU admission before reading project or monitor scopes", async () => {
-  const executor = createCpuExecutor({ concurrency: 1, maxQueued: 1 });
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const occupied = executor.run(async () => { await gate; throw new Error("fixture stopped"); });
-  let dbCalls = 0;
-  const pool = { connect: () => { dbCalls++; throw new Error("unexpected database access"); } } as unknown as Pool;
-  const actor: Actor = { sessionId: "session", userId: "viewer", email: "", role: "viewer", clientKind: "browser", scopes: [], allowedSourceIds: null };
-  const queued = runResearchDiscovery(pool, actor, "project", { analysisMode: "all" }, executor);
-  const drained = Promise.allSettled([occupied, queued]);
-  try {
-    await assert.rejects(runMonitorResearchDiscovery(pool, actor, "monitor", { analysisMode: "all" }, executor), CpuExecutorBusyError);
-    assert.equal(dbCalls, 0);
-  } finally {
-    const stopped = executor.stop();
-    release();
-    await stopped;
-    await drained;
-  }
-  assert.equal(dbCalls, 0);
 });
 
 test("discovers recurring words and phrases without a predefined category and anchors evidence to the sample", () => {

@@ -1,0 +1,224 @@
+import type { Pool, PoolClient, QueryResultRow } from "pg";
+import type { Actor } from "../../../packages/contracts/src/access";
+import type { JsonValue } from "../../../packages/contracts/src/common";
+import { ContentProviderError, type ContentProvider } from "../../connectors/shared/content-provider.interface";
+import { fail } from "../../shared/errors";
+import { isApifyProvider, providerUsesDeferredDataset } from "./provider-registry";
+import { lockSource, sourceFromRow } from "./sql";
+
+const workerActor = { allowedSourceIds: null } as Actor;
+const maxReadRetries = 12;
+export const jobLeaseSeconds = 180; // Supported 120s provider timeout plus local work.
+
+function isTransientCollectionError(error: unknown) {
+  if (error instanceof ContentProviderError) return error.retryable;
+  return error instanceof TypeError || (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"));
+}
+
+function findFallbackProvider(
+  providers: ContentProvider[],
+  job: QueryResultRow,
+  failedSource: QueryResultRow,
+  phase: string,
+  hasRunId: boolean,
+  httpStatus: number | undefined,
+) {
+  if (
+    job.purpose !== "scheduled" ||
+    failedSource.state !== "active" ||
+    !failedSource.schedule.enabled ||
+    job.provider !== failedSource.primary_provider ||
+    job.pages_committed !== 0 ||
+    phase !== "starting" ||
+    hasRunId ||
+    httpStatus !== 429
+  ) {
+    return undefined;
+  }
+  return providers.find(
+    ({ capability }) =>
+      capability.enabled &&
+      capability.provider === failedSource.fallback_provider &&
+      capability.platform === failedSource.platform,
+  );
+}
+
+export function classifyJobFailure(
+  providers: ContentProvider[],
+  job: QueryResultRow,
+  failedSource: QueryResultRow,
+  provider: ContentProvider | undefined,
+  phase: string,
+  hasRunId: boolean,
+  error: unknown,
+) {
+  const providerError = error instanceof ContentProviderError ? error : undefined;
+  const httpStatus = providerError?.httpStatus;
+  const transient = isTransientCollectionError(error);
+  const confirmedCapacity = httpStatus === 402 && providerError?.startOutcome?.confirmedPreStartRejection === true;
+  const rejected = httpStatus === 402
+    ? confirmedCapacity || providerError?.startOutcome?.outcomeUnknown === false
+    : httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408;
+  const uncharged = rejected || (job.provider === "scrapebadger" && (httpStatus ?? 0) >= 500);
+  const paidStart = (provider?.capability.automaticRequestReplay === false || isApifyProvider(job.provider, providers)) &&
+    phase === "starting" && !hasRunId;
+  const unknown = phase === "unknown" || (paidStart && !uncharged);
+  const retryRejectedCapacity = !unknown && phase === "starting" && !hasRunId &&
+    confirmedCapacity && transient && job.page_request_attempts < 6;
+  const retryStart = !unknown && !hasRunId && (retryRejectedCapacity ||
+    (httpStatus !== 402 && provider?.capability.automaticRequestReplay !== false && transient && job.page_request_attempts < 3));
+  const canRetryRead = !unknown && hasRunId && (phase === "running" || phase === "reading") &&
+    httpStatus !== 402 && (transient || httpStatus === 429 || (httpStatus ?? 0) >= 500);
+  const readRetries = Number(job.provider_state?.readRetries ?? 0);
+  const readRetryExhausted = canRetryRead && readRetries >= maxReadRetries;
+  const retryRead = canRetryRead && !readRetryExhausted;
+  const fallback = findFallbackProvider(providers, job, failedSource, phase, hasRunId, httpStatus);
+  return { retryStart, retryRejectedCapacity, retryRead, readRetryExhausted, fallback, unknown };
+}
+
+export async function handleJobError(
+  client: PoolClient,
+  providers: ContentProvider[],
+  job: QueryResultRow,
+  source: QueryResultRow,
+  provider: ContentProvider | undefined,
+  token: string,
+  error: unknown,
+  elapsedMs: number,
+  signal?: AbortSignal,
+) {
+  const failedSource = await lockSource(client, workerActor, source.id, false);
+  const current = (
+    await client.query("SELECT provider_state FROM source_collection_job WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>NOW() FOR UPDATE", [
+      job.id, token,
+    ])
+  ).rows[0];
+  if (!current) return;
+  const state = current.provider_state;
+  const phase = state.phase as string;
+  const hasRunId = Boolean(state.runId);
+  // A shutdown cannot turn an unresolved paid POST into a fresh attempt.
+  if (signal?.aborted && phase !== "unknown" &&
+      !(phase === "starting" && !hasRunId &&
+        (provider?.capability.automaticRequestReplay === false || isApifyProvider(job.provider, providers)))) {
+    await client.query(
+      "UPDATE source_collection_job SET status='queued',next_run_at=NOW(),lease_token=NULL,lease_until=NULL,error=NULL WHERE id=$1 AND lease_token=$2",
+      [job.id, token],
+    );
+    return;
+  }
+  const plan = classifyJobFailure(providers, { ...job, provider_state: state }, failedSource, provider, phase, hasRunId, error);
+  if (plan.retryStart || plan.retryRead) {
+    const retryAfter = plan.retryRejectedCapacity
+      ? Math.min(175, 25 * 2 ** (job.page_request_attempts - 1)) + Math.random() * 5
+      : error instanceof ContentProviderError ? error.retryAfterSeconds : 30;
+    const retryState = plan.retryRead
+      ? { ...state, readRetries: Number(state.readRetries ?? 0) + 1 }
+      : { ...(Array.isArray(state.completedRuns) && state.completedRuns.length ? { completedRuns: state.completedRuns } : {}),
+          ...(plan.retryRejectedCapacity && state.monitorAuthorized === true ? { monitorAuthorized: true } : {}) };
+    await client.query(
+      `UPDATE source_collection_job SET status='retrying',provider_state=$4,next_run_at=now()+make_interval(secs => $3),
+        lease_token=NULL,lease_until=NULL,request_duration_ms=request_duration_ms+$5 WHERE id=$1 AND lease_token=$2`,
+      [job.id, token, retryAfter, retryState, elapsedMs],
+    );
+    return;
+  }
+  if (plan.fallback) {
+    await client.query(
+      `UPDATE source_collection_job SET provider=$3,status='queued',provider_state='{}',provider_run_id=NULL,
+        page_request_attempts=0,lease_token=NULL,lease_until=NULL,next_run_at=now(),error=NULL,
+        request_duration_ms=request_duration_ms+$4 WHERE id=$1 AND lease_token=$2`,
+      [job.id, token, plan.fallback.capability.provider, elapsedMs],
+    );
+    return;
+  }
+  const errorMessage = error instanceof Error ? error.message : "Collection failed";
+  const nextPhase = plan.unknown ? "unknown" : plan.readRetryExhausted ? "reading"
+    : phase === "running" || phase === "reading" ? phase : "failed";
+  await client.query(
+    `UPDATE source_collection_job SET status='failed',error=$3,provider_state=provider_state||$4::jsonb,
+      finished_at=NOW(),lease_token=NULL,lease_until=NULL,request_duration_ms=request_duration_ms+$5
+     WHERE id=$1 AND lease_token=$2`,
+    [job.id, token, errorMessage, JSON.stringify({ phase: nextPhase }), elapsedMs],
+  );
+  await client.query(
+    `UPDATE collection_source SET
+      automatic_collection_blocked=CASE WHEN $4 THEN TRUE ELSE automatic_collection_blocked END,
+      health=COALESCE(health,'{}'::jsonb)||jsonb_build_object(
+        'consecutiveFailures',COALESCE((health->>'consecutiveFailures')::int,0)+1,
+        'lastError',$2::text,'lastStatus','failed','lastDurationMs',$3::double precision,
+        'totalRuns',COALESCE((health->>'totalRuns')::int,0)+1
+      ) WHERE id=$1`,
+    [source.id, errorMessage, elapsedMs, plan.unknown],
+  );
+}
+
+export async function fetchProviderPage(
+  pool: Pool,
+  job: QueryResultRow,
+  source: QueryResultRow,
+  provider: ContentProvider,
+  saveState: (state: JsonValue) => Promise<void>,
+  providers: readonly ContentProvider[],
+  signal?: AbortSignal,
+) {
+  const collectionSource = {
+    ...sourceFromRow(source),
+    primaryProvider: job.provider,
+    fetchPolicy: source.fetch_policy ?? {},
+  };
+  const hints = job.request_json?.queryHints;
+  if (hints && typeof hints === "object" && !Array.isArray(hints) && collectionSource.target.type !== "post" && collectionSource.target.type !== "feed") {
+    collectionSource.target = { ...collectionSource.target, ...hints };
+  }
+  const externalIds = job.request_json.externalIds;
+  if (job.operation === "hydrate" && !externalIds) {
+    collectionSource.target = { type: "post", postId: job.request_json.postId };
+    collectionSource.contentKind = "comment";
+  }
+  if (externalIds && !provider.refreshIds) fail(422, "Provider does not support ID refresh");
+  const checkpoint =
+    job.provider === "feed"
+      ? ((
+          await pool.query(
+            "SELECT checkpoint FROM source_collection_job WHERE collection_source_id=$1 AND provider='feed' AND status='succeeded' ORDER BY created_at DESC LIMIT 1",
+            [source.id],
+          )
+        ).rows[0]?.checkpoint ?? null)
+      : job.checkpoint;
+  return externalIds
+    ? provider.refreshIds!({ source: collectionSource, externalIds, signal })
+    : provider.collectPage({
+        source: collectionSource,
+        from: job.from_at.toISOString(),
+        to: job.to_at.toISOString(),
+        limit: job.page_size,
+        maxPages: job.max_pages,
+        checkpoint,
+        deferDataset: providerUsesDeferredDataset(job.provider, providers),
+        singleRun: job.provider === "kaix" && (job.purpose !== "collect" || job.max_pages === 1),
+        httpEtag: source.http_etag ?? null,
+        httpLastModified: source.http_last_modified ?? null,
+        signal,
+        includeComments: job.request_json.includeComments,
+        commentSort: job.operation === "hydrate" ? "top" : undefined,
+        maxCommentsPerPost: job.request_json.maxCommentsPerPost,
+        execution: { state: job.provider_state, saveState },
+      });
+}
+
+export function assertProviderReadyForJob(
+  job: QueryResultRow,
+  provider: ContentProvider | undefined,
+  providers: readonly ContentProvider[],
+): asserts provider is ContentProvider {
+  if (!provider?.capability.enabled) fail(422, "Provider is disabled");
+  const phase = job.provider_state.phase;
+  const maxAttempts = isApifyProvider(provider.capability.provider, providers) ? 6 : 3;
+  if (job.page_request_attempts >= maxAttempts && phase !== "running" && phase !== "reading") {
+    fail(409, "Page request attempt limit reached");
+  }
+  if (phase === "unknown" || (phase === "starting" && !job.provider_state.runId && provider.capability.automaticRequestReplay === false)) {
+    fail(409, "Unresolved paid request; inspect provider console");
+  }
+}

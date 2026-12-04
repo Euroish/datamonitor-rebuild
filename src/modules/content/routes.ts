@@ -12,10 +12,11 @@ import {
   ContentTranslationBatchQuery,
   ContentTranslationBatchResponse,
   ContentTranslationQuery,
+  SubmitContentTranslations,
   ListQuery,
   ResearchFilter,
 } from "../../../packages/contracts/src/content";
-import type { TextTranslator } from "../../platform/text-translator";
+import type { ContentTranslationRuntime } from "./translation-runtime";
 import { fail } from "../../shared/errors";
 import { exportRoutes, type ExportAdmission } from "./export";
 import { contentFacets } from "./facets";
@@ -36,7 +37,8 @@ import { contentFromRow } from "./sql";
 import { readThread } from "./thread";
 import {
   DEFAULT_TRANSLATION_TARGET_LANG,
-  loadCachedTranslationsByContentIds,
+  ensureTranslationsForItems,
+  submitContentTranslations,
   translateVisibleContentBatch,
   translateVisibleContentById,
 } from "./translations";
@@ -174,7 +176,7 @@ export async function contentRoutes(
   assertExportAllowed: ExportAdmission,
   resolveProjectScope?: ContentScopeResolver,
   resolveContentVisibility?: ContentVisibilityResolver,
-  translator?: TextTranslator,
+  translator?: ContentTranslationRuntime,
 ) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
   const publicReadAuth = { auth: { access: "public_read" as const, machineScope: "read" as const } };
@@ -211,7 +213,7 @@ export async function contentRoutes(
     {
       config: {
         rateLimit: { max: 40, timeWindow: "1 minute" },
-        auth: { access: "public_read" },
+        auth: { access: "public_read", machineScope: "read" },
       },
       schema: {
         querystring: ContentTranslationBatchQuery,
@@ -227,8 +229,7 @@ export async function contentRoutes(
         {
           variant: request.query.variant ?? "card",
           targetLang: request.query.targetLang ?? DEFAULT_TRANSLATION_TARGET_LANG,
-          fillMissing: request.query.fillMissing,
-          signal: shutdown,
+
         },
         resolveContentVisibility,
       ),
@@ -255,26 +256,9 @@ export async function contentRoutes(
       if (!row) fail(404, "Content not found");
       let translation = null;
       if (row.availability !== "deleted") {
-        const cachedDetail = await loadCachedTranslationsByContentIds(
-          pool,
-          [row.id],
-          DEFAULT_TRANSLATION_TARGET_LANG,
-          "detail",
-        );
-        const cachedCard = cachedDetail.size
-          ? cachedDetail
-          : await loadCachedTranslationsByContentIds(pool, [row.id], DEFAULT_TRANSLATION_TARGET_LANG, "card");
-        translation = cachedCard.get(row.id) ?? null;
-        if (!cachedDetail.size && translator?.enabled) {
-          void translateVisibleContentById(
-            pool,
-            translator,
-            request.actor!,
-            row.id,
-            { variant: "detail", targetLang: DEFAULT_TRANSLATION_TARGET_LANG, signal: shutdown },
-            resolveContentVisibility,
-          ).catch(() => undefined);
-        }
+        const { translations } = await ensureTranslationsForItems(pool, translator,
+          [{ id: row.id, title: row.title, text: row.body_text ?? row.clean_excerpt, language: row.language }], { variant: "detail" });
+        translation = translations.get(row.id) ?? null;
       }
       return {
         content: contentFromRow(row),
@@ -287,7 +271,7 @@ export async function contentRoutes(
     {
       config: {
         rateLimit: { max: 40, timeWindow: "1 minute" },
-        auth: { access: "public_read" },
+        auth: { access: "public_read", machineScope: "read" },
       },
       schema: {
         params: ParamsId,
@@ -304,11 +288,26 @@ export async function contentRoutes(
         {
           variant: request.query.variant ?? "detail",
           targetLang: request.query.targetLang ?? DEFAULT_TRANSLATION_TARGET_LANG,
-          signal: shutdown,
+          cursor: request.query.cursor,
+          limit: request.query.limit,
         },
         resolveContentVisibility,
       ),
   );
+  api.post("/v1/content/translations", {
+    config: { auth: { access: "authenticated", browserOnly: true }, rateLimit: { max: 40, timeWindow: "1 minute" } },
+    schema: { body: SubmitContentTranslations },
+  }, async (request, reply) => {
+    if (!translator) fail(503, "Translation is disabled");
+    const controller = new AbortController();
+    const abort = () => { if (!reply.raw.writableEnded) controller.abort(); };
+    reply.raw.once("close", abort);
+    try {
+      const result = await submitContentTranslations(pool, translator, request.actor!, request.body.items,
+        resolveContentVisibility, AbortSignal.any([shutdown, controller.signal, AbortSignal.timeout(30_000)]));
+      return reply.code(result.accepted ? 202 : 200).send(result);
+    } finally { reply.raw.off("close", abort); }
+  });
   api.get(
     "/v1/content/:id/thread",
     {

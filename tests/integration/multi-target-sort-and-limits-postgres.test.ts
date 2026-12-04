@@ -5,7 +5,7 @@ import { buildApp } from "../../apps/api/src/app";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import { twitterApis } from "../../src/connectors/x/twitterapis";
 import { bootstrapOwner } from "../../src/modules/access/sql";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { attachBatchToProjectInTx } from "../../src/modules/projects/index";
 import { testDatabase } from "../helpers/database";
 
@@ -13,7 +13,6 @@ const ORIGIN = "https://limits-and-sort.test";
 
 test("tier limits (free=2000, pro=5000, admin=10000/500 comments), X multi-page on-demand collect, and engagement sorting", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
 
   const password = "fixture-password-123";
   await bootstrapOwner(db.pool, password, "owner@limits.test");
@@ -68,6 +67,7 @@ test("tier limits (free=2000, pro=5000, admin=10000/500 comments), X multi-page 
     rateLimitMax: 400,
   });
   t.after(() => app.close());
+  t.after(db.close);
 
   const loginRes = await app.inject({
     method: "POST",

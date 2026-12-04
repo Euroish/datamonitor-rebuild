@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { parentPort, workerData } from "node:worker_threads";
 import type { ResearchDiscoveryResponse } from "../../../packages/contracts/src/research";
 import { buildStemCanonicalMap, extractNgrams, tokenizeClauses } from "../../shared/text/analysis";
 import { EvidenceIndexWriter } from "./evidence-index";
@@ -155,4 +154,4 @@ export function analyzeResearchDiscovery(job: DiscoveryAnalysisJob): Result {
   return index ? { ...result, evidenceIndex: index.encode() } : result;
 }
 
-if (parentPort) parentPort.postMessage(analyzeResearchDiscovery(workerData as DiscoveryAnalysisJob));
+export { analyzeResearchDiscovery as runCpuJob };

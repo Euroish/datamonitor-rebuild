@@ -1,41 +1,65 @@
-# 后端架构 · 现行实现
+# 后端架构
 
-源码是行为真源；本文解释现行数据流、事务和职责。当前事实与验证见[状态页](status.md)，后续变更以[主计划](plans/v2-reconstruction.md)为准；已完成的链路修复见 [R Fix](plans/r-fix.md)，领域语义见[采集/监测/算力边界](plans/backend-monitoring-and-compute-refactor.md)与[分析契约](plans/analysis-and-client-contract.md)。公开产品不要求用户手工建立研究项目，内部来源/批次权限仍保留。
+源码是系统行为的唯一真源。本文说明当前已部署后端的运行拓扑、模块所有权、事务路径与已知架构瓶颈。运行实测见[当前状态](status.md)，治本改造计划见[主开发路线](plans/v2-reconstruction.md)与[R6 计划](plans/deep-analysis-r6.md)。
 
-## 1. 拓扑与资源
+## 1. 运行拓扑与资源边界
 
-Fastify 5、TypeBox、PG16。一个 Node 进程接受 HTTP，同时装配采集 Worker、监测刷新、研究运行句柄和清理；HTTP / 后台 PG 池上限分别 8 / 4。两池隔离的是连接数量，**不是** SQL、磁盘或 CPU。CPU 执行器当前 1 槽/2 等待，是已具备的隔离能力，不是整条采集/入库链已经有界。Compose 将应用与 Caddy 放在内网代理链路，外部 Tunnel、Apify relay 和受限网关是独立组件，不是作业或权限真源。参见[生产采集出口](plans/production-readiness.md#4-采集出口迁移apify--twitterapis)：只有 App 接入 relay 的 client 私网，原始 Apify 令牌不进入 App。4 GB 是单机设计预算，不是已测 SLA。
+系统基于 Fastify 5、TypeBox 与 PostgreSQL 16 构建，部署在 4 vCPU / 3.8 GiB 单机。单个 Node 进程承载 HTTP 服务、采集 Worker、监测刷新、研究任务运行时与清理循环。
+
+- **数据库连接池：** HTTP 池上限 8，后台池上限 4。连接池仅隔离连接数，不隔离 PG CPU 或磁盘 I/O。
+- **共享 CPU 执行器（待 R6.0 升级）：** 当前配置 1 槽运行、2 槽等待，且部分调用在槽内等待 SQL 加载并按次创建/销毁 `Worker` 线程。R6.0 将其重构为“SQL 并发闸门与 CPU 槽彻底分离 + 2-Worker 常驻轻线程池”。
+- **网络与采集出口：** Compose 将 App 与 Caddy 置于内网代理链路。仅 App 接入 Apify Relay 私网，原始 Apify 令牌不进入 App 镜像或环境。详见[生产运行手册](plans/production-readiness.md)。
+- **资源预算：** App 限额 1.5 GiB、DB 限额 1.35 GiB。生产 DB 容器须在 R6.0 同步生效 `docker-compose.yml` 的 `shared_buffers=512MB`、`work_mem=16MB`、`random_page_cost=1.1` 参数。
 
 ```text
-受授权客户端 → Fastify → 已授权 SQL 读 / 显式提交任务 → PG16
-                                         ↑                 ↓
-外置采集 → 限来源 ingest Key → commitContentBatch ← Worker ← source_collection_job
-                                         │         ↕
-                                         │       供应商 Run / Dataset
-                                         └→ 可见性受控的内容、观测、项目批次、派生读模型
+客户端 → Caddy (/api/v1) → Fastify 5 → 已授权 SQL 读 / 显式任务写入 → PG16
+                                                  ↑                     ↓
+外置采集 → 限来源 ingest Key → commitContentBatch ← 采集 Worker ← source_collection_job
+                                                  │              ↕
+                                                  │        供应商 Run / Dataset
+                                                  └→ 内容、发现、观测、批次、派生读模型
 ```
 
-[应用装配](../apps/api/src/server.ts)掌控 HTTP、两池和 Worker 生命周期。项目关联通过具名事务回调与内容一起提交；非空块同事务保守推进来源证据/发现版本并通知。提交后应用钩子只唤醒监测 Worker，回算与自动水合由独立循环合并/补扫，不在采集回调内计算。PG `LISTEN/NOTIFY` 用于唤醒，作业状态才是事实。应用退出取消本地等待，不等同已提交的远端 Run 已取消。
+[应用装配](../apps/api/src/server.ts)统一管理 HTTP、双连接池、CPU 执行器与所有后台句柄的启动和优雅关停。数据库作业表状态才是唯一事实，PG `LISTEN/NOTIFY` 用于低开销唤醒。
 
-## 2. 模块与事实所有权
+## 2. 模块与表所有权
 
-| 模块 | 拥有的事实 / 对外职责 |
+系统按数据所有权划分模块。跨模块调用必须通过公开 `index.ts`。写操作归唯一表所有者；普通业务表允许权限受控的跨域 SQL 读取，凭证与会话表禁止跨域读取。
+
+| 模块 | 拥有的数据与对外职责 |
 |---|---|
-| `access` | 用户、密码、会话、Machine Key、邀请、MFA、访问审计；向外提供主体与权限操作，不暴露密钥表。 |
-| `content` | 内容、发现、观测、作者与搜索投影；唯一写入口 `commitContentBatch`，并提供可见范围内的内容读取。 |
-| `collection` | 来源、任务与 Run、批次及批次成员、预算和供给凭证；连接器返回结构化证据，不直接持久化。 |
-| `projects` | 内部资料组织及来源/批次成员、访问权限；不拥有 L1 或算法，不扩成用户项目管理平台。 |
-| `research` | 当前授权范围、L1 概览、L2 比较、L3 算法、任务/结果/证据；名称不是产品导航。纯算法直接依赖 shared，不经 intelligence 取工具函数。 |
-| `intelligence` | 监测、目标、用量、聚合与自动选帖；委托 `collection` 建源与调度，不直接写其表。 |
-| `feed` / `workspace` | Feed 拥有 Stories/Stream/Hot 专用读模型、洞察与曝光偏好；workspace 拥有个人查询和标注，Feed 收藏现态读取 workspace。 |
-| `docs` | 产品文档的正文、版本与附件元数据。AI 行业情报已移出主线，不再装配专属模块。 |
-| `apps/api` / `platform` | 组合业务入口和平台原语，不拥有业务表。 |
+| `access` | 用户、密码、会话、Machine Key、邀请、MFA 与访问审计。 |
+| `content` | canonical 内容、发现、观测、作者档案与搜索投影。唯一内容写入口 `commitContentBatch` 与可见内容读取。 |
+| `collection` | 采集来源、供给注册表、采集任务与 Run、批次成员、预算、raw 归档与供给凭证。连接器仅做协议归一化，不直接写库。 |
+| `projects` | 内部项目、来源/批次成员与访问权限。不拥有分析算法，不扩为通用项目管理平台。 |
+| `research` | 唯一授权范围解析、快照统计、探索、共现矩阵、异步任务、结果与证据索引。R6.0 将清理死表 `intel_research_cache` 与零消费旧项目 L1/L2 冗余路径。 |
+| `intelligence` | 监测器配置、目标编译、用量、聚合刷新、选帖水合与开放话题目录。建源与调度委托 `collection`。 |
+| `feed` | Stories / Stream / Hot 专用读模型、栏目洞察与曝光事件。收藏现态统一读取 `workspace`。 |
+| `workspace` | 个人保存查询、收藏与标注（收藏唯一现态真源）。 |
+| `docs` | 产品文档正文、版本与附件元数据。 |
+| `apps/api` / `platform` / `shared` | 进程装配、无业务平台原语（Worker 池/并发闸门）、无数据库依赖纯算法。 |
 
-跨域经公开 `index.ts`；`access`、`content` 是叶子域。普通业务表可在权限受控的 SQL 中跨域读取；业务写由所有者执行，敏感凭证和会话表不供跨域读取。[依赖规则](../.dependency-cruiser.cjs)和[表所有权检查](../scripts/check-table-ownership.ts)是机械校验，不替代数据流评审。`contracts` 不依赖业务实现；连接器只处理上游协议、传输和正常化。外置采集始终走受限摄入，不接数据库；ZST 离线历史导入插件与旧资产导出已移出仓库。
+机械校验由[依赖规则](../.dependency-cruiser.cjs)与[表所有权脚本](../scripts/check-table-ownership.ts)在 `npm run lint:arch` 强制执行。
 
-## 3. 关键路径与事务
+## 3. 核心路径与事务边界
 
-- **内容：** 平台级 canonical 内容与采集发现分开。一条内容可由不同任务、来源和批次命中；保留归属与观测而不复制内容。单次事务写入版本、观测和检索投影等必要状态。检索以 `pg_trgm` 和短词 bigram 为主，语言分类受数据库 locale 影响；投影不是内容真源。
-- **付费采集：** 入队校验权限，派发重验并预扣预算；租约锁定写回身份。远端网络不包在业务写事务里。知道 Run ID 时续读，未决启动不自动重放。Kaix 与 Red Crawler 共用 Apify Run 槽；持久化远端终态后转 reading，Dataset 回收单独准入，积压反压新启动。内容与 raw 的准备、压缩在共享 CPU Worker 中完成，锁内重验租约和最终成员，raw、内容、成员及 checkpoint 仍同事务提交。已知 Run 的受控续读仍需要网络和凭证。raw 到期即拒读/重映射，应用定期有限批次清理；尚未接运行中 Dataset 入库。
-- **读取：** `feed_lane` 和可见范围先选证据再排序；个人状态只作用于该用户。研究范围由授权来源/启用批次解析。L1 同步；L2/L3 与 Stories 重洞察使用共享 CPU 执行器。L3 持久任务使用数据库认领、租约和代次栅栏，重启可恢复本地计算；取样受标题/正文及 8 MiB 输入预算约束。Stories 基础读不等待重洞察。监测 overview 不写刷新，冷读仍可执行授权范围 SQL。
-- **派生数据：** 缓存、聚合、洞察不能替代当前授权。采集和派生刷新分别判断，后者失败不重放已提交内容。监测结果发布时核验配置、来源输入与所有者状态。研究发布和读取重验当前授权与实际输入；无法证明依赖的旧结果拒读，L1/L2 暂停不安全缓存。探索/矩阵保存短期结果与证据索引，分页和人工判断不重新运行分析。
+### 3.1 内容写入与去重
+
+- 平台级 canonical 内容与采集发现（`content_discovery`）分离存储。多来源或多次查询命中同一帖时共享 canonical 记录，各自保留发现与观测归属。
+- `commitContentBatch` 在单次事务内完成版本比较、发现/观测写入、检索投影更新、批次关联与来源证据版本推进；R6.0 起同步写入 `has_text`/`eligible_text` 元数据列以消除查询期 TOAST 扫描。
+- 同版本冲突拒绝写入；旧数据不能覆盖新证据或复活已删除内容。
+
+### 3.2 付费采集与 raw 保真
+
+- 入队验权，派发重验并原子预扣预算，租约锁定写回权。远端网络请求不包含在数据库事务内。
+- 已知 Run ID 仅续读原 Run；未决启动或 `unknown` 禁止自动重放或换源重购。
+- Kaix 与 Red Crawler 共享 Apify Run 槽；确认远端终态后释放 Run 槽并进入 Dataset 回收，回收积压反压新启动。
+- 内容准备、哈希与 raw 压缩在锁外 CPU Worker 完成；事务内重验租约与额度后，原子提交 raw、内容、成员与 checkpoint。
+- raw 默认保留 30 天，到期即在读取与本地重映射硬拒，后台分批清理载荷。
+
+### 3.3 分析读取、短期结果与持久任务
+
+- **同步分析：** 受请求总期限（25 秒 HTTP、22 秒分析预算、8 秒单条 SQL）约束。`discovery` 与 `mention-matrix` 在 repeatable-read 只读快照内执行全范围统计与 5,000 条分层取样，结果与证据索引保存 1 小时（每主体最多 32 份），分页与人工判断不再重算语料。
+- **异步持久任务（`intel_research_task`）：** 采用短事务认领、租约与代次栅栏，重启可恢复本地计算；R6.0 补齐部分索引与 `LISTEN/NOTIFY`，R6.1 扩展支持监测器范围。
+- **授权与输入重验：** 所有派生结果发布与读取均重验当前主体权限、范围与输入指纹；任一依赖失效即拒绝整份结果。
+- **轻读隔离：** Feed 基础读与 Stories 正文不等待重洞察或翻译；监测刷新在提交后由独立异步循环合并补扫。

@@ -10,7 +10,7 @@ import {
   startMonitorRefreshWorker,
 } from "../../../src/modules/intelligence/index";
 import { attachBatchToProjectInTx } from "../../../src/modules/projects/index";
-import { createCredentialVault, purgeExpiredRawChunks, startWorker } from "../../../src/modules/collection/index";
+import { createCredentialVault, pruneCollectionJobs, purgeExpiredRawChunks, startWorker } from "../../../src/modules/collection/index";
 import { pruneResearchArtifacts } from "../../../src/modules/research/index";
 import { BlueskyAppViewContentConnector } from "../../../src/connectors/bluesky/bluesky-appview-content.connector";
 import { createApifyFetch } from "../../../src/connectors/apify/apify-fetch";
@@ -21,7 +21,9 @@ import { webSource } from "../../../src/connectors/web/sources";
 import { scrapeBadger } from "../../../src/connectors/x/scrapebadger";
 import { twitterApis } from "../../../src/connectors/x/twitterapis";
 import { createCpuExecutor } from "../../../src/platform/cpu-executor";
+import { refreshBrowserActor } from "../../../src/modules/access/index";
 import { createTranslatorFromEnv } from "../../../src/platform/text-translator";
+import { createContentTranslationRuntime, pruneContentTranslations } from "../../../src/modules/content/index";
 import { createPool } from "../../../src/storage/db";
 import { buildApp } from "./app";
 
@@ -38,7 +40,7 @@ export async function main() {
   if (mfa && new URL(origin).protocol !== "https:") throw new Error("Administrator MFA requires HTTPS");
   const pool = createPool(undefined, 8);
   const workerPool = createPool(undefined, 4);
-  const cpuExecutor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
+  const cpuExecutor = createCpuExecutor();
   const started: Array<() => Promise<void>> = [() => cpuExecutor.stop()];
   try {
     const sessionSecret = process.env.SESSION_SECRET ?? "";
@@ -75,13 +77,13 @@ export async function main() {
         strongerPasswords,
       );
     }
-    const translator = createTranslatorFromEnv(process.env);
+    const translator = createContentTranslationRuntime(createTranslatorFromEnv(process.env), refreshBrowserActor);
     const app = await buildApp({
       pool,
       researchPool: workerPool,
       cpuExecutor,
       providers,
-      translator,
+      translationRuntime: translator,
       credentialVault: vault,
       sessionSecret,
       strongerPasswords,
@@ -138,6 +140,7 @@ export async function main() {
       sessionCleanupRun = Promise.all([
         pruneAccessArtifacts(workerPool).catch(() => app.log.error("Access challenge and session cleanup failed")),
         pruneFeedArtifacts(workerPool).catch(() => app.log.error("Feed seen/event artifact cleanup failed")),
+        pruneContentTranslations(workerPool).catch(() => app.log.error("Translation cache cleanup failed")),
       ]).then(() => undefined).finally(() => { sessionCleanupRun = undefined; });
     }, 60 * 60 * 1000);
     sessionCleanup.unref();
@@ -145,6 +148,7 @@ export async function main() {
     const cleanRaw = () => {
       if (rawCleanupRun) return;
       rawCleanupRun = Promise.all([
+        pruneCollectionJobs(workerPool).catch((error) => app.log.error({ err: error }, "Collection job cleanup failed")),
         purgeExpiredRawChunks(workerPool).catch((error) => app.log.error({ err: error }, "Raw archive cleanup failed")),
         pruneResearchArtifacts(workerPool).catch((error) => app.log.error({ err: error }, "Research artifact cleanup failed")),
       ])

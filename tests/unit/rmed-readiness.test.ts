@@ -15,9 +15,8 @@ import {
   providerSupportsRunReconcile,
   providerUsesDeferredDataset,
 } from "../../src/modules/collection/index";
-import { providerMaxConcurrentRuns } from "../../src/modules/collection/worker";
+import { providerMaxConcurrentRuns } from "../../src/modules/collection/dispatch";
 import { formatFeedCard } from "../../src/modules/feed/ranking";
-import { analyzeL2 } from "../../src/modules/research/comparison-analysis";
 import type { CollectionSource } from "../../packages/contracts/src/collection";
 
 const NOW = "2026-11-25T12:00:00.000Z";
@@ -307,112 +306,4 @@ test("M2: RSS media priority, tracking-pixel filter, multi-format dates, future-
   assert.equal(card.media[0]?.width, 800);
   assert.equal(card.media[0]?.height, 450);
   assert.equal(card.media[0]?.altText, "Architecture diagram");
-});
-
-test("M3: analyzeL2 separates full-scope SQL metrics from text sample, flags unknown gap buckets, and refuses growth on empty half", () => {
-  const projectId = randomUUID();
-  const baseScope = {
-    emptySelection: false,
-    selectedTargetKeys: [],
-    selectedSourceIds: [],
-    selectedBatchIds: [],
-    from: "2026-11-28T00:00:00.000Z",
-    to: "2026-11-30T23:59:59.000Z",
-    timeBasis: "published" as const,
-    platforms: [],
-    kinds: [],
-    communities: [],
-    languages: [],
-    signal: null,
-    threadAware: true,
-    bucket: "day" as const,
-    includeUndated: false,
-  };
-
-  const res = analyzeL2({
-    ctx: { project: { id: projectId, name: "R med L2 Test" }, scope: baseScope, dataVersion: "v1" },
-    request: { lang: "zh", samplingStrategy: "stratified" },
-    inputs: {
-      total: [{ total_count: 100, undated_count: 0 }],
-      window_stats: [{
-        split_at: "2026-11-29T12:00:00.000Z",
-        split_basis: "scope_midpoint",
-        before_count: 40,
-        after_count: 60,
-        before_avg_eng: 12.5,
-        after_avg_eng: 18.0,
-      }],
-      daily_stats: [
-        { bucket_day: "2026-11-28", cnt: 40, top_item_ids: ["id-a"] },
-        // 2026-11-29 intentionally missing -> must be counted as unknown gap, not zero!
-        { bucket_day: "2026-11-30", cnt: 60, top_item_ids: ["id-b"] },
-      ],
-      sampling_meta: [{
-        strategy: "stratified",
-        candidate_count: 100,
-        sampled_count: 2,
-        input_bytes: 2048,
-        byte_budget: 6 * 1024 * 1024,
-        truncated_by_byte_budget: false,
-        seed: "deadbeef12345678",
-      }],
-      object_stats: [],
-      object_trends: [],
-      object_platforms: [],
-      object_communities: [],
-      overlaps: [],
-      text_docs: JSON.stringify([
-        { id: "id-a", title: "Cursor speed", body_text: "fast workflow", clean_excerpt: "fast", ts_utc: "2026-11-28T10:00:00.000Z", engagement_score: 50, obj_keys: [] },
-        { id: "id-b", title: "Windsurf speed", body_text: "great workflow", clean_excerpt: "great", ts_utc: "2026-11-30T10:00:00.000Z", engagement_score: 60, obj_keys: [] },
-      ]),
-    },
-  });
-
-  // Full-scope SQL block L2-12 must report 40/60 (total 100), NOT 1/1 from the 2-item text sample!
-  assert.equal(res.analyses.windowComparison.data.beforeCount, 40);
-  assert.equal(res.analyses.windowComparison.data.afterCount, 60);
-  assert.equal(res.analyses.windowComparison.data.splitBasis, "scope_midpoint");
-  assert.equal(res.analyses.windowComparison.coverage.model, "stored_sample");
-  assert.equal(res.analyses.windowComparison.coverage.isCompleteScope, true);
-  assert.equal(res.analyses.windowComparison.sampleCount, 100);
-
-  // Text-sampled block L2-01 must clearly report partial_sample & isCompleteScope=false
-  assert.equal(res.analyses.unigrams.coverage.model, "partial_sample");
-  assert.equal(res.analyses.unigrams.coverage.isCompleteScope, false);
-  assert.equal(res.analyses.unigrams.sampleCount, 2);
-  assert.equal(res.sampling?.strategy, "stratified");
-
-  // Anomaly detection uses full-scope daily counts, tracks 1 unknown missing day (2026-11-29), and refuses "normal" claim on <4 days
-  assert.equal(res.analyses.anomalyDetection.data.missingBuckets, "unknown_coverage");
-  assert.equal(res.analyses.anomalyDetection.data.missingBucketCount, 1);
-  assert.equal(res.analyses.anomalyDetection.data.baselineSufficient, false);
-  assert.equal(res.analyses.anomalyDetection.sampleCount, 100);
-  assert.match(res.analyses.anomalyDetection.summaryText, /无法建立统计异常基线/);
-
-  // Empty earlier half must return status='unknown' and deltaPct=null instead of claiming growth
-  const oneSided = analyzeL2({
-    ctx: { project: { id: projectId, name: "One-sided" }, scope: baseScope, dataVersion: "v1" },
-    request: { lang: "en" },
-    inputs: {
-      total: [{ total_count: 20, undated_count: 0 }],
-      window_stats: [{
-        split_at: "2026-11-29T12:00:00.000Z",
-        split_basis: "scope_midpoint",
-        before_count: 0,
-        after_count: 20,
-        before_avg_eng: 0,
-        after_avg_eng: 15,
-      }],
-      daily_stats: [{ bucket_day: "2026-11-30", cnt: 20, top_item_ids: [] }],
-      object_stats: [],
-      object_trends: [],
-      object_platforms: [],
-      object_communities: [],
-      overlaps: [],
-      text_docs: "[]",
-    },
-  });
-  assert.equal(oneSided.analyses.windowComparison.data.metrics[0]?.status, "unknown");
-  assert.equal(oneSided.analyses.windowComparison.data.metrics[0]?.deltaPct, null);
-  assert.match(oneSided.analyses.windowComparison.summaryText, /no growth claim/i);
 });

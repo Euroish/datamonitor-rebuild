@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CpuExecutorBusyError, createCpuExecutor } from "../../src/platform/cpu-executor";
+import { createCpuExecutor } from "../../src/platform/cpu-executor";
 import {
   cleanTextForAnalysis,
   computeDistinctiveTermsForGroups,
-  computeTermCooccurrence,
   detectBucketAnomalies,
-  extractNgrams,
   extractTfIdfKeywords,
+  computeTermCooccurrence,
+  extractNgrams,
   tokenizeClauses,
   tokenizeText,
 } from "../../src/shared/text/analysis";
@@ -54,6 +54,11 @@ test("n-grams, TF-IDF, co-occurrence, distinctive terms, and anomaly Z-score det
 
   const cooc = computeTermCooccurrence(docs, 8);
   assert.ok(cooc.topPairs.some((p) => (p.termA === "cursor" && p.termB === "agent") || (p.termA === "agent" && p.termB === "cursor")));
+  const frequencyOrder = computeTermCooccurrence(["zebra apple", "zebra apple", "zebra banana"]
+    .map((text) => ({ clauses: tokenizeClauses(text) })), 8);
+  assert.equal(frequencyOrder.cells.find((cell) => cell.termA === "zebra" && cell.termB === "apple")?.coCount, 2);
+  assert.equal(frequencyOrder.cells.find((cell) => cell.termA === "apple" && cell.termB === "zebra")?.coCount, 2);
+  assert.ok(frequencyOrder.topPairs.some((pair) => pair.termA === "zebra" && pair.termB === "apple" && pair.lift === 1));
 
   const docSets = docs.map((d) => new Set(d.clauses.flat()));
   const distinct = computeDistinctiveTermsForGroups(
@@ -135,96 +140,4 @@ test("deterministic NMF topic discovery clusters separable themes reproducibly",
   assert.equal(map1.get("p2"), map1.get("p3"));
   assert.equal(map1.get("l1"), map1.get("l2"));
   assert.notEqual(map1.get("p1"), map1.get("l1"));
-});
-
-test("CPU shutdown waits for loaders and prevents workers from starting", async () => {
-  const executor = createCpuExecutor();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const work = executor.run(async () => {
-    await gate;
-    return { sourceEntry: "missing-worker.ts", compiledEntry: "missing-worker.js", workerData: {}, timeoutMs: 1000 };
-  });
-  const outcome = assert.rejects(work, /CPU executor stopped/);
-  let stopped = false;
-  const stop = executor.stop().then(() => { stopped = true; });
-  const secondStop = executor.stop();
-  await Promise.resolve();
-  assert.equal(stopped, false);
-  release();
-  await Promise.all([stop, secondStop, outcome]);
-  await assert.rejects(executor.run({ sourceEntry: "", compiledEntry: "", workerData: {}, timeoutMs: 1000 }), /stopping/);
-});
-
-test("a cancelled queued CPU job releases its slot before the active loader finishes", async () => {
-  const executor = createCpuExecutor({ concurrency: 1, maxQueued: 1 });
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const active = executor.run(async () => { await gate; throw new Error("fixture finished"); });
-  const activeDone = Promise.allSettled([active]);
-  const controller = new AbortController();
-  const job = { sourceEntry: "missing.ts", compiledEntry: "missing.js", workerData: {}, timeoutMs: 1000, signal: controller.signal };
-  const queued = executor.run(job);
-  controller.abort();
-  await assert.rejects(queued, /cancelled/);
-  const loaderController = new AbortController();
-  let loaded = false;
-  const queuedLoader = executor.run(async () => { loaded = true; throw new Error("cancelled loader ran"); }, loaderController.signal);
-  loaderController.abort();
-  await assert.rejects(queuedLoader, /cancelled/);
-  assert.equal(loaded, false);
-  const replacement = executor.run(async () => { throw new Error("replacement reached slot"); });
-  const replacementDone = assert.rejects(replacement, /replacement reached slot/);
-  release();
-  await Promise.all([activeDone, replacementDone]);
-  await executor.stop();
-});
-
-test("already-dispatched work gets bounded FIFO admission without opening the interactive queue", async () => {
-  const executor = createCpuExecutor({ concurrency: 1, maxQueued: 1, maxPreAdmitted: 2 });
-  let release!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  const active = executor.run(async () => { await gate; throw new Error("finished"); });
-  const regular = executor.run(async () => { throw new Error("finished"); });
-  const drained = Promise.allSettled([active, regular]);
-  const first = new AbortController(), second = new AbortController(), replacement = new AbortController();
-  const job = { sourceEntry: "missing.ts", compiledEntry: "missing.js", workerData: {}, timeoutMs: 1000, preAdmitted: true };
-  const pending = [executor.run(job, first.signal), executor.run(job, second.signal)];
-  const cancelled = Promise.allSettled(pending);
-  await assert.rejects(executor.run(job), CpuExecutorBusyError);
-  await assert.rejects(executor.run({ ...job, preAdmitted: false }), CpuExecutorBusyError);
-  first.abort();
-  const next = executor.run(job, replacement.signal);
-  const nextCancelled = assert.rejects(next, /cancelled/);
-  second.abort();
-  replacement.abort();
-  assert.ok((await cancelled).every((result) => result.status === "rejected"));
-  await nextCancelled;
-  release();
-  await drained;
-  await executor.stop();
-});
-
-test("CPU admission holds bounded waiting work until a slot frees up", async () => {
-  const executor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
-  let release!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  const finished = new Error("fixture work finished before starting a worker");
-  const entered: number[] = [];
-  const submit = (id: number) => executor.run(async () => {
-    entered.push(id);
-    await gate;
-    throw finished;
-  });
-  const drained = Promise.allSettled([1, 2, 3].map(submit));
-  try {
-    await assert.rejects(submit(4), CpuExecutorBusyError);
-    assert.deepEqual(entered, [1]);
-  } finally {
-    release();
-    await drained;
-    await executor.stop();
-  }
-  assert.deepEqual(await drained, [1, 2, 3].map(() => ({ status: "rejected", reason: finished })));
-  assert.deepEqual(entered, [1, 2, 3]);
 });

@@ -19,7 +19,6 @@ import { runMigrations } from "../../src/storage/schema/run-migrations";
 const origin = "http://workbench.test";
 test("PG16 HTTP workbench: auth, mixed ingest, permissions, replay, NULL cursors, search, workspace and streaming", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   const app = await buildApp({
     pool: db.pool,
@@ -30,6 +29,7 @@ test("PG16 HTTP workbench: auth, mixed ingest, permissions, replay, NULL cursors
   });
   await app.ready();
   t.after(() => app.close());
+  t.after(db.close);
   const login = await app.inject({
     method: "POST",
     url: "/v1/auth/login",

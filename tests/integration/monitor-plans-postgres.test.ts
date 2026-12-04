@@ -7,7 +7,7 @@ import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.c
 import { redCrawler } from "../../src/connectors/reddit/red-crawler";
 import { twitterApis } from "../../src/connectors/x/twitterapis";
 import type { ContentProvider } from "../../src/connectors/shared/content-provider.interface";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { commitContentBatch, prepareContentBatch } from "../../src/modules/content/index";
 import { authorizeScheduledSourceDispatch } from "../../src/modules/intelligence/index";
 import { transaction } from "../../src/storage/db";
@@ -16,7 +16,6 @@ import { testDatabase } from "../helpers/database";
 
 test("monitor plan preview and creation use the same normalized sources without side effects", async t => {
   const db = await testDatabase();
-  t.after(db.close);
   const origin = "http://monitor-plan.test";
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@monitor-plan.test");
   const app = await buildApp({ pool: db.pool, origin, secureCookies: false, sessionSecret: "monitor-plan-secret".repeat(3),
@@ -24,6 +23,7 @@ test("monitor plan preview and creation use the same normalized sources without 
       redCrawler({ SOURCE_NETWORK_ENABLED: "true", APIFY_API_TOKEN: "fixture" }),
       twitterApis({ SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "fixture" })] });
   t.after(() => app.close());
+  t.after(db.close);
   const login = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { origin },
     payload: { email: "owner@monitor-plan.test", password: "fixture-password-123" } });
   const headers = { origin, cookie: login.headers["set-cookie"]!.toString().split(";")[0] };

@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import type { Pool } from "pg";
-import type { Actor } from "../../packages/contracts/src/access";
 import { analyzeMentionMatrix, normalizeMentionDefinitions, summarizeMentionComparisons, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
 import { evidenceRecords } from "../../src/modules/research/evidence-index";
-import { runMonitorMentionMatrix } from "../../src/modules/research/mention-matrix";
+import { findMentionReviewRecord, summarizeMentionReview, type MentionReviewEntry } from "../../src/modules/research/mention-review";
 import type { ResearchTextDocument } from "../../src/modules/research/text-sample";
-import { CpuExecutorBusyError, createCpuExecutor } from "../../src/platform/cpu-executor";
+import { createCpuExecutor } from "../../src/platform/cpu-executor";
 
 const object = { label: "Model A", aliases: ["Model A"] };
 const attribute = { label: "sealing", aliases: ["leak", "leaks"] };
@@ -15,30 +13,6 @@ const document = (n: number, body: string, overrides: Partial<ResearchTextDocume
   id: `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`,
   platform: "reddit", title: null, body_text: body, title_truncated: false, body_truncated: false,
   author_handle: null, thread_kind: null, thread_external_id: null, fingerprint: "fixture", ...overrides,
-});
-
-test("monitor matrix waits for CPU admission before loading any research scope", async () => {
-  const executor = createCpuExecutor({ concurrency: 1, maxQueued: 1 });
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => { release = resolve; });
-  const finished = new Error("fixture stopped");
-  const occupied = executor.run(async () => { await gate; throw finished; });
-  let dbCalls = 0;
-  const pool = { connect: () => { dbCalls++; throw new Error("unexpected database access"); } } as unknown as Pool;
-  const actor: Actor = { sessionId: "session", userId: "viewer", email: "", role: "viewer", clientKind: "browser", scopes: [], allowedSourceIds: null };
-  const input = { objects: [object], attributes: [attribute] };
-  const queued = runMonitorMentionMatrix(pool, actor, "monitor", input, executor);
-  const drained = Promise.allSettled([occupied, queued]);
-  try {
-    await assert.rejects(runMonitorMentionMatrix(pool, actor, "monitor", input, executor), CpuExecutorBusyError);
-    assert.equal(dbCalls, 0, "queued and rejected analyses must not load scope or samples");
-  } finally {
-    const stopped = executor.stop();
-    release();
-    await stopped;
-    await drained;
-  }
-  assert.equal(dbCalls, 0);
 });
 
 test("literal co-mentions retain negation and opposing evidence without assigning sentiment", () => {
@@ -69,6 +43,77 @@ test("literal co-mentions retain negation and opposing evidence without assignin
     }
     assert.equal(evidence.projectionSha256, createHash("sha256").update(text).digest("hex"));
   }
+});
+
+test("need-expression candidates retain later sentences, negation and exact evidence without changing co-mentions", () => {
+  const documents = [
+    document(1, "Model A leak is discussed. 😀 I want Model A leak fixed.", { author_handle: "alice" }),
+    document(2, "I don't want Model A leak again.", { author_handle: "alice" }),
+    document(3, "我希望 Model A 不再 leak。", { platform: "x" }),
+    document(4, "Model A leak. I want a replacement."),
+    document(5, `I need ${"x".repeat(401)} Model A leak.`),
+  ];
+  const base = { objects: [object], attributes: [attribute], documents, collectEvidenceIndex: true };
+  const [plain] = analyzeMentionMatrix(base);
+  const analyzed = analyzeMentionMatrix({ ...base, identifyNeedExpressions: true });
+  const [cell] = analyzed;
+  const candidate = cell.needExpressionCandidates!;
+  assert.equal(plain.needExpressionCandidates, undefined);
+  assert.equal(cell.contentCount, plain.contentCount);
+  assert.equal(cell.contentCount, 5);
+  assert.equal(candidate.contentCount, 3);
+  assert.equal(candidate.sampleSharePct, 60);
+  assert.equal(candidate.distinctPlatformHandles, 1);
+  assert.equal(candidate.unknownAuthorCount, 1);
+  assert.equal(candidate.largestAuthorContentCount, 2);
+  assert.deepEqual(candidate.evidence.map((item) => item.needExpressionMatch?.text), ["I want", "I don't want", "我希望"]);
+  const firstBase = evidenceRecords(Buffer.from(analyzed.evidenceIndex![0], "base64"), 9, 0, 1)[0];
+  const firstNeed = evidenceRecords(Buffer.from(analyzed.evidenceIndex![1], "base64"), 9, 0, 1)[0];
+  assert.equal(firstBase[0], firstNeed[0]);
+  assert.notEqual(firstBase[2], firstNeed[2], "the first co-mention must not hide a later need expression");
+  for (const evidence of candidate.evidence) {
+    const text = documents.find((doc) => doc.id === evidence.contentId)!.body_text!;
+    const cue = evidence.needExpressionMatch!;
+    assert.equal(text.slice(cue.start, cue.end), cue.text);
+    assert.equal(text.slice(evidence.excerptStart, evidence.excerptEnd), evidence.excerpt);
+    assert.ok(evidence.excerptStart <= cue.start && evidence.excerptEnd >= cue.end);
+    const context = evidence.needExpressionContext!;
+    assert.equal(context.text, text.slice(context.start, context.end));
+    assert.ok(context.start <= evidence.excerptStart && context.end >= evidence.excerptEnd);
+  }
+});
+
+test("review uses the chosen candidate population and only accepts its indexed evidence", () => {
+  const documents = [
+    document(1, "Model A leak was discussed. I need Model A leak fixed."),
+    document(2, "Model A leak was mentioned."),
+    document(3, "I don't want Model A leak again."),
+  ];
+  const cells = analyzeMentionMatrix({ objects: [object], attributes: [attribute], documents,
+    identifyNeedExpressions: true, collectEvidenceIndex: true });
+  const buckets = new Map(cells.evidenceIndex!.map((value, index) => [index, Buffer.from(value, "base64")]));
+  const needs = cells[0].needExpressionCandidates!.evidence;
+  const makeEntry = (evidence: typeof needs[number], verdict: MentionReviewEntry["verdict"]): MentionReviewEntry => ({
+    objectIndex: 0, attributeIndex: 0, verdict,
+    reference: { contentId: evidence.contentId, field: evidence.field, projectionSha256: evidence.projectionSha256,
+      objectStart: evidence.objectMatch.start, objectEnd: evidence.objectMatch.end,
+      attributeStart: evidence.attributeMatch.start, attributeEnd: evidence.attributeMatch.end },
+  });
+  const entries = [makeEntry(needs[0], "supports"), makeEntry(needs[1], "contradicts")];
+  for (const entry of entries) {
+    const docIndex = documents.findIndex((doc) => doc.id === entry.reference.contentId);
+    assert.equal(findMentionReviewRecord(buckets, 0, 1, docIndex, entry.reference, "need_expressions", true).needExpression, true);
+  }
+  assert.deepEqual(summarizeMentionReview(cells, entries, needs, 1, "need_expressions").map(
+    ({ candidateCount, supports, contradicts, unreviewed }) => ({ candidateCount, supports, contradicts, unreviewed })),
+  [{ candidateCount: 2, supports: 1, contradicts: 1, unreviewed: 0 }]);
+  assert.equal(summarizeMentionReview(cells, entries, needs, 1, "co_mentions")[0].unreviewed, 1);
+  assert.equal(summarizeMentionReview(cells, [], [], 1, "need_expressions")[0].unreviewed, 2);
+  const coMention = makeEntry(cells[0].evidence.find((item) => item.contentId === documents[1].id)!, "uncertain");
+  assert.throws(() => findMentionReviewRecord(buckets, 0, 1, 1, coMention.reference, "need_expressions", true), /does not match/);
+  assert.equal(findMentionReviewRecord(buckets, 0, 1, 1, coMention.reference, "co_mentions", true).needExpression, false);
+  assert.throws(() => summarizeMentionReview(cells, [{ ...entries[0], reference: { ...entries[0].reference,
+    projectionSha256: "0".repeat(64) } }], [needs[0]], 1, "need_expressions"), /does not match/);
 });
 
 test("CJK, overlapping aliases, ambiguous entities, long sentences and UTF-16 excerpt boundaries", () => {
@@ -250,7 +295,8 @@ test("definitions reject empty or duplicate labels and deduplicate aliases", () 
 test("mention analysis also runs through the shared CPU worker", async (t) => {
   const cpu = createCpuExecutor();
   t.after(() => cpu.stop());
-  const job: MentionAnalysisJob = { objects: [object], attributes: [attribute], documents: [document(1, "Model A leak.")] };
+  const job: MentionAnalysisJob = { objects: [object], attributes: [attribute], identifyNeedExpressions: true, collectEvidenceIndex: true,
+    documents: [document(1, "I want Model A leak fixed.")] };
   const result = await cpu.run({
     sourceEntry: "src/modules/research/mention-analysis.ts",
     compiledEntry: "dist/src/modules/research/mention-analysis.js",

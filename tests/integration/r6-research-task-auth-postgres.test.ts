@@ -60,7 +60,7 @@ test("research task cancellation and deletion cannot signal a task from another 
   assert.deepEqual(signalled, [taskId, taskId]);
 });
 
-test("research cleanup removes expired terminal tasks and caches but not active or unexpired work", async (t) => {
+test("research cleanup removes expired terminal tasks but not active or unexpired work", async (t) => {
   const db = await testDatabase();
   t.after(db.close);
   const userId = randomUUID(), projectId = randomUUID();
@@ -72,13 +72,9 @@ test("research cleanup removes expired terminal tasks and caches but not active 
           ($2,$4,$5,'sentiment','running','fixture','{}','v','v',NOW()-interval '1 second'),
           ($3,$4,$5,'sentiment','succeeded','fixture','{}','v','v',NOW()+interval '1 day')`,
   [expired, active, current, projectId, userId]);
-  await db.pool.query(`INSERT INTO intel_research_cache(cache_key,project_id,layer,actor_scope_hash,data_version,scope_hash,lang,payload_json,expires_at)
-    VALUES('old',$1,'l2','a','v','s','en','{}',NOW()-interval '1 second'),
-          ('fresh',$1,'l2','a','v','s','en','{}',NOW()+interval '1 day')`, [projectId]);
-  assert.deepEqual(await pruneResearchArtifacts(db.pool), { tasks: 1, cache: 1, analyses: 0 });
+  assert.deepEqual(await pruneResearchArtifacts(db.pool), { tasks: 1, analyses: 0 });
   assert.deepEqual((await db.pool.query("SELECT id FROM intel_research_task ORDER BY id")).rows.map(row => row.id), [active, current].sort());
-  assert.deepEqual((await db.pool.query("SELECT cache_key FROM intel_research_cache")).rows, [{ cache_key: "fresh" }]);
-  assert.deepEqual(await pruneResearchArtifacts(db.pool), { tasks: 0, cache: 0, analyses: 0 });
+  assert.deepEqual(await pruneResearchArtifacts(db.pool), { tasks: 0, analyses: 0 });
 });
 
 test("research task backlog admission is atomic under concurrent requests", async (t) => {
@@ -137,7 +133,7 @@ test("a cancelled execution cannot cancel or publish over its retry", async (t) 
   let calls = 0;
   const cpu: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      const input = typeof job === "function" ? await job() : job;
+      const input = job;
       if (++calls === 1) {
         firstStarted();
         await firstGate;
@@ -186,8 +182,7 @@ test("a cancelled execution cannot cancel or publish over its retry", async (t) 
     const revokedGate = new Promise<void>((resolve) => { releaseRevoked = resolve; });
     const loaded = new Promise<void>((resolve) => { markLoaded = resolve; });
     const pausedCpu: CpuExecutor = {
-      async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-        if (typeof job === "function") await job();
+      async run<T>(_job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
         markLoaded();
         await revokedGate;
         return { summary: { sensitive: "must not publish" }, items: [] } as T;
@@ -211,6 +206,7 @@ test("a cancelled execution cannot cancel or publish over its retry", async (t) 
     }
     assert.equal(revokedRow?.status, "failed");
     assert.equal(revokedRow?.summary_json, null, "a revoked session must not publish its old result");
+    await pausedRuntime.stop();
   } finally {
     release();
     await runtime.stop();

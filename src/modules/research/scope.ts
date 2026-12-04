@@ -5,6 +5,7 @@ import type { ContentPlatform } from "../../../packages/contracts/src/common";
 import type { Filter } from "../../../packages/contracts/src/content";
 import type {
   AnalysisScopeRequest,
+  AdhocResearchScopeRequest,
   MonitorResearchScopeRequest,
   NormalizedAnalysisScope,
   NormalizedMonitorResearchScope,
@@ -16,6 +17,7 @@ import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { refreshBrowserActor, refreshMachineReadActor } from "../access/index";
 import {
+  batchMembership,
   contentVisibility,
   listSourcesByIds,
   loadAuthorizedBatches,
@@ -355,6 +357,42 @@ export async function resolveMonitorResearchContext(
   };
 }
 
+export async function resolveAdhocResearchContext(
+  db: Pool | PoolClient, actor: Actor, ownerId: string, input: AdhocResearchScopeRequest = {},
+): Promise<ScopedResearchContext> {
+  if (actor.userId !== ownerId) fail(404, "Research scope not found");
+  validateResearchWindow(input);
+  if (input.targetKeys !== undefined) fail(422, "Independent research selects sources or batches, not target keys");
+  if (input.batchIds !== undefined && input.sourceIds !== undefined) fail(422, "Select either batches or sources");
+  let batchIds = input.batchIds;
+  if (input.collectionJobId) {
+    if (batchIds !== undefined || input.sourceIds !== undefined) fail(422, "A collection job cannot be combined with source/batch selection");
+    const { rows: [job] } = await db.query<{ collection_source_id: string }>(
+      `SELECT collection_source_id FROM source_collection_job WHERE id=$1 AND requested_by_user_id=$2
+        AND requested_by_client_kind='browser' AND ($3::uuid[] IS NULL OR collection_source_id=ANY($3))`,
+      [input.collectionJobId, actor.userId, actor.allowedSourceIds]);
+    if (!job) fail(404, "Collection job not found");
+    batchIds = (await db.query<{ id: string }>("SELECT id FROM collection_batch WHERE job_id=$1 AND discarded_at IS NULL ORDER BY id", [input.collectionJobId])).rows.map(r => r.id);
+  }
+  const batches = batchIds === undefined ? [] : await loadAuthorizedBatches(db, actor, batchIds);
+  if (batchIds !== undefined && batches.length !== new Set(batchIds).size) fail(404, "Collection batch not found");
+  const { rows: authorized } = await db.query<{ id: string }>(
+    "SELECT id FROM collection_source WHERE ($1::uuid[] IS NULL OR id=ANY($1)) ORDER BY id", [actor.allowedSourceIds]);
+  const allIds = authorized.map(r => r.id);
+  const selected = batchIds === undefined ? input.sourceIds ?? allIds : [...new Set(batches.map(b => b.sourceId))];
+  if (selected.some(id => !allIds.includes(id))) fail(404, "Collection source not found");
+  const sources = await listSourcesByIds(db, selected);
+  const targetGroups = buildTargetGroups(sources, batches.map(b => ({ ...b, status: "enabled" as const, createdAt: String(b.createdAt) })));
+  const { rows: [latest] } = await db.query<{ at: Date | null }>(
+    "SELECT MAX(last_fetched_at) AS at FROM content_discovery WHERE collection_source_id=ANY($1::uuid[])", [allIds]);
+  const scope = selectResearchScope(targetGroups, batchIds === undefined ? "source_filter" : "batch", false,
+    { ...input, ...(batchIds === undefined ? { sourceIds: selected } : { batchIds }) }, "published_at_or_first_seen");
+  return { revision: 1, dataVersion: createHash("sha256").update(JSON.stringify([ownerId, allIds, latest.at])).digest("hex").slice(0, 16),
+    dataset: { mode: batchIds === undefined ? "source_filter" : "batch", filter: input.query ? { query: input.query } : {}, includePushInTrends: true },
+    targetGroups, ...scope, scope: { ...scope.scope, ...(input.query ? { query: input.query } : {}),
+      ...(input.collectionJobId ? { collectionJobId: input.collectionJobId } : {}) } };
+}
+
 function validateResearchWindow(input: Pick<AnalysisScopeRequest, "from" | "to">) {
   if (input.from && input.to && Date.parse(input.from) >= Date.parse(input.to)) {
     fail(422, "from must precede to");
@@ -464,6 +502,7 @@ export function buildScopedSql(
   options: { contentIds?: string[]; limit?: number; contentProjection?: string } = {},
 ): {
   cteSql: string;
+  discoverySql: string;
   values: unknown[];
 } {
   const { dataset, scope, effectiveBatchMappings, effectiveSourceMappings, useBatchMappings } = ctx;
@@ -483,7 +522,7 @@ export function buildScopedSql(
     dataset.mode === "source_filter" &&
     !dataset.includePushInTrends &&
     !dataset.filter.deliveryMode;
-  const vis = useBatchMappings ? undefined : contentVisibility(actor);
+  const vis = useBatchMappings ? batchMembership(scope.selectedBatchIds, actor) : contentVisibility(actor);
   const compiled = compileContentFilter(
     actor,
     requestFilter,
@@ -503,6 +542,18 @@ export function buildScopedSql(
   const monitorTimeClause = monitorTime
     ? `${scope.from ? ` AND ${timeColumn} >= ${bind(scope.from)}::timestamptz` : ""}${scope.to ? ` AND ${timeColumn} < ${bind(scope.to)}::timestamptz` : ""}`
     : "";
+
+  // Text analysis needs only membership, not one row per target/discovery.
+  if (options.contentProjection) {
+    const tables = compiled.needsSearchDocument ? contentTables : contentSourceTables;
+    return { values, discoverySql: compiled.discovery, cteSql: `WITH dedup_content AS MATERIALIZED (
+      SELECT ${options.contentProjection} FROM ${tables}
+      WHERE c.availability='available' AND (${compiled.text})${monitorTimeClause}
+        ${scope.includeUndated ? "" : ` AND ${timeColumn} IS NOT NULL`}
+        ${selectedIds ? ` AND c.id=ANY(${selectedIds}::uuid[])` : ""}
+      ${options.limit === undefined ? "" : `ORDER BY c.id LIMIT ${bind(options.limit)}`}
+    )` };
+  }
 
   let membershipCte: string;
   if (useBatchMappings) {
@@ -559,7 +610,7 @@ export function buildScopedSql(
   const cteSql = `WITH ${membershipCte},
     dedup_content AS MATERIALIZED (
       SELECT DISTINCT ON (c.id)
-        ${options.contentProjection ?? `c.id,
+        c.id,
         c.source_id AS platform_id,
         c.kind,
         c.external_id,
@@ -578,7 +629,7 @@ export function buildScopedSql(
         c.metric_bookmarks,
         c.engagement_score,
         c.discussion_ratio,
-        p.code AS platform`}
+        p.code AS platform
       FROM ${tables}
       JOIN raw_memberships rm ON rm.content_id = c.id
       WHERE c.availability = 'available' AND (${compiled.text})${monitorTimeClause}${includeUndatedClause}${idClause}
@@ -590,7 +641,7 @@ export function buildScopedSql(
       JOIN dedup_content dc ON dc.id = rm.content_id
     )`;
 
-  return { cteSql, values };
+  return { cteSql, discoverySql: compiled.discovery, values };
 }
 
 export async function getProjectResearchScopeTree(

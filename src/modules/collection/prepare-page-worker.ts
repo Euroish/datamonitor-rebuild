@@ -1,4 +1,3 @@
-import { parentPort, workerData } from "node:worker_threads";
 import type { CollectedPage } from "../../connectors/shared/content-provider.interface";
 import { AppError } from "../../shared/errors";
 import { prepareContentBatch } from "../content/index";
@@ -43,11 +42,11 @@ export async function prepareCollectedPage(job: PreparePageJob): Promise<Prepare
   };
 }
 
-if (parentPort) {
-  const port = parentPort;
-  void prepareCollectedPage(workerData as PreparePageJob).then(
-    (page) => port.postMessage({ ok: true, page } satisfies PreparePageReply),
-    (error: unknown) => port.postMessage({ ok: false, statusCode: error instanceof AppError ? error.statusCode : 500,
-      message: error instanceof Error ? error.message : "Page preparation failed" } satisfies PreparePageReply),
-  );
+export async function runCpuJob(job: PreparePageJob): Promise<PreparePageReply> {
+  try {
+    return { ok: true, page: await prepareCollectedPage(job) };
+  } catch (error) {
+    return { ok: false, statusCode: error instanceof AppError ? error.statusCode : 500,
+      message: error instanceof Error ? error.message : "Page preparation failed" };
+  }
 }

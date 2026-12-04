@@ -1,6 +1,8 @@
+> **历史归档（2026-12-03）：非现行状态或待办来源。** 当前入口见[当前状态](../../status.md)、[主开发路线](../../plans/v2-reconstruction.md)、[R6 深层分析计划](../../plans/deep-analysis-r6.md)与[R7 Web 产品化计划](../../plans/web-productization-r7.md)。
+
 # R med · 供给解耦与全链路数据整备
 
-**状态：供给解耦、Apify/X raw、L2 口径、RSS 与可选翻译已有基座。** 本页维护覆盖、字段和数据资格；已提交不等于真实覆盖、模型质量或混合负载已验收。[R Fix](r-fix.md) 已部署；R6 首阶段要求见[分析计划](deep-analysis-r6.md)。
+**状态：供给解耦、Apify/X raw、L2 口径、RSS 与可选翻译已有基座。** 本页维护覆盖、字段和数据资格；已提交不等于真实覆盖、模型质量或混合负载已验收。[R Fix](r-fix.md) 已部署；R6 首阶段要求见[分析计划](../../plans/deep-analysis-r6.md)。
 
 ## 1. 决定与能力开放边界
 
@@ -15,11 +17,11 @@
 
 ## 2. 已验证的边界与 M0 供给解耦
 
-[采集与分析 PG16 回归](../../tests/integration/rmed-collection-research-postgres.test.ts)覆盖 X 去重主目标上限、已购 raw 页、重映射不复活删除内容、时间片部分状态，以及 L2 完整范围数值与有界文本选样分列。[协议测试](../../tests/unit/crawl-strategy.test.ts)覆盖 X 时间片轮转、query UTF-8 和有界响应。不能以这些 fixture 或历史实跑证明生产账单、历史覆盖或业务质量。
+[采集与分析 PG16 回归](../../../tests/integration/rmed-collection-research-postgres.test.ts)覆盖 X 去重主目标上限、已购 raw 页、重映射不复活删除内容、时间片部分状态，以及 L2 完整范围数值与有界文本选样分列。[协议测试](../../../tests/unit/crawl-strategy.test.ts)覆盖 X 时间片轮转、query UTF-8 和有界响应。不能以这些 fixture 或历史实跑证明生产账单、历史覆盖或业务质量。
 
 仍需明确的供给限制：Kaix 的相对 `timeRange` 不等于精确 `from/to`，不重跑同一 Actor 追齐旧窗；X 的精确时间片与相对窗口提示是不同能力。L2 的文本信号也不能替代完整数值或证明平台覆盖。
 
-[provider registry](../../src/modules/collection/provider-registry.ts) 已统一执行族、凭证归属、共享远端容量与必要能力声明。worker、对账与凭证按同一归属消费；平台身份、Actor/build、映射和实际计费仍各归其所有者。新增 provider 要同步 TypeBox 与必要的前向迁移，relay 单独授权具体方法和路径，不开放任意 URL。
+[provider registry](../../../src/modules/collection/provider-registry.ts) 已统一执行族、凭证归属、共享远端容量与必要能力声明。worker、对账与凭证按同一归属消费；平台身份、Actor/build、映射和实际计费仍各归其所有者。新增 provider 要同步 TypeBox 与必要的前向迁移，relay 单独授权具体方法和路径，不开放任意 URL。
 
 共享 Apify 凭证/远端容量**不合并**各 provider 的对象授权、用户额度、资源单位和实际费用。当前单账户按已有容量组实现，不借此建设多账户路由。槽位/回收分类须包含已知在途和 unknown provider，不能只从 `enabled=true` 的可新购列表派生；停购、断网、凭证撤销及 adapter 退役仍是不同操作。已有任务的 provider ID、Actor/build 和执行意图保留，不在重构时改成另一家供给或重购。
 
@@ -74,17 +76,17 @@
 
 | 材料 | 当前落点/缺口 | 本阶段采用 |
 |---|---|---|
-| 正文、作者、媒体、平台、时间、关系 | [`Content/Observation`](../../packages/contracts/src/content.ts) 已有类型；X/Reddit 规范化已映射其中一部分；L3 的 [`L3SourceDocument`](../../src/modules/research/algorithms.ts) 只含文字、平台、桶、目标和互动 | 优先从库内提取任务必要列，不为已有事实新抓一遍；R6 明确缺的是上游、映射、存储还是输入 |
-| X 嵌套引用/转发、长文与作者资料 | [`normalizeTweet`](../../src/connectors/x/twitterapis.ts) 保留关系 ID，未递归保存整个嵌套对象；正文取 `full_text/text`，作者 bio/location 有投影上限；不是历史资料快照 | 同一响应中已有上下文先有界保存/映射，必要时再显式 Detail/Replies/Thread；搜索命中的回复仍不等于完整讨论树 |
-| Reddit 编辑/锁定/归档/竞赛模式/深度等 | [`buildRedditDetails`](../../src/connectors/reddit/reddit-fields.ts) 当前只映射部分字段；schema 有 `extensions` 不表示以上键已经写入 | 首个问题所需状态按固定 build fixture 提升为有类型字段或有版本的受控扩展；其余留受控 raw，不全部升热列 |
+| 正文、作者、媒体、平台、时间、关系 | [`Content/Observation`](../../../packages/contracts/src/content.ts) 已有类型；X/Reddit 规范化已映射其中一部分；L3 的 [`L3SourceDocument`](../../../src/modules/research/algorithms.ts) 只含文字、平台、桶、目标和互动 | 优先从库内提取任务必要列，不为已有事实新抓一遍；R6 明确缺的是上游、映射、存储还是输入 |
+| X 嵌套引用/转发、长文与作者资料 | [`normalizeTweet`](../../../src/connectors/x/twitterapis.ts) 保留关系 ID，未递归保存整个嵌套对象；正文取 `full_text/text`，作者 bio/location 有投影上限；不是历史资料快照 | 同一响应中已有上下文先有界保存/映射，必要时再显式 Detail/Replies/Thread；搜索命中的回复仍不等于完整讨论树 |
+| Reddit 编辑/锁定/归档/竞赛模式/深度等 | [`buildRedditDetails`](../../../src/connectors/reddit/reddit-fields.ts) 当前只映射部分字段；schema 有 `extensions` 不表示以上键已经写入 | 首个问题所需状态按固定 build fixture 提升为有类型字段或有版本的受控扩展；其余留受控 raw，不全部升热列 |
 | 多次指标与讨论边 | 已有独立 observation/reference；源端观测时间常未知；L3 未读这些事实 | 变化分析取实际可比观测，关系分析取 ID/边/缺口；不得用当前累计值重建历史，不能用作者粉丝数代替独立需求者 |
 | 搜索/模型/卡片投影 | 搜索摘要、L3 的标题 512/正文 4000/8 MiB、L2 的文本选样均有特定用途 | 不覆盖 canonical 全文；新属性提取按句段和上下文预算取样，尾部被截断必须可见，不自动给所有算法附整块 raw |
 
-上游 API 的首批采用顺序沿用 [R6 §3](deep-analysis-r6.md#3-供给采用接口字段和结论逐项对应)：详情/直接回复/作者连续帖/搜索引用按实际问题接入，作者/社区资料按候选补；粉丝图谱、新电商/视频平台不作为整备前置。每个具名操作分别定义完成/截断与计费，GET 也可能付费，不能套免费自动重试。
+上游 API 的首批采用顺序沿用 [R6 §3](../../plans/deep-analysis-r6.md)：详情/直接回复/作者连续帖/搜索引用按实际问题接入，作者/社区资料按候选补；粉丝图谱、新电商/视频平台不作为整备前置。每个具名操作分别定义完成/截断与计费，GET 也可能付费，不能套免费自动重试。
 
 ### 4.2 一条最小保真路径，先于扩大付费复用
 
-[raw 归档实现](../../src/modules/collection/raw-archive.ts) 支持 Apify 块与 X 页的有界压缩载荷、元数据、校验和本地重映射。PG 内默认保留 30 天；到期立即拒读及重映射，应用按有限批次清理，物理删除可能稍后完成。raw 与内容、批次和 checkpoint 同事务提交；重映射走统一写入口，保留原始时间，不新启动付费 Run。
+[raw 归档实现](../../../src/modules/collection/raw-archive.ts) 支持 Apify 块与 X 页的有界压缩载荷、元数据、校验和本地重映射。PG 内默认保留 30 天；到期立即拒读及重映射，应用按有限批次清理，物理删除可能稍后完成。raw 与内容、批次和 checkpoint 同事务提交；重映射走统一写入口，保留原始时间，不新启动付费 Run。
 
 扩大复用前必须用实际材料核对源数据权利、敏感字段、容量、备份恢复与删除后不能复活；不把 raw 直接下发给普通用户，不补造启用前没有保存的材料。
 
@@ -168,7 +170,7 @@ research 按问题从授权集合准备有界输入；四种数据形状可复�
 | 外部模型/供给网络等待 | IO 阶段有单独上界，不占 CPU 槽；持久意图与费用回执先行，unknown 不按可重算纯 CPU 任务重领 |
 | 监测刷新、Feed 洞察 | 保留现有隔离/补扫与公共读模型；优化真实重复成本，不重新迁 Worker 或改默认槽数 |
 
-[`cpu-executor.ts`](../../src/platform/cpu-executor.ts) 的准入回调保护 L2/L3 取样；`stop()` 等待活动 loader 和 Worker，取消信号贯穿排队与数据库工作。浏览器断连、HTTP 超时、取消持久任务和远端已付费 Run 是不同动作。
+[`cpu-executor.ts`](../../../src/platform/cpu-executor.ts) 的准入回调保护 L2/L3 取样；`stop()` 等待活动 loader 和 Worker，取消信号贯穿排队与数据库工作。浏览器断连、HTTP 超时、取消持久任务和远端已付费 Run 是不同动作。
 
 ### 6.2 已有算法的真实成本与优化边界
 
@@ -176,7 +178,7 @@ research 按问题从授权集合准备有界输入；四种数据形状可复�
 
 | 路径 | 当前成本/风险 | 决定 |
 |---|---|---|
-| [范围查询](../../src/modules/research/scope.ts) | L1/L2 使用范围 SQL；扫描、排序与去重成本取决于实际成员、索引和执行计划 | 维持授权及结果重验，按真实瓶颈测量，不预先扩池或恢复不安全缓存 |
+| [范围查询](../../../src/modules/research/scope.ts) | L1/L2 使用范围 SQL；扫描、排序与去重成本取决于实际成员、索引和执行计划 | 维持授权及结果重验，按真实瓶颈测量，不预先扩池或恢复不安全缓存 |
 | L2 分词/词项 | 大致 O(T)，词项排序 O(U log U)；n-gram DF 为词项保留成员集合，JS Map/Set 开销不只 token 字节 | 先分字段字节预算与复用一次分词；top-K/两遍 DF 等只改实测热点，不能把逐块 top-K 相加当全局精确结果 |
 | L2 共现/对象重叠 | 词共现已限 14 个、对象矩阵已限 24 个；配对为有界维度，不是所有文档两两 O(N²) | 保留现有上界和语义，报告样本/对象截断；没有测量不为这些小矩阵换图数据库或近似算法 |
 | 稀疏 NMF | 每次迭代约 O(KZ + K²(D+V))，数值工作区 O(DK+KV+Z)，另有 JS 文档词频 Map；当前 K≤10、L3 V≤1200、I=18 | 不是密集 D×V，也不是已验证 50k 可快速完成。记录实际 D/T/Z、时间/RSS 与有效主题质量；先去重复核心，再考虑 typed CSR/减少中间 Map，收益不足就停 |
@@ -201,7 +203,7 @@ research 按问题从授权集合准备有界输入；四种数据形状可复�
 | **M3 · 统计与结构化输入** | research；支持 R6 全范围统计与分层文本分析 | L2 全范围数值与文本样本分开；低互动/时间分层、总字节预算、实际成员/字段与证据定位可核验；未知桶不冒零 |
 | **M4 · 多用户与衍生材料消费** | R7 联验已实现的 Viewer RSS 与可选翻译，执行及混合负载闭环由 R Fix 维护 | RSS 去重/配额；双语 canonical 不变、删权失效与本地翻译负载 |
 
-**推进关系：** 沿已合入基座补验收，不重复实施 M0–M3；新供给须验证真实覆盖、费用、字段和删除。R6 首阶段以[全范围统计与分层样本](deep-analysis-r6.md)为准，不将新供给候选当必做项目。
+**推进关系：** 沿已合入基座补验收，不重复实施 M0–M3；新供给须验证真实覆盖、费用、字段和删除。R6 首阶段以[全范围统计与分层样本](../../plans/deep-analysis-r6.md)为准，不将新供给候选当必做项目。
 
 涉及同一 `worker.ts/tasks.ts` 或 contracts 文件时，以具体切片协调拥有者，避免两个线程各重写一版；R7 继续独立 worktree。新增 DTO/方法版本由后端真实实现发布，前端不调用文档中的拟议协议。
 
@@ -228,4 +230,4 @@ R6 根据所需的可信覆盖、字段、可复核输入和资源边界推进�
 - [TwitterAPIs 高级搜索](https://docs.twitterapis.com/docs/reference/search/tweet-advanced-search)：约 20 条/页、cursor、`count` 不受理为精确页长、完整 query 511 UTF-8 字节；价格/能力在实施时再核验，不与 TwitterAPI.io 文档混用。
 - [Kaix 当前输入/输出说明](https://apify.com/kaix/reddit-scraper/input-schema)：相对 time、排序、maxItems、评论与元数据的公开说明；不证明仓内固定 build `0.2.25` 已支持最新版全部字段/完整线程，更不证明任意历史查询。
 - [Apify Dataset API](https://docs.apify.com/api/v2/dataset-items-get)：stored item 的 offset、`clean/skipEmpty/unwind` 与分页/输出的区别；当前不改已完成 raw offset 回收链。
-- 新接口/场景与数据资格继续见 [R6 供给采用](deep-analysis-r6.md#3-供给采用接口字段和结论逐项对应)和[公开交付限制](deep-analysis-r6.md#63-数据资格与交付限制)。买到执行能力不证明任意存储、商业展示、再分发或模型外发均已获许可。
+- 新接口/场景与数据资格继续见 [R6 供给采用](../../plans/deep-analysis-r6.md)和[公开交付限制](../../plans/deep-analysis-r6.md)。买到执行能力不证明任意存储、商业展示、再分发或模型外发均已获许可。

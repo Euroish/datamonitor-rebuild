@@ -3,7 +3,7 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { buildApp } from "../../apps/api/src/app";
 import { bootstrapOwner } from "../../src/modules/access/sql";
-import { startWorker, workOnce } from "../../src/modules/collection/worker";
+import { pruneCollectionJobs, startWorker, workOnce } from "../../src/modules/collection/dispatch";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import { BlueskyAppViewContentConnector } from "../../src/connectors/bluesky/bluesky-appview-content.connector";
 import { scheduleDueSourcesOnce } from "../../src/modules/collection/schedule";
@@ -15,7 +15,6 @@ const origin = "http://workbench.test";
 
 test("PG16 stages share one batch, reserve per Run, and do not replay an uncertain hydration", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   await db.pool.query(`UPDATE source_provider_budget SET enabled=true, daily_requests=30,
     monthly_requests=30, daily_resources=20000, monthly_resources=20000 WHERE provider='kaix'`);
@@ -51,6 +50,7 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
   });
   const app = await buildApp({ pool: db.pool, sessionSecret: "staged-fixture-".repeat(3), origin, secureCookies: false, providers: [connector] });
   t.after(() => app.close());
+  t.after(db.close);
   const login = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { origin },
     payload: { email: "owner@example.test", password: "fixture-password-123" } });
   const headers = { cookie: login.headers["set-cookie"]!.toString().split(";")[0], origin };
@@ -126,7 +126,6 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
 });
 test("PG16 paid state resumes after interruption, fences unknown starts, budgets, cancellation and stale leases", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   let mode: "success" | "interrupt" | "pause" = "success",
     posts = 0,
@@ -230,6 +229,7 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
   });
   await app.ready();
   t.after(() => app.close());
+  t.after(db.close);
   const login = await app.inject({
     method: "POST",
     url: "/v1/auth/login",
@@ -714,36 +714,24 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
         CASE WHEN kind='push' THEN 'ingest' ELSE 'radar' END,'feed',now()-interval '2 days',now()-interval '1 day',1,1,
         now(),now()-age,now()-age,request_key,ingest_key,provider_state
       FROM collection_source cs CROSS JOIN (
-        VALUES ('expired', interval '20 days', NULL, NULL, '{}'::jsonb),
-               ('manual', interval '20 days', 'old-manual-key', NULL, '{}'::jsonb),
-               ('push', interval '20 days', NULL, 'old-ingest-key', '{}'::jsonb),
-               ('unknown', interval '20 days', NULL, NULL, '{"phase":"unknown"}'::jsonb),
-               ('resolved', interval '20 days', NULL, NULL, '{"phase":"resolved"}'::jsonb),
-               ('paid', interval '20 days', NULL, NULL, '{"phase":"committed","runId":"paidRun"}'::jsonb),
-               ('staged', interval '20 days', NULL, NULL, '{"completedRuns":[{"runId":"stageRun"}]}'::jsonb)
+        VALUES ('expired', interval '100 days', NULL, NULL, '{}'::jsonb),
+               ('manual', interval '100 days', 'old-manual-key', NULL, '{}'::jsonb),
+               ('push', interval '100 days', NULL, 'old-ingest-key', '{}'::jsonb),
+               ('unknown', interval '100 days', NULL, NULL, '{"phase":"unknown"}'::jsonb),
+               ('resolved', interval '100 days', NULL, NULL, '{"phase":"resolved"}'::jsonb),
+               ('paid', interval '100 days', NULL, NULL, '{"phase":"committed","runId":"paidRun"}'::jsonb),
+               ('staged', interval '100 days', NULL, NULL, '{"completedRuns":[{"runId":"stageRun"}]}'::jsonb)
         UNION ALL
         SELECT 'new',make_interval(hours=>age),NULL,NULL,'{}'::jsonb FROM generate_series(1,5) age
       ) jobs(kind,age,request_key,ingest_key,provider_state)
       WHERE cs.label='Fixture feed'
-      RETURNING id,request_key,ingest_key,provider_state->>'phase' AS phase,finished_at < now()-interval '14 days' AS aged`);
+      RETURNING id,request_key,ingest_key,provider_state->>'phase' AS phase,finished_at < now()-interval '90 days' AS aged`);
     const aged = rows.filter(row => row.aged);
     assert.equal(aged.length, 7);
     const expired = aged.find(row => !row.request_key && !row.ingest_key && !row.phase);
-    const worker = startWorker(db.pool, []);
-    try {
-      for (let attempt = 0; attempt < 40; attempt++) {
-        const kept = await db.pool.query("SELECT id FROM source_collection_job WHERE id=ANY($1::uuid[])", [aged.map(row => row.id)]);
-        const keptIds = new Set(kept.rows.map(row => row.id));
-        if (!keptIds.has(expired.id)) {
-          assert.deepEqual(keptIds, new Set(aged.filter(row => row !== expired).map(row => row.id)));
-          return;
-        }
-        await new Promise(resolve => setTimeout(resolve, 25));
-      }
-      assert.fail("Worker did not remove the eligible expired job");
-    } finally {
-      await worker.stop();
-    }
+    assert.equal(await pruneCollectionJobs(db.pool), 1);
+    const kept = await db.pool.query("SELECT id FROM source_collection_job WHERE id=ANY($1::uuid[])", [aged.map(row => row.id)]);
+    assert.deepEqual(new Set(kept.rows.map(row => row.id)), new Set(aged.filter(row => row !== expired).map(row => row.id)));
   });
 
 });
@@ -756,7 +744,6 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
     else process.env.KAIX_MAX_CONCURRENT_JOBS = previous;
   });
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   await db.pool.query(`UPDATE source_provider_budget SET enabled=true, daily_requests=40, monthly_requests=40,
     daily_resources=2000, monthly_resources=2000, minimum_interval_ms=0 WHERE provider IN ('kaix','feed')`);
@@ -801,6 +788,7 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
   const providers = [kaix, feed];
   const app = await buildApp({ pool: db.pool, sessionSecret: "pool-fixture-".repeat(3), origin, secureCookies: false, providers });
   t.after(() => app.close());
+  t.after(db.close);
   const login = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { origin },
     payload: { email: "owner@example.test", password: "fixture-password-123" } });
   assert.equal(login.statusCode, 200, login.body);

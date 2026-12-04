@@ -16,7 +16,6 @@ function fixtureCode(seed: Buffer, step: number) {
 
 test("PG16 administrator MFA pre-auth challenge, step-up, replay defense and break-glass recovery", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   const origin = "https://mfa.example.test";
   const password = "fixture-administrator-password";
   const email = "owner@example.test";
@@ -28,6 +27,7 @@ test("PG16 administrator MFA pre-auth challenge, step-up, replay defense and bre
     pool: db.pool, origin, sessionSecret: "fixture-administrator-mfa-session-key", mfa: { key, required: true },
   });
   t.after(() => app.close());
+  t.after(db.close);
   const post = (url: string, payload?: object, cookie?: string) => app.inject({
     method: "POST", url, payload, headers: { origin, ...(cookie ? { cookie } : {}) },
   });

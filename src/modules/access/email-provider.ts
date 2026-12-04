@@ -11,7 +11,6 @@ export function accountEmailProvider(env: NodeJS.ProcessEnv, origin: string, req
   const url = new URL(origin);
   if (!apiKey || !from || !secret || !siteKey || url.protocol !== "https:")
     throw new Error("Account email requires HTTPS, Resend sender and key, and Turnstile keys");
-  let sending = 0;
   let verifying = 0;
 
   return {
@@ -37,8 +36,6 @@ export function accountEmailProvider(env: NodeJS.ProcessEnv, origin: string, req
       }
     },
     async send(to: string, purpose: AccountEmailPurpose, token: string, requestKey: string) {
-      if (sending >= 2) return false;
-      sending++;
       try {
         const link = new URL("/account/confirm", url.origin);
         link.hash = new URLSearchParams({ purpose, token }).toString();
@@ -47,12 +44,15 @@ export function accountEmailProvider(env: NodeJS.ProcessEnv, origin: string, req
           verify: "Verify your SIFTLINE email / 验证 SIFTLINE 邮箱",
           reset: "Reset your SIFTLINE password / 重置 SIFTLINE 密码",
         };
+        const text = purpose === "register"
+          ? `Your SIFTLINE verification code / SIFTLINE 注册验证码：${token}\n\nValid for 15 minutes. Ignore this message if you did not request it.\n验证码 15 分钟内有效。如非本人操作，请忽略此邮件。`
+          : `${link.href}\n\nThis link expires in 15 minutes. Ignore this message if you did not request it.\n链接 15 分钟内有效。如非本人操作，请忽略此邮件。`;
         const response = await request("https://api.resend.com/emails", {
           method: "POST",
           headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", "Idempotency-Key": requestKey },
           body: JSON.stringify({
             from, to: [to], subject: subjects[purpose],
-            text: `${link.href}\n\nThis link expires in 15 minutes. Ignore this message if you did not request it.\n链接 15 分钟内有效。如非本人操作，请忽略此邮件。`,
+            text,
           }),
           redirect: "error",
           signal: AbortSignal.timeout(5000),
@@ -61,8 +61,6 @@ export function accountEmailProvider(env: NodeJS.ProcessEnv, origin: string, req
         return response.ok;
       } catch {
         return false;
-      } finally {
-        sending--;
       }
     },
   };

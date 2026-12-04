@@ -5,11 +5,12 @@ import type { MonitorResearchDiscoveryRequest, MonitorResearchDiscoveryResponse,
 import type { CpuExecutor } from "../../platform/cpu-executor";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
+import { withResearchRead } from "./read-gate";
 import { analysisRequestHash, publishAnalysisResult, readAnalysisResult, readEvidenceBuckets } from "./analysis-result";
 import type { DiscoveryAnalysisJob } from "./discovery-analysis";
 import { evidenceRecords } from "./evidence-index";
 import { materializeDiscoveryEvidence } from "./materialize-evidence";
-import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, type ResearchSampleSource, type ResearchTextSample } from "./sample-snapshot";
+import { describeResearchSample, loadResearchSample, RESEARCH_SAMPLE_BUDGET_MS, type LinkedResearchSource } from "./sample-snapshot";
 import { DISCOVERY_TOKEN_LIMIT } from "./text-sample";
 
 const METHOD = "en-zh-keyword-discovery-v1";
@@ -35,7 +36,7 @@ async function discover(
   pool: Pool, actor: Actor, source: { monitorId: string }, input: MonitorResearchDiscoveryRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<Omit<MonitorResearchDiscoveryResponse, "monitorId">>;
 async function discover(
-  pool: Pool, actor: Actor, source: ResearchSampleSource,
+  pool: Pool, actor: Actor, source: LinkedResearchSource,
   input: ResearchDiscoveryRequest | MonitorResearchDiscoveryRequest, cpuExecutor: CpuExecutor, signal?: AbortSignal,
 ): Promise<Omit<MonitorResearchDiscoveryResponse, "monitorId">> {
   const scope = input.scope ?? {};
@@ -60,20 +61,16 @@ async function discover(
       });
   }
   const started = Date.now();
-  let snapshot: ResearchTextSample | undefined;
-  const analyzed = await cpuExecutor.run<DiscoveryResult>(async () => {
-    if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");
-    snapshot = await transaction(pool, (client) => loadResearchSample(client, actor, source, scope, selection), signal);
-    const remaining = RESEARCH_SAMPLE_BUDGET_MS - (Date.now() - started);
-    if (remaining <= 1_000) fail(503, "Research analysis timed out");
-    return {
-      sourceEntry: "src/modules/research/discovery-analysis.ts",
-      compiledEntry: "dist/src/modules/research/discovery-analysis.js",
-      workerData: { documents: snapshot.documents, collectEvidenceIndex: true } satisfies DiscoveryAnalysisJob,
-      timeoutMs: Math.min(12_000, remaining), memoryMb: 192,
-    };
+  const snapshot = await withResearchRead((readSignal) =>
+    transaction(pool, (client) => loadResearchSample(client, actor, source, scope, selection), readSignal), signal);
+  const remaining = RESEARCH_SAMPLE_BUDGET_MS - (Date.now() - started);
+  if (remaining <= 1_000) fail(503, "Research analysis timed out");
+  const analyzed = await cpuExecutor.run<DiscoveryResult>({
+    sourceEntry: "src/modules/research/discovery-analysis.ts",
+    compiledEntry: "dist/src/modules/research/discovery-analysis.js",
+    workerData: { documents: snapshot.documents, collectEvidenceIndex: true } satisfies DiscoveryAnalysisJob,
+    timeoutMs: Math.min(12_000, remaining),
   }, signal);
-  if (!snapshot) fail(503, "Research analysis did not load its input");
   const { evidenceIndex, ...result } = analyzed;
   if (!evidenceIndex) fail(503, "Research evidence index was not produced");
   if (Date.now() - started >= RESEARCH_SAMPLE_BUDGET_MS) fail(503, "Research analysis timed out");

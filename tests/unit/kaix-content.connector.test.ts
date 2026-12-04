@@ -5,7 +5,8 @@ import { createServer, type RequestListener } from "node:http";
 import { ContentProviderError } from "../../src/connectors/shared/content-provider.interface";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import { resolveKaixConfig } from "../../src/connectors/reddit/kaix.config";
-import { classifyJobFailure, providerMaxConcurrentRuns } from "../../src/modules/collection/worker";
+import { classifyJobFailure } from "../../src/modules/collection/runner";
+import { providerMaxConcurrentRuns } from "../../src/modules/collection/dispatch";
 import type {
   CollectionSource,
   JsonValue,

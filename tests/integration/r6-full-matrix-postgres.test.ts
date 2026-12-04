@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import test from "node:test";
 import { buildApp } from "../../apps/api/src/app";
 import type { Actor } from "../../packages/contracts/src/access";
@@ -11,7 +11,6 @@ import { afterFirstCommit, testDatabase } from "../helpers/database";
 
 test("R6 can analyze all records and full stored text within explicit bounds", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   const userId = randomUUID(), sourceId = randomUUID(), projectId = randomUUID(), monitorId = randomUUID();
   await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'r6-full@example.test','owner','active')", [userId]);
   const session = await createSession(db.pool, userId, "browser", [], null, 1);
@@ -27,14 +26,15 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   await db.pool.query("INSERT INTO intel_monitor_source(monitor_id,collection_source_id) VALUES($1,$2)", [monitorId, sourceId]);
   await db.pool.query(`WITH inserted AS (
     INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
-      availability,engagement_score,content_evidence_key,content_version_fetched_at)
+      availability,engagement_score,content_evidence_key,content_version_fetched_at,has_text,eligible_text)
     SELECT gen_random_uuid(),$1,'post','r6-full-' || n,
       CASE WHEN n=705 THEN repeat('x',4100) || '. I contacted Jackery support.'
+           WHEN n=4 THEN 'Jackery support was responsive. I need Jackery support to answer.'
            WHEN n%4=0 THEN 'Jackery support was responsive.'
            WHEN n%4=1 THEN 'Jackery support did not reply.'
            WHEN n%4=2 THEN 'Jackery works. Support was helpful.'
            ELSE 'Goal Zero support was unhelpful, so I bought a Jackery.' END,
-      TIMESTAMPTZ '2026-01-01' + (n % 360) * INTERVAL '1 day', NOW(),NOW(),'available',n%100,'fixture',NOW()
+      TIMESTAMPTZ '2026-01-01' + (n % 360) * INTERVAL '1 day', NOW(),NOW(),'available',n%100,'fixture',NOW(),true,true
     FROM generate_series(1,705) n RETURNING id
   ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
     SELECT $2,id,NOW(),NOW() FROM inserted`, [platform.id, sourceId]);
@@ -60,6 +60,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   const origin = "http://r6-full.test", sessionSecret = "r6-full-session-secret-".repeat(2);
   const app = await buildApp({ pool: db.pool, sessionSecret, origin, secureCookies: false });
   t.after(() => app.close());
+  t.after(db.close);
   const signature = createHmac("sha256", sessionSecret).update(session.token).digest("hex");
   const headers = { origin, cookie: `app_session=${session.token}.${signature}` };
   const projectApi = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`,
@@ -68,6 +69,52 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   assert.equal(projectApi.statusCode, 200, projectApi.body);
   assert.equal(projectApi.json().cells[0].evidence.length, 5);
   assert.equal(projectApi.json().method.projection, "postgres_full_title_body_v1");
+  const needsInput = { ...input, identifyNeedExpressions: true };
+  const needs = await runMentionMatrix(db.pool, actor, projectId, needsInput, cpu);
+  const candidate = needs.cells[0].needExpressionCandidates!;
+  assert.equal(candidate.contentCount, 1);
+  const evidence = candidate.evidence[0];
+  const needsPage = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
+    payload: { ...needsInput, evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 0, limit: 5,
+      needExpressionsOnly: true, resultId: needs.resultId, expectedFingerprint: needs.analysisFingerprint } } });
+  assert.equal(needsPage.statusCode, 200, needsPage.body);
+  assert.deepEqual(needsPage.json().cells[0].needExpressionCandidates.evidence[0], evidence);
+  const reviewInput = { claim: "The user needs support", resultId: needs.resultId,
+    expectedFingerprint: needs.analysisFingerprint, entries: [{ objectLabel: "Jackery", attributeLabel: "support", verdict: "supports" as const,
+      reference: { contentId: evidence.contentId, field: evidence.field, projectionSha256: evidence.projectionSha256,
+        objectStart: evidence.objectMatch.start, objectEnd: evidence.objectMatch.end,
+        attributeStart: evidence.attributeMatch.start, attributeEnd: evidence.attributeMatch.end } }] };
+  const review = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
+    payload: { ...needsInput, review: reviewInput } });
+  assert.equal(review.statusCode, 200, review.body);
+  assert.deepEqual(review.json().cells[0].review.evidence[0].evidence, evidence);
+  assert.equal(review.json().review.population, "co_mentions");
+  const ref = reviewInput.entries[0].reference;
+  const existingFingerprint = createHash("sha256").update(JSON.stringify({ resultId: needs.resultId,
+    analysisFingerprint: needs.analysisFingerprint, reviewer: userId, claim: reviewInput.claim,
+    entries: [JSON.stringify([0, 0, "supports", ref.contentId, ref.field, ref.projectionSha256,
+      ref.objectStart, ref.objectEnd, ref.attributeStart, ref.attributeEnd])] })).digest("hex");
+  assert.equal(review.json().review.reviewFingerprint, existingFingerprint);
+  assert.equal(review.json().review.candidateCount, 529);
+  assert.equal(review.json().review.unreviewedCandidateCount, 528);
+  const needsReview = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
+    payload: { ...needsInput, review: { ...reviewInput, population: "need_expressions" } } });
+  assert.equal(needsReview.statusCode, 200, needsReview.body);
+  assert.deepEqual([needsReview.json().review.candidateCount, needsReview.json().review.reviewedCount,
+    needsReview.json().review.unreviewedCandidateCount], [1, 1, 0]);
+  assert.equal(needsReview.json().cells[0].review.candidateCount, 1);
+  assert.notEqual(needsReview.json().review.reviewFingerprint, review.json().review.reviewFingerprint);
+  const emptyReview = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
+    payload: { ...needsInput, review: { ...reviewInput, population: "need_expressions", entries: [] } } });
+  assert.equal(emptyReview.statusCode, 200, emptyReview.body);
+  assert.deepEqual([emptyReview.json().review.candidateCount, emptyReview.json().review.unreviewedCandidateCount], [1, 1]);
+  const other = needs.cells[0].evidence.find((item) => item.contentId !== evidence.contentId)!;
+  const invalidReview = await app.inject({ method: "POST", url: `/v1/projects/${projectId}/research/mention-matrix`, headers,
+    payload: { ...needsInput, review: { ...reviewInput, population: "need_expressions", entries: [{ ...reviewInput.entries[0],
+      reference: { contentId: other.contentId, field: other.field, projectionSha256: other.projectionSha256,
+        objectStart: other.objectMatch.start, objectEnd: other.objectMatch.end,
+        attributeStart: other.attributeMatch.start, attributeEnd: other.attributeMatch.end } }] } } });
+  assert.equal(invalidReview.statusCode, 422, invalidReview.body);
   const monitorApi = await app.inject({ method: "POST", url: `/v1/intelligence/monitors/${monitorId}/research/mention-matrix`,
     headers, payload: input });
   assert.equal(monitorApi.statusCode, 200, monitorApi.body);
@@ -76,7 +123,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
 
   const changing: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      const ready = typeof job === "function" ? await job() : job;
+      const ready = job;
       const analysis = analyzeMentionMatrix(ready.workerData as MentionAnalysisJob);
       await db.pool.query("UPDATE content SET body_text=replace(body_text,'support','service') WHERE external_id='r6-full-705'");
       return analysis as T;
@@ -90,7 +137,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     run: (executor: CpuExecutor) => Promise<unknown>, statusCode: number) => {
     const executor: CpuExecutor = {
       async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-        const ready = typeof job === "function" ? await job() : job;
+        const ready = job;
         const analysis = analyzeMentionMatrix(ready.workerData as MentionAnalysisJob);
         await change();
         return analysis as T;
@@ -151,8 +198,8 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
 
   await db.pool.query(`WITH inserted AS (
     INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
-      availability,engagement_score,content_evidence_key,content_version_fetched_at)
-    SELECT gen_random_uuid(),$1,'post','r6-sample-extra-' || n,'Jackery support.',NOW(),NOW(),NOW(),'available',0,'fixture',NOW()
+      availability,engagement_score,content_evidence_key,content_version_fetched_at,has_text,eligible_text)
+    SELECT gen_random_uuid(),$1,'post','r6-sample-extra-' || n,'Jackery support.',NOW(),NOW(),NOW(),'available',0,'fixture',NOW(),true,true
     FROM generate_series(1,4300) n RETURNING id
   ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
     SELECT $2,id,NOW(),NOW() FROM inserted`, [platform.id, sourceId]);
@@ -164,7 +211,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   );
   const changingRank: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      const ready = typeof job === "function" ? await job() : job;
+      const ready = job;
       const analysis = analyzeMentionMatrix(ready.workerData as MentionAnalysisJob);
       await db.pool.query("UPDATE content SET engagement_score=-1 WHERE id=$1", [outside.id]);
       return analysis as T;
@@ -183,7 +230,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
   await db.pool.query("DELETE FROM content_discovery WHERE collection_source_id=$1 AND content_id IN (SELECT id FROM content WHERE external_id LIKE 'r6-sample-extra-%')", [sourceId]);
   const captureLarge: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      const ready = typeof job === "function" ? await job() : job;
+      const ready = job;
       assert.equal((ready.workerData as MentionAnalysisJob).documents.length, 705);
       return Object.assign([], { evidenceIndex: [] }) as T;
     },
@@ -198,8 +245,7 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
 
   let executions = 0;
   const noWorker: CpuExecutor = {
-    async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      if (typeof job === "function") await job();
+    async run<T>(_job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
       executions++;
       throw new Error("the full analysis should not have started");
     },
@@ -218,8 +264,8 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     [Array.from({ length: 100 }, (_, i) => `r6-full-${i + 1}`)]);
   await db.pool.query(`WITH inserted AS (
     INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
-      availability,engagement_score,content_evidence_key,content_version_fetched_at)
-    SELECT gen_random_uuid(),$1,'post','r6-full-extra-' || n,'Jackery support',NOW(),NOW(),NOW(),'available',0,'fixture',NOW()
+      availability,engagement_score,content_evidence_key,content_version_fetched_at,has_text,eligible_text)
+    SELECT gen_random_uuid(),$1,'post','r6-full-extra-' || n,'Jackery support',NOW(),NOW(),NOW(),'available',0,'fixture',NOW(),true,true
     FROM generate_series(1,9296) n RETURNING id,external_id
   ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
     SELECT $2,id,NOW(),NOW() FROM inserted WHERE external_id <> 'r6-full-extra-9296'`, [platform.id, sourceId]);

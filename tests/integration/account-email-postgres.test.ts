@@ -13,7 +13,6 @@ const nextPassword = "another-long-unique-test-password";
 
 test("PG16 email ownership, password reset, invitation binding, and atomic challenge consumption", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, initialPassword, "owner@example.test");
   const sent = new Map<string, { token: string; purpose: string }>();
   const app = await buildApp({
@@ -28,6 +27,7 @@ test("PG16 email ownership, password reset, invitation binding, and atomic chall
     },
   });
   t.after(() => app.close());
+  t.after(db.close);
   const post = (url: string, payload: object, cookie?: string, remoteAddress?: string) =>
     app.inject({ method: "POST", url, payload, headers: { origin, ...(cookie ? { cookie } : {}) }, remoteAddress });
   const login = (email: string, password: string) => post("/v1/auth/login", { email, password });
@@ -46,17 +46,25 @@ test("PG16 email ownership, password reset, invitation binding, and atomic chall
   const start = (recipient: string, proof = "fixture-register") =>
     post("/v1/auth/email/register/start", { email: recipient, invite: code, proof });
   assert.equal((await start(email, "bad")).statusCode, 422);
-  assert.deepEqual((await start("other@example.test")).json(), { accepted: true });
+  const rejected = await start("other@example.test");
+  assert.equal(rejected.statusCode, 202);
+  assert.equal(rejected.json().accepted, true);
+  assert.match(rejected.json().challengeId, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(sent.size, 0);
   assert.equal((await post("/v1/auth/register", { email, password: initialPassword, invite: code })).statusCode, 403);
-  assert.deepEqual((await start(email)).json(), { accepted: true });
+  const accepted = await start(email);
+  assert.equal(accepted.statusCode, 202);
+  assert.equal(accepted.json().accepted, true);
   assert.equal((await db.pool.query("SELECT 1 FROM app_user WHERE email=$1", [email])).rowCount, 0);
   const registration = sent.get(email)!;
   assert.equal(registration.purpose, "register");
   const stored = await db.pool.query("SELECT token_hash FROM app_auth_challenge WHERE email=$1", [email]);
   assert.match(stored.rows[0].token_hash, /^[a-f0-9]{64}$/);
   assert.notEqual(stored.rows[0].token_hash, registration.token);
-  const finish = (password: string) => post("/v1/auth/email/register/finish", { token: registration.token, password });
+  assert.match(registration.token, /^[0-9]{6}$/);
+  const finish = (password: string) => post("/v1/auth/email/register/finish", {
+    challengeId: accepted.json().challengeId, code: registration.token, password,
+  });
   assert.equal((await finish("passwordpassword")).statusCode, 422);
   const results = await Promise.all([finish(initialPassword), finish(initialPassword)]);
   assert.deepEqual(results.map((response) => response.statusCode).sort(), [200, 422]);
@@ -82,7 +90,6 @@ test("PG16 email ownership, password reset, invitation binding, and atomic chall
 
 test("PG16 public email signup grants bounded self-service without granting operations access", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   const sent = new Map<string, string>();
   const kaix = new KaixContentConnector({ networkEnabled: true, apiToken: "fixture-only" }, async () => {
     throw new Error("This signup fixture must not contact a supplier");
@@ -99,6 +106,7 @@ test("PG16 public email signup grants bounded self-service without granting oper
     },
   });
   t.after(() => app.close());
+  t.after(db.close);
   const post = (url: string, payload: object, cookie?: string) => app.inject({
     method: "POST", url, payload, headers: { origin, ...(cookie ? { cookie } : {}) },
   });
@@ -106,10 +114,12 @@ test("PG16 public email signup grants bounded self-service without granting oper
   assert.equal(session.json().publicRegistration, true);
   const email = "self-service@example.test";
   const start = await post("/v1/auth/email/register/start", { email, proof: "fixture-register" });
-  assert.equal(start.statusCode, 200, start.body);
+  assert.equal(start.statusCode, 202, start.body);
   assert.ok(sent.has(email));
   assert.equal((await db.pool.query("SELECT id FROM app_user WHERE email=$1", [email])).rowCount, 0);
-  const finish = await post("/v1/auth/email/register/finish", { token: sent.get(email), password: initialPassword });
+  const finish = await post("/v1/auth/email/register/finish", {
+    challengeId: start.json().challengeId, code: sent.get(email), password: initialPassword,
+  });
   assert.equal(finish.statusCode, 200, finish.body);
   const login = await post("/v1/auth/login", { email, password: initialPassword });
   assert.equal(login.statusCode, 200, login.body);

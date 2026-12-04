@@ -1,432 +1,155 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
+import type { Static } from "@sinclair/typebox";
 import type { Actor } from "../../../packages/contracts/src/access";
-import type {
-  ContentTranslationDto,
-  ContentTranslationVariantValue,
-} from "../../../packages/contracts/src/content";
-import type { TextTranslator } from "../../platform/text-translator";
+import type { ContentTranslationDto, ContentTranslationVariantValue, TranslationFragmentDto, SubmitContentTranslations } from "../../../packages/contracts/src/content";
 import { fail } from "../../shared/errors";
-import {
-  extractKeySummary,
-  TRANSLATION_PROMPT_VERSION,
-  type ExtractedKeySummary,
-} from "../../shared/text/summary-extract";
+import { extractKeySummary } from "../../shared/text/summary-extract";
+import { sha256, translationSegments } from "../../shared/text/translation-segments";
+import { transaction } from "../../storage/db";
 import { compileContentFilter, contentSelect, type ContentVisibilityResolver } from "./search";
+import type { ContentTranslationRuntime } from "./translation-runtime";
 
 export const DEFAULT_TRANSLATION_TARGET_LANG = "zh-CN";
-
 export interface TranslatableContentInput {
-  id: string;
-  title: string | null;
-  text: string | null;
-  language?: string | null;
+  id: string; title: string | null; text: string | null; language?: string | null;
+}
+type Selection = Static<typeof SubmitContentTranslations>["items"];
+
+export function contentTranslationFragments(item: TranslatableContentInput, variant: ContentTranslationVariantValue): {
+  sourceVersion: string; fragments: TranslationFragmentDto[];
+} {
+  const sourceVersion = sha256(JSON.stringify([item.title, item.text, item.language ?? null]));
+  const segment = (field: string, text: string) => translationSegments({ contentId: item.id, field, text, sourceVersion, language: item.language });
+  if (variant === "body") return { sourceVersion, fragments: segment("body_text", item.text ?? "") };
+  const summary = extractKeySummary({ title: item.title, text: item.text, declaredLanguage: item.language, variant });
+  return { sourceVersion, fragments: [
+    ...segment("title", summary.title ?? ""),
+    ...summary.sentences.flatMap((text, index) => segment(`${variant}.${index}`, text)),
+  ] };
 }
 
-const inFlightTranslations = new Map<string, Promise<ContentTranslationDto>>();
-
-function makeSingleflightKey(contentHash: string, targetLang: string, variant: ContentTranslationVariantValue): string {
-  return `${contentHash}:${targetLang}:${variant}:${TRANSLATION_PROMPT_VERSION}`;
+function dto(item: TranslatableContentInput, variant: ContentTranslationVariantValue, sourceVersion: string,
+  fragments: TranslationFragmentDto[], nextCursor: string | null): ContentTranslationDto {
+  const needed = fragments.filter(f => f.status !== "not_needed");
+  const status = !fragments.length && nextCursor ? "deferred" : !needed.length ? "not_needed" : needed.every(f => f.status === "ready") ? "ready"
+    : needed.some(f => f.status === "pending") ? "pending" : needed.some(f => f.status === "deferred") ? "deferred" : "unavailable";
+  const points = fragments.filter(f => f.field !== "title" && f.status === "ready").map(f => f.translation!);
+  return { contentId: item.id, targetLang: DEFAULT_TRANSLATION_TARGET_LANG, variant, status,
+    sourceLang: fragments[0]?.sourceLang ?? null, provider: null,
+    title: fragments.find(f => f.field === "title" && f.status === "ready")?.translation ?? null,
+    summary: points.length ? points.join(" ") : null, keyPoints: points, translatedAt: null,
+    sourceVersion, fragments, nextCursor };
 }
 
-function buildNotNeeded(
-  contentId: string,
-  targetLang: string,
-  variant: ContentTranslationVariantValue,
-  sourceLang: string | null,
-): ContentTranslationDto {
-  return {
-    contentId,
-    targetLang,
-    variant,
-    status: "not_needed",
-    sourceLang,
-    provider: null,
-    title: null,
-    summary: null,
-    keyPoints: [],
-    translatedAt: null,
-  };
-}
-
-function buildPendingOrUnavailable(
-  contentId: string,
-  targetLang: string,
-  variant: ContentTranslationVariantValue,
-  sourceLang: string | null,
-  status: "pending" | "unavailable",
-): ContentTranslationDto {
-  return {
-    contentId,
-    targetLang,
-    variant,
-    status,
-    sourceLang,
-    provider: null,
-    title: null,
-    summary: null,
-    keyPoints: [],
-    translatedAt: null,
-  };
-}
-
-function mapTranslationRow(
-  contentId: string,
-  row: import("pg").QueryResultRow,
-): ContentTranslationDto {
-  const keyPoints = Array.isArray(row.key_points_translated)
-    ? row.key_points_translated.filter((x: unknown): x is string => typeof x === "string" && x.trim().length > 0)
-    : [];
-  const status = row.status === "ready" ? "ready" : row.status === "not_needed" ? "not_needed" : "unavailable";
-  return {
-    contentId,
-    targetLang: row.target_lang,
-    variant: row.variant,
-    status,
-    sourceLang: row.source_lang ?? null,
-    provider: row.provider ?? null,
-    title: row.title_translated ?? null,
-    summary: row.summary_translated ?? null,
-    keyPoints,
-    translatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : null,
-  };
-}
-
-export async function loadCachedTranslationsByContentIds(
-  pool: Pool,
-  contentIds: readonly string[],
-  targetLang = DEFAULT_TRANSLATION_TARGET_LANG,
-  variant: ContentTranslationVariantValue = "card",
-): Promise<Map<string, ContentTranslationDto>> {
-  const out = new Map<string, ContentTranslationDto>();
-  if (!contentIds.length) return out;
-  const { rows } = await pool.query(
-    `SELECT content_id, target_lang, variant, source_lang, status, provider,
-            title_translated, summary_translated, key_points_translated, updated_at
-     FROM content_translation
-     WHERE content_id = ANY($1::uuid[])
-       AND target_lang = $2
-       AND variant = $3
-       AND prompt_version = $4
-       AND status = 'ready'`,
-    [contentIds, targetLang, variant, TRANSLATION_PROMPT_VERSION],
-  );
-  for (const row of rows) {
-    if (row.content_id) out.set(row.content_id, mapTranslationRow(row.content_id, row));
-  }
-  return out;
-}
-
-async function computeAndPersistTranslation(
-  pool: Pool,
-  translator: TextTranslator,
-  contentId: string,
-  extracted: ExtractedKeySummary,
-  targetLang: string,
-  variant: ContentTranslationVariantValue,
-  signal?: AbortSignal,
-): Promise<ContentTranslationDto> {
-  const key = makeSingleflightKey(extracted.contentHash, targetLang, variant);
-  const existingPromise = inFlightTranslations.get(key);
-  if (existingPromise) {
-    const resolved = await existingPromise;
-    return { ...resolved, contentId };
-  }
-
-  const job = (async (): Promise<ContentTranslationDto> => {
-    const pieces: string[] = [];
-    const hasTitle = Boolean(extracted.title);
-    if (extracted.title) pieces.push(extracted.title);
-    for (const sentence of extracted.sentences) pieces.push(sentence);
-
-    if (!pieces.length) {
-      return buildNotNeeded(contentId, targetLang, variant, extracted.detectedSourceLang);
-    }
-
-    try {
-      const translated = await translator.translateTexts({
-        texts: pieces,
-        from: extracted.detectedSourceLang ?? "en",
-        to: targetLang,
-        signal,
-      });
-
-      const titleTranslated = hasTitle ? (translated[0]?.trim() || null) : null;
-      const keyPointsTranslated = (hasTitle ? translated.slice(1) : translated)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const summaryTranslated = keyPointsTranslated.length > 0 ? keyPointsTranslated.join(" ") : null;
-
-      const { rows: [saved] } = await pool.query(
-        `INSERT INTO content_translation(
-           content_hash, target_lang, variant, prompt_version, content_id, source_lang,
-           status, provider, title_translated, summary_translated, key_points_translated,
-           source_key_points, error_reason, created_at, updated_at
-         )
-         VALUES ($1,$2,$3,$4,$5,$6,'ready',$7,$8,$9,$10::jsonb,$11::jsonb,NULL,NOW(),NOW())
-         ON CONFLICT (content_hash, target_lang, variant, prompt_version) DO UPDATE
-         SET content_id = COALESCE(content_translation.content_id, EXCLUDED.content_id),
-             status = 'ready',
-             provider = EXCLUDED.provider,
-             title_translated = EXCLUDED.title_translated,
-             summary_translated = EXCLUDED.summary_translated,
-             key_points_translated = EXCLUDED.key_points_translated,
-             source_key_points = EXCLUDED.source_key_points,
-             error_reason = NULL,
-             updated_at = NOW()
-         RETURNING target_lang, variant, source_lang, status, provider,
-                   title_translated, summary_translated, key_points_translated, updated_at`,
-        [
-          extracted.contentHash,
-          targetLang,
-          variant,
-          TRANSLATION_PROMPT_VERSION,
-          contentId,
-          extracted.detectedSourceLang,
-          translator.provider,
-          titleTranslated,
-          summaryTranslated,
-          JSON.stringify(keyPointsTranslated),
-          JSON.stringify(extracted.sentences),
-        ],
-      );
-      return mapTranslationRow(contentId, saved);
-    } catch {
-      return buildPendingOrUnavailable(contentId, targetLang, variant, extracted.detectedSourceLang, "unavailable");
-    }
-  })();
-
-  inFlightTranslations.set(key, job);
-  try {
-    return await job;
-  } finally {
-    inFlightTranslations.delete(key);
-  }
-}
-
+/** Read-only: all callers supply currently authorized canonical projections. */
 export async function ensureTranslationsForItems(
-  pool: Pool,
-  translator: TextTranslator | undefined,
-  items: readonly TranslatableContentInput[],
-  options: {
-    targetLang?: string;
-    variant?: ContentTranslationVariantValue;
-    maxInlineCount?: number;
-    maxBackgroundCount?: number;
-    maxWaitMs?: number;
-    fillMissing?: boolean;
-    signal?: AbortSignal;
-  } = {},
+  db: Pool | PoolClient, runtime: ContentTranslationRuntime | undefined, items: readonly TranslatableContentInput[],
+  options: { variant?: ContentTranslationVariantValue; targetLang?: string; cursor?: string; limit?: number } = {},
 ): Promise<{ translations: Map<string, ContentTranslationDto>; pendingIds: string[] }> {
-  const targetLang = options.targetLang ?? DEFAULT_TRANSLATION_TARGET_LANG;
   const variant = options.variant ?? "card";
-  const fillMissing = options.fillMissing !== false;
-  const maxInlineCount = Math.max(0, options.maxInlineCount ?? 6);
-  const maxBackgroundCount = Math.max(0, options.maxBackgroundCount ?? 20);
   const translations = new Map<string, ContentTranslationDto>();
   const pendingIds: string[] = [];
-
-  if (!items.length) return { translations, pendingIds };
-
-  const extractedById = new Map<string, ExtractedKeySummary>();
-  const hashesNeeded: string[] = [];
-
+  let remaining = options.limit ?? 40;
+  for (const [index, item] of items.entries()) {
+    const prepared = contentTranslationFragments(item, variant);
+    let offset = 0;
+    if (options.cursor) {
+      const [version, rawOffset] = options.cursor.split(":");
+      offset = Number(rawOffset);
+      if (version !== prepared.sourceVersion) fail(409, "Content changed during translation pagination");
+      if (!/^\d+$/.test(rawOffset ?? "") || !Number.isSafeInteger(offset) || offset > prepared.fragments.length) fail(422, "Invalid translation cursor");
+    }
+    const budget = Math.floor(remaining / (items.length - index));
+    const fragments = prepared.fragments.slice(offset, offset + budget);
+    remaining -= fragments.length;
+    const next = offset + fragments.length < prepared.fragments.length ? `${prepared.sourceVersion}:${offset + fragments.length}` : null;
+    translations.set(item.id, dto(item, variant, prepared.sourceVersion, fragments, next));
+  }
+  const fragments = [...translations.values()].flatMap(t => t.fragments);
+  if (runtime) await runtime.read(db, fragments);
+  else for (const f of fragments) if (f.status === "deferred") {
+    f.status = "unavailable"; f.reason = "disabled"; f.retryable = false;
+  }
   for (const item of items) {
-    const extracted = extractKeySummary({
-      title: item.title,
-      text: item.text,
-      declaredLanguage: item.language,
-      variant,
-    });
-    extractedById.set(item.id, extracted);
-    if (!extracted.needsTranslation) {
-      translations.set(item.id, buildNotNeeded(item.id, targetLang, variant, extracted.detectedSourceLang));
-    } else {
-      hashesNeeded.push(extracted.contentHash);
-    }
+    const current = translations.get(item.id)!;
+    const updated = dto(item, variant, current.sourceVersion, current.fragments, current.nextCursor);
+    translations.set(item.id, updated);
+    if (updated.status === "pending") pendingIds.push(item.id);
   }
-
-  // Batch lookup by content_hash so cross-posted / multi-user shared articles reuse cached translations.
-  const cachedByHash = new Map<string, import("pg").QueryResultRow>();
-  if (hashesNeeded.length > 0) {
-    const uniqueHashes = [...new Set(hashesNeeded)];
-    const { rows } = await pool.query(
-      `SELECT content_hash, content_id, target_lang, variant, source_lang, status, provider,
-              title_translated, summary_translated, key_points_translated, updated_at
-       FROM content_translation
-       WHERE content_hash = ANY($1::text[])
-         AND target_lang = $2
-         AND variant = $3
-         AND prompt_version = $4
-         AND status = 'ready'`,
-      [uniqueHashes, targetLang, variant, TRANSLATION_PROMPT_VERSION],
-    );
-    for (const row of rows) cachedByHash.set(row.content_hash, row);
-  }
-
-  const misses: Array<{ item: TranslatableContentInput; extracted: ExtractedKeySummary }> = [];
-  for (const item of items) {
-    if (translations.has(item.id)) continue;
-    const extracted = extractedById.get(item.id)!;
-    const hit = cachedByHash.get(extracted.contentHash);
-    if (hit) {
-      translations.set(item.id, mapTranslationRow(item.id, hit));
-    } else {
-      misses.push({ item, extracted });
-    }
-  }
-
-  if (!misses.length) return { translations, pendingIds };
-
-  if (!translator?.enabled || !fillMissing) {
-    const status = translator?.enabled ? "pending" : "unavailable";
-    for (const { item, extracted } of misses) {
-      translations.set(item.id, buildPendingOrUnavailable(item.id, targetLang, variant, extracted.detectedSourceLang, status));
-      if (status === "pending") pendingIds.push(item.id);
-    }
-    return { translations, pendingIds };
-  }
-
-  const inlineSlice = misses.slice(0, maxInlineCount);
-  const bgSlice = misses.slice(maxInlineCount, maxInlineCount + maxBackgroundCount);
-
-  // Fire background fill for overflow misses without blocking the response.
-  for (const { item, extracted } of bgSlice) {
-    translations.set(item.id, buildPendingOrUnavailable(item.id, targetLang, variant, extracted.detectedSourceLang, "pending"));
-    pendingIds.push(item.id);
-    void computeAndPersistTranslation(pool, translator, item.id, extracted, targetLang, variant).catch(() => undefined);
-  }
-  for (const { item, extracted } of misses.slice(maxInlineCount + maxBackgroundCount)) {
-    translations.set(item.id, buildPendingOrUnavailable(item.id, targetLang, variant, extracted.detectedSourceLang, "pending"));
-    pendingIds.push(item.id);
-  }
-
-  if (!inlineSlice.length) return { translations, pendingIds };
-
-  const inlineResults = new Map<string, ContentTranslationDto>();
-  const inlinePromises = inlineSlice.map(({ item, extracted }) =>
-    computeAndPersistTranslation(pool, translator, item.id, extracted, targetLang, variant, options.signal)
-      .then((res) => {
-        inlineResults.set(item.id, res);
-      })
-      .catch(() => {
-        inlineResults.set(
-          item.id,
-          buildPendingOrUnavailable(item.id, targetLang, variant, extracted.detectedSourceLang, "unavailable"),
-        );
-      }),
-  );
-
-  if (options.maxWaitMs !== undefined && options.maxWaitMs > 0) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      Promise.all(inlinePromises),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, options.maxWaitMs);
-        timer.unref?.();
-      }),
-    ]);
-    if (timer) clearTimeout(timer);
-  } else {
-    await Promise.all(inlinePromises);
-  }
-
-  for (const { item, extracted } of inlineSlice) {
-    const done = inlineResults.get(item.id);
-    if (done) {
-      translations.set(item.id, done);
-    } else {
-      translations.set(item.id, buildPendingOrUnavailable(item.id, targetLang, variant, extracted.detectedSourceLang, "pending"));
-      pendingIds.push(item.id);
-    }
-  }
-
   return { translations, pendingIds };
 }
 
-async function loadVisibleTranslatableItems(
-  pool: Pool,
-  actor: Actor,
-  ids: readonly string[],
-  resolveContentVisibility?: ContentVisibilityResolver,
+export async function loadVisibleTranslatableItems(
+  db: Pool | PoolClient, actor: Actor, ids: readonly string[], resolveVisibility?: ContentVisibilityResolver,
 ): Promise<TranslatableContentInput[]> {
   if (!ids.length) return [];
-  const compiled = compileContentFilter(
-    actor,
-    {},
-    undefined,
-    {},
-    false,
-    resolveContentVisibility?.(actor),
-  );
+  const compiled = compileContentFilter(actor, {}, undefined, {}, false, resolveVisibility?.(actor));
   compiled.values.push(ids);
-  const { rows } = await pool.query<{
-    id: string;
-    title: string | null;
-    body_text: string | null;
-    clean_excerpt: string | null;
-    language: string | null;
-  }>(
-    `${contentSelect(compiled.discovery, "", compiled.needsSearchDocument)} WHERE ${compiled.text} AND c.availability <> 'deleted' AND c.id = ANY($${compiled.values.length}::uuid[])`,
-    compiled.values,
-  );
-  return rows.map((r) => ({
-    id: r.id,
-    title: r.title,
-    text: r.body_text ?? r.clean_excerpt,
-    language: r.language,
-  }));
+  const { rows } = await db.query(`${contentSelect(compiled.discovery, "", compiled.needsSearchDocument)}
+    WHERE ${compiled.text} AND c.availability <> 'deleted' AND c.id=ANY($${compiled.values.length}::uuid[])`, compiled.values);
+  const byId = new Map(rows.map(r => [r.id, { id: r.id, title: r.title, text: r.body_text ?? r.clean_excerpt, language: r.language }]));
+  return ids.flatMap(id => byId.has(id) ? [byId.get(id)!] : []);
 }
 
 export async function translateVisibleContentById(
-  pool: Pool,
-  translator: TextTranslator | undefined,
-  actor: Actor,
-  contentId: string,
-  options: { variant?: ContentTranslationVariantValue; targetLang?: string; signal?: AbortSignal } = {},
-  resolveContentVisibility?: ContentVisibilityResolver,
+  pool: Pool, runtime: ContentTranslationRuntime | undefined, actor: Actor, contentId: string,
+  options: { variant?: ContentTranslationVariantValue; targetLang?: string; cursor?: string; limit?: number } = {},
+  resolveVisibility?: ContentVisibilityResolver,
 ): Promise<ContentTranslationDto> {
-  const visible = await loadVisibleTranslatableItems(pool, actor, [contentId], resolveContentVisibility);
+  const visible = await loadVisibleTranslatableItems(pool, actor, [contentId], resolveVisibility);
   if (!visible.length) fail(404, "Content not found");
-  const variant = options.variant ?? "detail";
-  const targetLang = options.targetLang ?? DEFAULT_TRANSLATION_TARGET_LANG;
-  const { translations } = await ensureTranslationsForItems(pool, translator, visible, {
-    targetLang,
-    variant,
-    maxInlineCount: 1,
-    maxBackgroundCount: 0,
-    fillMissing: true,
-    signal: options.signal,
-  });
+  const { translations } = await ensureTranslationsForItems(pool, runtime, visible, { ...options, variant: options.variant ?? "detail" });
   return translations.get(contentId)!;
 }
 
 export async function translateVisibleContentBatch(
-  pool: Pool,
-  translator: TextTranslator | undefined,
-  actor: Actor,
-  contentIds: readonly string[],
-  options: {
-    variant?: ContentTranslationVariantValue;
-    targetLang?: string;
-    fillMissing?: boolean;
-    signal?: AbortSignal;
-  } = {},
-  resolveContentVisibility?: ContentVisibilityResolver,
-): Promise<{ items: ContentTranslationDto[]; pendingIds: string[] }> {
-  const visible = await loadVisibleTranslatableItems(pool, actor, contentIds, resolveContentVisibility);
-  const variant = options.variant ?? "card";
-  const targetLang = options.targetLang ?? DEFAULT_TRANSLATION_TARGET_LANG;
-  const { translations, pendingIds } = await ensureTranslationsForItems(pool, translator, visible, {
-    targetLang,
-    variant,
-    maxInlineCount: 16,
-    maxBackgroundCount: 24,
-    maxWaitMs: 1400,
-    fillMissing: options.fillMissing !== false,
-    signal: options.signal,
+  pool: Pool, runtime: ContentTranslationRuntime | undefined, actor: Actor, ids: readonly string[],
+  options: { variant?: ContentTranslationVariantValue; targetLang?: string } = {}, resolveVisibility?: ContentVisibilityResolver,
+) {
+  const visible = await loadVisibleTranslatableItems(pool, actor, ids, resolveVisibility);
+  if (visible.length !== ids.length) fail(404, "Content not found");
+  const { translations, pendingIds } = await ensureTranslationsForItems(pool, runtime, visible, options);
+  return { items: [...translations.values()], pendingIds };
+}
+
+export async function submitContentTranslations(
+  pool: Pool, runtime: ContentTranslationRuntime, actor: Actor, selections: Selection,
+  resolveVisibility?: ContentVisibilityResolver, signal?: AbortSignal, background = false,
+) {
+  if (selections.reduce((n, s) => n + s.fragmentIds.length, 0) > 40) fail(422, "Translation batch exceeds fragment limits");
+  const load = async (db: PoolClient, current: Actor) => {
+    const ids = [...new Set(selections.map(s => s.contentId))];
+    const items = await loadVisibleTranslatableItems(db, current, ids, resolveVisibility);
+    if (items.length !== ids.length) fail(404, "Content not found");
+    const fragments: TranslationFragmentDto[] = [];
+    for (const selection of selections) {
+      const prepared = contentTranslationFragments(items.find(i => i.id === selection.contentId)!, selection.variant);
+      if (prepared.sourceVersion !== selection.sourceVersion) fail(409, "Content version changed");
+      for (const id of selection.fragmentIds) {
+        const fragment = prepared.fragments.find(f => f.id === id);
+        if (!fragment) fail(409, "Translation fragment changed");
+        fragments.push(fragment);
+      }
+    }
+    if (fragments.length > 40 || fragments.reduce((n, f) => n + Buffer.byteLength(f.text), 0) > 64 * 1024) fail(422, "Translation batch exceeds limits");
+    return fragments;
+  };
+  const fragments = await runtime.prepare(() => transaction(pool, async db => {
+    const current = background ? actor : await runtime.refreshActor(db, actor);
+    const prepared = await load(db, current);
+    await runtime.read(db, prepared);
+    return prepared;
+  }, signal));
+  if (signal?.aborted) fail(499, "Translation preparation cancelled");
+  const missing = fragments.filter(f => f.status === "deferred" || f.status === "pending" || (f.status === "unavailable" && f.retryable));
+  if (missing.length && runtime.enabled) runtime.submit({
+    user: background ? null : actor.userId, work: missing.map(f => ({ key: runtime.key(f), text: f.text })),
+    validate: signal => runtime.prepare(() => transaction(pool, async db => { await load(db, background ? actor : await runtime.refreshActor(db, actor)); }, signal)),
+    publish: (results, signal) => runtime.prepare(() => transaction(pool, async db => {
+      const current = await load(db, background ? actor : await runtime.refreshActor(db, actor));
+      await runtime.persist(db, current, results, signal);
+    }, signal)),
   });
-  const items = visible
-    .map((v) => translations.get(v.id))
-    .filter((v): v is ContentTranslationDto => Boolean(v));
-  return { items, pendingIds };
+  for (const f of missing) { f.status = "pending"; delete f.reason; f.retryAfterMs = 500; }
+  return { accepted: missing.length > 0, fragments };
 }

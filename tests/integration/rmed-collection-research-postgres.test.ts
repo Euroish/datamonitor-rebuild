@@ -3,7 +3,7 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import type { Actor } from "../../packages/contracts/src/access";
 import { twitterApis } from "../../src/connectors/x/twitterapis";
-import { bootstrapOwner, createSession } from "../../src/modules/access/sql";
+import { bootstrapOwner } from "../../src/modules/access/sql";
 import {
   enqueueCollectionForSource,
   purgeExpiredRawChunks,
@@ -11,10 +11,9 @@ import {
   readAndVerifyRawChunk,
   remapRawChunk,
 } from "../../src/modules/collection/index";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { createCpuExecutor, type CpuExecutor } from "../../src/platform/cpu-executor";
 import { transaction } from "../../src/storage/db";
-import { runL2ResearchComparison } from "../../src/modules/research/index";
 import { testDatabase } from "../helpers/database";
 
 test("PG16 M1+M2: X limit=30 caps deduplicated primary members, preserves full paid raw pages, remaps without resurrecting deleted rows, and purges cleanly", async (t) => {
@@ -271,107 +270,4 @@ test("PG16 X records an incomplete slice while continuing other historical slice
   assert.equal(job.result_summary.stopReason, "partial_or_unknown");
   assert.match(job.result_summary.accounting.timeSlices.queried[0].warning, /partial page/);
   assert.equal(job.result_summary.accounting.timeSlices.queried.length, 3);
-});
-
-test("PG16 M3: L2 computes full-scope SQL window/daily stats alongside deterministic stratified sampling and gap-day unknown tracking", async (t) => {
-  const db = await testDatabase();
-  t.after(db.close);
-  const cpuExecutor = createCpuExecutor({ concurrency: 1, maxQueued: 2 });
-  t.after(() => cpuExecutor.stop());
-
-  await bootstrapOwner(db.pool, "fixture-password-123", "m3@example.test");
-  const { rows: [owner] } = await db.pool.query<{ id: string }>(
-    "SELECT id FROM app_user WHERE email='m3@example.test'",
-  );
-  const { rows: [redditPlat] } = await db.pool.query<{ id: string }>("SELECT id FROM source WHERE code='reddit'");
-  const { rows: [xPlat] } = await db.pool.query<{ id: string }>("SELECT id FROM source WHERE code='x'");
-
-  const srcReddit = randomUUID();
-  const srcX = randomUUID();
-  await db.pool.query(
-    `INSERT INTO collection_source(id, platform_id, primary_provider, label, target, content_kind, delivery_mode, usage_domain, state, created_at, updated_at)
-     VALUES
-       ($1, $2, 'kaix', 'Reddit AI', '{"type":"search","query":"ai"}'::jsonb, 'post', 'pull', 'research', 'active', NOW(), NOW()),
-       ($3, $4, 'twitterapis', 'X AI', '{"type":"search","query":"ai"}'::jsonb, 'post', 'pull', 'research', 'active', NOW(), NOW())`,
-    [srcReddit, redditPlat.id, srcX, xPlat.id],
-  );
-
-  const projectId = randomUUID();
-  await db.pool.query(
-    `INSERT INTO monitor_project(id, name, owner_user_id, visibility, dataset_mode, created_at, updated_at)
-     VALUES ($1, 'M3 Stratified Project', $2, 'private', 'source_filter', NOW(), NOW())`,
-    [projectId, owner.id],
-  );
-  await db.pool.query(
-    `INSERT INTO monitor_project_source(project_id, collection_source_id) VALUES ($1, $2), ($1, $3)`,
-    [projectId, srcReddit, srcX],
-  );
-
-  // Seed 12 posts across days Nov 20, 21, 23 (Nov 22 intentionally missing = 1 gap day!)
-  const days = ["2026-11-20T10:00:00Z", "2026-11-21T10:00:00Z", "2026-11-23T10:00:00Z"];
-  for (let i = 0; i < 12; i++) {
-    const isX = i % 2 === 0;
-    const contentId = randomUUID();
-    const createdAt = days[i % days.length]!;
-    await db.pool.query(
-      `INSERT INTO content(
-         id, source_id, kind, external_id, title, body_text, clean_excerpt,
-         created_at_source, first_seen_at, last_seen_at, availability,
-         engagement_score, content_evidence_key, content_version_fetched_at
-       ) VALUES ($1, $2, 'post', $3, $4, $5, $5, $6::timestamptz, NOW(), NOW(), 'available', $7, $8, NOW())`,
-      [
-        contentId,
-        isX ? xPlat.id : redditPlat.id,
-        `m3-ext-${i}`,
-        `Topic benchmark item ${i}`,
-        `latency pricing workflow evaluation item ${i}`,
-        createdAt,
-        (i + 1) * 10,
-        `ev-${i}`,
-      ],
-    );
-    await db.pool.query(
-      `INSERT INTO content_discovery(collection_source_id, content_id, first_fetched_at, last_fetched_at)
-       VALUES ($1, $2, NOW(), NOW())`,
-      [isX ? srcX : srcReddit, contentId],
-    );
-  }
-
-  const session = await createSession(db.pool, owner.id, "browser", [], null, 1);
-  const actor: Actor = {
-    sessionId: session.id,
-    userId: owner.id,
-    email: "m3@example.test",
-    role: "owner",
-    clientKind: "browser",
-    scopes: [],
-    allowedSourceIds: null,
-  };
-
-  const res = await runL2ResearchComparison(
-    db.pool,
-    actor,
-    projectId,
-    {
-      from: "2026-11-20T00:00:00.000Z",
-      to: "2026-11-24T00:00:00.000Z",
-      lang: "zh",
-      samplingStrategy: "stratified",
-    },
-    cpuExecutor,
-  );
-
-  assert.equal(res.totalInScope, 12);
-  assert.equal(res.sampledCount, 12);
-  assert.equal(res.sampling?.strategy, "stratified");
-  assert.equal(res.sampling?.truncatedByByteBudget, false);
-  assert.equal(res.analyses.windowComparison.data.splitBasis, "scope_midpoint");
-  assert.equal(res.analyses.windowComparison.data.population, "authorized_stored_records");
-  assert.equal(res.analyses.windowComparison.data.beforeCount, 8);
-  assert.equal(res.analyses.windowComparison.data.afterCount, 4);
-  assert.equal(res.analyses.windowComparison.coverage.isCompleteScope, true);
-  assert.equal(res.analyses.anomalyDetection.data.missingBuckets, "unknown_coverage");
-  assert.equal(res.analyses.anomalyDetection.data.missingBucketCount, 1);
-  assert.equal(res.analyses.anomalyDetection.data.baselineSufficient, false);
-  assert.match(res.analyses.anomalyDetection.summaryText, /无法建立统计异常基线/);
 });

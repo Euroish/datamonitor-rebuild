@@ -9,11 +9,11 @@ import { testDatabase } from "../helpers/database";
 
 test("open topics share one authorized snapshot, recheck revocation and never collect", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   const origin = "http://open-topics.test";
   const secret = "open-topics-fixture-secret-".repeat(2);
   const app = await buildApp({ pool: db.pool, origin, sessionSecret: secret, secureCookies: false, providers: [], publicRead: true });
-  t.after(() => app.close());
+  const apps = [app];
+  t.after(async () => { for (const instance of apps) await instance.close(); await db.close(); });
   const userId = randomUUID();
   await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'open@example.test','viewer','active')", [userId]);
   const browser = await createSession(db.pool, userId, "browser", [], null, 1);
@@ -84,7 +84,7 @@ test("open topics share one authorized snapshot, recheck revocation and never co
   assert.equal((await get()).statusCode, 404, "unpublished topic is not visible");
   await db.pool.query("UPDATE intel_open_topic SET published=true WHERE slug='coffee'");
   const privateApp = await buildApp({ pool: db.pool, origin, sessionSecret: secret, secureCookies: false, providers: [], publicRead: false });
-  t.after(() => privateApp.close());
+  apps.push(privateApp);
   assert.equal((await privateApp.inject({ url: "/v1/open/topics" })).statusCode, 401);
   assert.equal((await privateApp.inject({ url: "/v1/open/topics", headers })).statusCode, 200);
   const before = await db.pool.query("SELECT (SELECT count(*) FROM source_collection_job) jobs, (SELECT count(*) FROM intel_research_task) tasks");

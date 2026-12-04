@@ -14,7 +14,7 @@ services:
       - -c
       - shared_buffers=512MB
       - -c
-      - work_mem=8MB
+      - work_mem=16MB
       - -c
       - maintenance_work_mem=128MB
       - -c
@@ -82,6 +82,7 @@ services:
       MTRAN_API_TOKEN: ${MTRAN_API_TOKEN:-}
       MTRAN_TIMEOUT_MS: ${MTRAN_TIMEOUT_MS:-2000}
       MTRAN_MAX_CONCURRENCY: ${MTRAN_MAX_CONCURRENCY:-2}
+      MTRAN_MODEL_VERSION: ${MTRAN_MODEL_VERSION:-bergamot-v1}
     networks:
       default: {}
       proxy_transport:

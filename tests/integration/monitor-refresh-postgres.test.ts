@@ -7,7 +7,7 @@ import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.c
 import { redCrawler } from "../../src/connectors/reddit/red-crawler";
 import { contentVisibility, createSnapshotBatch, recordCommittedBatch } from "../../src/modules/collection/batches";
 import { enqueueHydrationForScope } from "../../src/modules/collection/hydrate";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { commitContentBatch, findCommunityHydrationCandidates, prepareContentBatch } from "../../src/modules/content/index";
 import { hydrateHotCommunityPost, startMonitorRefreshWorker } from "../../src/modules/intelligence/index";
 import { getMonitorOverview, listMonitorPosts } from "../../src/modules/intelligence/analytics";

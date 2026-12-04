@@ -1,5 +1,6 @@
 import { Type, type Static } from "@sinclair/typebox";
 import { DateTime, Id, Kind, Platform, SourceLocalePattern } from "./common";
+import type { DeepDiscoverySummary } from "./research-findings";
 import { TranslationFragment } from "./content";
 
 export const ResearchTranslationQuery = Type.Object({
@@ -68,6 +69,13 @@ const MonitorResearchScopeInput = Type.Object({
   timeBasis: Type.Optional(MonitorResearchTimeBasis),
 }, { additionalProperties: false });
 export type MonitorResearchScopeRequest = Static<typeof MonitorResearchScopeInput>;
+export const AdhocResearchScopeInput = Type.Object({
+  ...AnalysisScopeInput.properties,
+  timeBasis: Type.Optional(MonitorResearchTimeBasis),
+  query: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
+  collectionJobId: Type.Optional(Id),
+}, { additionalProperties: false });
+export type AdhocResearchScopeRequest = Static<typeof AdhocResearchScopeInput>;
 
 export interface ResearchBatchNode {
   batchId: string;
@@ -124,6 +132,8 @@ export interface ResearchScopeTreeResponse {
 }
 
 export interface NormalizedAnalysisScope {
+  query?: string;
+  collectionJobId?: string;
   emptySelection: boolean;
   selectedTargetKeys: string[];
   selectedSourceIds: string[];
@@ -145,205 +155,6 @@ export type NormalizedMonitorResearchScope = Omit<NormalizedAnalysisScope, "time
   timeBasis: Static<typeof MonitorResearchTimeBasis>;
 };
 
-export interface AnalysisMethodology {
-  dedupBasis: "canonical_content_id" | "thread_root_anchor";
-  groupingBasis:
-    | "none"
-    | "time_bucket"
-    | "collection_target"
-    | "platform"
-    | "community"
-    | "kind"
-    | "engagement"
-    | "term"
-    | "matrix"
-    | "sentiment"
-    | "topic";
-  denominatorLabel: string;
-  denominatorValue: number;
-  multiMembershipAllowed: boolean;
-  notes: string[];
-}
-
-export interface AnalysisCoverage {
-  model: "stored_sample" | "partial_sample" | "empty_scope";
-  label: string;
-  datedCount: number;
-  undatedCount: number;
-  isCompleteScope: boolean;
-}
-
-export interface AnalysisEvidenceRef {
-  filterPatch: Record<string, unknown>;
-  label: string;
-}
-
-export interface AnalysisBlock<TData = unknown> {
-  analysisId: string;
-  methodVersion: string;
-  projectId: string;
-  scope: NormalizedAnalysisScope;
-  dataVersion: string;
-  sampleCount: number;
-  coverage: AnalysisCoverage;
-  methodology: AnalysisMethodology;
-  summaryText: string;
-  summaryBullets: string[];
-  data: TData;
-  evidence?: AnalysisEvidenceRef;
-  generatedAt: string;
-  status: "ok" | "empty" | "error";
-}
-
-export interface L1ScaleData {
-  deduplicatedContentCount: number;
-  threadAnchorCount: number;
-  postsCount: number;
-  commentsCount: number;
-  articlesCount: number;
-  sourcesCount: number;
-  communitiesCount: number;
-  authorsCount: number;
-  reportedPlatformCommentsSum: number;
-  undatedCount: number;
-  multiTargetOverlapCount: number;
-}
-
-export interface L1TrendPoint {
-  bucket: string;
-  totalCount: number;
-  postsCount: number;
-  commentsCount: number;
-  articlesCount: number;
-  byPlatform: Array<{ platform: "reddit" | "x" | "bluesky" | "web"; count: number }>;
-}
-
-export interface L1KeywordRow {
-  targetKey: string;
-  label: string;
-  targetType: string;
-  platforms: Array<"reddit" | "x" | "bluesky" | "web">;
-  contentCount: number;
-  postsCount: number;
-  commentsCount: number;
-  articlesCount: number;
-  sharePct: number;
-  exclusiveCount: number;
-  overlapCount: number;
-}
-
-export interface L1PlatformRow {
-  platform: "reddit" | "x" | "bluesky" | "web";
-  contentCount: number;
-  postsCount: number;
-  commentsCount: number;
-  articlesCount: number;
-  sharePct: number;
-}
-
-export interface L1SourceRankingItem {
-  key: string;
-  label: string;
-  kind: "community" | "source";
-  platform: "reddit" | "x" | "bluesky" | "web" | "mixed";
-  contentCount: number;
-  postsCount: number;
-  commentsCount: number;
-  sharePct: number;
-  avgEngagementScore: number;
-}
-
-export interface L1KindRow {
-  platform: "reddit" | "x" | "bluesky" | "web";
-  postsCount: number;
-  commentsCount: number;
-  articlesCount: number;
-  totalCount: number;
-}
-
-export interface L1PlatformEngagementSummary {
-  platform: "reddit" | "x" | "bluesky" | "web";
-  sampleCount: number;
-  postCount: number;
-  primaryMetricLabel: string;
-  totalPrimaryMetric: number;
-  avgPrimaryMetric: number;
-  reportedRepliesSum: number;
-  collectedCommentsCount: number;
-  totalViews: number | null;
-  totalReposts: number | null;
-  avgEngagementScore: number;
-  avgDiscussionRatio: number;
-}
-
-export interface L1RepresentativeItem {
-  id: string;
-  platform: "reddit" | "x" | "bluesky" | "web";
-  kind: "post" | "comment" | "article";
-  externalId: string;
-  title: string | null;
-  cleanExcerpt: string | null;
-  url: string | null;
-  authorHandle: string | null;
-  communityName: string | null;
-  publishedAt: string | null;
-  metricScore: number | null;
-  metricLikes: number | null;
-  metricComments: number | null;
-  metricViews: number | null;
-  metricReposts: number | null;
-  engagementScore: number;
-  intentTag: string | null;
-  targetLabels: string[];
-}
-
-export interface L1OverviewResponse {
-  projectId: string;
-  projectName: string;
-  dataVersion: string;
-  generatedAt: string;
-  scope: NormalizedAnalysisScope;
-  analyses: {
-    scale: AnalysisBlock<L1ScaleData>;
-    trend: AnalysisBlock<{ points: L1TrendPoint[]; bucket: "6h" | "day"; undatedCount: number; population: "authorized_stored_records"; missingBuckets: "unknown_coverage" }>;
-    keywords: AnalysisBlock<{ rows: L1KeywordRow[]; deduplicatedTotal: number; overlapTotal: number }>;
-    platforms: AnalysisBlock<{ rows: L1PlatformRow[]; deduplicatedTotal: number }>;
-    sources: AnalysisBlock<{
-      communities: L1SourceRankingItem[];
-      collectionSources: L1SourceRankingItem[];
-      deduplicatedTotal: number;
-    }>;
-    kinds: AnalysisBlock<{
-      byPlatform: L1KindRow[];
-      totals: { posts: number; comments: number; articles: number; total: number };
-    }>;
-    engagement: AnalysisBlock<{
-      platforms: L1PlatformEngagementSummary[];
-      reportedVsCollected: { reportedPlatformComments: number; collectedComments: number };
-    }>;
-    topContent: AnalysisBlock<{ items: L1RepresentativeItem[]; totalInScope: number }>;
-  };
-}
-
-// ============================================================================
-// Phase 2: L2 (Topics & Comparison) & L3 (Deep Research Tasks & Cache)
-// ============================================================================
-
-export const L2ComparisonInput = Type.Object(
-  {
-    ...(AnalysisScopeInput.properties),
-    compareMode: Type.Optional(Type.Union([Type.Literal("target"), Type.Literal("batch")])),
-    samplingStrategy: Type.Optional(Type.Union([Type.Literal("stratified"), Type.Literal("top_engagement")])),
-    topN: Type.Optional(Type.Integer({ minimum: 5, maximum: 50 })),
-    windowSplitAt: Type.Optional(Type.String({ format: "date-time" })),
-    anomalySensitivity: Type.Optional(
-      Type.Union([Type.Literal("low"), Type.Literal("medium"), Type.Literal("high")]),
-    ),
-  },
-  { additionalProperties: false },
-);
-export type L2ComparisonRequest = Static<typeof L2ComparisonInput>;
-
 const MentionDefinition = Type.Object({
   label: Type.String({ minLength: 1, maxLength: 80 }),
   aliases: Type.Array(Type.String({ minLength: 1, maxLength: 80 }), { minItems: 1, maxItems: 5 }),
@@ -352,6 +163,7 @@ const MentionDefinition = Type.Object({
 const MentionReviewVerdict = Type.Union([
   Type.Literal("supports"), Type.Literal("contradicts"), Type.Literal("uncertain"), Type.Literal("irrelevant"),
 ]);
+const MentionReviewPopulation = Type.Union([Type.Literal("co_mentions"), Type.Literal("need_expressions")]);
 const MentionReviewReference = Type.Object({
   contentId: Id,
   field: Type.Union([Type.Literal("title"), Type.Literal("body_text")]),
@@ -365,6 +177,7 @@ const MentionReviewReference = Type.Object({
 export const MentionMatrixInput = Type.Object({
   scope: AnalysisScopeInput,
   analysisMode: Type.Optional(Type.Union([Type.Literal("sampled"), Type.Literal("all")])),
+  identifyNeedExpressions: Type.Optional(Type.Boolean()),
   objects: Type.Array(MentionDefinition, { minItems: 1, maxItems: 6 }),
   attributes: Type.Array(MentionDefinition, { minItems: 1, maxItems: 8 }),
   evidence: Type.Optional(Type.Object({
@@ -373,18 +186,20 @@ export const MentionMatrixInput = Type.Object({
     resultId: Id,
     offset: Type.Integer({ minimum: 0, maximum: 10000 }),
     limit: Type.Integer({ minimum: 1, maximum: 100 }),
+    needExpressionsOnly: Type.Optional(Type.Boolean()),
     expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
   }, { additionalProperties: false })),
   review: Type.Optional(Type.Object({
     claim: Type.String({ minLength: 1, maxLength: 500 }),
     resultId: Id,
     expectedFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+    population: Type.Optional(MentionReviewPopulation),
     entries: Type.Array(Type.Object({
       objectLabel: Type.String({ minLength: 1, maxLength: 80 }),
       attributeLabel: Type.String({ minLength: 1, maxLength: 80 }),
       verdict: MentionReviewVerdict,
       reference: MentionReviewReference,
-    }, { additionalProperties: false }), { minItems: 1, maxItems: 100 }),
+    }, { additionalProperties: false }), { maxItems: 100 }),
   }, { additionalProperties: false })),
 }, { additionalProperties: false });
 export type MentionMatrixRequest = Static<typeof MentionMatrixInput>;
@@ -425,6 +240,12 @@ const MentionEvidence = Type.Object({
   excerptTruncated: Type.Boolean(),
   objectMatch: MentionMatch,
   attributeMatch: MentionMatch,
+  needExpressionMatch: Type.Optional(Type.Object({
+    text: Type.String(), start: Type.Integer({ minimum: 0 }), end: Type.Integer({ minimum: 0 }),
+  })),
+  needExpressionContext: Type.Optional(Type.Object({
+    text: Type.String(), start: Type.Integer({ minimum: 0 }), end: Type.Integer({ minimum: 0 }), truncated: Type.Boolean(),
+  })),
 });
 
 export const ResearchScopeStatistics = Type.Object({
@@ -486,10 +307,16 @@ export const MentionMatrixResponse = Type.Object({
   }),
   objects: Type.Array(MentionDefinition),
   attributes: Type.Array(MentionDefinition),
+  needExpressionMethod: Type.Optional(Type.Object({
+    version: Type.Literal("explicit-need-cues-v1"),
+    notes: Type.Array(Type.String()),
+  })),
   review: Type.Union([Type.Null(), Type.Object({
     claim: Type.String(),
     method: Type.Literal("user_provided_assessments"),
+    population: MentionReviewPopulation,
     reviewFingerprint: Type.String(),
+    candidateCount: Type.Integer({ minimum: 0 }),
     reviewedCount: Type.Integer({ minimum: 0 }),
     unreviewedCandidateCount: Type.Integer({ minimum: 0 }),
   })]),
@@ -498,6 +325,7 @@ export const MentionMatrixResponse = Type.Object({
     attributeLabel: Type.String(),
     offset: Type.Integer({ minimum: 0 }),
     limit: Type.Integer({ minimum: 1 }),
+    needExpressionsOnly: Type.Optional(Type.Boolean()),
     hasMore: Type.Boolean(),
   })]),
   statistics: ResearchScopeStatistics,
@@ -561,6 +389,7 @@ export const MentionMatrixResponse = Type.Object({
       withoutLargestExplicitThread: MentionSensitivity,
     }),
     review: Type.Union([Type.Null(), Type.Object({
+      candidateCount: Type.Integer({ minimum: 0 }),
       supports: Type.Integer({ minimum: 0 }),
       contradicts: Type.Integer({ minimum: 0 }),
       uncertain: Type.Integer({ minimum: 0 }),
@@ -576,6 +405,19 @@ export const MentionMatrixResponse = Type.Object({
     largestThreadContentCount: Type.Integer({ minimum: 0 }),
     evidence: Type.Array(MentionEvidence),
     evidenceTruncated: Type.Boolean(),
+    needExpressionCandidates: Type.Optional(Type.Object({
+      contentCount: Type.Integer({ minimum: 0 }),
+      ambiguousEvidenceCount: Type.Integer({ minimum: 0 }),
+      sampleSharePct: Type.Union([Type.Number(), Type.Null()]),
+      distinctPlatformHandles: Type.Integer({ minimum: 0 }),
+      unknownAuthorCount: Type.Integer({ minimum: 0 }),
+      largestAuthorContentCount: Type.Integer({ minimum: 0 }),
+      distinctExplicitThreads: Type.Integer({ minimum: 0 }),
+      unknownThreadCount: Type.Integer({ minimum: 0 }),
+      largestThreadContentCount: Type.Integer({ minimum: 0 }),
+      evidence: Type.Array(MentionEvidence),
+      evidenceTruncated: Type.Boolean(),
+    })),
   })),
 }, { additionalProperties: false });
 export type MentionMatrixResponse = Static<typeof MentionMatrixResponse>;
@@ -682,177 +524,8 @@ export const MonitorResearchDiscoveryResponse = Type.Object({
 }, { additionalProperties: false });
 export type MonitorResearchDiscoveryResponse = Static<typeof MonitorResearchDiscoveryResponse>;
 
-export interface L2TermItem {
-  term: string;
-  termCount: number;
-  docCount: number;
-  sharePct: number;
-  avgScore?: number;
-}
-
-export interface L2CooccurrenceData {
-  terms: string[];
-  cells: Array<{ termA: string; termB: string; coCount: number; lift: number }>;
-  topPairs: Array<{ termA: string; termB: string; coCount: number; lift: number }>;
-}
-
-export interface L2ObjectComparisonRow {
-  objectKey: string;
-  label: string;
-  objectType: string;
-  contentCount: number;
-  postsCount: number;
-  commentsCount: number;
-  sharePct: number;
-  exclusiveCount: number;
-  overlapCount: number;
-  avgEngagementScore: number;
-  reportedCommentsSum: number;
-}
-
-export interface L2MultiSeriesTrendPoint {
-  bucket: string;
-  series: Array<{ objectKey: string; label: string; count: number; sharePct: number }>;
-  totalCount: number;
-}
-
-export interface L2MatrixCell {
-  objectKey: string;
-  objectLabel: string;
-  colKey: string;
-  colLabel: string;
-  count: number;
-  sharePct: number;
-}
-
-export interface L2GroupDistinctiveItem {
-  objectKey: string;
-  label: string;
-  contentCount: number;
-  distinctiveTerms: Array<{ term: string; score: number; docCount: number; inGroupPct: number; restPct: number }>;
-}
-
-export interface L2OverlapCell {
-  rowKey: string;
-  rowLabel: string;
-  colKey: string;
-  colLabel: string;
-  intersectionCount: number;
-  unionCount: number;
-  jaccardPct: number;
-}
-
-export interface L2WindowCompareRow {
-  metric: string;
-  label: string;
-  previousValue: number;
-  currentValue: number;
-  delta: number | null;
-  deltaPct: number | null;
-  status: "up" | "down" | "flat" | "new" | "unknown";
-}
-
-export interface L2HotTermSeries {
-  term: string;
-  totalDocCount: number;
-  growthPct: number | null;
-  points: Array<{ bucket: string; count: number }>;
-}
-
-export interface L2AnomalyPoint {
-  bucket: string;
-  count: number;
-  baselineAvg: number;
-  zScore: number;
-  isAnomaly: boolean;
-  direction: "spike" | "drop" | "normal";
-  topTerms: string[];
-  topItemIds: string[];
-}
-
-export interface L2WindowTermShift {
-  term: string;
-  beforeCount: number;
-  afterCount: number;
-  beforeEvidenceIds: string[];
-  afterEvidenceIds: string[];
-  beforeSharePct: number;
-  afterSharePct: number;
-  deltaPctPoints: number;
-  direction: "rising" | "falling";
-}
-
-export interface L2SamplingSummary {
-  strategy: "stratified" | "top_engagement";
-  candidateCount: number;
-  sampledCount: number;
-  inputBytes: number;
-  byteBudget: number;
-  truncatedByByteBudget: boolean;
-  seed: string;
-}
-
-export interface L2ComparisonResponse {
-  projectId: string;
-  projectName: string;
-  dataVersion: string;
-  cacheStatus: "hit" | "miss";
-  sampledCount: number;
-  totalInScope: number;
-  isSampled: boolean;
-  sampling?: L2SamplingSummary;
-  generatedAt: string;
-  scope: NormalizedAnalysisScope;
-  compareMode: "target" | "batch";
-  analyses: {
-    unigrams: AnalysisBlock<{ items: L2TermItem[] }>;
-    bigrams: AnalysisBlock<{ items: L2TermItem[] }>;
-    trigrams: AnalysisBlock<{ items: L2TermItem[] }>;
-    tfidf: AnalysisBlock<{ items: L2TermItem[] }>;
-    cooccurrence: AnalysisBlock<L2CooccurrenceData>;
-    objectCounts: AnalysisBlock<{ rows: L2ObjectComparisonRow[]; deduplicatedTotal: number }>;
-    objectTrends: AnalysisBlock<{ points: L2MultiSeriesTrendPoint[]; objects: Array<{ key: string; label: string }> }>;
-    objectPlatformMatrix: AnalysisBlock<{ rows: Array<{ key: string; label: string }>; cols: Array<{ key: string; label: string }>; cells: L2MatrixCell[] }>;
-    objectCommunityMatrix: AnalysisBlock<{ rows: Array<{ key: string; label: string }>; cols: Array<{ key: string; label: string }>; cells: L2MatrixCell[] }>;
-    objectDistinctiveTerms: AnalysisBlock<{ groups: L2GroupDistinctiveItem[] }>;
-    overlapMatrix: AnalysisBlock<{ objects: Array<{ key: string; label: string; count: number }>; cells: L2OverlapCell[] }>;
-    windowComparison: AnalysisBlock<{
-      splitAt: string;
-      splitBasis?: "explicit" | "scope_midpoint" | "observed_midpoint";
-      population?: "authorized_stored_records";
-      beforeLabel: string;
-      afterLabel: string;
-      beforeCount: number;
-      afterCount: number;
-      metrics: L2WindowCompareRow[];
-    }>;
-    hotTermTrends: AnalysisBlock<{
-      buckets: string[];
-      series: L2HotTermSeries[];
-      missingBuckets?: "unknown_coverage";
-      missingBucketCount?: number;
-    }>;
-    anomalyDetection: AnalysisBlock<{
-      sensitivity: "low" | "medium" | "high";
-      thresholdZ: number;
-      anomalyCount: number;
-      population?: "authorized_stored_records";
-      missingBuckets?: "unknown_coverage";
-      missingBucketCount?: number;
-      baselineSufficient?: boolean;
-      points: L2AnomalyPoint[];
-    }>;
-    windowTermShifts: AnalysisBlock<{
-      splitAt: string;
-      beforeSampleCount: number;
-      afterSampleCount: number;
-      rising: L2WindowTermShift[];
-      falling: L2WindowTermShift[];
-    }>;
-  };
-}
-
 export const ResearchTaskType = Type.Union([
+  Type.Literal("discovery"),
   Type.Literal("sentiment"),
   Type.Literal("topic_modeling"),
 ]);
@@ -874,7 +547,7 @@ export const CreateResearchTaskInput = Type.Object(
     config: Type.Optional(
       Type.Object(
         {
-          sampleLimit: Type.Optional(Type.Integer({ minimum: 20, maximum: 50_000 })),
+          sampleLimit: Type.Optional(Type.Integer({ minimum: 20, maximum: 20_000 })),
           numTopics: Type.Optional(Type.Integer({ minimum: 2, maximum: 12 })),
           maxVocab: Type.Optional(Type.Integer({ minimum: 50, maximum: 1500 })),
           languageMode: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("zh"), Type.Literal("en")])),
@@ -886,6 +559,19 @@ export const CreateResearchTaskInput = Type.Object(
   { additionalProperties: false },
 );
 export type CreateResearchTaskRequest = Static<typeof CreateResearchTaskInput>;
+export const CreateMonitorResearchTaskInput = Type.Object({
+  ...CreateResearchTaskInput.properties,
+  scope: Type.Optional(Type.Object({
+    ...MonitorResearchScopeInput.properties,
+    lang: AnalysisScopeInput.properties.lang,
+  }, { additionalProperties: false })),
+}, { additionalProperties: false });
+export type CreateMonitorResearchTaskRequest = Static<typeof CreateMonitorResearchTaskInput>;
+export const CreateAdhocResearchTaskInput = Type.Object({
+  ...CreateResearchTaskInput.properties,
+  scope: Type.Optional(AdhocResearchScopeInput),
+}, { additionalProperties: false });
+export type CreateAdhocResearchTaskRequest = Static<typeof CreateAdhocResearchTaskInput>;
 
 export interface L3SentimentDistribution {
   label: "positive" | "neutral" | "negative" | "unclassified";
@@ -964,9 +650,9 @@ export interface L3TopicSummary {
   summaryBullets: string[];
 }
 
-export interface ResearchTaskStatusRecord {
+export type ResearchTaskStatusRecord = ({ scopeKind: "project"; projectId: string } |
+  { scopeKind: "monitor"; monitorId: string } | { scopeKind: "adhoc" }) & {
   id: string;
-  projectId: string;
   taskType: ResearchTaskTypeValue;
   status: ResearchTaskStatusValue;
   dataVersion: string;
@@ -982,13 +668,13 @@ export interface ResearchTaskStatusRecord {
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
-}
+};
 
 export interface ResearchTaskResultRecord {
   task: ResearchTaskStatusRecord;
-  scope: NormalizedAnalysisScope;
+  scope: NormalizedAnalysisScope | NormalizedMonitorResearchScope;
   config: Record<string, unknown>;
-  summary: (L3SentimentSummary | L3TopicSummary) & {
+  summary: (L3SentimentSummary | L3TopicSummary | DeepDiscoverySummary) & {
     inputLimits?: { byteBudgetReached: boolean; maxTitleChars: number; maxBodyChars: number };
   };
 }
@@ -1012,8 +698,14 @@ export const ResearchTaskEvidenceQuery = Type.Object(
       ]),
     ),
     topicIndex: Type.Optional(Type.Integer({ minimum: 0, maximum: 20 })),
+    needBucket: Type.Optional(Type.Union([Type.Literal("switching"), Type.Literal("solution_seeking"), Type.Literal("workflow_friction"), Type.Literal("pricing_friction"), Type.Literal("comparison")])),
+    deduplicated: Type.Optional(Type.Boolean()),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
-    offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 5000 })),
+    offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 25000 })),
   },
   { additionalProperties: false },
 );
+export const ResearchTaskIdParams = Type.Pick(ResearchTaskParams, ["taskId"]);
+export const AdhocDiscoveryPreviewInput = Type.Pick(CreateAdhocResearchTaskInput, ["scope"]);
+export const MonitorDiscoveryPreviewInput = Type.Pick(CreateMonitorResearchTaskInput, ["scope"]);
+export const ProjectDiscoveryPreviewInput = Type.Partial(Type.Pick(CreateResearchTaskInput, ["scope"]));

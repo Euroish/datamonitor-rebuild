@@ -15,7 +15,7 @@ import {
   upgradeContentEnrichment,
 } from "../../src/modules/content/index";
 import type { CollectedContent, ContentProvider } from "../../src/connectors/shared/content-provider.interface";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { hydrateHotCommunityPost, refreshMonitorRollups } from "../../src/modules/intelligence/index";
 import { transaction } from "../../src/storage/db";
 import { batchItem } from "../helpers/content-batch-fixtures";
@@ -23,11 +23,11 @@ import { testDatabase } from "../helpers/database";
 
 test("PG16 feed stream and hot preserve lane selection across channel scopes", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   const app = await buildApp({
     pool: db.pool, origin: "http://v2.test", publicRead: true, sessionSecret: "feed-scope-fixture".repeat(3),
   });
   t.after(() => app.close());
+  t.after(db.close);
   const now = Date.now();
   const fetchedAt = new Date(now - 60_000).toISOString();
   const publishedAt = new Date(now - 3_600_000).toISOString();
@@ -165,7 +165,6 @@ function makeRedditBatchItem(
 
 test("content enrichment, source removal, feed anti-repeat and monitor rollups preserve evidence", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
 
   const origin = "http://v2.test";
@@ -184,6 +183,7 @@ test("content enrichment, source removal, feed anti-repeat and monitor rollups p
     publicRead: true,
   });
   t.after(() => app.close());
+  t.after(db.close);
 
   const login = await app.inject({
     method: "POST",

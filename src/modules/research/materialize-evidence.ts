@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import type { MentionMatrixResponse, ResearchDiscoveryResponse } from "../../../packages/contracts/src/research";
 import { fail } from "../../shared/errors";
 import { readResearchSampleDocuments, type ResearchSampleDependencies } from "./sample-snapshot";
+import { findNeedExpressions, needExpressionContext, needExpressionForPair } from "./need-expressions";
 import type { ResearchTextDocument } from "./text-sample";
 
 function safeBoundary(text: string, index: number, direction: "before" | "after") {
@@ -48,20 +49,27 @@ Promise<ResearchDiscoveryResponse["keywords"][number]["evidence"]> {
   });
 }
 
-export async function materializeMentionEvidence(client: PoolClient, dependencies: ResearchSampleDependencies, records: number[][]):
-Promise<MentionMatrixResponse["cells"][number]["evidence"]> {
+export async function materializeMentionEvidence(
+  client: PoolClient, dependencies: ResearchSampleDependencies, records: number[][], needExpressionRecords: boolean[] = [],
+): Promise<MentionMatrixResponse["cells"][number]["evidence"]> {
   const projection = await projections(client, dependencies, records);
-  return records.map((record) => {
+  return records.map((record, index) => {
     const { doc, field, text, hash, truncated } = projection(record);
     const [, , sentenceStart, sentenceEnd, objectStart, objectEnd, attributeStart, attributeEnd, flags] = record;
-    const start = safeBoundary(text, Math.max(sentenceStart, Math.min(objectStart, attributeStart) - 60), "before");
-    const end = safeBoundary(text, Math.min(sentenceEnd, Math.max(objectEnd, attributeEnd) + 60), "after");
+    const cue = needExpressionRecords[index] ? needExpressionForPair(
+      findNeedExpressions(text.slice(sentenceStart, sentenceEnd), sentenceStart),
+      { start: objectStart, end: objectEnd }, { start: attributeStart, end: attributeEnd },
+    ) : undefined;
+    if (needExpressionRecords[index] && !cue) fail(409, "Research evidence is no longer available; run the analysis again");
+    const start = safeBoundary(text, Math.max(sentenceStart, Math.min(objectStart, attributeStart, cue?.start ?? Infinity) - 60), "before");
+    const end = safeBoundary(text, Math.min(sentenceEnd, Math.max(objectEnd, attributeEnd, cue?.end ?? 0) + 60), "after");
     return {
       contentId: doc.id, platform: doc.platform, field, projectionSha256: hash, fieldTruncated: truncated,
       excerpt: text.slice(start, end), excerptStart: start, excerptEnd: end,
       excerptTruncated: start > sentenceStart || end < sentenceEnd,
       objectMatch: { text: text.slice(objectStart, objectEnd), start: objectStart, end: objectEnd, ambiguous: Boolean(flags & 1) },
       attributeMatch: { text: text.slice(attributeStart, attributeEnd), start: attributeStart, end: attributeEnd, ambiguous: Boolean(flags & 2) },
+      ...(cue ? { needExpressionMatch: cue, needExpressionContext: needExpressionContext(text, start, end) } : {}),
     };
   });
 }

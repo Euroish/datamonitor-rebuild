@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { testDatabase } from "../helpers/database";
 
 test("collection dispatch balances due discovery, paid recovery and queue age", async t => {

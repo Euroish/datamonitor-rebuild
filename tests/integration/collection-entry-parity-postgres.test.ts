@@ -6,12 +6,11 @@ import { buildApp } from "../../apps/api/src/app";
 import { bootstrapOwner } from "../../src/modules/access/index";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import { redCrawler } from "../../src/connectors/reddit/red-crawler";
-import { workOnce } from "../../src/modules/collection/worker";
+import { workOnce } from "../../src/modules/collection/dispatch";
 import { testDatabase } from "../helpers/database";
 
 test("PG16 collection entry parity: constraints, atomic rejection, and relative-window replay", async t => {
   const db = await testDatabase();
-  t.after(db.close);
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
   const origin = "http://parity.test";
   const app = await buildApp({ pool: db.pool, origin, secureCookies: false, publicRegistration: true,
@@ -21,6 +20,7 @@ test("PG16 collection entry parity: constraints, atomic rejection, and relative-
       twitterApis({ SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "fixture" }),
     ] });
   t.after(() => app.close());
+  t.after(db.close);
   async function login(email: string) {
     const result = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { origin },
       payload: { email, password: "fixture-password-123" } });

@@ -1,6 +1,8 @@
+> **历史归档（2026-12-03）：非现行状态或待办来源。** 当前入口见[当前状态](../../status.md)、[主开发路线](../../plans/v2-reconstruction.md)、[R6 深层分析计划](../../plans/deep-analysis-r6.md)与[R7 Web 产品化计划](../../plans/web-productization-r7.md)。
+
 # 前端参考标杆与技术选型证据（SIFTLINE · R7）
 
-> **更新日期：2026-12-01。** 本页沉淀 R7 锁定产品形态、视觉基线、可视化引擎与 AI 协作防腐工具链的直接参考证据与采用边界。**产品已明确优先 Web、排除“过度软的装饰玩具风”与“过度硬的学术/运维终端风”两个极端**；早期关于桌面宿主（Tauri/Electron）的调研仅作历史背景保留，不再作为当前选型前提。具体规格见[产品设计](client-product-design.md)、[技术架构](web-desktop-architecture.md)与[R7 开发计划](web-productization-r7.md)。
+> **更新日期：2026-12-01。** 本页沉淀 R7 锁定产品形态、视觉基线、可视化引擎与 AI 协作防腐工具链的直接参考证据与采用边界。**产品已明确优先 Web、排除“过度软的装饰玩具风”与“过度硬的学术/运维终端风”两个极端**；早期关于桌面宿主（Tauri/Electron）的调研仅作历史背景保留，不再作为当前选型前提。具体规格见[产品设计](client-product-design.md)、[技术架构](web-desktop-architecture.md)与[R7 开发计划](../../plans/web-productization-r7.md)。
 
 ---
 

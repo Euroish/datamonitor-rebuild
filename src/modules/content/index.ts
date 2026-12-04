@@ -40,9 +40,12 @@ export { countSourceSamples, isWebArticlePullSource, listScopedContentIds } from
 export {
   DEFAULT_TRANSLATION_TARGET_LANG,
   ensureTranslationsForItems,
-  loadCachedTranslationsByContentIds,
   translateVisibleContentBatch,
   translateVisibleContentById,
   type TranslatableContentInput,
+  contentTranslationFragments,
+  submitContentTranslations,
+  loadVisibleTranslatableItems,
 } from "./translations";
 export type { BatchMembership, ContentVisibilityResolver } from "./search";
+export { createContentTranslationRuntime, pruneContentTranslations, type ContentTranslationRuntime } from "./translation-runtime";

@@ -11,7 +11,6 @@ import { testDatabase } from "../helpers/database";
 
 test("R6 full discovery uses all authorized records while reporting the per-content token limit", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
   const userId = randomUUID(), sourceId = randomUUID(), projectId = randomUUID();
   await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'r6-discovery-full@example.test','owner','active')", [userId]);
   const session = await createSession(db.pool, userId, "browser", [], null, 1);
@@ -25,12 +24,12 @@ test("R6 full discovery uses all authorized records while reporting the per-cont
   await db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2)", [projectId, sourceId]);
   await db.pool.query(`WITH inserted AS (
     INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
-      availability,engagement_score,content_evidence_key,content_version_fetched_at)
+      availability,engagement_score,content_evidence_key,content_version_fetched_at,has_text,eligible_text)
     SELECT gen_random_uuid(),$1,'post','full-discovery-' || n,
       CASE WHEN n=1 THEN repeat(' ',4105) || 'uniquequartz coffee grinder.'
            WHEN n=2 THEN repeat('coffee ',241) || 'secrettoken.'
            ELSE 'coffee grinder.' END,
-      NOW(),NOW(),NOW(),'available',0,'fixture',NOW()
+      NOW(),NOW(),NOW(),'available',0,'fixture',NOW(), true, n<>1
     FROM generate_series(1,705) n RETURNING id
   ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
     SELECT $2,id,NOW(),NOW() FROM inserted`, [platform.id, sourceId]);
@@ -38,6 +37,7 @@ test("R6 full discovery uses all authorized records while reporting the per-cont
   const origin = "http://full-discovery.test", secret = "full-discovery-session-secret".repeat(2);
   const app = await buildApp({ pool: db.pool, sessionSecret: secret, origin, secureCookies: false });
   t.after(() => app.close());
+  t.after(db.close);
   const signature = createHmac("sha256", secret).update(session.token).digest("hex");
   const headers = { origin, cookie: `app_session=${session.token}.${signature}` };
   const url = `/v1/projects/${projectId}/research/discovery`;
@@ -89,7 +89,7 @@ test("R6 full discovery uses all authorized records while reporting the per-cont
 
   const changing: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
-      const ready = typeof job === "function" ? await job() : job;
+      const ready = job;
       const output = analyzeResearchDiscovery(ready.workerData as DiscoveryAnalysisJob);
       await db.pool.query("UPDATE content SET body_text=body_text || ' modified' WHERE external_id='full-discovery-1'");
       return output as T;
@@ -108,8 +108,8 @@ test("R6 full discovery uses all authorized records while reporting the per-cont
   await db.pool.query("UPDATE content SET body_text='coffee grinder.' WHERE external_id='full-discovery-1'");
   await db.pool.query(`WITH inserted AS (
     INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
-      availability,engagement_score,content_evidence_key,content_version_fetched_at)
-    SELECT gen_random_uuid(),$1,'post','full-discovery-extra-' || n,'coffee grinder.',NOW(),NOW(),NOW(),'available',0,'fixture',NOW()
+      availability,engagement_score,content_evidence_key,content_version_fetched_at,has_text,eligible_text)
+    SELECT gen_random_uuid(),$1,'post','full-discovery-extra-' || n,'coffee grinder.',NOW(),NOW(),NOW(),'available',0,'fixture',NOW(),true,true
     FROM generate_series(1,9296) n RETURNING id,external_id
   ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
     SELECT $2,id,NOW(),NOW() FROM inserted WHERE external_id <> 'full-discovery-extra-9296'`, [platform.id, sourceId]);

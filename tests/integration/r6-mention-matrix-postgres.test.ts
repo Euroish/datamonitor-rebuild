@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import type { Actor } from "../../packages/contracts/src/access";
-import { bootstrapOwner, createSession } from "../../src/modules/access/sql";
+import { bootstrapOwner, createSession, refreshBrowserActor } from "../../src/modules/access/sql";
 import { runMentionMatrix } from "../../src/modules/research/mention-matrix";
 import { runResearchDiscovery } from "../../src/modules/research/discovery";
 import { loadResearchSample } from "../../src/modules/research/sample-snapshot";
 import { createCpuExecutor, type CpuExecutor } from "../../src/platform/cpu-executor";
 import { testDatabase } from "../helpers/database";
+import { createContentTranslationRuntime } from "../../src/modules/content/index";
+import { readResearchTranslations, submitResearchTranslations } from "../../src/modules/research/translations";
 
 test("R6 stratifies a bounded sample across platforms, time and engagement and enforces the byte budget", async (t) => {
   const db = await testDatabase();
@@ -36,11 +38,11 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
   await db.pool.query(
     `WITH inserted AS (
        INSERT INTO content(id,source_id,kind,external_id,title,body_text,created_at_source,first_seen_at,last_seen_at,
-         availability,engagement_score,content_evidence_key,content_version_fetched_at)
+         availability,engagement_score,content_evidence_key,content_version_fetched_at,has_text,eligible_text)
        SELECT gen_random_uuid(), CASE WHEN n%2=0 THEN $1::uuid ELSE $2::uuid END,
          'post', 'r6-sample-' || n, NULL, 'Cursor price ' || repeat('💧', 4000),
          CASE WHEN n%50=0 THEN NULL ELSE NOW() - make_interval(days => n) END,
-         NOW(), NOW(), 'available', (n*17)%101, 'r6-sample-ev-' || n, NOW()
+         NOW(), NOW(), 'available', (n*17)%101, 'r6-sample-ev-' || n, NOW(), true, true
        FROM generate_series(1,1100) AS n RETURNING id,source_id
      )
      INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
@@ -78,6 +80,22 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
   assert.deepEqual(first.sampling.sampledContentIds, second.sampling.sampledContentIds);
   assert.equal(first.analysisFingerprint, second.analysisFingerprint);
   const later = second.cells[0].evidence[0];
+  const translations = createContentTranslationRuntime({ provider: "fixture", enabled: true,
+    async translateTexts(input) { return input.texts.map(text => `中文:${text}`); } }, refreshBrowserActor);
+  t.after(() => translations.stop());
+  const translationTarget = { source: projectId, id: first.resultId, result: true };
+  const translationQuery = { kind: "mention_matrix" as const, fingerprint: first.analysisFingerprint,
+    section: "evidence" as const, bucket: 0, offset: 4, evidenceLimit: 1 };
+  const translationPage = await readResearchTranslations(db.pool, translations, actor, translationTarget, translationQuery);
+  assert.equal(translationPage.fragments[0].contentId, later.contentId);
+  assert.equal(translationPage.fragments[0].start, later.excerptStart);
+  assert.equal(translationPage.fragments[0].projectionSha256, later.projectionSha256);
+  const admitted = await submitResearchTranslations(db.pool, translations, actor, translationTarget, { ...translationQuery,
+    generation: 0, fragmentIds: translationPage.fragments.filter(f => f.status === "deferred").slice(0, 8).map(f => f.id) });
+  assert.equal(admitted.accepted, true);
+  for (let i = 0; i < 100 && translations.stats().entries; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  const translatedPage = await readResearchTranslations(db.pool, translations, actor, translationTarget, translationQuery);
+  assert.ok(translatedPage.fragments.some(f => f.status === "ready"));
   const reviewed = await runMentionMatrix(db.pool, actor, projectId, { ...input, review: {
     claim: "Later-page evidence", resultId: first.resultId, expectedFingerprint: first.analysisFingerprint,
     entries: [{ objectLabel: "Cursor", attributeLabel: "price", verdict: "supports", reference: {
@@ -123,12 +141,12 @@ test("R6 separates complete-scope statistics from eligible texts, samples and bo
   const blankTexts = [null, "", " \t\n\r\f\v", "\u00a0\ufeff", "\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a", "\u2028\u2029\u202f\u205f\u3000"];
   await db.pool.query(`WITH inserted AS (
     INSERT INTO content(id,source_id,kind,external_id,body_text,community_name,created_at_source,first_seen_at,last_seen_at,
-      availability,engagement_score,content_evidence_key,content_version_fetched_at)
+      availability,engagement_score,content_evidence_key,content_version_fetched_at,has_text,eligible_text)
     SELECT gen_random_uuid(),$1,'post','r6-statistics-' || n,
       CASE WHEN n<=6 THEN ($3::text[])[n] WHEN n=7 THEN repeat(' ',4100) || 'coffee grinder.' ELSE 'coffee grinder works.' END,
       CASE WHEN n<=6 THEN 'blank' ELSE 'text' END,
       CASE WHEN n=5208 THEN NULL ELSE TIMESTAMPTZ '2026-01-01' + (n % 400) * interval '1 day' END,
-      NOW(),NOW(),'available',n%100,'fixture',NOW()
+      NOW(),NOW(),'available',n%100,'fixture',NOW(), n>6, n>7
     FROM generate_series(1,5208) n RETURNING id
   ) INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
     SELECT source_id,id,NOW(),NOW() FROM inserted CROSS JOIN unnest($2::uuid[]) source_id`,
@@ -162,7 +180,7 @@ test("R6 separates complete-scope statistics from eligible texts, samples and bo
         if (key === "query") return async (...args: unknown[]) => {
           const value = await Reflect.apply(inner.query, inner, args);
           if (typeof args[0] === "string" && args[0].includes("time_counts AS MATERIALIZED")) {
-            await db.pool.query("UPDATE content SET body_text=NULL WHERE id=$1", [selectedId]);
+            await db.pool.query("UPDATE content SET body_text=NULL,has_text=false,eligible_text=false WHERE id=$1", [selectedId]);
             interleaved = true;
           }
           return value;
@@ -178,7 +196,7 @@ test("R6 separates complete-scope statistics from eligible texts, samples and bo
     } finally {
       await client.query("ROLLBACK");
       client.release();
-      await db.pool.query("UPDATE content SET body_text=$2 WHERE id=$1", [selectedId, original.body_text]);
+      await db.pool.query("UPDATE content SET body_text=$2,has_text=true,eligible_text=true WHERE id=$1", [selectedId, original.body_text]);
     }
   });
   const noText = await runResearchDiscovery(db.pool, actor, projectId, { scope: { communities: ["blank"], bucket: "6h" } }, cpu);
@@ -196,7 +214,7 @@ test("R6 separates complete-scope statistics from eligible texts, samples and bo
   const changing: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
       const output = await cpu.run<T>(job);
-      await db.pool.query("UPDATE content SET body_text='now usable text' WHERE external_id='r6-statistics-1'");
+      await db.pool.query("UPDATE content SET body_text='now usable text',has_text=true,eligible_text=true WHERE external_id='r6-statistics-1'");
       return output;
     },
     async stop() {},
