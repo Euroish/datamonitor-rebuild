@@ -64,6 +64,7 @@ import type {
   MonitorMentionMatrixResponse,
   MonitorResearchDiscoveryRequest,
   MonitorResearchDiscoveryResponse,
+  ResearchEvidenceExportQuery,
   ResearchTaskEvidenceQuery,
   ResearchTaskResultRecord,
   ResearchTaskStatusRecord,
@@ -81,6 +82,9 @@ export type ResearchTranslationsDto = Static<typeof ResearchTranslations>;
 export type AdhocDiscoveryPreviewRequest = Static<typeof AdhocDiscoveryPreviewInput>;
 export type MonitorDiscoveryPreviewRequest = Static<typeof MonitorDiscoveryPreviewInput>;
 export type ResearchTaskEvidenceQueryValue = Static<typeof ResearchTaskEvidenceQuery>;
+export type ResearchEvidenceExportFormat = NonNullable<
+  Static<typeof ResearchEvidenceExportQuery>["format"]
+>;
 
 export type {
   Actor,

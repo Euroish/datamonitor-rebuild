@@ -1,5 +1,5 @@
 import { queryOptions } from "@tanstack/react-query";
-import { apiRequest } from "./client";
+import { ApiError, apiRequest } from "./client";
 import type {
   AdhocDiscoveryPreviewRequest,
   CreateAdhocResearchTaskRequest,
@@ -7,6 +7,7 @@ import type {
   DeepDiscoveryPreviewResponse,
   MonitorDiscoveryPreviewRequest,
   ResearchDiscoveryEvidenceResponse,
+  ResearchEvidenceExportFormat,
   ResearchTaskEnvelope,
   ResearchTaskEvidenceQueryValue,
   ResearchTaskListResponse,
@@ -219,4 +220,60 @@ export async function retryResearchTask(
     { method: "POST", authGeneration },
   );
   return res.data;
+}
+
+/**
+ * R6.2 streaming pain-evidence pack download (`markdown` or `json`).
+ * Preserves browser cookie auth, extracts server Content-Disposition filename,
+ * and surfaces exact 401/403/409/410/422 errors via ApiError.
+ */
+export async function downloadResearchEvidenceExport(
+  target: ResearchTaskScopeTarget,
+  taskId: string,
+  format: ResearchEvidenceExportFormat,
+): Promise<{ filename: string; bytes: number }> {
+  const basePath = researchTasksBasePath(target);
+  const url = `/api/v1${basePath}/${taskId}/export?format=${encodeURIComponent(format)}`;
+  const response = await fetch(url, {
+    method: "GET",
+    credentials: "include",
+    headers: {
+      Accept: format === "markdown" ? "text/markdown, text/plain" : "application/json",
+    },
+  });
+
+  if (!response.ok) {
+    let message = `导出失败 (${response.status})`;
+    let code = `http_${response.status}`;
+    let requestId: string | null = response.headers.get("x-request-id");
+    try {
+      const payload = (await response.json()) as {
+        error?: { code?: string; message?: string; requestId?: string };
+      };
+      if (payload.error?.message) message = payload.error.message;
+      if (payload.error?.code) code = payload.error.code;
+      if (payload.error?.requestId) requestId = payload.error.requestId;
+    } catch {
+      // keep default HTTP status message
+    }
+    throw new ApiError({ status: response.status, code, message, requestId });
+  }
+
+  const disposition = response.headers.get("content-disposition") ?? "";
+  const match = disposition.match(/filename="([^"]+)"/i);
+  const ext = format === "markdown" ? "md" : "json";
+  const filename = match?.[1] ?? `pain-evidence-${taskId}.${ext}`;
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
+  return { filename, bytes: blob.size };
 }

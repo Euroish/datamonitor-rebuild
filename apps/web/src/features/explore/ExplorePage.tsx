@@ -3,9 +3,12 @@ import {
   Clock,
   Compass,
   Download,
+  FileJson,
+  FileText,
   Flame,
   Languages,
   Layers,
+  Loader2,
   Play,
   Radar,
   RefreshCw,
@@ -26,11 +29,13 @@ import type {
   L3SentimentSummary,
   L3TopicSummary,
   NeedBucket,
+  ResearchEvidenceExportFormat,
   ResearchTaskTypeValue,
 } from "@/api/contracts";
 import { monitorsListQueryOptions } from "@/api/queries";
 import {
   cancelResearchTask,
+  downloadResearchEvidenceExport,
   previewAdhocDiscovery,
   previewMonitorDiscovery,
   researchTaskResultQueryOptions,
@@ -133,6 +138,7 @@ export default function ExplorePage() {
 
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<ResearchEvidenceExportFormat | null>(null);
   const previewAbortRef = useRef<AbortController | null>(null);
 
   const scopeTarget: ResearchTaskScopeTarget = useMemo(
@@ -373,6 +379,39 @@ export default function ExplorePage() {
       toast.success("已重新排队执行");
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : "重试任务失败");
+    }
+  };
+
+  const handleExportEvidence = async (format: ResearchEvidenceExportFormat) => {
+    if (sampleMode || !activeTaskId) {
+      toast.info("示例报告不支持导出，请运行真实探索后下载证据包");
+      return;
+    }
+    if (!isAuthenticated) {
+      openAuthPrompt("登录后即可下载 Markdown / JSON 需求证据包");
+      return;
+    }
+    setExportingFormat(format);
+    try {
+      const result = await downloadResearchEvidenceExport(scopeTarget, activeTaskId, format);
+      const kb = (result.bytes / 1024).toFixed(1);
+      toast.success(`已导出 ${result.filename}（${kb} KB）`);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.status === 403) {
+          toast.error("当前账号暂无证据包导出权限，请联系管理员开启");
+        } else if (err.status === 409) {
+          toast.error("导出期间证据条数有更新，请直接点击重试导出");
+        } else if (err.status === 410) {
+          toast.error("该分析任务快照已过期，请重新发起分析后再导出");
+        } else {
+          toast.error(err.message);
+        }
+      } else {
+        toast.error("导出证据包失败，请检查网络后重试");
+      }
+    } finally {
+      setExportingFormat(null);
     }
   };
 
@@ -823,15 +862,48 @@ export default function ExplorePage() {
                 {preferChinese && researchTranslations.submissionError ? (
                   <span>{researchTranslations.submissionError}</span>
                 ) : null}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled
-                  title="后端 R6.2 证据导出接口合入主干后自动启用"
-                >
-                  <Download className="size-3.5" />
-                  <span>导出证据包（待主干合入）</span>
-                </Button>
+                {sampleMode ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled
+                    title="示例报告不支持导出，请运行真实探索后下载"
+                  >
+                    <Download className="size-3.5" />
+                    <span>导出证据包（需真实任务）</span>
+                  </Button>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={Boolean(exportingFormat) || !activeTaskId || !isTaskReady}
+                      onClick={() => void handleExportEvidence("markdown")}
+                      title="下载完整痛点证据包（Markdown，可直接喂给大模型或团队审阅）"
+                    >
+                      {exportingFormat === "markdown" ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <FileText className="size-3.5" />
+                      )}
+                      <span>{exportingFormat === "markdown" ? "导出中…" : "导出 MD"}</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={Boolean(exportingFormat) || !activeTaskId || !isTaskReady}
+                      onClick={() => void handleExportEvidence("json")}
+                      title="下载结构化证据包（pain-evidence-v1 JSON）"
+                    >
+                      {exportingFormat === "json" ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <FileJson className="size-3.5" />
+                      )}
+                      <span>JSON</span>
+                    </Button>
+                  </div>
+                )}
               </div>
             </div>
 
