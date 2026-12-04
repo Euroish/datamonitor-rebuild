@@ -212,6 +212,8 @@ test("PG16 upgrades the committed 073 migration before adding monitor evidence",
     "085_research_runtime_foundation.sql",
     "086_monitor_research_tasks.sql",
     "087_unified_research_discovery.sql",
+    "088_registration_email_codes.sql",
+    "089_translation_fragments.sql",
   ]);
   assert.equal((await db.pool.query("SELECT count(*)::int AS count FROM intel_open_topic")).rows[0].count, 0);
   assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, before.length), before);
@@ -258,7 +260,7 @@ test("PG16 self-service defaults upgrade untouched seeds without reopening opera
   await db.pool.query(`INSERT INTO content_annotation(user_id,content_id,favorite,note,revision,created_at,updated_at)
     VALUES($1,$2,false,'keep',3,NOW(),NOW())`, [ownerId, cancelled.id]);
 
-  assert.deepEqual(await runMigrations({ pool: db.pool }), ["080_self_service_plan_defaults.sql", "081_workspace_favorite_backfill.sql", "082_research_task_input_fingerprint.sql", "083_research_task_recovery.sql", "084_research_analysis_results.sql", "085_research_runtime_foundation.sql", "086_monitor_research_tasks.sql", "087_unified_research_discovery.sql"]);
+  assert.deepEqual(await runMigrations({ pool: db.pool }), ["080_self_service_plan_defaults.sql", "081_workspace_favorite_backfill.sql", "082_research_task_input_fingerprint.sql", "083_research_task_recovery.sql", "084_research_analysis_results.sql", "085_research_runtime_foundation.sql", "086_monitor_research_tasks.sql", "087_unified_research_discovery.sql", "088_registration_email_codes.sql", "089_translation_fragments.sql"]);
   assert.deepEqual((await db.pool.query("SELECT external_id,has_text,eligible_text FROM content ORDER BY external_id")).rows, [
     { external_id: "t3_blank", has_text: false, eligible_text: false },
     { external_id: "t3_cancelledfav", has_text: true, eligible_text: true },
@@ -330,7 +332,7 @@ test("PG16 086–087 preserve project tasks and enforce exactly one task subject
     VALUES($1,$2,$3,'sentiment','succeeded','kept','{}','kept','kept','kept-key','kept-hash','{"sampleCount":0}')`, [taskId, projectId, userId]);
   const before = (await db.pool.query("SELECT * FROM intel_research_task WHERE id=$1", [taskId])).rows[0];
   const ledger = (await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows;
-  assert.deepEqual(await runMigrations({ pool: db.pool }), ["086_monitor_research_tasks.sql", "087_unified_research_discovery.sql"]);
+  assert.deepEqual(await runMigrations({ pool: db.pool }), ["086_monitor_research_tasks.sql", "087_unified_research_discovery.sql", "088_registration_email_codes.sql", "089_translation_fragments.sql"]);
   const { scope_kind, monitor_id, adhoc_owner_id, after_collection_job_id, dependencies_json, ...retained } = (await db.pool.query("SELECT * FROM intel_research_task WHERE id=$1", [taskId])).rows[0];
   assert.equal(scope_kind, "project");
   assert.equal(monitor_id, null);

@@ -7,7 +7,7 @@ import { ContentProviderError, type CollectedContent, type ContentProvider } fro
 import { resolveKaixConfig } from "./kaix.config";
 import { buildRedditDetails, extractRedditMedia, safeHttpUrl } from "./reddit-fields";
 import { ApifyClient } from "../apify/apify-client";
-import { normalizeRedditTarget, redditSnapshotMetrics } from "./reddit-target";
+import { normalizeRedditTarget, passesRedditEngagementFilters, redditSnapshotMetrics } from "./reddit-target";
 
 const text = (value: unknown) => typeof value === "string" ? value : null;
 const object = (value: unknown): Record<string, unknown> | null =>
@@ -232,12 +232,9 @@ export function redCrawler(
       if (!Array.isArray(rows) || rows.length > chunkSize) throw new ContentProviderError("Invalid red_crawler dataset", false);
       const fetchedAt = new Date().toISOString();
       const kind = post || (target.type === "search" && request.source.contentKind === "comment") ? "comment" : "post";
-      const minLikes = "minLikes" in target ? target.minLikes : undefined;
-      const minComments = "minComments" in target ? target.minComments : undefined;
       const items = rows.map((row) => normalize(row, request.source.id, fetchedAt, runId, kind, post ? target.postId : undefined))
         .filter((item) => post || (item.publishedAt! >= request.from && item.publishedAt! < request.to))
-        .filter((item) => minLikes === undefined || (item.observation.metrics["reddit.score"] ?? 0) >= minLikes)
-        .filter((item) => minComments === undefined || (item.observation.metrics["reddit.num_comments"] ?? 0) >= minComments);
+        .filter((item) => passesRedditEngagementFilters(item, target));
       const hasMore = rows.length === chunkSize;
       const failure = runState.remoteStatus !== "SUCCEEDED"
         ? `Apify run ${runId} ended ${runState.remoteStatus}; partial dataset recovered` : undefined;

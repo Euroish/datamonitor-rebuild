@@ -62,6 +62,22 @@ test("red_crawler accepts bare IDs for comments, parents and roots", async () =>
   ]);
 });
 
+test("red_crawler applies the independent comment score threshold", async () => {
+  const reddit = redCrawler({ ...env, APIFY_API_TOKEN: "fixture" }, async (url) => {
+    if (String(url).includes("datasets/")) return Response.json([
+      { id: "low", score: 9, createdAt: from, subreddit: { prefixedName: "r/fixture" } },
+      { id: "equal", score: 10, createdAt: from, subreddit: { prefixedName: "r/fixture" } },
+      { id: "unknown", createdAt: from, subreddit: { prefixedName: "r/fixture" } },
+    ]);
+    return Response.json({ data: { id: "run1", defaultDatasetId: "data1", status: "SUCCEEDED" } });
+  });
+  const page = await reddit.collectPage({ ...request, limit: 50,
+    source: source({ type: "post", postId: "root1", minCommentScore: 10 }, "comment"),
+    execution: { state: { phase: "starting" }, saveState: async () => {} },
+  });
+  assert.deepEqual(page.items.map(i => i.externalId), ["t1_equal"]);
+});
+
 test("red_crawler never starts from unresolved paid state and bounds dataset responses", async () => {
   let calls = 0;
   const reddit = redCrawler({ ...env, APIFY_API_TOKEN: "fixture" }, async (url) => {

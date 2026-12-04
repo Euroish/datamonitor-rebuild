@@ -20,7 +20,7 @@ import { CpuExecutorBusyError, type CpuExecutor } from "../../platform/cpu-execu
 import { transaction } from "../../storage/db";
 import { withResearchRead } from "./read-gate";
 import { createPgNotifier, notifyChannel } from "../../platform/pg-notify";
-import { refreshBrowserActor, refreshMachineReadActor } from "../access/index";
+import { refreshBrowserActor, refreshMachineActor } from "../access/index";
 import { contentVisibility } from "../collection/index";
 import { loadProjectAccess } from "../projects/index";
 import { buildScopedSql, loadResearchDataVersion, type ScopedResearchContext } from "./scope";
@@ -244,19 +244,20 @@ function taskDocument(row: TaskDocumentRow): L3SourceDocument {
 async function verifyTaskInputs(
   db: PoolClient, actor: Actor, source: ResearchSampleSource, scope: NormalizedMonitorResearchScope,
   expected: string | null, contentIds: string[], dependencies?: DiscoveryDependencies | null, scopes?: ResearchSampleValidationCache,
+  machineScope: "read" | "export" = "read",
 ): Promise<void> {
   if (!expected) fail(409, "Research task input cannot be verified; retry the task");
   if (dependencies) {
     if (createHash("sha256").update(canonical(dependencies)).digest("hex") !== expected ||
         scopeIdentity(dependencies.sample.ctx.scope) !== scopeIdentity(scope)) fail(409, "Discovery dependencies changed; retry");
-    const { ctx, currentActor, documents } = await validateResearchSample(db, actor, source, scopeInputForTask(scope), dependencies.sample, true, scopes);
+    const { ctx, currentActor, documents } = await validateResearchSample(db, actor, source, scopeInputForTask(scope), dependencies.sample, true, scopes, machineScope);
     const input = await loadFindingsInput(db, currentActor, ctx, dependencies.sample.documents.map(d => documents.get(d.id)!));
     if (findingsFingerprint(input.documents, input.windows) !== dependencies.auxiliaryFingerprint) fail(409, "Discovery context or observations changed; retry");
     return;
   }
   const currentActor = actor.clientKind === "browser"
     ? await refreshBrowserActor(db, actor)
-    : await refreshMachineReadActor(db, actor);
+    : await refreshMachineActor(db, actor, machineScope);
   const ctx = await resolveResearchSampleContext(db, currentActor, source, scopeInputForTask(scope));
   if (scopeIdentity(ctx.scope) !== scopeIdentity(scope)) fail(409, "Research task scope changed; retry the task");
   const { cteSql, values } = buildScopedSql(currentActor, ctx, { contentIds });
@@ -282,7 +283,8 @@ async function verifyTaskInputs(
 
 type TaskReadValidation = { scopes: ResearchSampleValidationCache; inputs: Map<string, boolean> };
 
-async function taskResultAvailable(db: PoolClient, actor: Actor, row: TaskStatusRow, validation?: TaskReadValidation): Promise<boolean> {
+async function taskResultAvailable(db: PoolClient, actor: Actor, row: TaskStatusRow, validation?: TaskReadValidation,
+  machineScope: "read" | "export" = "read"): Promise<boolean> {
   if (row.status !== "succeeded" || !row.input_fingerprint || (row.task_type === "discovery" && !row.dependencies_json) || row.expires_at.getTime() <= Date.now()) return false;
   const { rows } = await db.query<{ content_id: string }>("SELECT content_id FROM intel_research_task_item WHERE task_id=$1", [row.id]);
   if (rows.length !== row.sample_count) return false;
@@ -293,7 +295,7 @@ async function taskResultAvailable(db: PoolClient, actor: Actor, row: TaskStatus
   const known = validation?.inputs.get(key);
   if (known !== undefined) return known;
   try {
-    await verifyTaskInputs(db, actor, taskSource(row), row.scope_json, row.input_fingerprint, contentIds, row.dependencies_json, validation?.scopes);
+    await verifyTaskInputs(db, actor, taskSource(row), row.scope_json, row.input_fingerprint, contentIds, row.dependencies_json, validation?.scopes, machineScope);
     validation?.inputs.set(key, true);
     return true;
   } catch (error) {
@@ -644,6 +646,7 @@ async function readResearchTaskResult(
   actor: Actor,
   source: ResearchSampleSource,
   taskId: string,
+  machineScope: "read" | "export" = "read",
 ): Promise<ResearchTaskResultRecord> {
   const { dataVersion } = await loadTaskDataVersion(db, actor, source);
   const { rows: [row] } = await db.query<TaskRow>(
@@ -654,7 +657,7 @@ async function readResearchTaskResult(
   if (!row) fail(404, "Research task not found");
   if (row.status !== "succeeded" || !row.summary_json) fail(409, "Research task result is not available");
   if (row.expires_at.getTime() <= Date.now()) fail(410, "Research task result has expired; retry the task");
-  if (!(await taskResultAvailable(db, actor, row))) fail(409, "Research task input changed or is no longer authorized; retry the task");
+  if (!(await taskResultAvailable(db, actor, row, undefined, machineScope))) fail(409, "Research task input changed or is no longer authorized; retry the task");
   return {
     task: rowToTaskStatus(row, dataVersion, true),
     scope: row.scope_json,
@@ -671,11 +674,12 @@ export async function getResearchTaskResult(
 
 export async function withResearchTaskResult<T>(
   pool: Pool, actor: Actor, source: ResearchSampleSource, taskId: string, signal: AbortSignal | undefined,
-  read: (db: PoolClient, result: ResearchTaskResultRecord) => Promise<T>, readOnly = true,
+  read: (db: PoolClient, result: ResearchTaskResultRecord, signal: AbortSignal) => Promise<T>,
+  options: { readOnly?: boolean; machineScope?: "read" | "export" } = {},
 ): Promise<T> {
   return withResearchRead(readSignal => transaction(pool, async client => {
-    await configureTaskRead(client, readOnly);
-    return read(client, await readResearchTaskResult(client, actor, source, taskId));
+    await configureTaskRead(client, options.readOnly ?? true);
+    return read(client, await readResearchTaskResult(client, actor, source, taskId, options.machineScope), readSignal);
   }, readSignal), signal);
 }
 

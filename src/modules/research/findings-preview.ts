@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { AdhocResearchScopeRequest } from "../../../packages/contracts/src/research";
 import { transaction } from "../../storage/db";
-import { refreshBrowserActor, refreshMachineReadActor } from "../access/index";
+import { refreshBrowserActor, refreshMachineActor } from "../access/index";
 import { configureResearchSampleRead, resolveResearchSampleContext, type ResearchSampleSource } from "./sample-snapshot";
 import { buildScopedSql } from "./scope";
 import { withResearchRead } from "./read-gate";
@@ -12,7 +12,7 @@ export async function previewDeepDiscovery(pool: Pool, actor: Actor, source: Res
   scope: AdhocResearchScopeRequest = {}, signal?: AbortSignal) {
   const statistics = await withResearchRead(readSignal => transaction(pool, async client => {
     await configureResearchSampleRead(client);
-    const currentActor = actor.clientKind === "browser" ? await refreshBrowserActor(client, actor) : await refreshMachineReadActor(client, actor);
+    const currentActor = actor.clientKind === "browser" ? await refreshBrowserActor(client, actor) : await refreshMachineActor(client, actor);
     const ctx = await resolveResearchSampleContext(client, currentActor, source, scope);
     const sql = buildScopedSql(currentActor, ctx, { contentProjection: "c.id,p.code AS platform,c.has_text" });
     const { rows: [row] } = await client.query<{ total: number; available: number; latest: Date | null }>(

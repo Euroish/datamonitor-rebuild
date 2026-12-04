@@ -69,6 +69,8 @@ export function queryHintsRestriction(provider: string, targetType: string, hint
   if (hints.timeRange && !cap.supportsTimeRange) return `Provider ${provider} does not support timeRange for ${targetType}`;
   if (hints.minLikes !== undefined && !cap.supportsMinLikes) return `Provider ${provider} does not support minLikes`;
   if (hints.minComments !== undefined && !cap.supportsMinComments) return `Provider ${provider} does not support minComments`;
+  if (hints.minCommentScore !== undefined && provider !== "kaix" && provider !== "red_crawler")
+    return `Provider ${provider} does not support minCommentScore`;
   if (hints.excludeReposts !== undefined && !cap.supportsExcludeReposts) return `Provider ${provider} does not support excludeReposts`;
   if (hints.language && !cap.supportsLanguage) return `Provider ${provider} does not support language filter`;
   return undefined;
@@ -209,7 +211,7 @@ export function validateSource(providers: ContentProvider[], input: Static<typeo
     fail(422, "List configuration requires the feed provider");
   if (input.primaryProvider === "kaix" && (input.target.type === "account" || input.target.type === "post") && input.target.query)
     fail(422, "Kaix does not support query filtering for account or post targets");
-  if (provider && input.target.type !== "feed" && input.target.type !== "post") {
+  if (provider && input.target.type !== "feed") {
     const restriction = queryHintsRestriction(input.primaryProvider, input.target.type, input.target);
     if (restriction) fail(422, restriction);
   }

@@ -1,103 +1,118 @@
-# R6 · 系统底座治本与极简深层分析计划
+# R6 · 系统底座治本与需求/痛点发现计划（零 LLM）
 
-**状态：R6 首阶段（全范围统计 + 5,000 分层分析 + 需求字面线索）已随 `04a3234` 上线。本计划采取“先治本减法、后极简增量”策略：用 R6.0 彻底根治 SQL、轮询、多线程与僵尸模块瓶颈（保障未来扩源与放开采集长期稳定），再用 R6.1–R6.2 两个极简切片交付深层分析，不引入重型平台或多余中间层。**
+**状态：R6 首阶段已部署（`04a3234`），R6.0 底座治本已部署（`99cad6a`、迁移 `085`），R6.1 已部署（`f435453`），生产监测器验收待执行。R6.2 文档导出源码与隔离验证已完成，未部署。本计划聚焦“需求发现与痛点分析”核心场景，按“R6.0 底座治本 → R6.1 零 LLM 需求/痛点发现闭环 → R6.2 完整任务证据包导出”三步推进，确保扩源稳态、低复杂度与强证据溯源。**
 
-已实现端点与字段语义见[API 契约](../contracts.md#4-信息流与长期监测)，运行基线见[当前状态](../status.md)。
+已实现端点与语义见[API 契约](../contracts.md#4-信息流与长期监测)，运行基线见[当前状态](../status.md)。
 
-## 1. 已部署基线与实测问题（`04a3234`）
+## 1. 现状与扩源稳态瓶颈（`04a3234` 实测）
 
 | 项目 | 实测事实（2026-12-03 核对） | 扩源 10× 后的风险 |
 |---|---|---|
-| **同步研究扫描** | `sample-snapshot.ts` 在 115,045 条存量上耗时 **13.4–19.0 秒**（SQL 8s / 总预算 22s / HTTP 25s）。 | 100 万行时必超 25s 崩溃。 |
-| **作业与任务轮询** | `source_collection_job` 22h 顺序扫描 `20,026` 次（读 **1.6 亿行**）；`intel_research_task` 顺序扫描 **`99,067` 次**。 | 放开采集后作业表增长，轮询将打满 PG CPU。 |
-| **CPU 多线程执行** | `cpu-executor.ts` 仅 1 槽且在槽内 `await` SQL 加载；每次作业新建并销毁 `new Worker()`。 | 单次研究查询锁死全服采集压缩与其他请求；线程冷启动抖动内存。 |
-| **PG16 线上配置** | 生产容器实际以 `shared_buffers=256MB`、`work_mem=4MB`、`random_page_cost=4` 运行，未应用 `docker-compose.yml` 调优参数。 | 排序频繁落盘、查询计划误判 SSD 为机械盘而放弃索引。 |
-| **模块与死代码膨胀** | `src/modules/research/` 共 **6,091 行**；`intel_research_cache`（0 行）已停用；项目专属 L1/L2/`interpret` 共 **2,303 行**在 `feat/r7-web` 为零消费。`collection/worker.ts` 单文件 **1,209 行**。 | 维护四套重叠路径，上下文污染严重，每次修改牵一发动全身。 |
+| **同步研究扫描** | `sample-snapshot.ts` 在 115,045 条存量上耗时 **13.4–19.0 秒**（全表 4 重 TOAST 正则 + 全范围 `string_agg ORDER BY id`）。 | 100 万行时必超 25 秒崩溃。 |
+| **作业与任务轮询** | `source_collection_job` 22h 顺序扫描 `20,026` 次（读 **1.6 亿行**）；`intel_research_task` 顺序扫描 **`99,067` 次**。 | 放开采集后轮询打满 PG CPU。 |
+| **CPU 多线程执行** | `cpu-executor.ts` 仅 1 槽且槽内 `await` SQL 加载；每次作业新建并销毁 `new Worker()`。 | 单次查询锁死全服采集压缩；线程反复冷启动抖动内存。 |
+| **PG16 线上配置** | 生产容器以 `shared_buffers=256MB`、`work_mem=4MB`、`random_page_cost=4` 运行，未应用 `docker-compose.yml` 调优参数。 | 排序落盘、查询计划误判 SSD 为机械盘。 |
+| **旧壳冗余与需求发现局限** | `research` 达 6,091 行且含死表 `intel_research_cache` 与重复项目壳；现有 `need-expressions.ts` 仅靠单一第一人称正则且必须预填 `objects × attributes`，无法自动发现未知痛点，也未利用评论上下文与行为验证信号。 | 维护多套重复管道，且难以直接回答“用户在骂什么、想找什么替代品”。 |
 
-## 2. R6.0 · 系统底座治本与僵尸清理（P0，彻底解决稳态瓶颈）
+## 2. R6.0 · 系统底座治本与旧壳减法（P0，保障扩源稳态）
 
-本阶段不做新算法，专注四项低复杂度、高杠杆的系统根治，让单机 4 vCPU / 4 GB 内存稳定承载多数据源持续采集与高并发读写。
+本阶段彻底解决 SQL、轮询、多线程与旧壳膨胀，让 4 vCPU / 4 GB 单机稳定承载多数据源持续采集与高并发读写。
 
-### 2.1 SQL 与数据结构治本（消除 13.4 秒扫描与 1.6 亿行轮询）
+### 2.1 SQL、数据结构与轮询治本（迁移 `085`）
 
-1. **写入时预计算文本标志（迁移 `085`）：**
-   - 在 `content` 新增 `has_text BOOLEAN NOT NULL DEFAULT false` 与 `eligible_text BOOLEAN NOT NULL DEFAULT false`，由唯一写入口 `commitContentBatch` 写入时一次性计算，迁移内一次性回填存量。
-   - `sample-snapshot.ts` 彻底移除对全量 `title`/`body_text` 的 4 重运行时 Unicode 正则扫描。统计与分层排序全程只读窄元数据列，仅对最终选出的 `<= 5,000` 个 `id` 回表读截断正文。
-2. **用 O(1) 内存无序指纹替代 `string_agg(... ORDER BY id)`：**
-   - 删除 `scopeIdentity` 中对全范围 115k+ 行排序拼串再做 `sha256` 的反模式（原实现单次拼出 ~10 MB 字符串并触发 `work_mem` 落盘）。
-   - 改为单遍无序聚合：`COUNT(*)` + 行级 64-bit `hashtextextended` 的 `BIT_XOR` 与 `SUM` 组合指纹（零排序、零大字符串内存、O(1) 空间），同时保留严格的范围变更检测语义。
-3. **清理作业与任务表的全表扫描轮询（同属迁移 `085`）：**
-   - 为 `source_collection_job` 补充活跃/在途/未决状态部分索引（覆盖 `status IN ('queued','running','retrying')` 及 `provider_state->>'phase' IN ('starting','unknown','running','reading')`），消除 `worker.ts` 每次认领的全表扫描。
-   - 为 `intel_research_task` 补充部分索引 `(created_at, id) WHERE status IN ('queued','running')`；将 `tasks.ts` 的 `setInterval(wake, 1000)` 改为 PG `LISTEN/NOTIFY` 唤醒 + 30 秒低频兜底补扫。
-   - 在现有 `rawCleanup` 周期任务中增加有界分批清理：定期归档/裁剪超过保留期（如 90 天）且已完结无未决回执的 `source_collection_job` 历史明细，防止放开采集后调度表无限膨胀。
-4. **对齐生产 PG16 运行配置：**
-   - 在维护窗口按 `docker-compose.yml` 重建 DB 容器配置，使 `shared_buffers=512MB`、`work_mem=16MB`、`random_page_cost=1.1`、`effective_cache_size=1536MB`、`jit=off` 及紧凑 `autovacuum` 真正生效（保留原数据卷）。
+1. **写入时预计算文本标志：** 在 `content` 新增 `has_text` 与 `eligible_text` 布尔列，由 `commitContentBatch` 写入时一次计算并回填存量；全范围统计与分层排序彻底禁止扫描 `body_text` TOAST。
+2. **O(1) 内存范围指纹：** 废除 `string_agg(... ORDER BY id)` 全范围拼串哈希，改用无序单遍组合聚合（`COUNT(*)` + 64-bit `hashtextextended` 的 `BIT_XOR`/`SUM`），零排序、零大字符串内存。
+3. **消除全表轮询与膨胀：** 为 `source_collection_job`（活跃/在途/未决状态）与 `intel_research_task`（`status IN ('queued','running')`）建部分索引；任务运行时由 1 秒盲轮询改为 `LISTEN/NOTIFY` + 30 秒低频兜底；周期裁剪超期无未决回执的终态采集作业。
+4. **同步生产 PG16 配置：** 维护窗口按 `docker-compose.yml` 生效 `shared_buffers=512MB`、`work_mem=16MB`、`random_page_cost=1.1`、`jit=off` 与紧凑 `autovacuum`。
 
-### 2.2 同步/异步与多线程 Worker 池治本（根除队头阻塞）
+### 2.2 同步/异步与 2-Worker 常驻线程池
 
-1. **彻底分离 I/O 加载与 CPU 计算：**
-   - 修改 `cpu-executor.ts` 与所有调用点（`discovery.ts`、`mention-matrix.ts`、`tasks.ts`、`worker.ts`）：**禁止在 CPU Worker 槽内执行 `await` SQL 加载或网络 I/O**。
-   - SQL 重查询走独立轻量并发闸门（如并发上限 3，超时与 `AbortSignal` 穿透至 PG）；只有纯内存输入就绪后才申请 CPU Worker 槽。
-2. **用 2-Worker 常驻轻线程池替代每请求新建/销毁线程：**
-   - 4 vCPU 单机上常驻 **2 个轻量 Worker**（不引入第三方重框架，直接用 `node:worker_threads` 复用消息通信），分为 **1 交互快道 + 1 后台采集/长任务道**（互不饿死，空闲时可共享）。
-   - 单个 Worker 保留严格 V8 `resourceLimits`（`maxOldGenerationSizeMb`）、单任务超时硬杀与“执行满 N 次（如 200 次）或异常后自动回收重建”机制，兼顾零冷启动抖动与长期零内存泄漏。
-3. **放开多数据源采集的稳态边界：**
-   - 将 `src/modules/collection/worker.ts`（1,209 行）按职责拆清为 3 个扁平文件：`dispatch.ts`（认领与背压）、`runner.ts`（协议拉取与重试）、`commit.ts`（锁外准备与块事务提交）。
-   - 保持既有硬不变量：单来源租约、回收积压反压新 start、已知 Run 续读、`unknown` 绝不自动重放。
+1. **严格隔离 I/O 与 CPU 槽：** 禁止在 CPU Worker 槽内执行 `await` SQL 加载；SQL 读走独立并发闸门（`read-gate`），纯内存输入就绪后才入 CPU 槽。
+2. **2-Worker 常驻轻线程池：** 用常驻 2 个 `node:worker_threads` 替代每请求新建/销毁线程，划分交互快道与后台采集/长任务道，满 N 次任务或异常/OOM 自动回收重建。
+3. **拆清采集 Worker：** 将 `collection/worker.ts`（1,209 行）拆为 `dispatch.ts`、`runner.ts`、`commit.ts`，保持单来源租约、回收反压与 `unknown` 不重放。
 
-### 2.3 僵尸与重复模块大减法（瘦身 `research` 一半代码）
+### 2.3 只删僵尸旧壳，保留核心纯算法
 
-| 清理对象 | 现状证据 | 最小减法动作 |
+- **明确删除：** 死表 `intel_research_cache` 清理分支、项目专属重复概览壳（`overview.ts`）、重复项目 SQL 包装（`comparison.ts`）、硬编码模板文案（`interpret.ts`）。
+- **明确保留供 R6.1 复用：** 双语情感与 NMF 主题聚类（`algorithms.ts`）、共享 TF-IDF/词共现/分词/MMR/差异词/异常检测库（`src/shared/text/`）、对象—属性共现与敏感性对照（`mention-*.ts`）。
+- **已恢复并接入 R6.1 源码，未部署：** [comparison-analysis.ts](../../src/modules/research/comparison-analysis.ts) 提供 Jaccard 重叠、全范围窗口数值对比、样本窗口词频漂移及保留缺桶的逐日热词趋势。统一 `discovery` 任务已消费四类算法；未恢复旧 `analyzeL2`、项目 SQL、路由、DTO 或模板文案。
+
+**R6.0 退出条件：** 隔离 PG16 100k+ 夹具下 `loadResearchSample` 在同输入对照下达到 5 秒级（用户确认的验收口径，不再追求 `< 1s`） 且零 TOAST 扫描/零磁盘排序；作业与任务认领走部分索引；并发下慢分析不阻塞采集压缩与 Feed 轻读；`npm run check`、`test:postgres`、`smoke:compiled` 全绿。
+
+---
+
+## 3. R6.1 · 零 LLM 深度分析闭环：好奇心探索 + 需求痛点发现（P1，0 模型费）
+
+在 R6.0 稳态底座上，**不接任何 LLM API**，用**同一套后端快照与纯算法管道**服务两类紧密衔接的用户场景：**好奇心探索（用户自带问题 → 按需自采 → 给结构化结论）**与**需求痛点分析（找痛点、找替代品、找商业机会）**，不建两套平行引擎。
+
+### 3.1 统一监测器/自采异步入口与真实基线（迁移 `086`–`087`）
+
+- **源码已实现，未部署：** `intel_research_task` 支持 `scope_kind: project|monitor|adhoc`，并约束主体严格三选一。项目、监测器和独立任务均接通 `discovery`、双语情感及 NMF 的提交、执行、发布、状态、结果、证据、取消、重试、删除及撤权重验，复用租约、代次栅栏与重启恢复。监测器默认时间为 `published_at_or_first_seen`。
+- 发现预览只读返回授权存量、新鲜度、重验通过的成功任务与补采确认入口；冷启动由调用方显式提交任务。新鲜度按当前获准 discovery 的采集时间判断，不借其他来源更新伪造新鲜度。结果秒显不绕过授权和输入重验。
+- `/v1/research/tasks*` 的独立范围支持查询加来源、获准批次，或本人浏览器采集的 `collectionJobId`；三种选择互斥，不隐式创建项目或监测器。采集确认响应提供后续任务模板，调用方须提交该模板。关联任务等待采集终态，再分析已提交且当前可读的批次，并可通过预览复用完成结果；不自动采集或重放收费任务。
+- 任务读取与发布重验共用 SQL 闸门，不占 CPU 槽。服务端超时返回 `503`，调用方取消返回 `499`。列表仅在同一只读事务内复用相同范围与输入的重验，不跨请求或用户复用。30 条同输入任务的全范围扫描由 30 次降至 1 次；发现重验复用已校验的正文投影。
+- **待发布验收：** 利用现有来源建立 1–2 个零新增付费的验证监测器，完成生产同步与异步全链路。源码和隔离验证不等于生产上线。
+
+### 3.2 好奇心探索结论视图（给平台用户一个可核验的直接结论）
+
+面向“我想知道大家怎么看 X / 为什么 X 突然火了 / X 背后还连着什么”的探索场景，零 LLM 输出四块结构化结论卡片（每条结论点击即达原文证据，并支持点词/点社区继续下一跳探索）。仅在已有结果未过期且通过当前授权与输入重验时秒显；冷启动先返回轻量统计和异步进度，不承诺 2–5 秒同步完成重分析。复用现有任务与结果存储，不恢复旧缓存表读写，也不另建平行结果表：
+
+1. **发生了什么（What & When）：** 讨论量变化、库内可见的起势时间点、主要讨论平台与最早可见外链/社区来源（跨 Web/RSS、Reddit、X 时间序），不声称全网首发。
+2. **大家在争什么（Consensus vs Controversy）：** 并列展示**高共鸣代表原声**（高赞/高收藏 MMR 抽取关键句）与**高争议/负向候选原声**（低 `upvote_ratio` / 高 `discussion_ratio` + 负向原声）。争议度和负向情感不证明反方立场，不自动标记支持或反对。
+3. **顺藤摸瓜还能看什么（Adjacent Discovery）：** 通过 Monroe Log-Odds 特征词、高频提及的关联外链域名（`external_domain`）与共同活跃社区（`community_name`），把候选关联词、域名和社区呈现为可点击的下一步探索入口，不将词频结果自动当作已识别的人物、工具或事实关系。
+4. **这个结论有多靠谱（Confidence & Caveats）：** 明确标注基于多少条内容、多少独立作者、覆盖哪些平台/时间窗、是否存在单一大号或新号集中度过高，以及存量不足时的按需补采入口。
+
+### 3.3 五大商业需求意图分桶 + 评论树上下文扁平化
+
+升级原单一正则 `need-expressions.ts`，在现有 CPU Worker 中对授权内容与评论树执行确定性意图分桶，每条命中保留精确 UTF-16 偏移、`projectionSha256` 及有界 `[Post Title + Parent Excerpt + Reply]` 上下文（缺父节点标 `contextMissing`）：
+
+| 需求桶 | 典型中英文确定性信号 | 对应产品/商业决策问题 |
 |---|---|---|
-| **`intel_research_cache` 死代码** | 生产 0 行、R Fix 已永久停用，仅剩后台空删与 1 条假数据测试。 | 删除 `tasks.ts` 中的清理调用与无意义缓存测试；保留已应用迁移 `069` 不改历史，不再读写该表。 |
-| **零消费项目专属 `L1/L2/interpret`** | `overview.ts`（752L）+ `comparison.ts`（322L）+ `comparison-analysis.ts`（854L）+ `interpret.ts`（375L）共 **2,303 行**；`feat/r7-web` 零调用。 | 抽离仍被探索/矩阵复用的极简纯工具后，先标记废弃并按切片下线项目专属 `POST .../research/l1`、`l2` 及 `interpret.ts`，将分析收敛到唯一 `sample-snapshot + analysis-result` 管线。 |
-| **重复时间/投影拼装** | `scope.ts`、`overview.ts`、`tasks.ts`、`sample-snapshot.ts` 各自拼装作用域和文本截断。 | 收口为 `scope.ts`（范围解析）+ `sample-snapshot.ts`（轻量统计与有界采样）唯一入口。 |
+| **1. 寻找替代 / 切换意图（`switching`）** | `alternative to`、`switch from`、`replace`、`migrating away`、`平替`、`替代`、`劝退` | 用户正在逃离哪些竞品？为什么逃离？ |
+| **2. 求推荐 / 付费意愿（`solution_seeking`）** | `looking for a tool`、`is there any`、`would pay for`、`求推荐`、`有没有好用的`、`付费也行` | 存在哪些尚未被满足的明确空白需求？ |
+| **3. 报错与流程卡点（`workflow_friction`）** | `workaround`、`waste hours`、`annoying that`、`broken`、`太难用`、`每次都要手动`、`不支持` | 现有产品的高频功能短板和土办法（Workaround）是什么？ |
+| **4. 定价与付费摩擦（`pricing_friction`）** | `too expensive`、`overpriced`、`per seat`、`price hike`、`太贵`、`涨价`、`收费不合理` | 哪些场景存在价格切入或商业模式重构机会？ |
+| **5. 竞品对比与决策犹豫（`comparison`）** | `vs`、`worth it`、`should I use`、`选哪个`、`值不值得`、`对比` | 买家在决策临门一脚最纠结哪些维度？ |
 
-**R6.0 退出条件（必须量化验真）：**
-1. 隔离 PG16 100k+ 夹具对比：`loadResearchSample` 实测从秒级压降至 **< 1 秒**，且 `EXPLAIN (ANALYZE, BUFFERS)` 证明统计/分层阶段零 `body_text` TOAST 扫描与零磁盘临时排序。
-2. `source_collection_job` 与 `intel_research_task` 认领查询走部分索引（零 Seq Scan）；空闲 5 分钟内任务表扫描增量接近 0。
-3. 并发压测证明：1 个慢分析请求执行期间，采集块压缩与 Feed 轻读不被 CPU 槽阻塞，Worker 池内存平稳。
-4. `npm run check`、`npm run test:postgres`、`npm run build && npm run smoke:compiled` 全绿。
+### 3.4 发挥本库独有字段的 4 项零 LLM 验证与发现引擎
+
+解决纯词频“噪声大、必须提前猜竞品名、分不清个案吐槽与真实市场需求”三大痛点（全部基于 PG16 现有字段，0 新增采集，0 LLM 费用）：
+
+1. **未知痛点自动浮现（Monroe Log-Odds 差异词 + 窗口漂移 + 近似去重）：**
+   - 将命中 5 大需求桶的文本作为前景集、同一监测器其余样本作为对照集，并用全量授权样本估计先验，计算 **Monroe Log-Odds（Dirichlet 先验）**，无需用户预填属性词即可自动浮现“大家都在吐槽/求替代的高区分度问题短语”，并结合前后时间窗漂移标出**近期刚飙升的新兴痛点**。
+   - 已新增 `computeMonroeTerms`，使用每条最多 240 个词项的出现次数、互斥前景/补集及全样本词频 Dirichlet 先验，先验质量为样本词项总数。已有 `computeDistinctiveTermsForGroups` 仍是文档频率平滑 log-odds，未改名冒充 Monroe。z 值只排序探索对比，不声明统计显著性。
+   - 折叠跨帖复制粘贴与刷屏模板，按**平台内独立作者数与跨社区数**排序。作者身份使用 `(platform, author_handle)`，未知作者单列，不当作一个作者，也不据此宣称已排除假需求。
+2. **行为信号需求雷达（纯 SQL，独有字段组合）：**
+   - **高争议痛点榜：** 利用 Reddit 低 `upvote_ratio` + 高 `discussion_ratio`，捞出“点赞不高但吵翻天”的真实吐槽与定价争议。
+   - **高收藏实用需求榜：** 利用 X 高 `metric_bookmarks / metric_likes` 比，捞出用户真正收藏的替代方案清单与痛点工具帖。
+   - **早期起势信号：** 利用 `content_observation` 多时点观测差分识别正在快速升温的痛点讨论，结合 `content_author_profile.account_created_at` 与最大作者占比提示单源/新号集中风险，不自动认定刷屏。
+   - 先核对原始指标是否可用，不能把派生 `discussion_ratio=0` 当作已测量的零。增速要求同一供应商、同一指标至少两个不同观测时点；缺测、零分母及未知账号创建时间均单列，不补零。新使用的指标、观测和上下文必须进入输入指纹及发布/读取重验。
+3. **替代方案与竞品生态线索（关联字段 + 有界原文链接提取）：**
+   - 统计“求推荐 / 寻找替代”帖及其评论区中可核验的产品/开源项目/文档链接与共同活跃社区，按平台内独立作者聚合为替代方案候选，不把链接出现直接当作推荐。
+   - 当前 `external_domain` 只是单值的供给域名、发布者或外链提示，不是完整评论 URL 索引。先在授权的有界原文/父评论投影内抽取并保留链接证据，再聚合域名；不能直接将该列计数命名为“竞品生态”，也不能为补齐链接暗中重采或请求外部页面。
+4. **对象×属性精准深挖（保留并增强现有 `mention-matrix`）：**
+   - 在上述自动发现锁定关键竞品与核心痛点维度后，一键带入 `mention-matrix` 做精细化同句共现、敏感性对照（剔除最大作者/线程）与人工复核。
+
+**R6.1 退出条件：** 隔离 PG16 覆盖权限交集、未知字段与集中度检验；在 100 条真实授权黄金样本上验证 5 桶 + 评论上下文 + 行为加权较旧 `need-expressions.ts` 的去重率与有效痛点密度显著提升；生产真实监测器端到端验收通过。
+
+**源码验收记录（2026-12-03）：** 135 项单测、156 项 PG16 回归及 87 条迁移的编译冒烟通过。定向覆盖的 100 条授权存量中，新流程折叠两条真实复制内容后，可用线索为 37 条，旧规则为 14 条；30 条评论中 27 条取得父上下文，166 处引用定位和哈希通过，8 条有可用争议/收藏指标。该样本不代表总体分布，不作总体显著性或虚假需求排除结论；真实多时点增速覆盖尚未证明。生产监测器门禁仍待发布后执行，详见[状态页](../status.md#r61-源码与验证2026-12-03已部署)。
 
 ---
 
-## 3. R6.1 · 监测器原生异步任务与高信号样本（P1，零新引擎）
+## 4. R6.2 · 完整任务证据包导出（零 LLM）
 
-在 R6.0 稳态底座上，仅做最小增量打通监测器异步通道与高质量样本输入：
+**本次边界：** 仅实现后端 Markdown / JSON 下载。复用 R6.1 成功任务，不接 LLM，不重跑分析，不新增任务框架、结果表、文件缓存、依赖或基础设施。不修改独立 Web 工作树，不部署生产。可选模型归并不属于本次 R6.2。
 
-1. **扩展 `intel_research_task` 支持监测器（迁移 `086`）：**
-   - 增加 `scope_kind`（`'project' | 'monitor'`）与 `monitor_id`（外键关联 `intel_monitor`），复用现有租约、代次栅栏、重启恢复、幂等键与发布前授权重验。
-   - 新增监测器异步端点：`/v1/intelligence/monitors/:id/research/tasks`（创建 `202`、列表、状态、`/result`、`/evidence`、取消、重试、删除），直接复用现有 `sentiment`、`topic_modeling` 与后续 `deep_synthesis`。
-2. **确定性高信号选择器 + 评论上下文扁平化（本地 CPU，0 模型费）：**
-   - 复用 `sample-snapshot.ts` 与现有 CPU Worker，新增纯函数选择器：从分层候选中按痛点/报错/比较/提问信号 + 评论深度 + 跨社区均衡 + 近似重复折叠，产出 **200–600 条高信号证据单元**。
-   - 对评论节点拼装有界 `[Post Title + Parent Excerpt + Reply]` 上下文并标记 `contextMissing`，保留精确 `contentId`、UTF-16 偏移与投影 SHA-256。
-3. **补齐生产真实监测验证基线：**
-   - 使用生产现有 193 个来源中的存量数据建立 1–2 个零新增付费的验证监测器（不触发新收费采集）。
-   - 完成监测器 `discovery`、`mention-matrix`（含 `identifyNeedExpressions` 与 `review`）及异步 `tasks` 的生产端到端验收。
+1. **完整性：** 用户确认按最多 5,000 条分析样本交付。导出任务的全部需求证据，取消原 TOP 200–400 方案，不按作者删减。保留全部桶命中、`duplicateOf`、原文引用、偏移/哈希、获准主帖与父评论、链接、指标及完整分析摘要。分析样本仍受原输入字节预算约束，不承诺全库或原文全文。
+2. **接口与授权：** 项目、监测器及独立任务共用 `GET …/research/tasks/:taskId/export?format=json|markdown`。默认 JSON。浏览器沿用导出资格。Machine Key 使用 `export` scope；不要求同时持有 `read`，不放宽对象、来源和私有批次权限。未成功、到期、撤权或输入变化沿用任务结果读取的拒读语义。
+3. **执行与资源：** 共用 `withResearchTaskResult`，在同一只读事务完成一次范围与辅助输入重验。按主键分页取窄 ID，再每批读取 50 条证据，按客户端背压输出。复用研究 SQL 闸门及取消期限，不占 CPU Worker。禁止整份宽 JSON 排序、每页重验全范围或先把整包堆入内存。
+4. **输出安全：** 只序列化公开内容与分析字段，不导出 raw、采集凭据、会话或来源配置。Markdown 将原声置于字面代码块。结构化原文链接仅使用无用户信息的 HTTP(S) URL。JSON 末尾 `complete=true` 与 Markdown 末尾完成标记区分完整和中断下载。
 
-**R6.1 退出条件：** 隔离 PG16 覆盖监测器任务权限/撤权/恢复；生产真实监测器跑通同步与异步全链路；用 100 条真实授权样本验证高信号选择器相比旧正则的去重率与噪声下降。
-
----
-
-## 4. R6.2 · 单一按需语义综合任务（P2，1 个 Task Type 闭环深分析）
-
-不拆分多套 LLM 流水线，不建独立向量库，不提前建持久化复核表。用 **1 个异步任务类型 `deep_synthesis`** 一次闭环痛点、竞品与简报：
-
-1. **独立外部 IO 信号量与预算硬门禁：**
-   - 外部 LLM 请求走独立并发上限（如全局 3 路），绝不占 CPU Worker 槽，绝不在 PG 事务内等待网络。
-   - 提交前返回估算 token 与费用上限；派发前校验私有内容外发授权并原子预扣预算；记录真实模型、token 与费用回执。
-2. **单任务 Map-Reduce + 硬防幻觉校验：**
-   - **Map（分批结构化抽取）：** 对 R6.1 产出的 200–600 条高信号证据单元分批调用模型，按严格 TypeBox Schema 输出 `{ signalType, entity, aspect, sentiment, summary, verbatimQuote, contentId }`。
-   - **硬原文校验门禁：** 后端对每条输出执行空白归一化匹配，确认 `contentId` 在本次授权输入集且 `verbatimQuote` 真实存在于原文投影，并自动反算 UTF-16 偏移；未命中项直接丢弃并计入 `droppedUngroundedCount`。
-   - **Reduce（确定性内存归约）：** 后端按 `(entity, aspect, signalType)` 与近义分组直接归约统计独立作者数、独立内容数、分平台计数与代表原文，并生成一段带逐条 `evidenceRef` 的简报，保存为同一份版本化结果（**痛点需求榜 + 竞品优劣矩阵 + 引用简报**）。
-3. **按需演进复核持久化：** 仅当 R7 真实使用验证需要长期保存人工复核记录时，再追加独立轻量表，不提前过度设计。
-
-**R6.2 退出条件：** 固定 100 条授权黄金集评测引用接地率 `>= 95%`；隔离 PG16 验证撤权拒读、预算并发不超发与失败可恢复；记录 500 条真实语料单次抽取耗时与实际费用。
+**源码验收：** 单测与隔离 PG16 已覆盖 5,000 条样本完整导出、重复与同作者保留、三种主体隔离、Machine Key scope/来源、浏览器导出资格、上下文撤权、正文/指标变化、到期及断连释放。每批水合查询无临时读写，范围重验只执行一次。`npm run check`（146 项单测）、全量 PG16（163 项）及 build/compiled smoke（89 条迁移）通过。未部署，前端下载入口另属 R7。
 
 ---
 
 ## 5. 口径红线与低复杂度禁令
 
-- **口径诚实：** 所有结果统一返回 `totalScopedCount`、`selectedCount`、`processedCount`、`droppedUngroundedCount`、`methodVersion`、`modelVersion` 与 `freshness`；样本结论不冒充全量，跨平台互动绝不混加。
-- **数据资格：** 公开展示、导出与外部模型外发分别核对来源许可与用户授权；无可靠引用或存在明显反例时明确标注不足，不编造确定结论。
-- **拒绝过度架构：** 不在 PG16 + 常驻 2-Worker 池触顶前引入 Redis、向量库、DuckDB、消息队列或无界自治 Agent。
+- **口径诚实：** 所有结果返回 `totalScopedCount`、`selectedCount`、`uniqueAuthorCount`、`methodVersion` 与 `freshness`；跨平台互动绝不混加，缺测标为未知而非零，样本发现不冒充全网市场规模。
+- **拒绝过度架构：** 在 PG16 + 常驻 2-Worker 池实测触顶前，不引入 Redis、独立向量库、DuckDB、消息队列或无界自治 Agent。

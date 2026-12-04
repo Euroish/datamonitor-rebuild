@@ -44,6 +44,7 @@ const optionalQueryHints = {
   timeRange: Type.Optional(TargetTimeRange),
   minLikes: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000000 })),
   minComments: Type.Optional(Type.Integer({ minimum: 0, maximum: 100000 })),
+  minCommentScore: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000000 })),
   excludeReposts: Type.Optional(Type.Boolean()),
   language: Type.Optional(Type.String({ minLength: 2, maxLength: 8 })),
 };
@@ -63,12 +64,13 @@ export const Target = Type.Union([
   Type.Object({
     type: Type.Literal("account"),
     account: Type.String({ minLength: 1, maxLength: 253 }),
+    minCommentScore: optionalQueryHints.minCommentScore,
     accounts: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { minItems: 1, maxItems: 20, uniqueItems: true })),
     query: Type.Optional(Type.String({ maxLength: 200 })),
     sort: Type.Optional(TargetSort),
     excludeReposts: Type.Optional(Type.Boolean()),
   }, { additionalProperties: false }),
-  Type.Object({ type: Type.Literal("post"), postId: Type.String({ minLength: 1, maxLength: 100 }), query: Type.Optional(Type.String({ maxLength: 200 })) }, { additionalProperties: false }),
+  Type.Object({ type: Type.Literal("post"), postId: Type.String({ minLength: 1, maxLength: 100 }), minCommentScore: optionalQueryHints.minCommentScore, query: Type.Optional(Type.String({ maxLength: 200 })) }, { additionalProperties: false }),
   Type.Object({ type: Type.Literal("feed"), url: Type.String({ format: "uri", maxLength: 2000 }), list: Type.Optional(Type.Union([feedList("web_list", ListSelector), feedList("json_list", ListPath)])) }, { additionalProperties: false }),
 ]);
 

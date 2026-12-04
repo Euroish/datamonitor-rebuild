@@ -92,7 +92,7 @@ export async function loadEffectivePolicyForUser(
   return resolveEffectivePolicy(policyRow, userRow.quota_override as UserQuotaOverride | null);
 }
 
-export async function assertBrowserExportAllowed(db: Pool, actor: Actor) {
+export async function assertBrowserExportAllowed(db: Pool | PoolClient, actor: Actor) {
   if (actor.clientKind !== "browser" || actor.role !== "viewer") return;
   const policy = await loadEffectivePolicyForUser(db, actor.userId);
   if (!policy.exportEnabled) fail(403, "Content export is disabled for this account");

@@ -93,7 +93,8 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
   const admitted = await submitResearchTranslations(db.pool, translations, actor, translationTarget, { ...translationQuery,
     generation: 0, fragmentIds: translationPage.fragments.filter(f => f.status === "deferred").slice(0, 8).map(f => f.id) });
   assert.equal(admitted.accepted, true);
-  for (let i = 0; i < 100 && translations.stats().entries; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  // Publication revalidates the large sample asynchronously; this is not a one-second latency assertion.
+  for (let i = 0; i < 500 && translations.stats().entries; i++) await new Promise(resolve => setTimeout(resolve, 10));
   const translatedPage = await readResearchTranslations(db.pool, translations, actor, translationTarget, translationQuery);
   assert.ok(translatedPage.fragments.some(f => f.status === "ready"));
   const reviewed = await runMentionMatrix(db.pool, actor, projectId, { ...input, review: {

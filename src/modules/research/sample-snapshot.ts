@@ -4,7 +4,7 @@ import type { Actor } from "../../../packages/contracts/src/access";
 import type { AdhocResearchScopeRequest, AnalysisScopeRequest, MentionMatrixResponse, MonitorResearchScopeRequest, ResearchScopeStatistics } from "../../../packages/contracts/src/research";
 import { canonical } from "../../shared/canonical";
 import { fail } from "../../shared/errors";
-import { refreshBrowserActor, refreshMachineReadActor } from "../access/index";
+import { refreshBrowserActor, refreshMachineActor } from "../access/index";
 import { buildScopedSql, resolveAdhocResearchContext, resolveMonitorResearchContext, resolveResearchContext, type ScopedResearchContext } from "./scope";
 import { hasResearchText, type ResearchTextDocument } from "./text-sample";
 
@@ -236,11 +236,11 @@ export type ResearchSampleValidationCache = Map<string, Promise<{
 }>>;
 
 export async function validateResearchSample(client: PoolClient, actor: Actor, source: ResearchSampleSource, scope: ResearchSampleScope,
-  snapshot: ResearchSampleDependencies, configured = false, scopes?: ResearchSampleValidationCache) {
+  snapshot: ResearchSampleDependencies, configured = false, scopes?: ResearchSampleValidationCache, machineScope: "read" | "export" = "read") {
   if (!configured) await configureResearchSampleRead(client);
-  const key = canonical([source, scope, snapshot.scopeLimit]);
+  const key = canonical([source, scope, snapshot.scopeLimit, machineScope]);
   const readScope = async () => {
-    const currentActor = actor.clientKind === "browser" ? await refreshBrowserActor(client, actor) : await refreshMachineReadActor(client, actor);
+    const currentActor = actor.clientKind === "browser" ? await refreshBrowserActor(client, actor) : await refreshMachineActor(client, actor, machineScope);
     const ctx = await resolveResearchSampleContext(client, currentActor, source, scope);
     const identity = await readScopeIdentity(client, currentActor, ctx, snapshot.scopeLimit);
     return { currentActor, ctx, identity };

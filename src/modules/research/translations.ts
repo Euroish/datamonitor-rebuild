@@ -56,7 +56,7 @@ async function withCatalog<T>(pool: Pool, actor: Actor, target: TranslationSourc
       `SELECT input_fingerprint,(SELECT content_id FROM intel_research_task_item WHERE task_id=$1 ORDER BY content_id LIMIT 1) AS content_id
          FROM intel_research_task WHERE id=$1`, [target.id]);
     return catalog(db, result.summary, result.task.retryCount, input.input_fingerprint, input.content_id ?? undefined);
-  }, readOnly);
+  }, { readOnly });
 }
 
 export async function readResearchTranslations(pool: Pool, runtime: ContentTranslationRuntime, actor: Actor,

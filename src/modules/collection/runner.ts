@@ -168,12 +168,13 @@ export async function fetchProviderPage(
     fetchPolicy: source.fetch_policy ?? {},
   };
   const hints = job.request_json?.queryHints;
-  if (hints && typeof hints === "object" && !Array.isArray(hints) && collectionSource.target.type !== "post" && collectionSource.target.type !== "feed") {
+  if (hints && typeof hints === "object" && !Array.isArray(hints) && collectionSource.target.type !== "feed") {
     collectionSource.target = { ...collectionSource.target, ...hints };
   }
   const externalIds = job.request_json.externalIds;
   if (job.operation === "hydrate" && !externalIds) {
-    collectionSource.target = { type: "post", postId: job.request_json.postId };
+    const minCommentScore = "minCommentScore" in collectionSource.target ? collectionSource.target.minCommentScore : undefined;
+    collectionSource.target = { type: "post", postId: job.request_json.postId, ...(minCommentScore !== undefined ? { minCommentScore } : {}) };
     collectionSource.contentKind = "comment";
   }
   if (externalIds && !provider.refreshIds) fail(422, "Provider does not support ID refresh");
