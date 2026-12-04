@@ -8,7 +8,7 @@ import { stableUuidFromString } from "../../shared/ids/stable-id";
 import type { KaixConfig } from "./kaix.config";
 import { buildRedditDetails, extractRedditMedia } from "./reddit-fields";
 import { ApifyClient } from "../apify/apify-client";
-import { normalizeRedditTarget, redditSnapshotMetrics } from "./reddit-target";
+import { normalizeRedditTarget, passesRedditEngagementFilters, redditSnapshotMetrics } from "./reddit-target";
 import {
   ContentProviderError,
   type CollectedContent,
@@ -193,6 +193,7 @@ export class KaixContentConnector implements ContentProvider {
     let filteredOutOfWindow = 0;
     let duplicatesSkipped = 0;
     let overflowCount = 0;
+    let hasComments = Boolean(previous?.hasComments);
     const staged = fanoutPages > 0 || hydratePosts > 0;
     const seen = new Set<string>(previous ? previous.seen as string[] : stage?.phase === "fanout" ? stage.seenPostIds : []);
     const commentThreads = new Set<string>(previous ? previous.commentThreads as string[] : []);
@@ -229,17 +230,19 @@ export class KaixContentConnector implements ContentProvider {
         if (!root || !threadIds.has(root))
           throw new ContentProviderError("Kaix returned comments for a different post", false);
         if (item.kind === "comment") commentThreads.add(root);
-        // Roots already passed discovery and were committed in a prior page.
-        if (stage?.phase === "hydrate_comments") {
-          if (item.kind === "comment") {
-            if (seen.has(item.externalId)) duplicatesSkipped++;
-            else {
-              seen.add(item.externalId);
-              items.push(item);
-            }
+      }
+      if (item.kind === "comment") hasComments = true;
+      if (!passesRedditEngagementFilters(item, target)) continue;
+      // Roots already passed discovery and were committed in a prior page.
+      if (stage?.phase === "hydrate_comments") {
+        if (item.kind === "comment") {
+          if (seen.has(item.externalId)) duplicatesSkipped++;
+          else {
+            seen.add(item.externalId);
+            items.push(item);
           }
-          continue;
         }
+        continue;
       }
       if (
         item.kind === request.source.contentKind &&
@@ -249,14 +252,6 @@ export class KaixContentConnector implements ContentProvider {
           Date.parse(item.publishedAt) >= to)
       ) {
         filteredOutOfWindow++;
-        continue;
-      }
-      const minScore = "minLikes" in target ? target.minLikes : undefined;
-      const minComments = "minComments" in target ? target.minComments : undefined;
-      if (item.kind === "post" && minScore !== undefined && (item.observation.metrics["reddit.score"] ?? 0) < minScore) {
-        continue;
-      }
-      if (item.kind === "post" && minComments !== undefined && (item.observation.metrics["reddit.num_comments"] ?? 0) < minComments) {
         continue;
       }
       if (staged) {
@@ -275,7 +270,6 @@ export class KaixContentConnector implements ContentProvider {
     const reportedComments = Boolean(previous?.reportedComments) || items.some(item =>
       item.kind === "post" && (item.observation.metrics["reddit.num_comments"] ?? 0) > 0,
     );
-    const hasComments = Boolean(previous?.hasComments) || items.some(item => item.kind === "comment");
     if (staged && stage?.phase !== "hydrate_comments") {
       for (const item of items) {
         const count = item.observation.metrics["reddit.num_comments"] ?? 0;

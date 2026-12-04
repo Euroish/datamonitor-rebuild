@@ -27,6 +27,7 @@ export const MonitorConfig = Type.Object({
   sort: Type.Optional(Type.Union([Type.Literal("top"), Type.Literal("hot"), Type.Literal("new")])),
   minLikes: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000000 })),
   minComments: Type.Optional(Type.Integer({ minimum: 0, maximum: 100000 })),
+  minCommentScore: Type.Optional(Type.Integer({ minimum: 0, maximum: 1000000 })),
   excludeReposts: Type.Optional(Type.Boolean()),
   language: Type.Optional(Type.String({ minLength: 2, maxLength: 8 })),
 }, { additionalProperties: false });

@@ -1,5 +1,6 @@
 import type { PublicContentKind } from "../../../packages/contracts/src/common";
 import type { SourceCapability, SourceTarget } from "../../../packages/contracts/src/collection";
+import type { CollectedContent } from "../shared/content-provider.interface";
 import { ContentProviderError } from "../shared/content-provider.interface";
 
 export const redditSnapshotMetrics: SourceCapability["metrics"] = [
@@ -16,6 +17,19 @@ export const redditSnapshotMetrics: SourceCapability["metrics"] = [
     contentKinds: ["post"], direction: "higher",
   },
 ];
+
+export function passesRedditEngagementFilters(item: CollectedContent, target: SourceTarget): boolean {
+  const score = item.observation.metrics["reddit.score"];
+  if (item.kind === "comment") {
+    const minimum = "minCommentScore" in target ? target.minCommentScore : undefined;
+    return minimum === undefined || (score != null && score >= minimum);
+  }
+  const minimum = "minLikes" in target ? target.minLikes : undefined;
+  const minComments = "minComments" in target ? target.minComments : undefined;
+  const comments = item.observation.metrics["reddit.num_comments"];
+  return (minimum === undefined || (score != null && score >= minimum)) &&
+    (minComments === undefined || (comments != null && comments >= minComments));
+}
 
 export function normalizeRedditTarget(target: SourceTarget, kind: PublicContentKind): SourceTarget {
   if (
@@ -39,7 +53,10 @@ export function normalizeRedditTarget(target: SourceTarget, kind: PublicContentK
       "Kaix query must contain 1–200 characters without controls",
       false,
     );
+  const commentFilter = "minCommentScore" in target && target.minCommentScore !== undefined
+    ? { minCommentScore: target.minCommentScore } : {};
   const hints = {
+    ...commentFilter,
     ...("sort" in target && target.sort ? { sort: target.sort } : {}),
     ...("timeRange" in target && target.timeRange ? { timeRange: target.timeRange } : {}),
     ...("minLikes" in target && target.minLikes !== undefined ? { minLikes: target.minLikes } : {}),
@@ -86,6 +103,6 @@ export function normalizeRedditTarget(target: SourceTarget, kind: PublicContentK
   return target.type === "community"
     ? { type: "community", community: name, ...filter, ...hints }
     : target.type === "account"
-      ? { type: "account", account: name, ...filter, ...(target.sort ? { sort: target.sort } : {}) }
-      : { type: "post", postId: name, ...filter };
+      ? { type: "account", account: name, ...filter, ...commentFilter, ...(target.sort ? { sort: target.sort } : {}) }
+      : { type: "post", postId: name, ...filter, ...commentFilter };
 }

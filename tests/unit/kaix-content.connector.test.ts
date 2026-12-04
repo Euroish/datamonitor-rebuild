@@ -95,6 +95,38 @@ const post = (id: string, overrides: Partial<typeof root> & { score?: number; nu
   ({ ...root, id, fullName: `t3_${id}`, score: 10, numComments: 0, ...overrides });
 const bounds = { from: "2026-08-18T12:00:00.000Z", to: now };
 
+test("comment score filtering is independent of post thresholds, including staged hydration", async () => {
+  const replies = [
+    { ...comment, id: "low", fullName: "t1_low", score: 9 },
+    { ...comment, id: "equal", fullName: "t1_equal", score: 10 },
+    { ...comment, id: "high", fullName: "t1_high", score: 100 },
+    { ...comment, id: "unknown", fullName: "t1_unknown" },
+    { ...comment, id: "negative", fullName: "t1_negative", score: -1 },
+  ];
+  const f = fixture([receipt("SUCCEEDED"), [post("root123", { score: 100, numComments: 50 })]]);
+  const request = { ...bounds, source: sourceFixture({ target: {
+    type: "community", community: "fixture", minLikes: 100, minComments: 5, minCommentScore: 10,
+  } }), limit: 5000, includeComments: true, maxCommentsPerPost: 50 };
+  const seed = await f.connector.collectPage({ ...request, checkpoint: null, execution: f.execution() });
+  assert.equal(f.requests[0].input?.maxItems, 5000);
+  assert.equal(f.requests[0].input?.includeComments, false);
+  assert.equal(seed.items.length, 1);
+  const h = fixture([receipt("SUCCEEDED"), [root, ...replies]]);
+  const hydrated = await h.connector.collectPage({ ...request, checkpoint: seed.nextCheckpoint, execution: h.execution() });
+  assert.deepEqual(hydrated.items.map(i => i.externalId), ["t1_equal", "t1_high"]);
+  assert.equal(h.requests[0].input?.commentSort, "top");
+  assert.doesNotMatch(hydrated.warning ?? "", /no comment records/);
+});
+
+test("direct thread filtering preserves the comment threshold through target normalization", async () => {
+  const f = fixture([receipt("SUCCEEDED"), [root, { ...comment, score: 0 }, { ...comment, id: "unknown", fullName: "t1_unknown" }]]);
+  const page = await f.connector.collectPage({ ...bounds,
+    source: sourceFixture({ contentKind: "comment", target: { type: "post", postId: "root123", minCommentScore: 0 } }),
+    limit: 50, checkpoint: null, execution: f.execution(),
+  });
+  assert.deepEqual(page.items.map(i => i.externalId), [root.fullName, comment.fullName]);
+});
+
 test("small search jobs without comments (and account jobs) stay single-run", async () => {
   for (const source of [
     sourceFixture(),

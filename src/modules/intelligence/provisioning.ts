@@ -57,8 +57,8 @@ function buildKeywordSpecs(
                 deliveryMode: "pull", contentKind: "post", feedLane: "monitor_only",
                 label: `KW Reddit: ${community ? `r/${community} ` : ""}${kw}`.slice(0, 100),
                 target: community
-                  ? { type: "community", community, query: kw, sort: config.sort ?? "new", minLikes: config.minLikes, minComments: config.minComments }
-                  : { type: "search", query: kw, sort: config.sort ?? "top", timeRange: "week", minLikes: config.minLikes, minComments: config.minComments },
+                  ? { type: "community", community, query: kw, sort: config.sort ?? "new", minLikes: config.minLikes, minComments: config.minComments, minCommentScore: config.minCommentScore }
+                  : { type: "search", query: kw, sort: config.sort ?? "top", timeRange: "week", minLikes: config.minLikes, minComments: config.minComments, minCommentScore: config.minCommentScore },
               }
             : {
                 platform: "x", primaryProvider: "twitterapis", fallbackProvider: "scrapebadger",
@@ -94,7 +94,7 @@ function buildAuthorSpecs(
         sourceInput: {
           platform: "reddit", primaryProvider: "kaix", deliveryMode: "pull", contentKind: "post",
           feedLane: "monitor_only", label: `KOL Reddit: u/${clean}`.slice(0, 100),
-          target: { type: "account", account: clean, sort: config.sort ?? "new" },
+          target: { type: "account", account: clean, sort: config.sort ?? "new", minCommentScore: config.minCommentScore },
         },
       });
     }
@@ -133,7 +133,7 @@ function buildCommunitySpecs(
         platform: "reddit", primaryProvider: "kaix", fallbackProvider: "red_crawler",
         deliveryMode: "pull", contentKind: "post", feedLane: "monitor_only",
         label: `Subreddit: r/${sub}`.slice(0, 100),
-        target: { type: "community", community: sub, sort: config.sort ?? "hot", timeRange: "week", minLikes: config.minLikes, minComments: config.minComments },
+        target: { type: "community", community: sub, sort: config.sort ?? "hot", timeRange: "week", minLikes: config.minLikes, minComments: config.minComments, minCommentScore: config.minCommentScore },
       },
     });
   }
@@ -141,6 +141,8 @@ function buildCommunitySpecs(
 }
 
 export function compileMonitorPlan(providers: ContentProvider[], kind: MonitorKindValue, config: MonitorConfigValue) {
+  if (config.minCommentScore !== undefined && !config.platforms.includes("reddit"))
+    fail(422, "Comment score filtering requires Reddit");
   if (config.redditKeywordScope && kind !== "keyword") fail(422, "Subreddit keyword scope requires a keyword monitor");
   if (kind === "community_bundle" && (config.platforms.length !== 1 || config.platforms[0] !== "reddit"))
     fail(422, "Community bundle monitors support Reddit only");
