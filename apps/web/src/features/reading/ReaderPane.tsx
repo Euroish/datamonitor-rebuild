@@ -15,6 +15,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { ContentTranslationDto } from "@/api/contracts";
 import { Badge } from "@/ui/Badge";
+import { ContentBodyTranslation } from "@/features/translation/ContentBodyTranslation";
 import { Button } from "@/ui/Button";
 import { ImageLightbox } from "@/ui/ImageLightbox";
 import { EASE_EDITORIAL } from "@/ui/MotionShell";
@@ -39,6 +40,8 @@ interface ReaderPaneProps {
   showTranslatedComments?: boolean;
   translatingComments?: boolean;
   onToggleTranslateComments?: () => void;
+  commentLimit?: number;
+  onShowMoreComments?: () => void;
 }
 
 /**
@@ -64,6 +67,8 @@ export function ReaderPane({
   showTranslatedComments = false,
   translatingComments = false,
   onToggleTranslateComments,
+  commentLimit = 20,
+  onShowMoreComments,
 }: ReaderPaneProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [readProgress, setReadProgress] = useState(0);
@@ -436,6 +441,10 @@ export function ReaderPane({
             </div>
           ) : null}
 
+          {article.isLiveRecord && preferChinese ? (
+            <ContentBodyTranslation key={article.id} contentId={article.id} enabled />
+          ) : null}
+
           {/* Full Cleaned Body Text */}
           <div className="space-y-4 text-[15.5px] leading-[1.85] text-[var(--color-ink-body)]">
             {isDetailLoading && article.body.length <= 1 ? (
@@ -500,11 +509,12 @@ export function ReaderPane({
               </p>
             ) : (
               <div className="space-y-3">
-                {article.comments.map((comment, idx) => {
+                {article.comments.slice(0, commentLimit).map((comment, idx) => {
                   const tr = comment.id ? commentTranslations?.[comment.id] : undefined;
                   const translatedBody =
-                    showTranslatedComments && tr?.status === "ready"
-                      ? (tr.summary || tr.title || comment.text)
+                    showTranslatedComments && tr?.variant === "body" && tr.fragments.length
+                      ? tr.fragments.map(f => f.status === "ready" ? f.translation : f.text).join("") +
+                        comment.text.slice(tr.fragments.at(-1)!.end)
                       : comment.text;
                   const indentPx = Math.min(comment.depth ?? 0, 3) * 16;
 
@@ -529,15 +539,20 @@ export function ReaderPane({
                         {translatedBody}
                       </p>
                       {showTranslatedComments &&
-                      tr?.status === "ready" &&
                       translatedBody !== comment.text ? (
                         <p className="mt-1.5 text-[12px] leading-[1.55] text-[var(--color-ink-muted)]">
                           原文：{comment.text}
                         </p>
                       ) : null}
+                      {showTranslatedComments && tr?.nextCursor && comment.id ? (
+                        <ContentBodyTranslation key={comment.id} contentId={comment.id} initialCursor={tr.nextCursor} enabled />
+                      ) : null}
                     </div>
                   );
                 })}
+                {article.comments.length > commentLimit && onShowMoreComments ? (
+                  <Button variant="ghost" size="sm" onClick={onShowMoreComments}>显示下一页评论</Button>
+                ) : null}
               </div>
             )}
           </section>

@@ -86,6 +86,7 @@ describe("Reading media & translation contract mapping", () => {
       contentId: base.id,
       targetLang: "zh-CN",
       variant: "detail",
+      sourceVersion: "fixture", fragments: [], nextCursor: null,
       status: "ready",
       sourceLang: "en",
       provider: "mtranserver",

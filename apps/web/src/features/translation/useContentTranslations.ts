@@ -1,5 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { apiRequest } from "@/api/client";
+import { useTranslationPage } from "./useTranslationPage";
 import type { ContentTranslationDto, ContentTranslationVariantValue } from "@/api/contracts";
 import { fetchContentTranslationsBatch } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
@@ -67,99 +68,46 @@ interface UseContentTranslationsOptions {
   initialMap?: Readonly<Record<string, ContentTranslationDto | null | undefined>>;
 }
 
-/**
- * Universal batched translation hook backed by GET /v1/content/translations.
- * Works seamlessly across Reading stream, Thread comments, Open Topics, Monitor posts,
- * R6 evidence, and Command Palette hits.
- * - Filters out non-UUID demo fixtures automatically.
- * - Skips IDs already resolved in `initialMap`.
- * - Bounded polling (max 3 rounds, paused when tab is hidden) only when backend reports `pendingIds`.
- */
+/** Bounded cache reads, browser-only submissions and accepted-work polling for the visible list. */
 export function useContentTranslations({
-  ids,
-  variant = "card",
-  enabled = true,
-  initialMap,
+  ids, variant = "card", enabled = true, initialMap,
 }: UseContentTranslationsOptions) {
   const { authGeneration } = useAuthSession();
-  const pollCountRef = useRef(0);
-
-  const targetIds = useMemo(() => {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    for (const id of ids) {
-      if (!isRealContentUuid(id) || seen.has(id)) continue;
-      seen.add(id);
-      const existing = initialMap?.[id];
-      if (
-        existing &&
-        (existing.status === "ready" ||
-          existing.status === "not_needed" ||
-          existing.status === "unavailable")
-      ) {
-        continue;
-      }
-      out.push(id);
-      if (out.length >= 30) break;
+  const idsKey = [...new Set(ids.filter(isRealContentUuid))].join(",");
+  const read = useCallback(async (signal: AbortSignal) => {
+    const ids = idsKey ? idsKey.split(",") : [];
+    const items: ContentTranslationDto[] = [];
+    const chunkSize = 4;
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const page = await fetchContentTranslationsBatch(ids.slice(i, i + chunkSize), variant, authGeneration, signal);
+      items.push(...page.items);
     }
-    return out;
-  }, [ids, initialMap]);
-
-  const idsKey = targetIds.join(",");
-
-  useEffect(() => {
-    pollCountRef.current = 0;
+    return { items, fragments: items.flatMap(item => item.fragments) };
   }, [idsKey, variant, authGeneration]);
-
-  const query = useQuery({
-    queryKey: ["content", "translations-batch", variant, idsKey, authGeneration] as const,
-    queryFn: async ({ signal }) => {
-      return fetchContentTranslationsBatch(targetIds, variant, true, authGeneration, signal);
-    },
-    enabled: enabled && targetIds.length > 0,
-    staleTime: 5 * 60_000,
-    retry: false,
-    refetchInterval: (q) => {
-      const pending = q.state.data?.pendingIds ?? [];
-      if (pending.length === 0) return false;
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") return false;
-      if (pollCountRef.current >= 3) return false;
-      pollCountRef.current += 1;
-      return 2500;
-    },
+  const submit = useCallback(async (fragments: import("@/api/contracts").TranslationFragmentDto[],
+    page: { items: ContentTranslationDto[] }, signal: AbortSignal) => {
+    const selected = new Set(fragments.map(f => f.id));
+    const items = page.items.flatMap(item => {
+      const fragmentIds = item.fragments.filter(f => selected.has(f.id)).map(f => f.id);
+      return fragmentIds.length ? [{ contentId: item.contentId, variant, sourceVersion: item.sourceVersion, fragmentIds }] : [];
+    });
+    return apiRequest("/content/translations", { method: "POST", body: { items }, authGeneration, signal });
+  }, [variant, authGeneration]);
+  const query = useTranslationPage({
+    queryKey: ["content", "translations-batch", variant, idsKey, authGeneration],
+    read, submit, enabled: enabled && Boolean(idsKey),
   });
-
   const map = useMemo(() => {
     const merged: Record<string, ContentTranslationDto> = {};
-    if (initialMap) {
-      for (const [id, tr] of Object.entries(initialMap)) {
-        if (tr) merged[id] = tr;
-      }
-    }
-    for (const item of query.data?.items ?? []) {
-      merged[item.contentId] = item;
-    }
+    if (initialMap && !query.isError) for (const [id, tr] of Object.entries(initialMap)) if (tr) merged[id] = tr;
+    for (const item of query.data?.items ?? []) merged[item.contentId] = item;
     return merged;
-  }, [initialMap, query.data]);
-
-  const stats = useMemo(() => {
-    let readyCount = 0;
-    let pendingCount = 0;
-    let unavailableCount = 0;
-    for (const tr of Object.values(map)) {
-      if (tr.status === "ready") readyCount += 1;
-      else if (tr.status === "pending") pendingCount += 1;
-      else if (tr.status === "unavailable") unavailableCount += 1;
-    }
-    return { readyCount, pendingCount, unavailableCount };
-  }, [map]);
-
+  }, [initialMap, query.data, query.isError]);
+  const values = Object.values(map);
   return {
-    map,
-    isLoading: query.isLoading,
-    isFetching: query.isFetching,
-    hasPending: stats.pendingCount > 0 || (query.data?.pendingIds.length ?? 0) > 0,
-    hasUnavailable: stats.unavailableCount > 0 && stats.readyCount === 0,
-    readyCount: stats.readyCount,
+    map, isLoading: query.isLoading, isFetching: query.isFetching,
+    hasPending: values.some(tr => tr.status === "pending" || tr.status === "deferred"),
+    hasUnavailable: values.length > 0 && values.every(tr => tr.status === "unavailable"),
+    readyCount: values.filter(tr => tr.status === "ready").length,
   };
 }

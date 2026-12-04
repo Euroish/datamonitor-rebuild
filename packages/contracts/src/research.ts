@@ -1,5 +1,33 @@
 import { Type, type Static } from "@sinclair/typebox";
 import { DateTime, Id, Kind, Platform, SourceLocalePattern } from "./common";
+import { TranslationFragment } from "./content";
+
+export const ResearchTranslationQuery = Type.Object({
+  cursor: Type.Optional(Type.Integer({ minimum: 0 })),
+  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 40 })),
+  section: Type.Optional(Type.Union([Type.Literal("summary"), Type.Literal("evidence"), Type.Literal("terms")])),
+  offset: Type.Optional(Type.Integer({ minimum: 0 })),
+  bucket: Type.Optional(Type.Integer({ minimum: 0, maximum: 32767 })),
+  evidenceLimit: Type.Optional(Type.Integer({ minimum: 1, maximum: 40 })),
+  fingerprint: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
+  kind: Type.Optional(Type.Union([Type.Literal("discovery"), Type.Literal("mention_matrix")])),
+}, { additionalProperties: false });
+export const SubmitResearchTranslations = Type.Object({
+  generation: Type.Integer({ minimum: 0 }),
+  fingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
+  fragmentIds: Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { minItems: 1, maxItems: 40, uniqueItems: true }),
+  section: ResearchTranslationQuery.properties.section,
+  offset: ResearchTranslationQuery.properties.offset,
+  bucket: ResearchTranslationQuery.properties.bucket,
+  evidenceLimit: ResearchTranslationQuery.properties.evidenceLimit,
+  kind: ResearchTranslationQuery.properties.kind,
+}, { additionalProperties: false });
+export const ResearchTranslations = Type.Object({
+  generation: Type.Integer({ minimum: 0 }),
+  fingerprint: Type.String(),
+  fragments: Type.Array(TranslationFragment, { maxItems: 40 }),
+  nextCursor: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+}, { additionalProperties: false });
 
 export const ResearchTimeBasis = Type.Union([
   Type.Literal("published"),

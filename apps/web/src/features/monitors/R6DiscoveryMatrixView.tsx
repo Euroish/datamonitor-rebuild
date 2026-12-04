@@ -24,10 +24,10 @@ import type {
 import { runMonitorDiscovery, runMonitorMentionMatrix } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import {
-  useContentTranslations,
   useTranslationPreference,
 } from "@/features/translation/useContentTranslations";
 import { Badge } from "@/ui/Badge";
+import { useResearchTranslations } from "@/features/translation/useResearchTranslations";
 import { Button } from "@/ui/Button";
 import { DataTable, type EditorialColumnDef } from "@/ui/DataTable";
 import { Drawer } from "@/ui/Drawer";
@@ -208,16 +208,22 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
     return discovery.phrases.find((p) => p.phrase === drawerFocus.key) ?? null;
   }, [drawerFocus, discovery.phrases]);
 
-  const activeEvidenceIds = useMemo(() => {
-    if (activeCell) return activeCell.evidence.map((ev) => ev.contentId);
-    const list = activeDiscoveryKeyword?.evidence ?? activeDiscoveryPhrase?.evidence ?? [];
-    return list.map((ev) => ev.contentId);
-  }, [activeCell, activeDiscoveryKeyword, activeDiscoveryPhrase]);
-
-  const evidenceTranslations = useContentTranslations({
-    ids: activeEvidenceIds,
-    variant: "card",
-    enabled: !isDemoMode && drawerOpen && preferChinese && activeEvidenceIds.length > 0,
+  const resultBase = monitorId ? `/intelligence/monitors/${monitorId}/research/results` : null;
+  const termTranslations = useResearchTranslations({
+    target: resultBase ? `${resultBase}/${discovery.resultId}` : null,
+    fingerprint: discovery.analysisFingerprint, kind: "discovery", section: "terms",
+    enabled: !isDemoMode && preferChinese,
+  });
+  const selectedEvidence = activeCell?.evidence ?? activeDiscoveryKeyword?.evidence ?? activeDiscoveryPhrase?.evidence ?? [];
+  const evidenceBucket = activeCell ? matrix.cells.indexOf(activeCell) : activeDiscoveryKeyword
+    ? discovery.keywords.indexOf(activeDiscoveryKeyword)
+    : activeDiscoveryPhrase ? discovery.keywords.length + discovery.phrases.indexOf(activeDiscoveryPhrase) : undefined;
+  const evidenceTranslations = useResearchTranslations({
+    target: resultBase ? `${resultBase}/${activeCell ? matrix.resultId : discovery.resultId}` : null,
+    fingerprint: activeCell ? matrix.analysisFingerprint : discovery.analysisFingerprint,
+    kind: activeCell ? "mention_matrix" : "discovery", section: "evidence", bucket: evidenceBucket,
+    evidenceLimit: Math.max(1, Math.min(40, selectedEvidence.length)),
+    enabled: !isDemoMode && drawerOpen && preferChinese && selectedEvidence.length > 0,
   });
 
   const openCell = (cell: MatrixCellRecord) => {
@@ -705,6 +711,7 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
                       className="inline-flex cursor-pointer items-center gap-1.5 text-left"
                     >
                       <span className="font-semibold text-[var(--color-ink)]">{kw.term}</span>
+                       {preferChinese && termTranslations.glosses.get(kw.term) ? <span>{termTranslations.glosses.get(kw.term)}</span> : null}
                       <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
                         {kw.contentCount} 篇
                       </span>
@@ -738,6 +745,7 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
                       className="inline-flex cursor-pointer items-center gap-1.5 text-left"
                     >
                       <span className="font-semibold text-[var(--color-ink)]">{ph.phrase}</span>
+                       {preferChinese && termTranslations.glosses.get(ph.phrase) ? <span>{termTranslations.glosses.get(ph.phrase)}</span> : null}
                       <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
                         {ph.contentCount} 篇
                       </span>
@@ -1005,6 +1013,9 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
           ) : undefined
         }
       >
+        {preferChinese && (evidenceTranslations.pending || evidenceTranslations.error) ? <p role="status" className="mb-3 text-[12px] text-[var(--color-ink-muted)]">
+          {evidenceTranslations.error ? "译文暂不可用，分析结果与原文不受影响。" : "正在翻译本页引文，分析已完成。"}
+        </p> : null}
         {activeCell ? (
           <div className="space-y-5">
             {/* Sensitivity warning if a single author dominates */}
@@ -1057,6 +1068,7 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
                     ev,
                   );
                   const selected = pendingVerdicts[key];
+                  const translatedQuote = evidenceTranslations.quotes.get(`${ev.contentId}:${ev.projectionSha256}:${ev.excerpt}`);
 
                   return (
                     <article key={key} className="space-y-3 py-4 first:pt-0">
@@ -1071,16 +1083,12 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
 
                       <div className="rounded-[var(--radius-tile)] bg-[var(--color-inset)]/65 px-3.5 py-3">
                         <HighlightedExcerpt evidence={ev} />
-                        {preferChinese &&
-                        evidenceTranslations.map[ev.contentId]?.status === "ready" &&
-                        (evidenceTranslations.map[ev.contentId]?.summary ||
-                          evidenceTranslations.map[ev.contentId]?.title) ? (
+                        {preferChinese && translatedQuote ? (
                           <p className="mt-2 border-t border-[var(--color-border-subtle)] pt-2 text-[12.5px] leading-[1.6] text-[var(--color-ink-secondary)]">
                             <span className="mr-1.5 rounded-[4px] bg-[var(--color-accent-soft)] px-1 py-0.5 text-[10.5px] font-medium text-[var(--color-accent)]">
-                              中文摘要
+                              引文中文对照
                             </span>
-                            {evidenceTranslations.map[ev.contentId]?.summary ||
-                              evidenceTranslations.map[ev.contentId]?.title}
+                            {translatedQuote}
                           </p>
                         ) : null}
                       </div>
@@ -1147,6 +1155,9 @@ export function R6DiscoveryMatrixView({ monitorId, windowRange }: R6DiscoveryMat
                   <p className="rounded-[var(--radius-tile)] bg-[var(--color-inset)]/65 px-3.5 py-3 text-[13.5px] leading-[1.7] text-[var(--color-ink-body)]">
                     {ev.excerpt}
                   </p>
+                  {preferChinese && evidenceTranslations.quotes.get(`${ev.contentId}:${ev.projectionSha256}:${ev.excerpt}`) ? <p lang="zh-CN" className="px-3.5 text-[13.5px] leading-[1.7] text-[var(--color-ink-secondary)]">
+                    {evidenceTranslations.quotes.get(`${ev.contentId}:${ev.projectionSha256}:${ev.excerpt}`)}
+                  </p> : null}
                 </article>
               ),
             )}

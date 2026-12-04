@@ -6,7 +6,6 @@ import type { ContentTranslationDto, FeedCardDto, FeedModeValue } from "@/api/co
 import {
   contentDetailQueryOptions,
   contentThreadQueryOptions,
-  contentTranslationQueryOptions,
   feedStreamQueryOptions,
   fetchMoreFeedStream,
   recordFeedEvent,
@@ -63,6 +62,8 @@ export function ReadingPage() {
   const [hasMoreLive, setHasMoreLive] = useState(true);
   const [manualDetailTranslateId, setManualDetailTranslateId] = useState<string | null>(null);
   const [translateCommentsForId, setTranslateCommentsForId] = useState<string | null>(null);
+  const [commentLimit, setCommentLimit] = useState(20);
+  useEffect(() => { setCommentLimit(20); }, [selectedId]);
 
   useEffect(() => {
     setExtraLiveCards([]);
@@ -121,7 +122,7 @@ export function ReadingPage() {
   const pendingStreamIds = useMemo(
     () =>
       liveCards
-        .filter((card) => card.translation?.status === "pending")
+        .filter((card) => card.translation?.status === "pending" || card.translation?.status === "deferred")
         .map((card) => card.id),
     [liveCards],
   );
@@ -190,14 +191,11 @@ export function ReadingPage() {
           detailQuery.data.translation?.status !== "unavailable")),
   );
 
-  const detailTranslationQuery = useQuery(
-    contentTranslationQueryOptions(
-      detailTargetId,
-      "detail",
-      authGeneration,
-      shouldFetchDetailTranslation,
-    ),
-  );
+  const detailTranslations = useContentTranslations({
+    ids: detailTargetId ? [detailTargetId] : [], variant: "detail", enabled: shouldFetchDetailTranslation,
+  });
+  const detailTranslationQuery = { data: detailTargetId ? detailTranslations.map[detailTargetId] : undefined,
+    isFetching: detailTranslations.isFetching || detailTranslations.hasPending };
 
   useEffect(() => {
     if (
@@ -205,6 +203,7 @@ export function ReadingPage() {
       manualDetailTranslateId === detailTargetId &&
       detailTranslationQuery.data
     ) {
+      if (["pending", "deferred"].includes(detailTranslationQuery.data.status)) return;
       if (detailTranslationQuery.data.status === "unavailable") {
         toast.info("当前服务器未开启自动翻译服务（MTranServer），已保留原文展示");
       } else if (detailTranslationQuery.data.status === "ready") {
@@ -240,15 +239,15 @@ export function ReadingPage() {
 
   // On-demand comment translation when user clicks "翻译评论"
   const activeCommentIds = useMemo(
-    () => (activeArticle?.comments ?? []).map((c) => c.id).filter(isRealContentUuid),
-    [activeArticle],
+    () => (activeArticle?.comments ?? []).slice(0, commentLimit).map((c) => c.id).filter(isRealContentUuid),
+    [activeArticle, commentLimit],
   );
   const showTranslatedComments = Boolean(
     activeArticle && translateCommentsForId === activeArticle.id,
   );
   const commentTranslations = useContentTranslations({
     ids: activeCommentIds,
-    variant: "card",
+    variant: "body",
     enabled: showTranslatedComments && activeCommentIds.length > 0,
   });
 
@@ -473,6 +472,8 @@ export function ReadingPage() {
             backBannerLabel={isStandaloneDeepLink ? `返回「${viewTitle}」` : null}
             onBackFromItem={isStandaloneDeepLink ? handleBackFromStandalone : undefined}
             commentTranslations={commentTranslations.map}
+            commentLimit={commentLimit}
+            onShowMoreComments={() => setCommentLimit(n => n + 20)}
             showTranslatedComments={showTranslatedComments}
             translatingComments={commentTranslations.isFetching}
             onToggleTranslateComments={() => {
@@ -522,6 +523,8 @@ export function ReadingPage() {
               if (!preferChinese) toggleMode();
             }}
             commentTranslations={commentTranslations.map}
+            commentLimit={commentLimit}
+            onShowMoreComments={() => setCommentLimit(n => n + 20)}
             showTranslatedComments={showTranslatedComments}
             translatingComments={commentTranslations.isFetching}
             onToggleTranslateComments={() => {

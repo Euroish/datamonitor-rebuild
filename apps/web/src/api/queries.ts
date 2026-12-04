@@ -6,7 +6,6 @@ import type {
   ContentListResponse,
   ContentThreadResponse,
   ContentTranslationBatchResponseDto,
-  ContentTranslationDto,
   ContentTranslationVariantValue,
   FeedEventTypeValue,
   FeedModeValue,
@@ -144,37 +143,10 @@ export function contentThreadQueryOptions(
   });
 }
 
-/** Fetch or trigger on-demand single-item translation (`card` or `detail`). */
-export function contentTranslationQueryOptions(
-  contentId: string | null,
-  variant: ContentTranslationVariantValue,
-  authGeneration: number,
-  enabled: boolean,
-) {
-  return queryOptions({
-    queryKey: ["content", "translation", contentId, variant, authGeneration] as const,
-    queryFn: async ({ signal }): Promise<ContentTranslationDto> => {
-      const params = new URLSearchParams({ variant, targetLang: "zh-CN" });
-      const res = await apiRequest<ContentTranslationDto>(
-        `/content/${contentId}/translation?${params.toString()}`,
-        {
-          signal,
-          authGeneration,
-        },
-      );
-      return res.data;
-    },
-    enabled: enabled && Boolean(contentId),
-    staleTime: 300_000,
-    retry: false,
-  });
-}
-
 /** Batch translate up to 40 visible content items across any workspace or drawer. */
 export async function fetchContentTranslationsBatch(
   ids: readonly string[],
   variant: ContentTranslationVariantValue,
-  fillMissing: boolean,
   authGeneration: number,
   signal?: AbortSignal,
 ): Promise<ContentTranslationBatchResponseDto> {
@@ -184,7 +156,6 @@ export async function fetchContentTranslationsBatch(
     ids: unique.join(","),
     variant,
     targetLang: "zh-CN",
-    fillMissing: fillMissing ? "true" : "false",
   });
   const res = await apiRequest<ContentTranslationBatchResponseDto>(
     `/content/translations?${params.toString()}`,

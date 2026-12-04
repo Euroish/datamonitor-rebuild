@@ -4,7 +4,6 @@ import { toast } from "sonner";
 import {
   contentDetailQueryOptions,
   contentThreadQueryOptions,
-  contentTranslationQueryOptions,
 } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import {
@@ -44,6 +43,7 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
   const [useful, setUseful] = useState(false);
   const [manualTranslate, setManualTranslate] = useState(false);
   const [showTranslatedComments, setShowTranslatedComments] = useState(false);
+  const [commentLimit, setCommentLimit] = useState(20);
 
   const realId = seed && isRealContentUuid(seed.id) ? seed.id : null;
 
@@ -52,6 +52,7 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
     setUseful(false);
     setManualTranslate(false);
     setShowTranslatedComments(false);
+    setCommentLimit(20);
   }, [seed?.id]);
 
   const detailQuery = useQuery(contentDetailQueryOptions(realId, authGeneration, Boolean(realId)));
@@ -67,12 +68,15 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
           detailQuery.data.translation?.status !== "unavailable")),
   );
 
-  const detailTranslationQuery = useQuery(
-    contentTranslationQueryOptions(realId, "detail", authGeneration, shouldTranslateDetail),
-  );
+  const detailTranslations = useContentTranslations({
+    ids: realId ? [realId] : [], variant: "detail", enabled: shouldTranslateDetail,
+  });
+  const detailTranslationQuery = { data: realId ? detailTranslations.map[realId] : undefined,
+    isFetching: detailTranslations.isFetching || detailTranslations.hasPending };
 
   useEffect(() => {
     if (manualTranslate && detailTranslationQuery.data) {
+      if (["pending", "deferred"].includes(detailTranslationQuery.data.status)) return;
       if (detailTranslationQuery.data.status === "unavailable") {
         toast.info("当前服务器未开启自动翻译服务（MTranServer），已保留原文展示");
       } else if (detailTranslationQuery.data.status === "ready") {
@@ -141,12 +145,12 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
   }, [detailQuery.data, detailTranslationQuery.data, threadQuery.data?.nodes, fallbackItem]);
 
   const commentIds = useMemo(
-    () => (article?.comments ?? []).map((c) => c.id).filter(isRealContentUuid),
-    [article],
+    () => (article?.comments ?? []).slice(0, commentLimit).map((c) => c.id).filter(isRealContentUuid),
+    [article, commentLimit],
   );
   const commentTranslations = useContentTranslations({
     ids: commentIds,
-    variant: "card",
+    variant: "body",
     enabled: showTranslatedComments && commentIds.length > 0,
   });
 
@@ -192,6 +196,8 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
             if (!preferChinese) toggleMode();
           }}
           commentTranslations={commentTranslations.map}
+          commentLimit={commentLimit}
+          onShowMoreComments={() => setCommentLimit(n => n + 20)}
           showTranslatedComments={showTranslatedComments}
           translatingComments={commentTranslations.isFetching}
           onToggleTranslateComments={() => setShowTranslatedComments((prev) => !prev)}

@@ -24,6 +24,7 @@ import type {
   ContentTranslationBatchResponse,
   ContentTranslationDto,
   ContentTranslationVariantValue,
+  TranslationFragmentDto,
 } from "@contracts/content";
 import type {
   FeedCardDto,
@@ -50,9 +51,13 @@ import type {
   MonitorMentionMatrixResponse,
   MonitorResearchDiscoveryRequest,
   MonitorResearchDiscoveryResponse,
+  ResearchTranslations,
 } from "@contracts/research";
 
+export type ResearchTranslationsDto = Static<typeof ResearchTranslations>;
+
 export type {
+  TranslationFragmentDto,
   Actor,
   CollectionSourcePreview,
   ContentTranslationDto,
