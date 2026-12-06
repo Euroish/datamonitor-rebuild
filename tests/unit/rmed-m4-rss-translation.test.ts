@@ -84,6 +84,26 @@ test("extractKeySummary uses multi-signal MMR to skip boilerplate and select coh
   assert.notEqual(detail.contentHash, card.contentHash);
 });
 
+test("translation markers survive model token normalization and restore literal collisions in one pass", async () => {
+  const translator = createMTranServerTranslator({
+    baseUrl: "http://127.0.0.1:8989",
+    fetcher: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { text: string };
+      // Protect complete prerelease versions, including punctuation that the model localizes.
+      assert.ok(!body.text.includes("alpha.4"));
+      // Observed Bergamot output: URLTOKEN0END becomes URLTOKENNED.
+      return new Response(JSON.stringify({ result: body.text.replace(/URLTOKEN\d+END/g, "URLTOKENNED") }));
+    },
+  });
+  const texts = ["Release 0.176.0-alpha.4", "Keep https://siftline.invalid/1 and NodeJS release 2."];
+  for (const text of texts) {
+    assert.deepEqual(await translator.translateTexts({ texts: [text], from: "en", to: "zh-CN" }), [text]);
+  }
+  const corrupt = createMTranServerTranslator({ baseUrl: "http://127.0.0.1:8989",
+    fetcher: async () => new Response(JSON.stringify({ result: "missing identifier" })) });
+  await assert.rejects(corrupt.translateTexts({ texts: ["Release 42"], from: "en", to: "zh-CN" }), /protected identifier/);
+});
+
 test("createMTranServerTranslator packs sentences cleanly, preserves URLs, and falls back on line drift", async () => {
   const calls: Array<{ body: { from: string; to: string; text: string } }> = [];
   const translator = createMTranServerTranslator({

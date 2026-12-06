@@ -4,8 +4,61 @@ import { buildApp } from "../../apps/api/src/app";
 import { bootstrapOwner } from "../../src/modules/access/index";
 import { commitContentBatch, prepareContentBatch } from "../../src/modules/content/index";
 import { transaction } from "../../src/storage/db";
+import { contentVisibility } from "../../src/modules/collection/index";
+import { loadTopCommentsForPosts, queryFeedCandidates } from "../../src/modules/feed/queries";
 import { batchItem } from "../helpers/content-batch-fixtures";
 import { testDatabase } from "../helpers/database";
+
+test("following filters before truncation; previews deduplicate references and filter private comments before ranking", async (t) => {
+  const db = await testDatabase();
+  t.after(db.close);
+  await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
+  const { rows: [user] } = await db.pool.query<{ id: string }>("SELECT id FROM app_user WHERE email='owner@example.test'");
+  const scoped = { sessionId: user.id, userId: user.id, email: "owner@example.test", role: "viewer" as const,
+    planTier: "free" as const, clientKind: "browser" as const, scopes: ["read" as const], allowedSourceIds: null };
+  const now = new Date(Date.now() - 60_000).toISOString();
+  const sources = await db.pool.query<{ id: string; platform_id: string }>(
+    `INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,feed_lane,created_at,updated_at)
+     SELECT gen_random_uuid(),id,'kaix',label,jsonb_build_object('type','community','community',label),'post','pull','discussion',NOW(),NOW()
+     FROM source CROSS JOIN (VALUES ('followed'),('unfollowed')) names(label) WHERE code='reddit' RETURNING id,platform_id`);
+  const [followed, unfollowed] = sources.rows;
+  await db.pool.query("INSERT INTO user_source_subscription(id,user_id,collection_source_id) VALUES(gen_random_uuid(),$1,$2)", [user.id, followed.id]);
+  await transaction(db.pool, async client => {
+    for (const [source, count, prefix] of [[followed, 40, "target"], [unfollowed, 170, "noise"]] as const) {
+      const items = Array.from({ length: count }, (_, index) => batchItem(source.id, {
+        externalId: `t3_${prefix}${index}`, title: `${prefix} ${index}`, text: `Post ${prefix} ${index}`,
+        publishedAt: now, fetchedAt: now,
+        observation: { sourceId: source.id, provider: "kaix", sourceObservedAt: now, fetchedAt: now,
+          timeBasis: "provider_snapshot", maturity: "initial", metrics: { "reddit.score": prefix === "noise" ? 10000 : 1 }, evidenceKey: `${prefix}-${index}` },
+      }));
+      if (prefix === "target") for (const [externalId, score] of [["dup", 100], ["tiea", 50], ["tieb", 50], ["private", 10000]] as const) {
+        items.push(batchItem(source.id, { kind: "comment", externalId: `t1_${externalId}`, title: null,
+          text: externalId, publishedAt: now, fetchedAt: now,
+          references: [{ relation: "thread_root", kind: "post", externalId: "t3_target0" },
+            { relation: "reply_to", kind: "post", externalId: "t3_target0" }],
+          observation: { sourceId: source.id, provider: "kaix", sourceObservedAt: now, fetchedAt: now,
+            timeBasis: "provider_snapshot", maturity: "initial", metrics: { "reddit.score": score }, evidenceKey: externalId },
+        }));
+      }
+      await commitContentBatch(client, { id: source.id, platformId: source.platform_id, platform: "reddit", provider: "kaix", contentKinds: ["post", "comment"] }, prepareContentBatch(items), now);
+    }
+  });
+  await db.pool.query(`WITH batch AS (
+    INSERT INTO collection_batch(id,collection_source_id,label,visibility) VALUES(gen_random_uuid(),$1,'private','private') RETURNING id
+  ) INSERT INTO collection_batch_item(batch_id,content_id) SELECT batch.id,c.id FROM batch,content c WHERE c.external_id='t1_private'`, [followed.id]);
+  const visibility = contentVisibility(scoped, { publicOnly: true });
+  const candidates = await queryFeedCandidates(db.pool, scoped, { lookbackHours: 72, limit: 160,
+    includeNews: true, followingUserId: user.id, visibility });
+  assert.equal(candidates.length, 40, "the global top 160 noise posts must not truncate followed posts");
+  assert.ok(candidates.every(row => row.sourceId === followed.id));
+  const targets = candidates.map(row => ({ id: row.id, platformId: row.platformId, kind: row.kind, externalId: row.externalId }));
+  const previews = await loadTopCommentsForPosts(db.pool, scoped, targets, 2, visibility);
+  const post = candidates.find(row => row.externalId === "t3_target0")!;
+  const tie = (await db.pool.query<{ body_text: string }>("SELECT body_text FROM content WHERE external_id IN ('t1_tiea','t1_tieb') ORDER BY id LIMIT 1")).rows[0].body_text;
+  assert.deepEqual(previews.get(post.id)?.map(comment => comment.text), ["dup", tie]);
+  assert.equal(previews.size, 1, "posts without comments have no preview");
+  assert.deepEqual(await loadTopCommentsForPosts(db.pool, { ...scoped, allowedSourceIds: [unfollowed.id] }, targets, 2, visibility), new Map());
+});
 
 test("feed baselines, comment previews and warm stories honor source scope and monitor-only lanes", async (t) => {
   const db = await testDatabase();
@@ -69,6 +122,21 @@ test("feed baselines, comment previews and warm stories honor source scope and m
   assert.equal(repeated.statusCode, 200, repeated.body);
   assert.equal((await hot(headers)).viewerState.bookmarked, false, "historical events cannot restore a canceled favorite");
   assert.equal((await hot()).viewerState.bookmarked, false, "guest must not inherit another user's state");
+
+  await db.pool.query("DELETE FROM feed_user_seen");
+  const following = async (h?: Record<string, string>) => app.inject({ url: "/v1/feed/stream?mode=following&includeNews=true", headers: h });
+  assert.equal((await following()).statusCode, 401);
+  assert.deepEqual((await following(headers)).json().items, [], "no follows must not fall back to recommendations");
+  await db.pool.query("INSERT INTO user_source_subscription(id,user_id,collection_source_id) SELECT gen_random_uuid(),id,$1 FROM app_user WHERE email='owner@example.test'", [sources[0]]);
+  assert.deepEqual((await following(headers)).json().items.map((c: { headline: string }) => c.headline), [titles[0]]);
+  await db.pool.query("DELETE FROM user_source_subscription WHERE collection_source_id=$1", [sources[0]]);
+  assert.deepEqual((await following(headers)).json().items, [], "unsubscribe must take effect on the next request");
+  await db.pool.query("UPDATE collection_source SET source_group='astronomy' WHERE id=$1", [sources[1]]);
+  await db.pool.query("INSERT INTO feed_user_preference(user_id,followed_topics) SELECT id,ARRAY['astronomy'] FROM app_user WHERE email='owner@example.test' ON CONFLICT(user_id) DO UPDATE SET followed_topics=EXCLUDED.followed_topics");
+  assert.deepEqual((await following(headers)).json().items.map((c: { headline: string }) => c.headline), [titles[1]]);
+  await db.pool.query("UPDATE collection_source SET state='paused' WHERE id=$1", [sources[1]]);
+  assert.deepEqual((await following(headers)).json().items, [], "following never grants access to inactive sources");
+  await db.pool.query("UPDATE collection_source SET state='active' WHERE id=$1", [sources[1]]);
 
   const readInsights = async () => {
     for (let attempt = 0; attempt < 100; attempt++) {

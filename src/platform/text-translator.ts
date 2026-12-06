@@ -27,7 +27,7 @@ export interface MTranServerConfig {
 
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const MAX_PACKED_CHARS = 900;
-const RAW_URL_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|https?:\/\/[^\s<>()]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s<>()]*)?|[@#][\w-]+|\b[ru]\/[A-Za-z0-9_-]+|\b[A-Za-z]*[a-z][A-Z][A-Za-z0-9]*\b|\b[A-Z][A-Z0-9_]{1,}\b|\b\d+(?:[.,]\d+)*(?:%|[a-zA-Z]+)?\b/g;
+const RAW_URL_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|https?:\/\/[^\s<>()]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s<>()]*)?|[@#][\w-]+|\b[ru]\/[A-Za-z0-9_-]+|\b[A-Za-z]*[a-z][A-Z][A-Za-z0-9]*\b|\b[A-Z][A-Z0-9_]{1,}\b|\bv?\d+(?:\.\d+)+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?(?:\+[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?\b|\b\d+(?:[.,]\d+)*(?:%|[a-zA-Z]+)?\b/g;
 
 async function readBoundedText(response: Response, maxBytes: number, signal: AbortSignal): Promise<string> {
   const reader = response.body?.getReader();
@@ -67,19 +67,23 @@ function protectUrls(text: string): { masked: string; urls: string[] } {
   const masked = text.replace(RAW_URL_RE, (match) => {
     const idx = urls.length;
     urls.push(match);
-    return `URLTOKEN${idx}END`;
+    return `https://siftline.invalid/${idx}`;
   });
   return { masked, urls };
 }
 
 function restoreUrls(text: string, urls: readonly string[]): string {
   if (!urls.length) return text;
-  let restored = text;
-  for (let i = 0; i < urls.length; i++) {
-    const token = new RegExp(`URLTOKEN\\s*${i}\\s*END`, "gi");
-    if (!token.test(restored)) throw new Error("Translator changed a protected identifier");
-    restored = restored.replace(token, () => urls[i]);
-  }
+  const seen = new Set<number>();
+  // URL-shaped markers survive Bergamot token normalization. Restore in one pass
+  // so a literal source URL cannot be mistaken for another marker after insertion.
+  const restored = text.replace(/https:\/\/siftline\.invalid\/(\d+)\b/gi, (_match, index: string) => {
+    const position = Number(index);
+    if (urls[position] === undefined) throw new Error("Translator changed a protected identifier");
+    seen.add(position);
+    return urls[position];
+  });
+  if (seen.size !== urls.length) throw new Error("Translator changed a protected identifier");
   return restored;
 }
 

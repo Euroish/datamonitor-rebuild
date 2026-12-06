@@ -24,7 +24,7 @@
 | 文档 | 职责 |
 |---|---|
 | [主开发路线](plans/v2-reconstruction.md) | 总体阶段映射、停滞复盘、推进顺序与工程禁令 |
-| [R Bug 修复计划](plans/r-bug.md) | 已部署阅读链路的根因、最小改动、同步/异步边界与并发验收。RB-01 已部署并经用户验收，其余待实施。 |
+| [R Bug 修复计划](plans/r-bug.md) | 已部署阅读链路的根因、最小改动、同步/异步边界与并发验收。RB-01 已验收，阅读修复已部署待用户验收；注册配置与 X 收费对账待完成。 |
 | [R6 计划](plans/deep-analysis-r6.md) | R6.0 SQL/轮询/多线程/僵尸代码治本，R6.1–R6.2 监测异步与单一综合分析 |
 | [R7 Web 产品化计划](plans/web-productization-r7.md) | `feat/r7-web` 现状、视觉与技术规范、R7.1–R7.4 联调与上线切流 |
 | [R Reg 邮箱验证码注册](plans/email-registration-r-reg.md) | 注册接口、异步发信、验证码事务与发布门禁。源码已验证，未部署。 |

@@ -163,6 +163,7 @@ export async function queryFeedCandidates(
     channelScope?: ChannelScope;
     language?: string;
     includeNews: boolean;
+    followingUserId?: string;
     excludeContentIds?: string[];
     mutedSourceIds?: string[];
     mutedAuthors?: string[];
@@ -194,6 +195,10 @@ export async function queryFeedCandidates(
   ];
   const visSql = input.visibility
     ? ` AND ${input.visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
+    : "";
+  const followingSql = input.followingUserId
+    ? ` AND (EXISTS (SELECT 1 FROM user_source_subscription sub WHERE sub.user_id = $${values.push(input.followingUserId)} AND sub.collection_source_id = cs.id)
+        OR EXISTS (SELECT 1 FROM feed_user_preference pref WHERE pref.user_id = $${values.length} AND cs.source_group = ANY(pref.followed_topics)))`
     : "";
   const scopeSql = input.channelScope === "info"
     ? " AND s.code = 'web'"
@@ -259,7 +264,7 @@ export async function queryFeedCandidates(
          AND ($7::text[] = '{}' OR NOT EXISTS (SELECT 1 FROM UNNEST($7::text[]) AS pat WHERE LOWER(COALESCE(c.title, '') || ' ' || COALESCE(c.clean_excerpt, '')) LIKE pat ESCAPE '\\'))
          AND ($8::text IS NULL OR cs.source_group = $8)
          AND ($9::text IS NULL OR s.code = $9)
-         AND ($10::text IS NULL OR c.language = $10)${scopeSql}${visSql}
+         AND ($10::text IS NULL OR c.language = $10)${scopeSql}${followingSql}${visSql}
        ORDER BY c.id, (CASE cs.tier WHEN 'T1' THEN 3 WHEN 'T1_5' THEN 2 ELSE 1 END) DESC, cs.id
      )
      SELECT v.*,

@@ -139,8 +139,9 @@ export async function readFeedStream(
   resolveContentVisibility?: ContentVisibilityResolver,
   translator?: ContentTranslationRuntime,
 ) {
-  const state = await loadUserFeedState(pool, actor);
   const mode = query.mode ?? "foryou";
+  if (mode === "following" && !isAuthenticatedUser(actor)) fail(401, "Authentication required");
+  const state = await loadUserFeedState(pool, actor);
   const limit = query.limit ?? 20;
   const mergedExclude = [...new Set([...state.seenIds, ...excludeIds])].slice(0, 2200);
   const publicVisibility = resolveContentVisibility?.(actor, { publicOnly: true });
@@ -150,6 +151,7 @@ export async function readFeedStream(
       limit: Math.max(160, limit * 8),
       topic: query.topic, platform: query.platform, channelScope: query.channelScope, language: query.language,
       includeNews: query.includeNews ?? state.includeNewsLane,
+      followingUserId: mode === "following" ? actor.userId : undefined,
       excludeContentIds: mergedExclude,
       mutedSourceIds: state.mutedSources, mutedAuthors: state.mutedAuthors, mutedKeywords: state.mutedKeywords,
       visibility: publicVisibility,

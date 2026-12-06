@@ -51,6 +51,7 @@
 
 - Stories、Stories 洞察、Feed 和 Hot 都接受 `channelScope=info|social|all`：`info` 只选 Web，`social` 只选 Reddit/X/Bluesky；与 `platform` 取交集。Stories 的 `includeTrends` 不属于 Feed/Hot 契约。匿名流不使用个人状态；展示层只读取已采评论。独立信源数是当前候选证据，火花线来自真实观测，允许缺测。
 - `GET /v1/content/stories/insights` 在当前窗口的洞察尚未算出时返回 `202`、`{ "status": "pending", "retryAfterMs": 1000 }` 和 `Retry-After`；客户端按相同筛选重试，完成后返回 `200`。Stories 的 `topicId` 下钻也遵循同一约定，普通 Stories 不等待洞察。洞察使用 30 秒窗口锚点；每次读取重新检查当前可见内容，来源或权限变化后不会复用旧输入的结果。
+- `GET /v1/feed/stream?mode=following` 要求登录，匿名请求返回 `401`。候选在截断前限定为当前 RSS 订阅来源或显式关注分组，并与当前来源权限和公开内容边界取交集。没有关注关系时返回空列表，不回退普通推荐。Machine Key 保留原 scope 与来源限制。
 - 曝光和行为按用户与内容记录，收藏/有用事件按语义幂等；`accepted` 返回实际接受数。Feed 的 `bookmarked` 读取 workspace `favorite` 现态；收藏或取消通过 workspace 标注写入，Feed 事件只记录行为，不改变收藏现态。迁移仅将没有标注的历史收藏事件转为收藏，不覆盖明确取消。个性化状态不能进入其他账户或公共缓存。
 - 监测支持关键词、作者组和社区包。`POST /v1/intelligence/monitors/preview` 使用与创建相同的配置和来源规范化，只读返回来源、采样排序、过滤方式、调度资源估算和当前阻塞原因，不建源、排队或扣费；预览不是授权或价格承诺。新监测默认 `new`，显式 `top`/`hot` 是热门样本。关键词监测仅在显式设置 `redditKeywordScope: "subreddits"` 时按词 × 板块生成 Reddit 查询（最多 20 条）；未设置时 `subreddits` 不改变原有全站范围。按词统计基于对应来源的发现证据，同一帖子可以命中多个词，样本份额不是全网覆盖。
 - 监测 `overview` 和 `posts` 支持传同一组 `from`、`to`（ISO 时间，左闭右开，跨度不超过 90 天），与滚动 `days` 互斥。前端可用概览返回的 `window.from`、`window.to` 下钻帖子；`window.previousFrom` 是同长度前一窗口的起点，不表示上期覆盖已确认。时间以发布时间优先、首次发现时间兜底。概览标明新鲜度、样本数和缺测；当前采集证据不能证明上期完整覆盖，环比和上期值返回 `unknown`/`null`。

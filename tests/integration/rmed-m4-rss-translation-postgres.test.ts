@@ -416,9 +416,33 @@ test("PG16 R Trans: reads stay cache-only; explicit submissions, body pages, ver
     );
   });
   const prewarmResult = await prewarmTopFeedTranslations(db.pool, runtime, { topWindow: 20, maxItems: 5 });
-  assert.equal(prewarmResult.translated, 1);
+  assert.equal(prewarmResult.submitted, 1);
   for (let i = 0; i < 100 && runtime.stats().entries; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(translatorCalls > detailCalls);
+
+  // Default 60-item window must allocate fragments to the first candidates,
+  // then look past the cached prefix on the next round.
+  await transaction(db.pool, async client => {
+    const items = Array.from({ length: 60 }, (_, index) => batchItem(sourceId, {
+      platform: "web", kind: "article", externalId: `https://news.example.org/warm-${index}`,
+      title: `English warming candidate number ${index}`, text: "Publishers need reliable crawler controls.",
+      url: `https://news.example.org/warm-${index}`, language: "en", publishedAt: nowIso, fetchedAt: nowIso,
+      platformDetails: { platform: "web", publisher: "news.example.org", canonicalUrl: `https://news.example.org/warm-${index}`, feedUrl: null },
+      observation: { sourceId, provider: "feed", sourceObservedAt: nowIso, fetchedAt: nowIso,
+        timeBasis: "provider_snapshot", maturity: "unknown", metrics: {}, evidenceKey: randomUUID() },
+    }));
+    await commitContentBatch(client,
+      { id: sourceId, platform: "web", platformId: webPlatform.id, provider: "feed", contentKinds: ["article"] },
+      prepareContentBatch(items), nowIso);
+    await client.query("UPDATE content SET engagement_score=1000 WHERE external_id LIKE 'https://news.example.org/warm-%'");
+  });
+  assert.deepEqual(await prewarmTopFeedTranslations(db.pool, runtime), { scanned: 60, submitted: 4 });
+  for (let i = 0; i < 100 && runtime.stats().entries; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(runtime.stats().entries, 0);
+  const firstRoundCalls = translatorCalls;
+  assert.deepEqual(await prewarmTopFeedTranslations(db.pool, runtime), { scanned: 60, submitted: 4 });
+  for (let i = 0; i < 100 && runtime.stats().entries; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(translatorCalls > firstRoundCalls, "cached first four candidates must not starve the remaining window");
 
   await db.pool.query("UPDATE content SET body_text='Edited English body, with the original evidence replaced.' WHERE id=$1", [enCard.id]);
   const changed = await app.inject({ url: `/v1/content/${enCard.id}/translation?variant=detail` });

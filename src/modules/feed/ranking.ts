@@ -7,7 +7,7 @@ import type {
   TopCommentPreview,
 } from "./queries";
 
-export type PoolChannel = "affinity" | "hot" | "explore" | "rising" | "following";
+export type PoolChannel = "affinity" | "hot" | "explore" | "rising";
 
 export interface AffinityRecord {
   dimType: "topic" | "source" | "platform" | "author" | "community";
@@ -189,7 +189,6 @@ function reasonLabel(channel: PoolChannel, row: FeedCandidateRow): string {
   if (channel === "hot") return comments >= 10 ? `高热讨论 · ${community} (${comments} 条讨论)` : `全网高热度 · ${community}`;
   if (channel === "rising") return `近小时迅速升温 · ${community}`;
   if (channel === "explore") return `破茧高质探索 · ${community}`;
-  if (channel === "following") return `来自关注偏好 · ${community}`;
   return `兴趣与高价值综合 · ${community}`;
 }
 
@@ -243,7 +242,6 @@ export function mixFeedStream(
 
   const pools: Record<PoolChannel, { list: ScoredCandidate[]; score: (c: ScoredCandidate) => number }> = {
     affinity: { list: affCandidates, score: (c) => c.unifiedHeat * 0.65 + c.affinityScore * 18 },
-    following: { list: affCandidates.filter((c) => c.affinityScore > 0.1), score: (c) => c.affinityScore * 20 + c.unifiedHeat * 0.5 },
     hot: { list: hotCandidates, score: (c) => c.unifiedHeat },
     explore: { list: exploreCandidates, score: (c) => c.ucbBonus * 25 + c.unifiedHeat },
     rising: { list: risingCandidates.length ? risingCandidates : hotCandidates, score: (c) => c.row.velocityScore * 15 + c.unifiedHeat },
