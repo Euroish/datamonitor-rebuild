@@ -13,6 +13,7 @@ import {
 } from "@/features/translation/useContentTranslations";
 import { Drawer } from "@/ui/Drawer";
 import { ReaderPane } from "./ReaderPane";
+import { useFavorite } from "./useFavorite";
 import { mapContentDetailToReadingItem, type ReadingItem } from "./types";
 
 export interface PostReaderDrawerSeed {
@@ -37,9 +38,8 @@ interface PostReaderDrawerProps {
  * opens full text, crawled images, thread comments, and Chinese translation without tab-bounce.
  */
 export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
-  const { authGeneration } = useAuthSession();
+  const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
   const { preferChinese, toggleMode } = useTranslationPreference();
-  const [bookmarked, setBookmarked] = useState(false);
   const [useful, setUseful] = useState(false);
   const [manualTranslate, setManualTranslate] = useState(false);
   const [showTranslatedComments, setShowTranslatedComments] = useState(false);
@@ -48,13 +48,13 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
   const realId = seed && isRealContentUuid(seed.id) ? seed.id : null;
 
   useEffect(() => {
-    setBookmarked(false);
     setUseful(false);
     setManualTranslate(false);
     setShowTranslatedComments(false);
     setCommentLimit(20);
   }, [seed?.id]);
 
+  const favorite = useFavorite(realId);
   const detailQuery = useQuery(contentDetailQueryOptions(realId, authGeneration, Boolean(realId)));
   const threadQuery = useQuery(contentThreadQueryOptions(realId, authGeneration, Boolean(realId)));
 
@@ -70,15 +70,16 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
 
   const detailTranslations = useContentTranslations({
     ids: realId ? [realId] : [], variant: "detail", enabled: shouldTranslateDetail,
+    initialMap: realId ? { [realId]: detailQuery.data?.translation } : undefined,
   });
   const detailTranslationQuery = { data: realId ? detailTranslations.map[realId] : undefined,
-    isFetching: detailTranslations.isFetching || detailTranslations.hasPending };
+    isFetching: detailTranslations.isSubmitting || detailTranslations.hasPending };
 
   useEffect(() => {
     if (manualTranslate && detailTranslationQuery.data) {
       if (["pending", "deferred"].includes(detailTranslationQuery.data.status)) return;
       if (detailTranslationQuery.data.status === "unavailable") {
-        toast.info("当前服务器未开启自动翻译服务（MTranServer），已保留原文展示");
+        toast.info("当前摘要暂不可译，已保留原文。");
       } else if (detailTranslationQuery.data.status === "ready") {
         toast.success("已生成中文摘要与要点");
       }
@@ -136,13 +137,13 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
     if (detailQuery.data) {
       return mapContentDetailToReadingItem(
         detailQuery.data.content,
-        detailTranslationQuery.data ?? detailQuery.data.translation ?? null,
+        detailTranslations.hasInvalidSource ? null : detailTranslationQuery.data ?? detailQuery.data.translation ?? null,
         threadQuery.data?.nodes,
-        fallbackItem,
+        detailTranslations.hasInvalidSource ? null : fallbackItem,
       );
     }
     return fallbackItem;
-  }, [detailQuery.data, detailTranslationQuery.data, threadQuery.data?.nodes, fallbackItem]);
+  }, [detailQuery.data, detailTranslationQuery.data, detailTranslations.hasInvalidSource, threadQuery.data?.nodes, fallbackItem]);
 
   const commentIds = useMemo(
     () => (article?.comments ?? []).slice(0, commentLimit).map((c) => c.id).filter(isRealContentUuid),
@@ -156,7 +157,7 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
 
   useEffect(() => {
     if (showTranslatedComments && !commentTranslations.isFetching && commentTranslations.hasUnavailable) {
-      toast.info("当前服务器未开启自动翻译服务（MTranServer），评论保持原文显示");
+      toast.info("当前评论暂不可译，已保留原文。");
       setShowTranslatedComments(false);
     }
   }, [showTranslatedComments, commentTranslations.isFetching, commentTranslations.hasUnavailable]);
@@ -175,14 +176,15 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
         <ReaderPane
           article={article}
           compact
-          isBookmarked={bookmarked}
+          isBookmarked={favorite.favorite}
+          savingBookmark={favorite.pending}
+          translationMessage={detailTranslations.errorMessage}
+            isSubmittingTranslation={detailTranslations.isSubmitting}
+            translationRetryable={detailTranslations.canRetry}
           isUseful={useful}
           preferChinese={preferChinese}
           onToggleLang={toggleMode}
-          onToggleBookmark={() => {
-            setBookmarked((prev) => !prev);
-            toast.success(bookmarked ? "已取消稍后读" : "已加入稍后读");
-          }}
+          onToggleBookmark={favorite.toggle}
           onToggleUseful={() => {
             setUseful((prev) => !prev);
             if (!useful) toast.success("已记录「有用」反馈");
@@ -192,6 +194,8 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
           isTranslating={detailTranslationQuery.isFetching}
           onRequestTranslation={() => {
             if (!realId) return;
+            if (!isAuthenticated) { openAuthPrompt("登录后生成译文"); return; }
+            detailTranslations.retry();
             setManualTranslate(true);
             if (!preferChinese) toggleMode();
           }}

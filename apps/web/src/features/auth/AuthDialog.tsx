@@ -181,7 +181,7 @@ export function AuthDialog() {
                 >
                   {session.publicRegistration ? "没有账号？免费注册" : "使用邀请码注册"}
                 </Button>
-              ) : null}
+              ) : <span className="text-[12px] text-[var(--color-ink-muted)]">注册暂未开放</span>}
             </div>
             <div className="flex items-center gap-2">
               <Button variant="ghost" size="sm" onClick={() => handleClose(false)}>

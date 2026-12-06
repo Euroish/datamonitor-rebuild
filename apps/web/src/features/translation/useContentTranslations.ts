@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiRequest } from "@/api/client";
+import { ApiError, apiRequest } from "@/api/client";
 import { useTranslationPage } from "./useTranslationPage";
 import type { ContentTranslationDto, ContentTranslationVariantValue } from "@/api/contracts";
 import { fetchContentTranslationsBatch } from "@/api/queries";
@@ -106,8 +106,17 @@ export function useContentTranslations({
   const values = Object.values(map);
   return {
     map, isLoading: query.isLoading, isFetching: query.isFetching,
-    hasPending: values.some(tr => tr.status === "pending" || tr.status === "deferred"),
+    hasPending: values.some(tr => tr.status === "pending"),
+    hasDeferred: values.some(tr => tr.status === "deferred"),
+    isSubmitting: query.isSubmitting,
+    errorMessage: query.submissionError ?? (query.isError ? "译文读取失败，请重试。原文仍可阅读。" :
+      values.some(tr => tr.fragments.some(f => f.reason === "disabled")) ? "翻译服务未启用，保留原文。" :
+      values.some(tr => tr.fragments.some(f => f.reason === "unsupported_language")) ? "当前语言暂不支持翻译，保留原文。" :
+      values.some(tr => tr.fragments.some(f => f.status === "unavailable")) ? "翻译执行失败，保留原文。" : null),
+    retry: query.retry,
+    hasInvalidSource: query.error instanceof ApiError && [404, 409, 410].includes(query.error.status),
     hasUnavailable: values.length > 0 && values.every(tr => tr.status === "unavailable"),
+    canRetry: values.some(tr => tr.fragments.some(f => f.status === "unavailable" && f.retryable)),
     readyCount: values.filter(tr => tr.status === "ready").length,
   };
 }

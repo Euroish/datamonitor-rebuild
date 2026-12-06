@@ -111,7 +111,7 @@ function WorkspaceDock({
   onToggleGuide: () => void;
 }) {
   const mode = useWorkspaceMode();
-  const { user, status, errorMessage, isAuthenticated, openAuthPrompt, signOut } = useAuthSession();
+  const { session, user, status, errorMessage, isAuthenticated, openAuthPrompt, signOut } = useAuthSession();
 
   const handleSignOut = async () => {
     try {
@@ -238,7 +238,7 @@ function WorkspaceDock({
             <button
               type="button"
               aria-label="账号菜单"
-              title={user ? user.email : "登录 / 注册"}
+              title={user ? user.email : session?.publicRegistration && session.turnstileSiteKey ? "登录 / 邮箱注册" : "登录（注册暂未开放）"}
               className="tactile-press flex size-9 cursor-pointer items-center justify-center rounded-full bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-tile)] transition-colors hover:bg-white"
             >
               {isAuthenticated ? (
@@ -277,7 +277,7 @@ function WorkspaceDock({
                   className="w-full"
                   onClick={() => openAuthPrompt("登录后可发起深度探索、订阅 RSS 与管理监测")}
                 >
-                  登录 / 邮箱注册
+                  {session?.publicRegistration && session.turnstileSiteKey ? "登录 / 邮箱注册" : "登录（注册暂未开放）"}
                 </Button>
               </>
             )}

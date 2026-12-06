@@ -1,4 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { apiRequest } from "./client";
 import type {
   CollectionSourcePreview,
@@ -38,51 +38,26 @@ import type {
   UserRssUnsubscribeResponse,
 } from "./contracts";
 
-/**
- * Light-projection feed stream query for the Reading landing surface.
- * Includes news/RSS lane so crawled articles and cover images appear immediately.
- */
-export function feedStreamQueryOptions(mode: FeedModeValue, authGeneration: number) {
-  return queryOptions({
-    queryKey: ["feed", "stream", mode, authGeneration] as const,
-    queryFn: async ({ signal }): Promise<FeedStreamResponseDto> => {
-      const params = new URLSearchParams({
-        mode,
-        limit: "20",
-        includeNews: "true",
+/** One bounded recommendation round, owned entirely by the query cache. */
+export function feedStreamQueryOptions(mode: FeedModeValue, authGeneration: number, channelScope = "all") {
+  return infiniteQueryOptions({
+    queryKey: ["feed", "stream", mode, channelScope, authGeneration] as const,
+    initialPageParam: [] as string[],
+    queryFn: async ({ signal, pageParam }): Promise<FeedStreamResponseDto> => {
+      const params = new URLSearchParams({ mode, channelScope,
+        limit: String(pageParam.length ? Math.min(16, 120 - pageParam.length) : 20),
+        includeNews: String(mode !== "hot"),
       });
-      const res = await apiRequest<FeedStreamResponseDto>(`/feed/stream?${params.toString()}`, {
-        signal,
-        authGeneration,
-      });
-      return res.data;
+      if (pageParam.length) params.set("excludeIds", pageParam.join(","));
+      return (await apiRequest<FeedStreamResponseDto>(`/feed/stream?${params}`, { signal, authGeneration })).data;
+    },
+    getNextPageParam: (last, pages, previous) => {
+      const ids = [...new Set(pages.flatMap(page => page.items.map(item => item.id)))];
+      return last.items.length && ids.length < 120 && ids.length > previous.length ? ids : undefined;
     },
     staleTime: 60_000,
     retry: false,
   });
-}
-
-/** Load next page of feed stream with bounded excludeIds (<= 120 UUIDs). */
-export async function fetchMoreFeedStream(
-  mode: FeedModeValue,
-  excludeIds: readonly string[],
-  authGeneration: number,
-  signal?: AbortSignal,
-): Promise<FeedStreamResponseDto> {
-  const params = new URLSearchParams({
-    mode,
-    limit: "16",
-    includeNews: "true",
-  });
-  const bounded = excludeIds.slice(-120);
-  if (bounded.length > 0) {
-    params.set("excludeIds", bounded.join(","));
-  }
-  const res = await apiRequest<FeedStreamResponseDto>(`/feed/stream?${params.toString()}`, {
-    signal,
-    authGeneration,
-  });
-  return res.data;
 }
 
 /** Record authenticated feed feedback event (bookmark / useful / open). */

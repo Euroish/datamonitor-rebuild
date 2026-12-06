@@ -17,6 +17,7 @@ import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import type { ContentTranslationDto } from "@/api/contracts";
 import { Badge } from "@/ui/Badge";
+import { useAuthSession } from "@/app/AuthSessionProvider";
 import { ContentBodyTranslation } from "@/features/translation/ContentBodyTranslation";
 import { Button } from "@/ui/Button";
 import { ImageLightbox } from "@/ui/ImageLightbox";
@@ -27,6 +28,8 @@ interface ReaderPaneProps {
   article: ReadingItem;
   compact?: boolean;
   isBookmarked: boolean;
+  savingBookmark?: boolean;
+  translationMessage?: string | null;
   isUseful: boolean;
   preferChinese: boolean;
   onToggleLang: () => void;
@@ -35,6 +38,8 @@ interface ReaderPaneProps {
   isDetailLoading?: boolean;
   isThreadLoading?: boolean;
   isTranslating?: boolean;
+  isSubmittingTranslation?: boolean;
+  translationRetryable?: boolean;
   onRequestTranslation?: () => void;
   backBannerLabel?: string | null;
   onBackFromItem?: () => void;
@@ -54,6 +59,8 @@ export function ReaderPane({
   article,
   compact = false,
   isBookmarked,
+  savingBookmark = false,
+  translationMessage,
   isUseful,
   preferChinese,
   onToggleLang,
@@ -62,6 +69,8 @@ export function ReaderPane({
   isDetailLoading = false,
   isThreadLoading = false,
   isTranslating = false,
+  isSubmittingTranslation = false,
+  translationRetryable = false,
   onRequestTranslation,
   backBannerLabel,
   onBackFromItem,
@@ -73,6 +82,7 @@ export function ReaderPane({
   onShowMoreComments,
 }: ReaderPaneProps) {
   const navigate = useNavigate();
+  const { isAuthenticated } = useAuthSession();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [readProgress, setReadProgress] = useState(0);
   const [brokenUrls, setBrokenUrls] = useState<Record<string, boolean>>({});
@@ -119,6 +129,7 @@ export function ReaderPane({
     article.isLiveRecord &&
     !hasReadyTranslation &&
     article.translationStatus !== "not_needed" &&
+    (article.translationStatus !== "unavailable" || translationRetryable) &&
     Boolean(onRequestTranslation);
 
   const displayHeadline =
@@ -139,6 +150,7 @@ export function ReaderPane({
 
   return (
     <div className="relative flex h-full flex-col">
+      {translationMessage ? <p role="alert" className="px-5 py-2 text-[12px] text-[var(--color-ink-secondary)]">{translationMessage}</p> : null}
       {backBannerLabel && onBackFromItem ? (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-canvas)] px-5 py-2 text-[12.5px]">
           <button
@@ -195,7 +207,7 @@ export function ReaderPane({
                   )
                 }
               >
-                {isTranslating ? "翻译中…" : "翻译摘要"}
+                {isSubmittingTranslation ? "正在提交…" : isTranslating ? "翻译中…" : isAuthenticated ? "翻译摘要" : "登录后生成译文"}
               </Button>
             ) : null}
             <Button
@@ -211,6 +223,7 @@ export function ReaderPane({
               variant="ghost"
               size="sm"
               active={isBookmarked}
+              disabled={savingBookmark}
               onClick={onToggleBookmark}
               icon={<Bookmark className={`size-3.5 ${isBookmarked ? "fill-current" : ""}`} />}
             >
@@ -291,7 +304,7 @@ export function ReaderPane({
                   )
                 }
               >
-                {isTranslating ? "翻译中…" : "翻译摘要"}
+                {isSubmittingTranslation ? "正在提交…" : isTranslating ? "翻译中…" : isAuthenticated ? "翻译摘要" : "登录后生成译文"}
               </Button>
             ) : null}
           </div>
@@ -300,6 +313,7 @@ export function ReaderPane({
               variant="ghost"
               size="sm"
               active={isBookmarked}
+              disabled={savingBookmark}
               onClick={onToggleBookmark}
               icon={<Bookmark className={`size-3.5 ${isBookmarked ? "fill-current" : ""}`} />}
             >

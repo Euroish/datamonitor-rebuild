@@ -340,6 +340,7 @@ export default function RssSubscriptionsDrawer({
       };
       const result = await subscribeRssSource(payload, authGeneration);
       await queryClient.invalidateQueries({ queryKey: ["sources", "subscriptions"] });
+      await queryClient.resetQueries({ queryKey: ["feed", "stream"] });
       setHighlightedId(result.subscription.id);
 
       if (result.alreadySubscribed) {
@@ -426,6 +427,7 @@ export default function RssSubscriptionsDrawer({
     try {
       const res = await deleteRssSubscription(item.id, authGeneration);
       await queryClient.invalidateQueries({ queryKey: ["sources", "subscriptions"] });
+      await queryClient.resetQueries({ queryKey: ["feed", "stream"] });
       setQuotaConflictMessage(null);
       toast.success(
         res.sourcePaused
@@ -556,6 +558,7 @@ export default function RssSubscriptionsDrawer({
         }
       }
       await queryClient.invalidateQueries({ queryKey: ["sources", "subscriptions"] });
+      await queryClient.resetQueries({ queryKey: ["feed", "stream"] });
       setOpmlSummary({ added, already, failed, stoppedReason });
       if (added > 0 || already > 0) {
         toast.success(`OPML 导入完成：新增 ${added}，已订阅 ${already}${failed ? `，失败 ${failed}` : ""}`);

@@ -8,7 +8,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import * as m from "motion/react-m";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
 import { SPRING_SNAPPY } from "@/ui/MotionShell";
@@ -30,11 +30,15 @@ interface FeedListPaneProps {
   isFetching: boolean;
   isDemoPreview: boolean;
   errorMessage: string | null;
+  translationMessage?: string | null;
+  onRetryTranslation?: () => void;
   hasMore?: boolean;
+  endMessage?: string | null;
   loadingMore?: boolean;
   onLoadMore?: () => void;
   onRefresh: () => void;
   onSelect: (id: string) => void;
+  onVisibleIdsChange?: (ids: string[]) => void;
 }
 
 function HeroFeedCover({
@@ -111,13 +115,41 @@ export function FeedListPane({
   isFetching,
   isDemoPreview,
   errorMessage,
+  translationMessage,
+  onRetryTranslation,
   hasMore = false,
+  endMessage,
   loadingMore = false,
   onLoadMore,
   onRefresh,
   onSelect,
+  onVisibleIdsChange,
 }: FeedListPaneProps) {
   const mediaCount = items.filter((item) => item.coverUrl !== null).length;
+  const sentinel = useRef<HTMLDivElement>(null);
+  const scrollRoot = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!hasMore || loadingMore || errorMessage || !onLoadMore || !sentinel.current) return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) onLoadMore();
+    }, { root: scrollRoot.current, rootMargin: "300px" });
+    observer.observe(sentinel.current);
+    return () => observer.disconnect();
+  }, [hasMore, loadingMore, errorMessage, onLoadMore]);
+
+  useEffect(() => {
+    if (!onVisibleIdsChange || !scrollRoot.current) return;
+    const visible = new Set<string>();
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const id = (entry.target as HTMLElement).dataset.contentId!;
+        if (entry.isIntersecting) visible.add(id); else visible.delete(id);
+      }
+      onVisibleIdsChange(items.filter(item => visible.has(item.id)).map(item => item.id));
+    }, { root: scrollRoot.current });
+    scrollRoot.current.querySelectorAll("[data-content-id]").forEach(element => observer.observe(element));
+    return () => observer.disconnect();
+  }, [items, onVisibleIdsChange]);
 
   return (
     <section
@@ -133,6 +165,7 @@ export function FeedListPane({
               {viewTitle}
             </h1>
             {isDemoPreview ? <Badge variant="accent">演示数据</Badge> : null}
+            {viewTitle === "今日阅读" ? <span className="text-[11px] text-[var(--color-ink-muted)]">近 72 小时推荐</span> : null}
             {!isLoading && items.length > 0 ? (
               <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
                 {items.length} 条
@@ -172,13 +205,17 @@ export function FeedListPane({
               { value: "social", label: "帖子" },
               {
                 value: "media",
-                label: mediaCount > 0 ? `有图 ${mediaCount}` : "有图",
+                label: mediaCount > 0 ? `已载入有图 ${mediaCount}` : "已载入有图",
               },
             ]}
           />
         </div>
       </div>
 
+      {translationMessage ? <div className="flex shrink-0 items-center gap-2 px-4 py-2">
+        <p role="alert" className="min-w-0 flex-1 text-[12px] text-[var(--color-ink-secondary)]">{translationMessage}</p>
+        {onRetryTranslation ? <Button size="sm" variant="ghost" onClick={onRetryTranslation}>重试翻译</Button> : null}
+      </div> : null}
       {isLoading ? (
         <FeedListSkeleton />
       ) : errorMessage && items.length === 0 ? (
@@ -214,7 +251,7 @@ export function FeedListPane({
           />
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2.5">
+        <div ref={scrollRoot} className="min-h-0 flex-1 overflow-y-auto px-2.5 py-2.5">
           <div className="space-y-2">
             {items.map((article, index) => {
               const isSelected = activeId === article.id;
@@ -238,6 +275,7 @@ export function FeedListPane({
                   <button
                     type="button"
                     data-slot="folo-feed-item"
+                    data-content-id={article.id}
                     onClick={() => onSelect(article.id)}
                     className={`group relative block w-full cursor-pointer rounded-[var(--radius-tile)] px-3.5 py-3 text-left transition-colors ${
                       isSelected ? "" : "hover:bg-white/70"
@@ -352,8 +390,9 @@ export function FeedListPane({
             })}
           </div>
 
+          {errorMessage ? <p role="alert" className="px-3 py-2 text-[12px] text-[var(--color-ink-secondary)]">{errorMessage}</p> : null}
           {hasMore && onLoadMore ? (
-            <div className="pt-2 pb-4 text-center">
+            <div ref={sentinel} className="pt-2 pb-4 text-center">
               <Button
                 size="sm"
                 variant="secondary"
@@ -361,10 +400,11 @@ export function FeedListPane({
                 onClick={onLoadMore}
                 icon={loadingMore ? <Loader2 className="size-3.5 animate-spin" /> : undefined}
               >
-                {loadingMore ? "正在加载更多…" : "加载更多内容"}
+                {loadingMore ? "正在加载更多…" : errorMessage ? "重试加载更多" : "加载更多内容"}
               </Button>
             </div>
           ) : null}
+          {endMessage ? <p role="status" className="px-3 py-4 text-center text-[12px] text-[var(--color-ink-muted)]">{endMessage}</p> : null}
         </div>
       )}
     </section>

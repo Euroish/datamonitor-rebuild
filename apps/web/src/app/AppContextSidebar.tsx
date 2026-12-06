@@ -37,7 +37,7 @@ export function AppContextSidebar({
   onOpenMonitorWizard?: (tab?: MonitorWizardTab) => void;
 }) {
   const location = useLocation();
-  const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
+  const { session, authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
   const params = new URLSearchParams(location.search);
   const currentMode = params.get("mode") ?? "foryou";
   const currentMonitor = params.get("m") ?? "";
@@ -122,7 +122,7 @@ export function AppContextSidebar({
                   }}
                   className="mt-2.5 inline-flex cursor-pointer items-center gap-1 font-medium text-[var(--color-accent)] hover:underline"
                 >
-                  <span>立即登录 / 注册</span>
+                  <span>{session?.publicRegistration && session.turnstileSiteKey ? "立即登录 / 注册" : "立即登录"}</span>
                   <ArrowRight className="size-3.5" />
                 </button>
               </div>

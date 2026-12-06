@@ -111,7 +111,7 @@ export function useResearchTranslations({
   }, [query.data]);
 
   const pending =
-    query.data?.fragments.some((f) => f.status === "pending" || f.status === "deferred") ?? false;
+    query.isSubmitting || (query.data?.fragments.some((f) => f.status === "pending") ?? false);
 
   return {
     glosses,

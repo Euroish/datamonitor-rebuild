@@ -9,7 +9,7 @@ import { useTranslationPage } from "./useTranslationPage";
 export function ContentBodyTranslation({ contentId, enabled, initialCursor = null }: {
   contentId: string; enabled: boolean; initialCursor?: string | null;
 }) {
-  const { authGeneration, isAuthenticated } = useAuthSession();
+  const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
   const [open, setOpen] = useState(false);
   const [cursor, setCursor] = useState<string | null>(initialCursor);
   const read = useCallback(async (signal: AbortSignal) => {
@@ -36,7 +36,8 @@ export function ContentBodyTranslation({ contentId, enabled, initialCursor = nul
         <p lang="en" className="text-[var(--color-ink-secondary)]">{f.text}</p>
         {f.status === "unavailable" ? <span className="text-[12px] text-[var(--color-ink-muted)]">当前分段未译，保留原文。</span> : null}
       </div>)}
-      {query.data?.fragments.some(f => f.status === "unavailable" && f.retryable) ? <Button variant="ghost" size="sm" onClick={() => void query.refetch()}>重新请求译文（间隔 2 秒）</Button> : null}
+      {!isAuthenticated ? <Button variant="ghost" size="sm" onClick={() => openAuthPrompt("登录后生成译文")}>登录后生成译文</Button> : null}
+      {query.submissionError || query.isError || query.data?.fragments.some(f => f.status === "unavailable" && f.retryable) ? <Button variant="ghost" size="sm" disabled={query.isSubmitting} onClick={query.retry}>重试当前分段</Button> : null}
       {query.data?.nextCursor ? <Button variant="ghost" size="sm" onClick={() => setCursor(query.data!.nextCursor)}>
         阅读下一组分段
       </Button> : null}
