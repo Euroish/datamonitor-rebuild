@@ -332,4 +332,10 @@ export function analyzeMentionMatrix(job: MentionAnalysisJob): Cell[] & { eviden
   return evidenceIndex ? Object.assign(cells, { evidenceIndex: evidenceIndex.encode() }) : cells;
 }
 
-export { analyzeMentionMatrix as runCpuJob };
+export interface MentionAnalysisResult { cells: Cell[]; evidenceIndex?: string[] }
+
+// Array metadata survives structured clone but is discarded by JSON transport.
+export function runCpuJob(job: MentionAnalysisJob): MentionAnalysisResult {
+  const analyzed = analyzeMentionMatrix(job);
+  return { cells: Array.from(analyzed), evidenceIndex: analyzed.evidenceIndex };
+}

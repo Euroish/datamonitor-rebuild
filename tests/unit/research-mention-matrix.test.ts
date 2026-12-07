@@ -302,5 +302,6 @@ test("mention analysis also runs through the shared CPU worker", async (t) => {
     compiledEntry: "dist/src/modules/research/mention-analysis.js",
     workerData: job, timeoutMs: 10_000,
   });
-  assert.deepEqual(result, analyzeMentionMatrix(job));
+  const expected=analyzeMentionMatrix(job);
+  assert.deepEqual(result, {cells:Array.from(expected),evidenceIndex:expected.evidenceIndex});
 });

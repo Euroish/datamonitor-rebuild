@@ -59,6 +59,15 @@ test("database CPU jobs retain their interactive lane while background computati
   while(!Atomics.load(gate,0))await sleep(10);
   runtime.start();
   const interactive=await remote.run<{threadId:number}>(job);
+  const matrix=await remote.run<{cells:Array<{contentCount:number}>;evidenceIndex:string[]}>({
+    sourceEntry:"src/modules/research/mention-analysis.ts",compiledEntry:"dist/src/modules/research/mention-analysis.js",timeoutMs:5000,
+    workerData:{objects:[{label:"Model A",aliases:["Model A"]}],attributes:[{label:"performance",aliases:["fast"]}],collectEvidenceIndex:true,
+      documents:[{id:randomUUID(),platform:"reddit",title:null,body_text:"Model A is fast.",title_truncated:false,body_truncated:false,
+        author_handle:null,thread_kind:null,thread_external_id:null,fingerprint:"fixture"}]},
+  });
+  assert.equal(matrix.cells[0].contentCount,1);
+  assert.equal(matrix.evidenceIndex.length,1);
+  assert.ok(Buffer.from(matrix.evidenceIndex[0],"base64").length>0);
   Atomics.store(gate,1,1);Atomics.notify(gate,1);
   assert.notEqual(interactive.threadId,(await background).threadId);
   assert.deepEqual(errors,[]);

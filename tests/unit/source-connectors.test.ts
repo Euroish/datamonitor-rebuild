@@ -65,9 +65,11 @@ test("red_crawler accepts bare IDs for comments, parents and roots", async () =>
 test("red_crawler community_feed maps text and uses the explicitly requested community", async () => {
   const row={endpoint:"community_feed",id:"1yeykx9",authorName:"u/fixture",createdAt:from,title:"Live feed",text:"Full provider text",score:11};
   const reddit=redCrawler({...env,APIFY_API_TOKEN:"fixture"},async url=>String(url).includes("datasets/")
-    ?Response.json([row]):Response.json({data:{id:"run1",defaultDatasetId:"data1",status:"SUCCEEDED"}}));
+    ?Response.json([row,{endpoint:"community_feed",id:""}]):Response.json({data:{id:"run1",defaultDatasetId:"data1",status:"SUCCEEDED"}}));
   const execution={state:{phase:"starting"},saveState:async()=>{}};
   const page=await reddit.collectPage({...request,source:source({type:"community",community:"Technology"},"post"),execution});
+  assert.equal(page.items.length,1);
+  assert.match(page.warning??"",/1 empty community_feed placeholder/);
   assert.equal(page.items[0].text,row.text);
   assert.equal((page.items[0].platformDetails as {community:string}).community,"technology");
   await assert.rejects(reddit.collectPage({...request,source:source({type:"search",query:"fixture"},"post"),execution}),/no subreddit/);
