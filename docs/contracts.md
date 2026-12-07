@@ -56,6 +56,8 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 ### 当前实现
 
 - `/sources/:id/collect` 与 `/ingest` 用 Idempotency-Key，同源同键同体复用，异体 `409`。摄入每批 1..100 条、解压后 ≤1 MiB；受限机器摄入还须绑定来源。
+- 七模块支持“存量 + 本次补采”。先用同一目标和时间窗预览；用户确认后由采集入口执行，待 job 成功，从 `GET /v1/batches?jobId=…` 取获准批次 ID。在 `POST /v1/analytics/runs` 的顶层传 `supplementBatchId` 并保持原 Scope；`scope.batchIds` 仅用于主动缩小分析总体。分析本身仅使用已提交数据，执行和重试均无爬取副作用。
+- `scopeCoverage.totalScopedCount` 是快照中去重的授权总体；`supplement.matchedCount` 是该总体与补采批次的交集，`otherStoredCount` 是其余记录，`supplement.selectedCount` 是进入文本样本的补采记录数。重复发现的内容计入交集一次。`upstreamCoverage=unknown` 标明未测得全网覆盖率。省略批次时依据为 `authorized_stored`；输入快照固定批次及计数。空范围表示授权存量没有命中。
 - 独立研究采集先 POST `/research/collection-plans/preview` 读存量、字段、费用和阻塞，再由用户确认 POST `…/collect`。预览 matchedSource.id 在确认时作为 sourceId。projectId 可省略，此时创建发起人的私有批次。派发重验权限与预算。
 - Free 日资源 5,000、单批 5,000、每帖评论 50、项目 10、采集窗口 90 天、启用监测 2、最短周期 24 小时。Pro 对应 10,000/10,000/200/50/180 天/10/6 小时。日请求继续计量，套餐请求业务额度为 null；实际策略和个人覆盖由 quotas summary 返回。
 - quotaOverride 仅存例外字段。整份覆盖为 null 恢复继承；dailyRequests/dailyResources 内的 null 表示个人不限量，0 表示零额度。套餐修改使用 revision。

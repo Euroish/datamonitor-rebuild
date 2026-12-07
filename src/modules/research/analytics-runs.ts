@@ -62,6 +62,7 @@ async function freezeInput(pool:Pool,row:Row,token:string,input:AnalyticsInput){
       [row.id,token,JSON.stringify({...input,documents:[]}),input.fingerprint,input.documents.length,input.scope,input.dataRevision]);
   });
 }
+const moduleCacheKey=(input:AnalyticsInput,state:ModuleState)=>analyticsHash([input.fingerprint,state.moduleId,state.parameters,state.methodVersion,input.exact[state.moduleId]??{}]);
 async function saveModule(pool:Pool,row:Row,token:string,summary:Summary,state:ModuleState,input:AnalyticsInput,output:ModuleOutput,cache?:{id:string;response_json:unknown}){
   const resultId=randomUUID();
   const evidence=gzipSync(JSON.stringify(output.nodes));
@@ -70,7 +71,7 @@ async function saveModule(pool:Pool,row:Row,token:string,summary:Summary,state:M
     const gate=await db.query(`SELECT id FROM intel_research_task WHERE id=$1 AND status='running' AND lease_token=$2 AND lease_until>clock_timestamp() FOR UPDATE`,[row.id,token]);
     if(!gate.rowCount)fail(409,"Analysis lease lost before publication");
     state.resultId=resultId;state.status="succeeded";state.cacheHit=Boolean(cache);state.error=null;
-    const key=analyticsHash([input.fingerprint,state.moduleId,state.parameters,state.methodVersion]);
+    const key=moduleCacheKey(input,state);
     const response=cache?.response_json??{data:output.data,evidenceRefs:Object.keys(output.nodes).map(nodeId=>({nodeId,coverage:"selected_inputs"})),coverage:{eligibleTextCount:input.eligibleTextCount,selectedCount:input.documents.length,
       fitPopulation:state.moduleId==="topics"?input.documents.length:null,assignedPopulation:output.data.assignedPopulation??null,unclassifiedCount:output.data.unclassifiedCount??null,
       omittedStrata:input.strata.filter(s=>!s.sampledCount),truncatedByByteBudget:input.truncatedByByteBudget}};
@@ -113,6 +114,7 @@ export function createAnalyticsRuntime(pool:Pool,control:Pool,cpu:CpuExecutor,on
       else if(row.config_json.inputSnapshotId){
         input=await withResearchRead(signal=>transaction(pool,async db=>{await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
           const original=await loadOwned(db,actor,row.config_json.inputSnapshotId!);return snapshot(db,original);},signal),controller.signal);
+        if(row.config_json.supplementBatchId && row.config_json.supplementBatchId!==input.supplement?.batchId)fail(422,"inputSnapshotId fixes the supplement batch");
         const normalized=normalizeScope(row.config_json.scope,actor.userId,new Date(input.snapshotAt));
         if(normalized.scopeKey!==input.scopeKey)fail(422,"inputSnapshotId requires the same Scope");
         if((row.config_json.coverage??input.coverage)!==input.coverage || (row.config_json.sampling?.sampleLimit!==undefined&&row.config_json.sampling.sampleLimit!==input.sampleLimit) || (row.config_json.sampling?.seed!==undefined&&row.config_json.sampling.seed!==input.seed))fail(422,"inputSnapshotId fixes coverage and sampling");
@@ -128,8 +130,6 @@ export function createAnalyticsRuntime(pool:Pool,control:Pool,cpu:CpuExecutor,on
         state.status="running";
         await control.query("UPDATE intel_research_task SET summary_json=$3,progress_stage=$4 WHERE id=$1 AND lease_token=$2 AND status='running'",[row.id,token,summary,state.moduleId]);
         try{
-          const key=analyticsHash([input.fingerprint,state.moduleId,state.parameters,state.methodVersion]);
-          const {rows:[cache]}=await pool.query<{id:string;response_json:unknown}>(`SELECT id,response_json FROM intel_research_analysis_result WHERE owner_user_id=$1 AND module_key=$2 AND expires_at>now() AND response_json IS NOT NULL ORDER BY created_at DESC LIMIT 1`,[actor.userId,key]);
           const module=row.config_json.modules.find(m=>m.id===state.moduleId)!;
           if(["trends","facets","comparison"].includes(state.moduleId) && input.exactParameters[state.moduleId]!==analyticsHash(module.parameters)) {
             input.exact[state.moduleId]=await withResearchRead(signal=>transaction(pool,async db=>{await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -140,6 +140,7 @@ export function createAnalyticsRuntime(pool:Pool,control:Pool,cpu:CpuExecutor,on
             input.exactParameters[state.moduleId]=analyticsHash(module.parameters);
             await pool.query("UPDATE intel_research_task SET dependencies_json=$3 WHERE id=$1 AND lease_token=$2 AND status='running'",[row.id,token,JSON.stringify({...input,documents:[]})]);
           }
+          const {rows:[cache]}=await pool.query<{id:string;response_json:unknown}>(`SELECT id,response_json FROM intel_research_analysis_result WHERE owner_user_id=$1 AND module_key=$2 AND expires_at>now() AND response_json IS NOT NULL ORDER BY created_at DESC LIMIT 1`,[actor.userId,moduleCacheKey(input,state)]);
           const output=cache?{data:{},nodes:{}}:await cpu.run<ModuleOutput>({sourceEntry:"src/modules/research/analytics-engine.ts",compiledEntry:"dist/src/modules/research/analytics-engine.js",
             workerData:{module,documents:input.documents,exact:{...input.exact[state.moduleId],totalScopedCount:input.total,populationBeforeFilter:input.beforeFilterTotal}},timeoutMs:120000,lane:"background",preAdmitted:true},controller.signal);
           await withResearchRead(signal=>transaction(pool,async db=>{await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");await validateAnalyticsInput(db,await refreshBrowserActor(db,actor),input,row.config_json.coverage==="all");},signal),controller.signal);
@@ -204,7 +205,7 @@ export async function readAnalyticsResults(pool:Pool,actor:Actor,id:string,modul
     const {rows}=await db.query<{id:string;response_json:Record<string,unknown>}>("SELECT id,response_json FROM intel_research_analysis_result WHERE task_id=$1 AND expires_at>now()",[id]);
     return {schemaVersion:"analytics-v3",scopeKey:input.scopeKey,resolvedScope:input.scope,inputSnapshotId:row.config_json.inputSnapshotId??id,snapshotAt:input.snapshotAt,
       window:input.window,aclRevision:input.aclRevision,dataRevision:input.dataRevision,execution:{layer:"async",parameters:row.config_json,coverage:input.coverage},
-      scopeCoverage:{state:"ready",totalScopedCount:input.total,storedPosts:input.counts.posts,storedComments:input.counts.comments,storedArticles:input.counts.articles,missingBuckets:0},
+      scopeCoverage:{state:"ready",upstreamCoverage:"unknown",basis:input.supplement?"stored_with_confirmed_batch":"authorized_stored",supplement:input.supplement??null,otherStoredCount:input.total-(input.supplement?.matchedCount??0),totalScopedCount:input.total,storedPosts:input.counts.posts,storedComments:input.counts.comments,storedArticles:input.counts.articles,missingBuckets:0},
       freshness:{state:valid.dataRevision===input.dataRevision?"fresh":"stale",generatedAt:row.finished_at?.toISOString()??null},sampling:{seed:input.seed,strata:input.strata,inputBytes:input.inputBytes},
       modules:states.map(s=>{const saved=rows.find(r=>r.id===s.resultId)?.response_json;return {...s,...saved,inputSnapshotId:row.config_json.inputSnapshotId??id,
         evidenceRefs:((saved?.evidenceRefs??[]) as Array<{nodeId:string;coverage:string}>).map(ref=>({...ref,runId:id,resultId:s.resultId,moduleId:s.moduleId}))};})};

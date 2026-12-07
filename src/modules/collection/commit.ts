@@ -79,7 +79,7 @@ async function preparePage(executor: CpuExecutor, job: PreparePageJob, leaseSign
       const reply = await executor.run<PreparePageReply>({
         sourceEntry: "src/modules/collection/prepare-page-worker.ts",
         compiledEntry: "dist/src/modules/collection/prepare-page-worker.js",
-        workerData: job, timeoutMs: 10_000, lane: "background", preAdmitted: true,
+        workerData: job, timeoutMs: 10_000, lane: "interactive", preAdmitted: true,
       }, leaseSignal);
       if (!reply.ok) throw new AppError(reply.statusCode, reply.message);
       if (reply.page.raw) reply.page.raw.compressed = Buffer.from(reply.page.raw.compressed);

@@ -37,24 +37,38 @@ test("seven-module run, frozen-input cache, evidence spans and shared account qu
     await transaction(db.pool,async client=>{const committed=await commitContentBatch(client,{id:sourceId,platformId,platform:"reddit",provider:"external_ingest",contentKinds:["post"]},prepared,at);
       await createSnapshotBatch(client,{sourceId,userId,contentIds:committed.contentIds,label:"analytics",visibility:"private"});});
   }
+  const jobId=randomUUID();
+  await db.pool.query(`INSERT INTO source_collection_job(id,collection_source_id,status,purpose,operation,provider,from_at,to_at,page_size,max_pages,next_run_at,created_at,request_json)
+    VALUES($1,$2,'succeeded','collect','radar','external_ingest','2026-12-01','2026-12-04',12,1,now(),now(),'{}')`,[jobId,sourceId]);
+  const {rows:[batch]}=await db.pool.query("UPDATE collection_batch SET job_id=$1 WHERE id=(SELECT id FROM collection_batch WHERE collection_source_id=$2 ORDER BY created_at DESC LIMIT 1) RETURNING id",[jobId,sourceId]);
   const cpu=createCpuExecutor();const errors:unknown[]=[];const runtime=createAnalyticsRuntime(db.pool,db.pool,cpu,e=>errors.push(e));runtime.start();
   t.after(async()=>{await runtime.stop();await cpu.stop();});
   const app=Fastify();app.addHook("preHandler",async request=>{request.actor=actor;});await analyticsRunRoutes(app,db.pool);t.after(()=>app.close());
   const modules:CreateAnalyticsRun["modules"]=[{id:"trends",parameters:{}},{id:"facets",parameters:{dimensions:["community"]}},{id:"topics",parameters:{numTopics:12,maxVocab:1500}},
     {id:"sentiment",parameters:{stanceTargets:["database"]}},{id:"pain_points",parameters:{}},
     {id:"comparison",parameters:{groups:[{id:"battery",label:"Battery",aliases:["battery"]},{id:"cloud",label:"Cloud",aliases:["cloud"]}],attributes:[{id:"pricing",aliases:["expensive"]}]}},{id:"evidence",parameters:{limit:5}}];
-  const body:CreateAnalyticsRun={scope:{universe:"authorized",sourceIds:[sourceId],window:{from:"2026-12-01T00:00:00Z",to:"2026-12-04T00:00:00Z"},timeBasis:"published"},modules};
+  const body:CreateAnalyticsRun={supplementBatchId:batch.id,scope:{universe:"authorized",sourceIds:[sourceId],window:{from:"2026-12-01T00:00:00Z",to:"2026-12-04T00:00:00Z"},timeBasis:"published"},modules};
   const wait=async(id:string)=>{for(let i=0;i<300;i++){const row=(await db.pool.query("SELECT status,error_message,summary_json FROM intel_research_task WHERE id=$1",[id])).rows[0];
     if(!["queued","running"].includes(row.status))return row;await sleep(100);}throw new Error("Run did not finish");};
   const run=await submitAnalyticsRun(db.pool,actor,body,"seven-modules");const terminal=await wait(run.runId);
   assert.equal(terminal.status,"succeeded",JSON.stringify(terminal));assert.deepEqual(errors,[]);
   const result=await readAnalyticsResults(db.pool,actor,run.runId);assert.equal(result.modules.length,7);assert.equal(result.scopeCoverage.totalScopedCount,36);
+  assert.deepEqual(result.scopeCoverage.supplement,{batchId:batch.id,jobId,sourceId,provider:"external_ingest",matchedCount:12,selectedCount:12});
+  assert.equal(result.scopeCoverage.otherStoredCount,24);assert.equal(result.scopeCoverage.upstreamCoverage,"unknown");
   const topic=result.modules.find(m=>m.moduleId==="topics")! as unknown as {data:{solver:{requestedTopics:number;requestedMaxVocab:number}}};
   assert.equal(topic.data.solver.requestedTopics,12);assert.equal(topic.data.solver.requestedMaxVocab,1500);
   const input=(await db.pool.query("SELECT dependencies_json FROM intel_research_task WHERE id=$1",[run.runId])).rows[0].dependencies_json;
   assert.equal(input.strata.length,6);assert.ok(input.strata.every((s:{sampledCount:number})=>s.sampledCount>0));
   const second=await submitAnalyticsRun(db.pool,actor,{...body,modules:[modules[3]],inputSnapshotId:run.runId},"cache");
   assert.equal((await wait(second.runId)).status,"succeeded");const cached=await readAnalyticsResults(db.pool,actor,second.runId);assert.equal(cached.modules[0].cacheHit,true);
+  await db.pool.query("UPDATE content SET metric_score=metric_score+1 WHERE community_name='technology'");
+  const updated=await submitAnalyticsRun(db.pool,actor,{...body,modules:[modules[5]]},"changed-metrics");
+  assert.equal((await wait(updated.runId)).status,"succeeded");
+  const comparison=(await readAnalyticsResults(db.pool,actor,updated.runId)).modules[0];
+  type GroupResult={data:{groupsExact:Array<{id:string;sumNativeScore:number}>}};
+  const sum=(m:unknown)=>(m as GroupResult).data.groupsExact.find(g=>g.id==="battery")!.sumNativeScore;
+  assert.equal(sum(comparison)-sum(result.modules.find(m=>m.moduleId==="comparison")),18);
+  assert.equal(sum((await readAnalyticsResults(db.pool,actor,run.runId,"comparison")).modules[0]),sum(comparison)-18);
   const state=terminal.summary_json.modules.find((m:{moduleId:string})=>m.moduleId==="sentiment");
   const evidence=await app.inject({method:"GET",url:`/v1/analytics/evidence?ref=${encodeURIComponent(JSON.stringify({runId:run.runId,resultId:state.resultId,moduleId:"sentiment",nodeId:"scope"}))}`});
   assert.equal(evidence.statusCode,200,evidence.body);for(const item of evidence.json().items){const field=item.reference.field==="title"?item.title:item.body;

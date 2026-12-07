@@ -93,7 +93,13 @@ test("manual collection runs while queued schedules and automatic hydration stay
     calls++;return {status:200,body:`<rss version="2.0"><channel><title>S10</title><link>${url}</link><description>Fixture</description>
       <item><title>Manual collection</title><link>https://fixture.example/s10-manual</link><pubDate>Mon, 07 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>`};
   });
-  assert.equal(await workOnce(db.pool,[provider],undefined,undefined,{automaticCollectionEnabled:false}),true);
+  const cpu=createCpuExecutor(),gate=new Int32Array(new SharedArrayBuffer(8));
+  const analysis=cpu.run({sourceEntry:"tests/helpers/cpu-job.ts",compiledEntry:"",workerData:{gate:gate.buffer},timeoutMs:30000,lane:"background"});
+  try{
+    while(!Atomics.load(gate,0))await sleep(10);
+    assert.equal(await workOnce(db.pool,[provider],undefined,undefined,{automaticCollectionEnabled:false,cpuExecutor:cpu}),true);
+    assert.equal((await db.pool.query("SELECT status FROM source_collection_job WHERE id=$1",[manual])).rows[0].status,"succeeded");
+  }finally{Atomics.store(gate,1,1);Atomics.notify(gate,1);await analysis;await cpu.stop();}
   assert.equal(calls,1);
   const states=(await db.pool.query("SELECT id,status FROM source_collection_job ORDER BY id")).rows;
   assert.equal(states.find(r=>r.id===manual)?.status,"succeeded");

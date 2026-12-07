@@ -4,6 +4,7 @@ import type { Actor } from "../../../packages/contracts/src/access";
 import type { CreateAnalyticsRun, AnalyticsModule } from "../../../packages/contracts/src/analytics";
 import type { Scope } from "../../../packages/contracts/src/analytics-scope";
 import { compileAnalyticsScope, ensureTextFeatures, contentTables, contentSourceTables } from "../content/index";
+import { loadAuthorizedBatches } from "../collection/index";
 import { resolveAnalyticsScopeAccess } from "./scope";
 import { withResearchRead } from "./read-gate";
 import { canonical } from "../../shared/canonical";
@@ -14,6 +15,7 @@ export const analyticsHash = (value: unknown) => createHash("sha256").update(can
 export type AnalyticsInput = {
   scope: Scope; scopeKey: string; snapshotAt: string; aclRevision: string; dataRevision: string;
   acl: { identity: string; batches: string[] }; window: { from: string; to: string; timezone: "UTC"; timeBasis: string };
+  supplement?: {batchId:string;jobId:string;sourceId:string;provider:string;matchedCount:number;selectedCount:number};
   total: number; coverage:"sampled"|"all"; sampleLimit:number; eligibleTextCount: number; counts: { posts: number; comments: number; articles: number };
   documents: AnalyticsDocument[]; seed: string; inputBytes: number; truncatedByByteBudget: boolean;
   strata: Array<{ day: string | null; platform: string; community: string | null; scopeCount: number; sampledCount: number }>;
@@ -89,6 +91,12 @@ export async function loadAnalyticsInput(db: PoolClient, actor: Actor, body: Cre
   await db.query("SET LOCAL statement_timeout='20000'");
   const scope=await compileAnalyticsScope(db,actor,body.scope,resolveAnalyticsScopeAccess);
   const {cteSql,compiled}=scope;
+  let batch:Awaited<ReturnType<typeof loadAuthorizedBatches>>[number]|undefined;
+  if(body.supplementBatchId){
+    [batch]=await loadAuthorizedBatches(db,actor,[body.supplementBatchId]);
+    if(!batch)fail(404,"Supplement batch not found");
+    if(!batch.jobId||!(await db.query("SELECT 1 FROM source_collection_job WHERE id=$1 AND status='succeeded'",[batch.jobId])).rowCount)fail(409,"Supplement requires a completed collection job");
+  }
   let beforeFilterTotal:number|undefined;
   if(body.scope.filters?.sentiment||body.scope.filters?.intents){const base=await compileAnalyticsScope(db,actor,body.scope,resolveAnalyticsScopeAccess,new Date(scope.snapshotAt),{prepareFeatures:true});
     beforeFilterTotal=Number((await db.query(`${base.cteSql} SELECT COUNT(*)::int n FROM scoped_content`,base.compiled.values)).rows[0].n);}
@@ -120,12 +128,19 @@ export async function loadAnalyticsInput(db: PoolClient, actor: Actor, body: Cre
   const selectedIds=new Set(selected.map(d=>d.id));
   for(const r of rows){const key=canonical([r.day,r.platform,r.community]);const s=strata.get(key)??{day:r.day,platform:r.platform,community:r.community,scopeCount:r.scope_count,sampledCount:0};
     if(selectedIds.has(r.id))s.sampledCount++;strata.set(key,s);}
+  let supplement:AnalyticsInput['supplement'];
+  if(batch){
+    const {rows:[matched]}=await db.query<{matched:number;selected:number}>(`${cteSql} SELECT COUNT(*)::int matched,
+      COUNT(*) FILTER(WHERE s.id=ANY($${compiled.values.length+2}::uuid[]))::int selected
+      FROM scoped_content s JOIN collection_batch_item i ON i.content_id=s.id AND i.batch_id=$${compiled.values.length+1}`,[...compiled.values,batch.batchId,[...selectedIds]]);
+    supplement={batchId:batch.batchId,jobId:batch.jobId!,sourceId:batch.sourceId,provider:batch.provider,matchedCount:matched.matched,selectedCount:matched.selected};
+  }
   const exact:AnalyticsInput["exact"]={};const exactParameters:Record<string,string>={};for(const m of body.modules){exact[m.id]=await exactAnalyticsModule(db,actor,scope,m);exactParameters[m.id]=analyticsHash(m.parameters);}
   const acl=await permissions(db,actor,[scope.access.revision,scope.access.sourceIds]);
   return {scope:{...scope.scope,window:{from:scope.resolvedWindow.from,to:scope.resolvedWindow.to}},scopeKey:scope.scopeKey,snapshotAt:scope.snapshotAt,window:scope.resolvedWindow,
-    acl,coverage:body.coverage??"sampled",sampleLimit:limit,aclRevision:analyticsHash(acl),dataRevision:await analyticsDataRevision(db,actor,scope),total:totals.total,eligibleTextCount:totals.eligible,
+    supplement,acl,coverage:body.coverage??"sampled",sampleLimit:limit,aclRevision:analyticsHash(acl),dataRevision:await analyticsDataRevision(db,actor,scope),total:totals.total,eligibleTextCount:totals.eligible,
     counts:totals,beforeFilterTotal:beforeFilterTotal??totals.total,exactParameters,documents:selected,seed,inputBytes,truncatedByByteBudget,strata:[...strata.values()],exact,
-    fingerprint:analyticsHash([scope.scope,scope.resolvedWindow,selected.map(d=>[d.id,d.fingerprint]).sort(([a],[b])=>a.localeCompare(b)),totals])};
+    fingerprint:analyticsHash([scope.scope,scope.resolvedWindow,selected.map(d=>[d.id,d.fingerprint,d.engagement,d.score,d.likes,d.comments] as const).sort(([a],[b])=>a.localeCompare(b)),totals,beforeFilterTotal??totals.total])};
 }
 export async function readAnalyticsDocuments(db:PoolClient,_actor:Actor,scope:Awaited<ReturnType<typeof compileAnalyticsScope>>,ids:string[],full:boolean) {
   const {rows}=await db.query<AnalyticsDocument>(`SELECT c.id,p.code platform,c.kind,c.community_name AS community,c.author_handle author,c.language,c.external_domain domain,

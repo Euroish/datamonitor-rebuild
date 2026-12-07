@@ -28,7 +28,7 @@ export type AnalyticsModule = Static<typeof AnalyticsModule>;
 export type ModuleId = AnalyticsModule["id"];
 export const CreateAnalyticsRun = Type.Object({ scope: Scope, modules: Type.Array(AnalyticsModule, { minItems: 1, maxItems: 7 }),
   sampling: Type.Optional(Type.Object({ mode: Type.Optional(Type.Literal("stratified")), sampleLimit: Type.Optional(Type.Integer({ minimum: 20, maximum: 20000 })), seed: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })) })),
-  coverage: Type.Optional(Type.Union([Type.Literal("sampled"), Type.Literal("all")])), inputSnapshotId: Type.Optional(Id) });
+  supplementBatchId: Type.Optional(Id), coverage: Type.Optional(Type.Union([Type.Literal("sampled"), Type.Literal("all")])), inputSnapshotId: Type.Optional(Id) });
 export type CreateAnalyticsRun = Static<typeof CreateAnalyticsRun>;
 export const RetryAnalyticsRun = Type.Object({ modules: Type.Optional(Type.Array(Type.String(), { minItems: 1, maxItems: 7, uniqueItems: true })) });
 export const AnalyticsRunParams = Type.Object({ id: Id });
