@@ -89,6 +89,12 @@ function monitorAccessParameters(actor: Actor) {
   return [isStaffBrowser(actor) ? null : actor.userId, actor.allowedSourceIds] as const;
 }
 
+export async function authorizedMonitorOwner(db: Pool | PoolClient, actor: Actor, id: string): Promise<string|null> {
+  const {rows:[row]}=await db.query<{owner_user_id:string|null}>(`SELECT m.owner_user_id FROM intel_monitor m WHERE m.id=$1 AND ${monitorAccess}`,[id,...monitorAccessParameters(actor)]);
+  if(!row)fail(404,"Monitor not found");
+  return row.owner_user_id;
+}
+
 async function selectMonitor(db: Pool | PoolClient, actor: Actor, id: string, lock = false) {
   const { rows: [row] } = await db.query(
     `SELECT m.* FROM intel_monitor m WHERE m.id=$1 AND ${monitorAccess}${lock ? " FOR UPDATE OF m" : ""}`,

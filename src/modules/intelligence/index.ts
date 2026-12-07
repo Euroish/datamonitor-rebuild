@@ -1,4 +1,4 @@
-export { loadPrecomputedEvidenceScope, startPrecomputedWorker, seedPrecomputedScopes, refreshPrecomputedScope, readPrecomputedOverview } from './precomputed';
+export { precomputedEvidencePrincipal, loadPrecomputedEvidenceScope, startPrecomputedWorker, seedPrecomputedScopes, refreshPrecomputedScope, readPrecomputedOverview } from './precomputed';
 export { refreshMonitorRollups, refreshRollupsForSource } from "./rollups";
 export { authorizeScheduledSourceDispatch, loadMonitor } from "./sql";
 export { intelligenceRoutes, intelligenceRoutes as registerIntelligenceModule } from "./routes";

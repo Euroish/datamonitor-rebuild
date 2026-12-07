@@ -6,7 +6,7 @@ import type { Scope } from '../../../packages/contracts/src/analytics-scope';
 import type { AnalyticsModule } from '../../../packages/contracts/src/analytics';
 import type { CpuExecutor } from '../../platform/cpu-executor';
 import { compileAnalyticsScope } from '../content/index';
-import { loadPrecomputedEvidenceScope } from '../intelligence/index';
+import { loadPrecomputedEvidenceScope, precomputedEvidencePrincipal } from '../intelligence/index';
 import { resolveAnalyticsScopeAccess } from './scope';
 import { transaction } from '../../storage/db';
 import { withHeavyRead } from '../../platform/heavy-sql';
@@ -80,14 +80,14 @@ export async function readPrecomputedEvidence(pool:Pool,actor:Actor,ref:{snapsho
   if(ref.snapshotId.startsWith('overview:'))return readStatisticsEvidence(pool,actor,ref,after,limit);
   return transaction(pool,async db=>{
     await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const {row,principal}=await precomputedEvidencePrincipal(db,actor,ref.snapshotId.split(':')[0]);
     const {rows:[result]}=await db.query<{owner_user_id:string|null;dependencies_json:AnalyticsInput&{inputResultId:string};index_bytes:Buffer}>(`SELECT r.owner_user_id,r.dependencies_json,e.index_bytes FROM intel_research_analysis_result r
       JOIN intel_research_analysis_evidence e ON e.result_id=r.id AND e.bucket=0 WHERE r.id=$1 AND r.precomputed_key=$2 AND r.kind=$3 AND r.expires_at>now()
-      AND (r.owner_user_id IS NULL OR r.owner_user_id=$4)`,[ref.resultId,ref.snapshotId,ref.moduleId,actor.userId]);
+      AND r.owner_user_id IS NOT DISTINCT FROM $4::uuid`,[ref.resultId,ref.snapshotId,ref.moduleId,row.audience_id]);
     if(!result)fail(404,'Precomputed evidence not found');
     const {rows:[saved]}=await db.query<{index_bytes:Buffer}>('SELECT index_bytes FROM intel_research_analysis_evidence WHERE result_id=$1 AND bucket=1',[result.dependencies_json.inputResultId]);
     const documents=JSON.parse(gunzipSync(saved.index_bytes).toString()) as AnalyticsInput['documents'];
     const input={...result.dependencies_json,documents};
-    const principal=result.owner_user_id===null?{...actor,userId:'00000000-0000-0000-0000-000000000000',role:'viewer' as const}:actor;
     await validateAnalyticsInput(db,principal,input,false);
     const nodes=JSON.parse(gunzipSync(result.index_bytes).toString()) as ModuleOutput['nodes'];
     const refs=nodes[ref.nodeId];if(!refs)fail(422,'Evidence node not found');

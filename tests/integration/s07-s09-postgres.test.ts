@@ -49,6 +49,29 @@ test('S10A shared membership stales only the affected snapshot; privacy changes 
   assert.equal(await state('technology'),'not_ready');assert.equal(await state('movies'),'fresh');
 });
 
+test('S10B staff reads owner monitor counts and both evidence paths; restricted sources and revoked staff cannot drill down',async t=>{
+  const db=await fixture();t.after(db.close);
+  const adminId=randomUUID();await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'staff@test.local','admin','active')",[adminId]);
+  const admin:Actor={...db.actor,userId:adminId,role:'admin',sessionId:(await createSession(db.pool,adminId,'browser',[],null,1)).id};
+  const monitor=await bindExistingCommunity(db.pool,db.actor,'technology');
+  await db.pool.query('UPDATE intel_monitor SET enabled=true WHERE id=$1',[monitor.monitorId]);
+  await seedPrecomputedScopes(db.pool);const cpu=createCpuExecutor();t.after(()=>cpu.stop());
+  await refreshPrecomputedScope(db.pool,monitor.scopeKey,(pool,actor,scope,key)=>buildPrecomputedAnalysis(pool,actor,scope,key,cpu));
+  const read=(actor:Actor)=>readPrecomputedOverview(db.pool,actor,'monitor',monitor.monitorId,7);
+  type Ref=Parameters<typeof readPrecomputedEvidence>[2];
+  const result=await read(admin) as {scopeKey:string;summary:{total:number;evidenceRef:Ref};modules:Array<{evidenceRefs:Ref[]}>};
+  assert.equal(result.scopeKey,monitor.scopeKey);assert.equal(result.summary.total,24);
+  const refs=[result.summary.evidenceRef,result.modules[0].evidenceRefs.find(ref=>ref.nodeId==='scope')!];
+  const restricted:Actor={...admin,clientKind:'machine',allowedSourceIds:[db.sourceId]};
+  assert.equal(((await read(restricted)).scopeCoverage as {state:string}).state,'restricted');
+  for(const ref of refs){const page=await readPrecomputedEvidence(db.pool,admin,ref);assert.equal(page.total,24);assert.ok(page.items.length);
+    await assert.rejects(readPrecomputedEvidence(db.pool,restricted,ref),/not found/i);}
+  await db.pool.query("UPDATE app_user SET role='viewer' WHERE id=$1",[adminId]);
+  const viewer=await refreshBrowserActor(db.pool,{...admin,role:'viewer',sessionId:(await createSession(db.pool,adminId,'browser',[],null,1)).id});
+  await assert.rejects(read(viewer),/not found/i);
+  for(const ref of refs)await assert.rejects(readPrecomputedEvidence(db.pool,viewer,ref),/not found/i);
+});
+
 test('S07 fixed windows, exact union/authors/p90, persisted modules/evidence, old/new dirty keys and bind-only monitoring',async t=>{
   const db=await fixture();t.after(db.close);
   await seedPrecomputedScopes(db.pool);
