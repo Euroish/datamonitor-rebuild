@@ -81,6 +81,7 @@ export const FeedLane = Type.Union([
   Type.Literal("news"),
 ]);
 
+export const ReaderPolicy = Type.Union(['primary','updates','catalog','links','media'].map(value=>Type.Literal(value)));
 export const FallbackProvider = Type.Union([Type.Literal("scrapebadger"), Type.Literal("red_crawler")]);
 export const SourceOwner = Type.Union([Type.String({ pattern: "^[a-z0-9][a-z0-9_-]{0,79}$" }), Type.Null()]);
 export const SourceTags = Type.Array(
@@ -137,6 +138,7 @@ export const SourceInput = Type.Object(
     locale: Type.Optional(SourceLocale),
     fetchPolicy: Type.Optional(SourceFetchPolicy),
     feedLane: Type.Optional(FeedLane),
+    readerPolicy: Type.Optional(ReaderPolicy),
     qualityGrade: Type.Optional(NullableText),
     label: Type.String({ minLength: 1, maxLength: 100 }),
     target: Target,
@@ -335,7 +337,7 @@ export interface SourceCapability {
 }
 
 const SourcePatch = Type.Partial(Type.Pick(SourceInput, [
-  "label", "sourceGroup", "tags", "locale", "fetchPolicy", "schedule", "tier", "ownerEntityId", "feedLane", "qualityGrade",
+  "label", "sourceGroup", "tags", "locale", "fetchPolicy", "schedule", "tier", "ownerEntityId", "feedLane", "readerPolicy", "qualityGrade",
 ]));
 
 export const SourceUpdate = strictMerge([

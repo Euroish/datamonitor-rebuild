@@ -14,6 +14,7 @@ export const SocialPlatform = Type.Union([
 ]);
 
 export const MonitorConfig = Type.Object({
+  bindingMode: Type.Optional(Type.Literal('bind_existing')),
   platforms: Type.Array(SocialPlatform, { minItems: 1, maxItems: 2, uniqueItems: true }),
   keywords: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 160 }), { maxItems: 10, uniqueItems: true })),
   competitorKeywords: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 160 }), { maxItems: 10, uniqueItems: true })),
@@ -120,6 +121,7 @@ const MonitorWindowQuery = {
 
 export const MonitorOverviewQuery = Type.Object({
   ...MonitorWindowQuery,
+  window: Type.Optional(Type.Union([Type.Literal('7d'),Type.Literal('30d'),Type.Literal('90d')])),
   bucket: Type.Optional(Type.Union([Type.Literal("6h"), Type.Literal("1d")])),
 }, { additionalProperties: false });
 
@@ -216,6 +218,9 @@ export const AuthorProfileQuery = Type.Object({
 }, { additionalProperties: false });
 
 export const CommunityListQuery = Type.Object({
+  search: Type.Optional(Type.String({maxLength:80})),
+  after: Type.Optional(Type.String({maxLength:80})),
+  window: Type.Optional(Type.Union([Type.Literal('7d'),Type.Literal('30d'),Type.Literal('90d')])),
   monitorId: Type.Optional(Id),
   days: Type.Optional(Type.Integer({ minimum: 1, maximum: 90 })),
   sort: Type.Optional(Type.Union([Type.Literal("heat"), Type.Literal("posts"), Type.Literal("comments")])),
@@ -227,6 +232,7 @@ export const CommunityParams = Type.Object({
 }, { additionalProperties: false });
 
 export const CommunityDeepDiveQuery = Type.Object({
+  window: Type.Optional(Type.Union([Type.Literal('7d'),Type.Literal('30d'),Type.Literal('90d')])),
   days: Type.Optional(Type.Integer({ minimum: 1, maximum: 90 })),
   monitorId: Type.Optional(Id),
 }, { additionalProperties: false });

@@ -38,6 +38,7 @@ export function sourceFromRow(row: import("pg").QueryResultRow): CollectionSourc
     locale: row.locale ?? null,
     fetchPolicy: row.fetch_policy ?? {},
     feedLane: row.feed_lane ?? "discussion",
+    readerPolicy: row.reader_policy ?? "primary",
     qualityGrade: row.quality_grade ?? null,
     health: row.health ?? {},
     hasHttpCache: Boolean(row.http_etag || row.http_last_modified),
@@ -94,7 +95,7 @@ async function reactivateArchivedSource(
      SET state='active',delivery_mode=$5,label=$6,fallback_provider=$7,schedule=$8::jsonb,
          next_due_at=CASE WHEN $8::jsonb @> '{"enabled":true}' THEN now() END,
          tier=$9,owner_entity_id=$10,source_group=$11,tags=$12,locale=$13,fetch_policy=$14::jsonb,
-         feed_lane=$15,quality_grade=$16,monitor_managed=false,revision=cs.revision+1,updated_at=NOW()
+         feed_lane=$15,quality_grade=$16,reader_policy=$17,monitor_managed=false,revision=cs.revision+1,updated_at=NOW()
      FROM source s WHERE s.id=cs.platform_id AND s.code=$1 AND cs.primary_provider=$2
        AND cs.content_kind=$3 AND cs.target=$4::jsonb AND cs.state='archived' RETURNING cs.id`,
     [
@@ -102,6 +103,7 @@ async function reactivateArchivedSource(
       input.deliveryMode, input.label, input.fallbackProvider ?? null, schedule,
       input.tier ?? "T2", input.ownerEntityId ?? null, input.sourceGroup ?? null, input.tags ?? [],
       input.locale ?? null, input.fetchPolicy ?? {}, input.feedLane ?? "discussion", input.qualityGrade ?? null,
+      input.readerPolicy ?? (input.feedLane==='release'?'updates':'primary'),
     ],
   );
   if (!archived) return;
@@ -123,18 +125,18 @@ export async function insertSource(
       `INSERT INTO collection_source(
         id,platform_id,primary_provider,label,target,content_kind,delivery_mode,
         fallback_provider,created_at,updated_at,schedule,next_due_at,tier,
-        owner_entity_id,source_group,tags,locale,fetch_policy,feed_lane,quality_grade,usage_domain,monitor_managed
+        owner_entity_id,source_group,tags,locale,fetch_policy,feed_lane,quality_grade,usage_domain,monitor_managed,reader_policy
       )
       SELECT $1,id,$2,$3,$4,$5,$6,$8,NOW(),NOW(),$9::jsonb,
         CASE WHEN $9::jsonb @> '{"enabled":true}' THEN now() END,
-        $10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19
+        $10,$11,$12,$13,$14,$15::jsonb,$16,$17,$18,$19,$20
       FROM source WHERE code=$7 RETURNING id`,
       [
         randomUUID(), input.primaryProvider, input.label, target, input.contentKind, input.deliveryMode,
         input.platform, input.fallbackProvider ?? null, input.schedule ?? { enabled: false },
         input.tier ?? "T2", input.ownerEntityId ?? null, input.sourceGroup ?? null, input.tags ?? [],
         input.locale ?? null, input.fetchPolicy ?? {}, input.feedLane ?? "discussion", input.qualityGrade ?? null,
-        input.platform === "web" ? "feed" : "research", mode === "monitor",
+        input.platform === "web" ? "feed" : "research", mode === "monitor", input.readerPolicy ?? (input.feedLane==='release'?'updates':'primary'),
       ],
     )
   ).rows[0];

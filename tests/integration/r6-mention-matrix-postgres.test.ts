@@ -8,8 +8,9 @@ import { runResearchDiscovery } from "../../src/modules/research/discovery";
 import { loadResearchSample } from "../../src/modules/research/sample-snapshot";
 import { createCpuExecutor, type CpuExecutor } from "../../src/platform/cpu-executor";
 import { testDatabase } from "../helpers/database";
-import { createContentTranslationRuntime } from "../../src/modules/content/index";
-import { readResearchTranslations, submitResearchTranslations } from "../../src/modules/research/translations";
+import { contentVisibility } from '../../src/modules/collection/index';
+import { createContentTranslationRuntime, startContentTranslationWorker } from "../../src/modules/content/index";
+import { readResearchTranslations, submitResearchTranslations, validateResearchTranslationReference } from "../../src/modules/research/translations";
 
 test("R6 stratifies a bounded sample across platforms, time and engagement and enforces the byte budget", async (t) => {
   const db = await testDatabase();
@@ -81,8 +82,9 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
   assert.equal(first.analysisFingerprint, second.analysisFingerprint);
   const later = second.cells[0].evidence[0];
   const translations = createContentTranslationRuntime({ provider: "fixture", enabled: true,
-    async translateTexts(input) { return input.texts.map(text => `中文:${text}`); } }, refreshBrowserActor);
-  t.after(() => translations.stop());
+    async translateTexts(input) { return input.texts.map(text => `中文:${text}`); } }, refreshBrowserActor,undefined,{visibility:contentVisibility,validateResearch:validateResearchTranslationReference});
+  const translationWorker=startContentTranslationWorker(db.pool,translations,error=>{throw error;});
+  t.after(()=>translationWorker.stop());
   const translationTarget = { source: projectId, id: first.resultId, result: true };
   const translationQuery = { kind: "mention_matrix" as const, fingerprint: first.analysisFingerprint,
     section: "evidence" as const, bucket: 0, offset: 4, evidenceLimit: 1 };
@@ -94,7 +96,7 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
     generation: 0, fragmentIds: translationPage.fragments.filter(f => f.status === "deferred").slice(0, 8).map(f => f.id) });
   assert.equal(admitted.accepted, true);
   // Publication revalidates the large sample asynchronously; this is not a one-second latency assertion.
-  for (let i = 0; i < 500 && translations.stats().entries; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  for (let i = 0; i < 500 && (await db.pool.query("SELECT 1 FROM content_translation_work WHERE status IN ('queued','running') LIMIT 1")).rowCount; i++) await new Promise(resolve => setTimeout(resolve, 10));
   const translatedPage = await readResearchTranslations(db.pool, translations, actor, translationTarget, translationQuery);
   assert.ok(translatedPage.fragments.some(f => f.status === "ready"));
   const reviewed = await runMentionMatrix(db.pool, actor, projectId, { ...input, review: {

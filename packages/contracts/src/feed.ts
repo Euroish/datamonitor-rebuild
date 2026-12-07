@@ -34,6 +34,8 @@ export const FeedEventType = Type.Union([
 export const FeedCard = Type.Object({
   id: Id,
   platform: Platform,
+  channelScope: Type.Optional(ChannelScope),
+  readerPolicy: Type.Optional(Type.String()),
   cardLayout: CardLayout,
   headline: Type.String(),
   tldr: NullableText,
@@ -104,6 +106,9 @@ export const FeedStreamQuery = Type.Object({
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 40 })),
   excludeIds: Type.Optional(Type.String({ maxLength: 4500 })),
   seed: Type.Optional(Type.String({ maxLength: 64 })),
+  window: Type.Optional(Type.Union([Type.Literal('7d'), Type.Literal('30d'), Type.Literal('90d')])),
+  cursor: Type.Optional(Type.String({ maxLength: 512 })),
+  readerPolicy: Type.Optional(Type.Union(['primary','updates','catalog','links','media'].map(value => Type.Literal(value)))),
 }, { additionalProperties: false });
 
 export const FeedStreamResponse = Type.Object({
@@ -111,6 +116,11 @@ export const FeedStreamResponse = Type.Object({
   personalized: Type.Boolean(),
   items: Type.Array(FeedCard),
   meta: Type.Object({
+    nextCursor: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+    seed: Type.Optional(Type.String()),
+    asOf: Type.Optional(DateTime),
+    rankVersion: Type.Optional(Type.String()),
+    effectiveWindow: Type.Optional(Type.String()),
     candidateCount: Type.Integer({ minimum: 0 }),
     unseenRemaining: Type.Integer({ minimum: 0 }),
     exploreRatio: Type.Number({ minimum: 0, maximum: 0.5 }),
@@ -130,6 +140,7 @@ export const FeedHotQuery = Type.Object({
 
 export const FeedHotResponse = Type.Object({
   window: Type.String(),
+  effectiveWindow: Type.Optional(Type.String()),
   from: DateTime,
   to: DateTime,
   totalCount: Type.Integer({ minimum: 0 }),

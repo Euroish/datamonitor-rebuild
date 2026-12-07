@@ -14,6 +14,7 @@ export interface TranslateTextsRequest {
 export interface TextTranslator {
   readonly provider: string;
   readonly enabled: boolean;
+  readonly maxConcurrency?: number;
   translateTexts(input: TranslateTextsRequest): Promise<string[]>;
 }
 
@@ -143,7 +144,8 @@ export function createMTranServerTranslator(config: MTranServerConfig): TextTran
   const baseUrl = config.baseUrl.replace(/\/+$/, "");
   const endpoint = `${baseUrl}/translate`;
   const timeoutMs = Math.max(250, Math.min(15_000, config.timeoutMs ?? 2_000));
-  const maxConcurrency = Math.max(1, Math.min(2, config.maxConcurrency ?? 2));
+  const maxConcurrency = config.maxConcurrency ?? 8;
+  if(!Number.isSafeInteger(maxConcurrency)||maxConcurrency<1||maxConcurrency>8)throw new Error('MTRAN_MAX_CONCURRENCY must be an integer from 1 to 8');
   const fetcher = config.fetcher ?? fetch;
   const runLimited = createConcurrencyLimiter(maxConcurrency);
 
@@ -183,6 +185,7 @@ export function createMTranServerTranslator(config: MTranServerConfig): TextTran
   return {
     provider: "mtranserver",
     enabled: true,
+    maxConcurrency,
     async translateTexts(input: TranslateTextsRequest): Promise<string[]> {
       if (!input.texts.length) return [];
       const from = normalizeMTranLang(input.from);
@@ -221,6 +224,7 @@ export function createMTranServerTranslator(config: MTranServerConfig): TextTran
 export function createTranslatorFromEnv(env: NodeJS.ProcessEnv = process.env): TextTranslator {
   const provider = (env.TRANSLATOR_PROVIDER ?? "").trim().toLowerCase();
   const baseUrl = (env.MTRAN_API_URL ?? "").trim();
+  if (provider && !["disabled","mtranserver"].includes(provider)) throw new Error("Unsupported TRANSLATOR_PROVIDER");
   if (provider === "disabled") return createDisabledTranslator();
   if ((provider === "mtranserver" || (!provider && baseUrl)) && baseUrl) {
     return createMTranServerTranslator({

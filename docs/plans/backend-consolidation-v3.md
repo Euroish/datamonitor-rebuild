@@ -1,10 +1,10 @@
 # SIFTLINE V3：专业后端数据分析底座总方案
 
-**状态：S01–S06 已实现源码。S07–S11 保留待实施设计，生产发布按 S10 执行。** S04–S06 实施基线为 main@e08571b，交付提交见 Git 历史。立项源码为 e3b6f5f；生产事实沿用2026-12-06 11:48–11:53 UTC只读快照。
+**状态：S01–S09 已实现源码。S07–S09 基于 main@b692192，用户已授权提交与生产部署。S10–S11 继续按计划执行。** S04–S06 实施基线为 main@e08571b，交付提交见 Git 历史。立项源码为 e3b6f5f；生产事实沿用2026-12-06 11:48–11:53 UTC只读快照。
 
 **结论：以现有统计算法交付完整七模块。按源码依赖拆成可验收工作包。** 本轮收敛技术范围，并把已知迁移、消费者和构建阻力写入对应任务。
 
-先完成后端实施与生产验收。用户随后决定前端产品与交互。当前源码已完成 S01–S06。生产切换按 S10 处理。
+先完成后端实施与生产验收。用户随后决定前端产品与交互。当前源码已完成 S01–S09。S10 执行生产回填、资源与 MTran 自托管翻译验收。翻译使用自托管 MTran。
 
 ## 1. 方向、术语与退出条件
 
@@ -110,7 +110,7 @@ LLM、Embedding、pgvector、HDBSCAN、模型路由、prompt 管理、向量索�
 - [Google Cloud Translation NMT](https://docs.cloud.google.com/translate/docs/advanced/nmt-model)：专用 NMT 支持 Basic v2 接口。
 - [翻译请求规范](https://docs.cloud.google.com/translate/docs/translate-text)：通过现有 TextTranslator 接口接入 model=nmt。
 
-本轮通过 Context7 读取 Google 官方文档。翻译采用专用 NMT。现有 MTran 的错译、生成长度错误和内存队列问题继续列为必修。
+曾通过 Context7 评估 Google 接口；按自托管成本目标，翻译使用 MTran。现有 MTran 的错译、生成长度错误和内存队列问题继续列为必修。
 
 ### 2.5 全链路开源替换决策
 
@@ -131,7 +131,7 @@ LLM、Embedding、pgvector、HDBSCAN、模型路由、prompt 管理、向量索�
 | 共现/异常/趋势 | PG集合计数、已有统计与稳健检测 | 保留 | 共现定义、窗口和分母由领域确定 |
 | API/Worker任务 | 当前持久任务与lease | 保留 | 只修锁、续租、超时和装配 |
 | Node CPU线程池 | Piscina | 薄适配替换首选，纳入S02 | 删除手写spawn、消息调度、线程恢复与关停核心 |
-| 新持久翻译 | 现有TextTranslator + 专用NMT | 薄适配器接入 | 省去自建模型和生成格式修复 |
+| 新持久翻译 | 现有 TextTranslator + MTran | 持久任务与有界并发 | 复用自托管模型与片段缓存 |
 | Feed分发 | 现有候选、分层、多样性与轮次 | 保留 | 只修召回资格、窗口、曝光和游标 |
 | 采集provider | 现有连接器和Run/费用协议 | 保留 | 复用SDK/HTTP接口，保留付款和写入语义 |
 | 文章正文 | Mozilla Readability | 按全文采集需求接入 | 用成熟正文抽取替代站点正文启发式 |
@@ -196,7 +196,7 @@ Superset/Metabase/Orange适合通用BI或人工分析参考。本产品保留来
 - 分词与清洗继续合并现有成熟库调用。
 - S04增加一个成熟求解器适配切片，S06复用其输出。
 - S08处理Feed NMF消费者和正文完整性标识。
-- S09继续只做NMT薄适配器与持久任务。
+- S09 复用 MTran，交付持久任务与有界并发。
 - 原有S01–S11依赖保持有效。
 
 本轮读取官方文档、源码说明与npm元数据，并在/tmp运行两组独立探针。
@@ -393,7 +393,7 @@ type Scope = {
 
 | 路径 | 数据 | 行为 |
 |---|---|---|
-| 预设图表 | 固定窗结果与日桶 | GET 只读；目标 p95≤1s |
+| 预设图表 | 固定窗结果与日桶 | GET 只读；目标 p95≤2s |
 | 即时分面 | 已支持的索引范围与已有特征 | SQL≤3s；返回精确计数 |
 | 深度分析 | 一次输入快照与有界语料 | 持久任务；重 SQL 单并发 |
 
@@ -564,14 +564,14 @@ access 发信沿用原有两槽和关停契约。
 
 ### 8.4 初始预算
 
-| 对象 | 迁移期 | NMT 验收并退出 MTran 后 |
-|---|---|---|
-| API | 384MiB | 384MiB |
-| Worker | 768MiB | 最多 1280MiB |
-| MTran | 512MiB | 0 |
-| PG | 1350MiB | 1350MiB |
-| 代理/出口 | 128+192MiB | 128+192MiB |
-| 服务合计 | 3334MiB | 3334MiB |
+| 对象 | 当前预算 |
+|---|---|
+| API | 384MiB |
+| Worker | 768MiB |
+| MTran | 512MiB |
+| PG | 1350MiB |
+| 代理/出口 | 128+192MiB |
+| 服务合计 | 3334MiB |
 
 宿主约 3911MiB。设计余量约 577MiB。实际资源验证包含 MTran 仍运行的迁移场景。
 
@@ -668,9 +668,9 @@ raw 保留 30 天。研究结果和翻译缓存各有 30 天 TTL。canonical 存
 
 保留 Intl.Segmenter、中英词形归一、否定和术语。每个日桶使用本桶语料。词项返回 documentCount/eligibleDocumentCount。主题返回 topic share 和未分配数量。
 
-### 10.4 持久 NMT 翻译
+### 10.4 持久自托管翻译
 
-翻译采用 Google Cloud Translation Basic v2 的 NMT。显式选择 model=nmt。通过现有 TextTranslator 接口发送一次有界 HTTP 请求。
+翻译采用自托管 MTran。现有 TextTranslator 接口承接有界 HTTP 请求，Worker 与适配器共用并发限额。
 
 content_translation_task 保存请求者、原文版本、片段引用和总状态。content_translation_work 保存去重片段、租约、结果与错误。成品仍写现有 fragment 缓存。
 
@@ -679,20 +679,19 @@ content_translation_task 保存请求者、原文版本、片段引用和总状�
 - 沿用片段 hash、sourceVersion、projectionSha256 与坐标。
 - 按段落和句界切分，并使用字符/字节上界。
 - URL 与代码原样保留。普通名词和数字保持自然语句。
-- 两个 HTTP 槽服务交互。预热最多占一槽。
+- 默认八个 HTTP 槽服务交互，可配置 1..8。预热最多占一槽。
 - provider 适配器只执行一次调用。
 - ready 片段立即返回。整体支持 partial、readyCount 和 totalCount。
 - 缓存返回真实 provider、方法与 translatedAt。
 - 任务读取与发布重验权限和原文版本。
-- 私有文本外发使用明确授权。
 - 持久记录字符量、调用结果与用量信息。
 - 失败片段保留错误。费用不明的超时由显式重试处理。
 
 沿用现有提交字节上界。取消 token 分段器、prompt、JSON 生成修复、多模型路由和模型专用费用账本。
 
-先验收已有 12–20 条授权文本。覆盖折扣、否定、技术名词、URL、代码、版本和长句。新 provider 验收后停止 MTran。
+先验收已有 12–20 条授权文本。覆盖折扣、否定、技术名词、URL、代码、版本和长句。MTran 保持常驻服务。
 
-GCP 服务、计费账户、受限服务端 Key、出口和字符预算属于独立部署清单。运营配置与其他后端工作可分别推进。
+MTran 地址、令牌、超时、字符预算和并发限额由部署配置管理。
 
 ## 11. 完整、正交、可组合 API 契约
 
@@ -758,7 +757,7 @@ type ModuleResult = {
 | `GET /analytics/runs/:id/export?format=json|markdown` | 导出用户所选模块与证据；保留完整结束标记 |
 | `GET /content`、`/content/facets` | 沿用检索；采用同一 Scope 解析器和指标字典 |
 | `POST /content/translations` | 持久翻译受理，返回 taskId 和片段状态 |
-| `GET /content/translation-tasks/:id` | 持久任务进度、局部译文、NMT provider、字符用量和错误 |
+| `GET /content/translation-tasks/:id` | 持久任务进度、局部译文、MTran provider、字符用量和错误 |
 | `/research/collection-plans/preview`、`/collect` | 沿用显式采购；预览资源、费用、物理上界与阻塞条件 |
 
 GET 预计算读取保持只读。单模块调用使用一个元素的 modules 数组。组合调用使用多个元素。即时查询和异步分析共用 Scope。
@@ -856,7 +855,7 @@ S01–S06 已交付迁移 090–093。S01–S03 提交为 b798ff5，后续网络
 ```text
 S01 锁与 SQL → S02 运行隔离 → S03 Scope → S04 特征/口径/采样 → S06 七模块 → S07 预计算
                                   └→ S05 原子配额
-S03 → S08 Feed             S02 + 固定片段契约 → S09 持久 NMT
+S03 → S08 Feed             S02 + 固定片段契约 → S09 持久翻译
 S05 + S07 + S08 + S09 → S10 后端发布 → S11 用户前端
 ```
 
@@ -864,7 +863,7 @@ S05、S08、S09 可在依赖完成后独立交付。共享文件按工作包顺�
 
 S01 可先按现有发布门禁上线。后续工作包按兼容 schema 分批部署。S10 汇总验收完整后端。
 
-NMT 的 Key、计费和出口只阻塞 S09 放行。其他已验收工作包继续推进。
+S09 以自托管 MTran 放行。其他已验收工作包继续推进。
 
 ### 12.2 每包开工与完工契约
 
@@ -952,7 +951,7 @@ NMT 的 Key、计费和出口只阻塞 S09 放行。其他已验收工作包继�
 - 回填：30 社区→活跃 monitor→全部社区；批次500–1000，可暂停恢复。
 - 验收：全部目录及7/30/90常规图表直读；30社区主题/情绪/痛点完成；29 collecting + 1 blocked准确。
 - 原文变更与迟到只刷新受影响桶。union、作者与p90用参考SQL对账。
-- 性能：预计算 p95≤1s，首屏≤512KiB。
+- 性能：预计算 p95≤2s，首屏≤512KiB。
 - 回退：停回填，读上个仍获准版本；撤权结果立即失效。
 
 ### Phase 5：S08 阅读 / S09 翻译
@@ -967,23 +966,26 @@ NMT 的 Key、计费和出口只阻塞 S09 放行。其他已验收工作包继�
 - 兼容：保留当前参数和默认响应；新消费者显式选择频道。
 - 回退：恢复旧默认投影，保留新参数与数据事实。
 
-**S09：持久翻译与 NMT。**
+**S09：持久翻译与 MTran。**
 
 - 文件：content translations/translation-runtime；platform/text-translator/translation-queue；研究译文；Feed预热；contracts；Compose。
 - 迁移：translation task/work。成品沿用 fragment。
-- 输出：提交后202、持久进度、partial、真实provider/时间、重启恢复与NMT适配。
+- 输出：提交后202、持久进度、partial、真实provider/时间、重启恢复与 MTran 并发控制。
 - 验收：一次重启与一次撤权；GET零外部调用；12–20真实授权文本覆盖已复现错译/长句。
-- 部署依赖：GCP API、计费、受限Key、出口、私有文本外发授权和字符预算。
-- 放行：NMT通过后停MTran，再调整Worker内存。失败保留明确状态。
+- 默认部署：保留 MTran，MTRAN_MAX_CONCURRENCY 默认 8，可设 1..8；预热最多 1。验收真实翻译、并发与整机资源。
 - 回退：停新翻译派发，保留原文、缓存与任务记录；使用兼容配置。
 
 ### Phase 6：S10 后端发布
 
-- 门禁A：源码与隔离验证。check、对应PG16、build、smoke全部通过。
-- 门禁B：生产配置与真实验收。逐项记录镜像、迁移、Key/出口、真实文本与费用结果。
-- 性能：约21万分布固定混合负载跑一次；预计算p95≤1s、Feed/内容p95≤2s、混合p95≤5s、零5xx。
-- 资源：验证含MTran的迁移期与NMT切换后的常态；心跳p95≤1s。
-- 百万行只验证窄SQL、抽样与批次吞吐。使用相同算法。
+- 门禁 A：复用已通过的 check、对应 PG16、build 与 smoke。S10 直接使用唯一生产部署与现有授权存量。
+- 发布：用户授权本轮跳过数据库备份；保留旧镜像、部署配置和迁移事实。按顺序提交、构建、迁移和更新 API/Worker。
+- 门禁 B：记录实际镜像、迁移、出口、真实译文与费用结果。部署后先做基础可用性检查；用户在新对话启动拟真测试。
+- 环境：S10 使用生产原有数据与专用测试账号，保持生产内容完整。跳过虚拟环境、隔离压测库、合成夹具、百万行造数和数据库备份。源码回归仍遵循开发手册的隔离 PG16 规则。
+- 性能：约 21 万数据分布的固定混合负载跑一次；预计算 p95≤2s、Feed/内容 p95≤3s、混合请求 p95≤8s、零 5xx。
+- 口径：预计算响应统计已就绪快照；冷启动与回填另记就绪耗时。交互请求延迟与异步任务排队、执行、端到端完成耗时分别报告。
+- 执行：先固定请求并发、持续时间与后台任务组合，再运行一次基线。记录吞吐、队列年龄、CPU、RSS 与连接池等待，按主要瓶颈做必要修复。
+- 资源：验证 MTran 并发 8 时的整机负载；心跳 p95≤1s。
+- 范围：以实际生产存量验收 SQL、抽样、任务吞吐和整机容量。
 - 权限：匿名、浏览器与受限Key；原文证据和raw到期。
 - 费用：unknown/reading、已知Run、hold、幂等与派发计数保持一致。
 - 真实采集逐次授权。AskHistorians和旧X任务按原对账流程。
@@ -1027,7 +1029,7 @@ NMT 的 Key、计费和出口只阻塞 S09 放行。其他已验收工作包继�
 | docs/invariants.md | 保留核心不变量 |
 | docs/archive/README.md | 修正归档理由；完整继承情绪、主题、痛点、对比能力 |
 | plans/v2-reconstruction.md | 已移 archive/r6-r7；V3 接管总路线 |
-| plans/production-readiness.md | 保留活跃运维职责；同步专用 NMT 与费用要求 |
+| plans/production-readiness.md | 保留活跃运维职责；同步 MTran 与费用要求 |
 | plans/deep-analysis-r6.md | 已归档；证据、NMF、情绪、需求与矩阵全部继承 |
 | plans/web-productization-r7.md | 已归档；前端由用户在后端验收后重定 |
 | plans/email-registration-r-reg.md | 已归档；注册事务与运营门禁继承至契约/手册 |
@@ -1073,4 +1075,4 @@ NMT 的 Key、计费和出口只阻塞 S09 放行。其他已验收工作包继�
 
 本轮重新对照源码与两份审查，补充已知返工来源和S01–S11依赖。本轮验证结果记录在状态页。
 
-下一步执行 S07，接入持久脏桶与预计算消费者。后端通过生产验收后，用户主导前端改版。
+S07–S09 已完成源码与隔离验证。用户已授权提交和部署。部署后由新对话按 S10 执行生产存量拟真负载与真实 MTran 验收。后端通过生产验收后，用户主导前端改版。

@@ -10,6 +10,7 @@ import {
   Collect,
   FallbackProvider,
   FeedLane,
+  ReaderPolicy,
   Ingest,
   PublicSourceDirectory,
   Source,
@@ -47,6 +48,7 @@ const PatchSourceBody = Type.Object(
     tier: Type.Optional(SourceTier),
     ownerEntityId: Type.Optional(SourceOwner),
     feedLane: Type.Optional(FeedLane),
+    readerPolicy: Type.Optional(ReaderPolicy),
     qualityGrade: Type.Optional(NullableText),
     state: Type.Optional(Type.Union([Type.Literal("active"), Type.Literal("paused"), Type.Literal("archived")])),
     revision: Type.Integer({ minimum: 1 }),
@@ -91,14 +93,14 @@ async function applySourcePatch(
       schedule=COALESCE($5::jsonb,schedule),next_due_at=CASE WHEN $5::jsonb IS NULL THEN next_due_at
         WHEN $5::jsonb @> '{"enabled":true}' THEN now() END,
       tier=COALESCE($6,tier),owner_entity_id=$7,source_group=$8,tags=$9,locale=$10,fetch_policy=$11::jsonb,
-      feed_lane=COALESCE($12,feed_lane),quality_grade=$13
+      feed_lane=COALESCE($12,feed_lane),quality_grade=$13,reader_policy=COALESCE($14,reader_policy)
       WHERE id=$1`,
     [
       source.id, body.label ?? source.label, body.state ?? source.state,
       pick(body.fallbackProvider, source.fallback_provider), body.schedule ?? null, body.tier ?? null,
       pick(body.ownerEntityId, source.owner_entity_id), pick(body.sourceGroup, source.source_group),
       pick(body.tags, source.tags), pick(body.locale, source.locale), pick(body.fetchPolicy, source.fetch_policy),
-      body.feedLane ?? null, pick(body.qualityGrade, source.quality_grade ?? null),
+      body.feedLane ?? null, pick(body.qualityGrade, source.quality_grade ?? null),body.readerPolicy??null,
     ],
   );
   if (body.state && body.state !== "active") {

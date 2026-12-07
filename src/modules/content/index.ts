@@ -50,4 +50,4 @@ export {
   loadVisibleTranslatableItems,
 } from "./translations";
 export type { BatchMembership, ContentVisibilityResolver } from "./search";
-export { createContentTranslationRuntime, pruneContentTranslations, type ContentTranslationRuntime } from "./translation-runtime";
+export { createContentTranslationRuntime, pruneContentTranslations, startContentTranslationWorker, readTranslationTask, type ContentTranslationRuntime, type TranslationReference } from './translation-runtime';

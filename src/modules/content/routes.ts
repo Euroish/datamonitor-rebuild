@@ -17,6 +17,7 @@ import {
   ResearchFilter,
 } from "../../../packages/contracts/src/content";
 import type { ContentTranslationRuntime } from "./translation-runtime";
+import { readTranslationTask } from './translation-runtime';
 import { fail } from "../../shared/errors";
 import { exportRoutes, type ExportAdmission } from "./export";
 import { contentFacets } from "./facets";
@@ -307,6 +308,12 @@ export async function contentRoutes(
         resolveContentVisibility, AbortSignal.any([shutdown, controller.signal, AbortSignal.timeout(30_000)]));
       return reply.code(result.accepted ? 202 : 200).send(result);
     } finally { reply.raw.off("close", abort); }
+  });
+  api.get('/v1/content/translation-tasks/:id', {
+    config: {auth:{access:'authenticated',browserOnly:true}}, schema:{params:ParamsId},
+  }, async request=>{
+    if(!translator)fail(503,'Translation is disabled');
+    return readTranslationTask(pool,translator,request.actor!,request.params.id);
   });
   api.get(
     "/v1/content/:id/thread",

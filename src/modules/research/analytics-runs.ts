@@ -1,3 +1,4 @@
+import { readPrecomputedEvidence } from './precomputed';
 import { Readable } from "node:stream";
 import { analyticsEvidenceContext } from "./analytics-context";
 import { assertBrowserExportAllowed } from "../collection/index";
@@ -251,8 +252,13 @@ export async function analyticsRunRoutes(app:FastifyInstance,pool:Pool){
     }
     return reply.type(req.query.format==="markdown"?"text/markdown; charset=utf-8":"application/json; charset=utf-8").send(Readable.from(chunks()));
   });
-  api.get("/v1/analytics/evidence",{config:auth,schema:{querystring:Type.Object({ref:Type.String({maxLength:4000}),after:Type.Optional(Type.String()),sort:Type.Optional(Type.Union([Type.Literal("relevance"),Type.Literal("score"),Type.Literal("time")])),limit:Type.Optional(Type.Integer({minimum:1,maximum:100}))})}},async req=>{
-    let ref:{runId:string;resultId:string;moduleId:string;nodeId:string};try{ref=JSON.parse(req.query.ref);}catch{fail(422,"Invalid evidence reference");}
+  api.get("/v1/analytics/evidence",{config:{auth:{access:'public_read',browserOnly:true}},schema:{querystring:Type.Object({ref:Type.String({maxLength:4000}),after:Type.Optional(Type.String()),sort:Type.Optional(Type.Union([Type.Literal("relevance"),Type.Literal("score"),Type.Literal("time")])),limit:Type.Optional(Type.Integer({minimum:1,maximum:100}))})}},async req=>{
+    let ref:{runId:string;snapshotId?:string;resultId:string;moduleId:string;nodeId:string};try{ref=JSON.parse(req.query.ref);}catch{fail(422,"Invalid evidence reference");}
+    if(ref?.snapshotId){
+      const statistics=ref.snapshotId.startsWith('overview:')&&ref.resultId==='statistics';
+      if((!statistics&&(!/^[a-f0-9]{64}:(7|30|90)$/.test(ref.snapshotId)||!/^[a-f0-9-]{36}$/i.test(ref.resultId)))||typeof ref.nodeId!=='string')fail(422,'Invalid precomputed evidence reference');
+      return readPrecomputedEvidence(pool,req.actor!,{...ref,snapshotId:ref.snapshotId},req.query.after,req.query.limit);
+    }
     if(!ref || !/^[a-f0-9-]{36}$/i.test(ref.runId) || !/^[a-f0-9-]{36}$/i.test(ref.resultId) || !MODULE_ORDER.includes(ref.moduleId as ModuleId) || typeof ref.nodeId!=="string")fail(422,"Invalid evidence reference");
     return transaction(pool,async db=>{
       await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");const row=await loadOwned(db,req.actor!,ref.runId);const input=await snapshot(db,row);

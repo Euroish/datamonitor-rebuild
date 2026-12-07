@@ -1,3 +1,5 @@
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { contentVisibility } from '../collection/index';
 import type { Static } from "@sinclair/typebox";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
@@ -34,6 +36,18 @@ import {
 } from "./ranking";
 
 const GUEST_USER_ID = "00000000-0000-0000-0000-000000000000";
+const cursorSecret = process.env.SESSION_SECRET ?? randomUUID();
+function roundCursor(id: string, offset: number) {
+  const value = `${id}:${offset}`;
+  return `${value}:${createHmac('sha256',cursorSecret).update(value).digest('base64url')}`;
+}
+function readRoundCursor(raw: string) {
+  const [id,position,mac,...extra] = raw.split(':');
+  if (extra.length || !/^[0-9a-f-]{36}$/i.test(id??'') || !/^\d{1,3}$/.test(position??'') || !mac) fail(422,'Invalid feed cursor');
+  const expected = roundCursor(id,Number(position));
+  if (Buffer.byteLength(expected)!==Buffer.byteLength(raw) || !timingSafeEqual(Buffer.from(expected),Buffer.from(raw))) fail(422,'Invalid feed cursor signature');
+  return {id,offset:Number(position)};
+}
 
 export function isAuthenticatedUser(actor: Actor): boolean {
   return Boolean(actor.userId && actor.userId !== GUEST_USER_ID);
@@ -143,22 +157,49 @@ export async function readFeedStream(
   if (mode === "following" && !isAuthenticatedUser(actor)) fail(401, "Authentication required");
   const state = await loadUserFeedState(pool, actor);
   const limit = query.limit ?? 20;
-  const mergedExclude = [...new Set([...state.seenIds, ...excludeIds])].slice(0, 2200);
-  const publicVisibility = resolveContentVisibility?.(actor, { publicOnly: true });
-  const [candidates, baselines] = await Promise.all([
-    queryFeedCandidates(pool, actor, {
-      lookbackHours: mode === "explore" ? 120 : 72,
-      limit: Math.max(160, limit * 8),
-      topic: query.topic, platform: query.platform, channelScope: query.channelScope, language: query.language,
-      includeNews: query.includeNews ?? state.includeNewsLane,
-      followingUserId: mode === "following" ? actor.userId : undefined,
-      excludeContentIds: mergedExclude,
-      mutedSourceIds: state.mutedSources, mutedAuthors: state.mutedAuthors, mutedKeywords: state.mutedKeywords,
-      visibility: publicVisibility,
-    }),
-    loadPlatformEngagementBaselines(pool, actor, publicVisibility),
-  ]);
-  const { picks, channelMix } = mixFeedStream(candidates, baselines, state.profile, { mode, limit, seed: query.seed });
+  const publicVisibility = resolveContentVisibility?.(actor, { publicOnly: !isAuthenticatedUser(actor) })
+    ?? contentVisibility(actor, { publicOnly: !isAuthenticatedUser(actor) });
+  const hours = query.window === '90d' ? 2160 : query.window === '30d' ? 720 : 168;
+  const scopeHash = createHash('sha256').update(JSON.stringify([actor.userId, actor.role, actor.allowedSourceIds,
+    mode, query.topic, query.platform, query.channelScope, query.language, query.includeNews ?? state.includeNewsLane,
+    query.window ?? '7d', query.readerPolicy, state.mutedSources, state.mutedAuthors, state.mutedKeywords, state.profile.followedTopics, state.profile.subscribedSourceIds])).digest('hex');
+  type SavedPick = { id: string; channel: 'affinity'|'hot'|'explore'|'rising'; unifiedHeat: number; heatVelocity: 'surging'|'rising'|'steady' };
+  let round: { id: string; seed: string; as_of: Date; picks: SavedPick[]; rank_version: string };
+  let offset = 0;
+  const candidateInput = { lookbackHours: hours, limit: 480, topic: query.topic, platform: query.platform,
+    channelScope: query.channelScope, language: query.language, readerPolicy: query.readerPolicy ?? (query.channelScope==='info'&&mode!=='following'?'primary':undefined),
+    includeNews: query.includeNews ?? (query.channelScope === 'info' || state.includeNewsLane),
+    followingUserId: mode === 'following' ? actor.userId : undefined,
+    mutedSourceIds: state.mutedSources, mutedAuthors: state.mutedAuthors, mutedKeywords: state.mutedKeywords,
+    visibility: publicVisibility };
+  if (query.cursor) {
+    const cursor = readRoundCursor(query.cursor);
+    offset = cursor.offset;
+    const { rows: [saved] } = await pool.query<typeof round>(`SELECT id,seed,as_of,picks,rank_version FROM feed_user_round
+      WHERE id=$1 AND user_id=$2 AND scope_hash=$3 AND expires_at>now()`, [cursor.id, actor.userId, scopeHash]);
+    if (!saved) fail(409, 'Feed round expired or scope changed');
+    round = saved;
+    if (offset > round.picks.length) fail(422, 'Invalid feed cursor offset');
+  } else {
+    const seed = query.seed ?? randomUUID(), asOf = new Date();
+    const [candidates, baselines] = await Promise.all([
+      queryFeedCandidates(pool, actor, { ...candidateInput, asOf, seed, excludeContentIds: [...excludeIds] }),
+      loadPlatformEngagementBaselines(pool, actor, publicVisibility),
+    ]);
+    const seen = new Set(state.seenIds.slice(0, 400));
+    const ranked = mixFeedStream(candidates, baselines, state.profile, { mode, limit: candidates.length, seed, nowMs: asOf.getTime() }).picks;
+    ranked.sort((a,b) => Number(seen.has(a.row.id))-Number(seen.has(b.row.id)));
+    round = { id: randomUUID(), seed, as_of: asOf, rank_version: 'feed-layered-v3',
+      picks: ranked.map(p => ({ id:p.row.id, channel:p.channel, unifiedHeat:p.unifiedHeat, heatVelocity:p.heatVelocity })) };
+    await pool.query(`INSERT INTO feed_user_round(id,user_id,scope_hash,seed,as_of,rank_version,picks)
+      VALUES($1,$2,$3,$4,$5,$6,$7)`, [round.id,actor.userId,scopeHash,seed,asOf,round.rank_version,JSON.stringify(round.picks)]);
+  }
+  const selected = round.picks.slice(offset, offset+limit);
+  const hydrated = selected.length ? await queryFeedCandidates(pool,actor,{...candidateInput,asOf:round.as_of,seed:round.seed,contentIds:selected.map(p=>p.id)}) : [];
+  const byId = new Map(hydrated.map(row=>[row.id,row]));
+  const picks = selected.filter(p=>byId.has(p.id)).map(p=>({...p,row:byId.get(p.id)!}));
+  const channelMix: Record<string,number> = {};
+  for (const p of picks) channelMix[p.channel]=(channelMix[p.channel]??0)+1;
   const pickedRows = picks.map((p) => p.row);
   const [commentsMap, viewerStateMap, summarySources] = await Promise.all([
     loadTopCommentsForPosts(
@@ -187,8 +228,11 @@ export async function readFeedStream(
       ),
     ),
     meta: {
-      candidateCount: candidates.length,
-      unseenRemaining: Math.max(0, candidates.length - picks.length),
+      candidateCount: round.picks.length,
+      unseenRemaining: Math.max(0, round.picks.length - offset - selected.length),
+      nextCursor: offset+selected.length<round.picks.length ? roundCursor(round.id,offset+selected.length) : null,
+      seed: round.seed, asOf: round.as_of.toISOString(), rankVersion: round.rank_version,
+      effectiveWindow: query.window ?? '7d',
       exploreRatio: state.profile.exploreRatio,
       channelMix,
       pendingTranslationIds: pendingIds,
@@ -208,19 +252,21 @@ export async function readFeedHotBoard(
   const limit = query.limit ?? 30;
   const offset = query.offset ?? 0;
   const nowMs = Date.now();
-  const publicVisibility = resolveContentVisibility?.(actor, { publicOnly: true });
-  const [candidates, baselines] = await Promise.all([
-    queryFeedCandidates(pool, actor, {
-      lookbackHours: hours,
-      limit: 300,
-      topic: query.topic,
-      platform: query.platform,
-      channelScope: query.channelScope,
-      includeNews: false,
-      visibility: publicVisibility,
-    }),
-    loadPlatformEngagementBaselines(pool, actor, publicVisibility),
-  ]);
+  const publicVisibility = resolveContentVisibility?.(actor, { publicOnly: !isAuthenticatedUser(actor) })
+    ?? contentVisibility(actor, { publicOnly: !isAuthenticatedUser(actor) });
+  let effectiveHours = hours;
+  const fetchCandidates = (lookbackHours: number) => queryFeedCandidates(pool, actor, {
+    lookbackHours, limit: 480, asOf: new Date(nowMs), topic: query.topic, platform: query.platform,
+    channelScope: query.channelScope, includeNews: query.channelScope === 'info', visibility: publicVisibility,
+  });
+  const baselines = await loadPlatformEngagementBaselines(pool,actor,publicVisibility);
+  let candidates = await fetchCandidates(hours);
+  for (const expanded of [72,168,720,2160]) {
+    if (candidates.length >= offset+limit) break;
+    if (expanded <= effectiveHours) continue;
+    effectiveHours = expanded;
+    candidates = await fetchCandidates(expanded);
+  }
   const ranked = candidates
     .map((row) => ({ row, ...computeUnifiedHeat(row, baselines, nowMs) }))
     .sort((a, b) => b.unifiedHeat - a.unifiedHeat || a.row.id.localeCompare(b.row.id));
@@ -243,7 +289,8 @@ export async function readFeedHotBoard(
   });
   return {
     window: windowName,
-    from: new Date(nowMs - hours * 3_600_000).toISOString(),
+    effectiveWindow: `${effectiveHours}h`,
+    from: new Date(nowMs - effectiveHours * 3_600_000).toISOString(),
     to: new Date(nowMs).toISOString(),
     totalCount: ranked.length,
     nextOffset: offset + slice.length < ranked.length ? offset + slice.length : null,
@@ -321,7 +368,8 @@ export async function recordFeedEvents(
     pool,
     actor,
     uniqueContentIds,
-    resolveContentVisibility?.(actor, { publicOnly: true }),
+    resolveContentVisibility?.(actor, { publicOnly: !isAuthenticatedUser(actor) })
+      ?? contentVisibility(actor, { publicOnly: !isAuthenticatedUser(actor) }),
   );
   if (dimsMap.size !== uniqueContentIds.length) fail(404, "Content not found");
   return transaction(pool, async (client: PoolClient) => {
@@ -470,6 +518,7 @@ export async function getFeedAdminSummary(pool: Pool) {
 }
 
 export async function pruneFeedArtifacts(pool: Pool): Promise<{ deletedSeen: number; deletedEvents: number }> {
+  await pool.query('DELETE FROM feed_user_round WHERE id IN (SELECT id FROM feed_user_round WHERE expires_at<=now() ORDER BY expires_at LIMIT 500)');
   const seen = await pool.query("DELETE FROM feed_user_seen WHERE seen_at < NOW() - interval '14 days'");
   const events = await pool.query(
     "DELETE FROM feed_user_event WHERE event_type NOT IN ('bookmark', 'useful') AND created_at < NOW() - interval '30 days'",

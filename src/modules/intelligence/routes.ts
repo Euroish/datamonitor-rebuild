@@ -1,3 +1,6 @@
+import { readPrecomputedOverview, readCommunityDirectory, communityCollectionStates, bindExistingCommunity } from './precomputed';
+import { BASELINE30 } from '../../shared/analytics-scope';
+import { fail } from '../../shared/errors';
 import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
@@ -5,7 +8,7 @@ import type { Pool } from "pg";
 import { IdempotencyHeaders, ParamsId } from "../../../packages/contracts/src/common";
 import {
   AuthorListQuery, AuthorProfileParams, AuthorProfileQuery, CommunityDeepDiveQuery, CommunityListQuery, CommunityParams,
-  IntelMonitor, MonitorCollectBody, MonitorCollectResult, MonitorCreateBody, MonitorEstimate, MonitorKind, MonitorOverview, MonitorOverviewQuery, MonitorPatchBody, MonitorPlanPreview, MonitorPostsQuery,
+  IntelMonitor, MonitorCollectBody, MonitorCollectResult, MonitorCreateBody, MonitorEstimate, MonitorKind, MonitorOverviewQuery, MonitorPatchBody, MonitorPlanPreview, MonitorPostsQuery,
 } from "../../../packages/contracts/src/intelligence";
 import {
   OpenTopicListQuery, OpenTopicListResponse, OpenTopicParams, OpenTopicQuery, OpenTopicResponse,
@@ -13,7 +16,7 @@ import {
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import {
   getCommunityDeepDive, getMonitorOverview, getTrackedAuthorProfile,
-  listMonitoredCommunities, listMonitorPosts, listTrackedAuthors,
+  listMonitorPosts, listTrackedAuthors,
 } from "./analytics";
 import {
   getIntelligenceOpsSummary,
@@ -37,6 +40,19 @@ export async function intelligenceRoutes(
   const collectAuth = { auth: { access: "viewer_write" as const, machineScope: "collect" as const } };
   const publicTopicAuth = { auth: { access: "public_read" as const, browserOnly: true } };
 
+  api.get('/v1/explore/overview',{
+    config:{auth:{access:'public_read',browserOnly:true}},
+    schema:{querystring:Type.Object({window:Type.Optional(Type.Union([Type.Literal('7d'),Type.Literal('30d'),Type.Literal('90d')]))},{additionalProperties:false})},
+  },async request=>{
+    const days=Number((request.query.window??'30d').slice(0,-1));
+    const states=await communityCollectionStates(pool,request.actor!,BASELINE30);
+    return {...await readPrecomputedOverview(pool,request.actor!,'baseline30','baseline30',days),
+      communities:BASELINE30.map(subreddit=>({subreddit,collectionState:states.get(subreddit)??'historical'}))};
+  });
+  api.post('/v1/intelligence/communities/:subreddit/monitor',{
+    config:{auth:{access:'viewer_write',browserOnly:true}},
+    schema:{params:CommunityParams,body:Type.Object({mode:Type.Literal('bind_existing')},{additionalProperties:false})},
+  },request=>bindExistingCommunity(pool,request.actor!,request.params.subreddit));
   api.get("/v1/open/topics",
     { config: publicTopicAuth, schema: { querystring: OpenTopicListQuery, response: { 200: OpenTopicListResponse } } },
     (request) => listOpenTopics(pool, request.query));
@@ -70,8 +86,12 @@ export async function intelligenceRoutes(
     { config: collectAuth, schema: { params: ParamsId, headers: IdempotencyHeaders, body: MonitorCollectBody, response: { 200: MonitorCollectResult } } },
     (request) => triggerMonitorCollect(pool, request.actor!, providers, request.params.id, request.headers["idempotency-key"], request.body));
   api.get("/v1/intelligence/monitors/:id/overview",
-    { config: readAuth, schema: { params: ParamsId, querystring: MonitorOverviewQuery, response: { 200: MonitorOverview } } },
-    (request) => getMonitorOverview(pool, request.actor!, request.params.id, request.query));
+    { config: readAuth, schema: { params: ParamsId, querystring: MonitorOverviewQuery } },
+    (request) => {
+      if(request.query.window){if(request.query.from||request.query.to||request.query.days||request.query.bucket)fail(422,'Choose one precomputed window');
+        return readPrecomputedOverview(pool,request.actor!,'monitor',request.params.id,Number(request.query.window.slice(0,-1)));}
+      return getMonitorOverview(pool, request.actor!, request.params.id, request.query);
+    });
   api.get("/v1/intelligence/monitors/:id/posts",
     { config: readAuth, schema: { params: ParamsId, querystring: MonitorPostsQuery } },
     (request) => listMonitorPosts(pool, request.actor!, request.params.id, request.query));
@@ -83,10 +103,14 @@ export async function intelligenceRoutes(
     (request) => getTrackedAuthorProfile(pool, request.actor!, request.params.platform, request.params.handle, request.query));
   api.get("/v1/intelligence/communities",
     { config: readAuth, schema: { querystring: CommunityListQuery } },
-    (request) => listMonitoredCommunities(pool, request.actor!, request.query));
+    (request) => readCommunityDirectory(pool,request.actor!,{...request.query,days:Number((request.query.window??'30d').slice(0,-1))}));
   api.get("/v1/intelligence/communities/:subreddit",
     { config: readAuth, schema: { params: CommunityParams, querystring: CommunityDeepDiveQuery } },
-    (request) => getCommunityDeepDive(pool, request.actor!, request.params.subreddit, request.query));
+    (request) => {
+      if(request.query.window){if(request.query.monitorId)fail(422,'Use analytics/query for a community/monitor intersection');
+        return readPrecomputedOverview(pool,request.actor!,'community',request.params.subreddit.replace(/^r\//i,'').toLowerCase(),Number(request.query.window.slice(0,-1)));}
+      return getCommunityDeepDive(pool, request.actor!, request.params.subreddit, request.query);
+    });
   api.get("/v1/intelligence/admin/legacy-sources",
     { config: { auth: { access: "admin", browserOnly: true } } },
     (request) => listLegacyMonitorSources(pool, request.actor!));

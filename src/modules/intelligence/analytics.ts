@@ -302,7 +302,9 @@ export async function listMonitorPosts(
   monitorId: string,
   query: Static<typeof MonitorPostsQuery>,
 ) {
-  const { sourceIds } = await loadMonitor(pool, actor, monitorId);
+  const { sourceIds, monitor } = await loadMonitor(pool, actor, monitorId);
+  const boundCommunity=monitor.config.bindingMode==='bind_existing'?monitor.config.subreddits?.[0]:undefined;
+  if(boundCommunity&&query.community&&query.community.toLowerCase()!==boundCommunity)fail(422,'Community is outside the bound monitor');
   const { from, to } = resolveMonitorWindow(query, new Date(), 30);
   const limit = query.limit ?? 30;
   const offset = query.offset ?? 0;
@@ -312,7 +314,7 @@ export async function listMonitorPosts(
     to,
     platform: query.platform,
     intent: query.intent,
-    community: query.community,
+    community: boundCommunity ?? query.community,
     author: query.author,
     domain: query.domain,
     sort: query.sort ?? "heat",

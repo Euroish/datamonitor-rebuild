@@ -1,0 +1,226 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import type { Actor } from '../../../packages/contracts/src/access';
+import type { Scope } from '../../../packages/contracts/src/analytics-scope';
+import { getUserRoleStatus } from '../access/index';
+import { contentVisibility } from '../collection/index';
+import { compileAnalyticsScope, compileContentFilter, contentSourceTables } from '../content/index';
+import { BASELINE30 } from '../../shared/analytics-scope';
+import { extractCooccurringTerms } from './metrics';
+import { transaction } from '../../storage/db';
+import { withHeavyRead } from '../../platform/heavy-sql';
+import { fail } from '../../shared/errors';
+import { loadMonitor } from './sql';
+
+const GUEST='00000000-0000-0000-0000-000000000000';
+const scopeKey=(audience:string|null,kind:string,subject:string)=>createHash('sha256').update(JSON.stringify([audience,kind,subject])).digest('hex');
+type ScopeRow={key:string;audience_id:string|null;kind:'community'|'baseline30'|'monitor';subject:string;scope_json:Scope;priority:number;deep:boolean;revision:string;acl_revision:string;seeded:boolean;light_refreshed_at:Date|null;analysis_refreshed_at:Date|null};
+export type PrecomputedAnalysisBuilder=(pool:Pool,actor:Actor,scope:Scope,key:string,signal?:AbortSignal)=>Promise<{publish(db:PoolClient):Promise<unknown[]>}>;
+const actorFor=async(db:Pool|PoolClient,id:string|null):Promise<Actor>=>{
+  const user=id?await getUserRoleStatus(db,id):null;
+  if(id&&(!user||user.status!=='active'))fail(403,'Precomputed principal is inactive');
+  return {userId:id??GUEST,sessionId:GUEST,email:'',clientKind:'browser',role:user?.role==='owner'?'owner':user?.role==='admin'?'admin':'viewer',allowedSourceIds:null,scopes:[]};
+};
+const resolve=async(_db:Pool|PoolClient,actor:Actor)=>({visibility:contentVisibility(actor),revision:[]});
+async function aclRevision(db:Pool|PoolClient){return String((await db.query('SELECT revision FROM intel_precompute_acl')).rows[0].revision);}
+
+export async function seedPrecomputedScopes(pool:Pool){
+  const {rows:users}=await pool.query<{id:string}>("SELECT id FROM app_user WHERE status='active' ORDER BY id");
+  const {rows:communities}=await pool.query<{name:string}>("SELECT DISTINCT lower(community_name) name FROM content WHERE community_name IS NOT NULL ORDER BY name");
+  const names=[...new Set([...BASELINE30,...communities.map(r=>r.name)])].sort();
+  const scopes:Array<{audience:string|null;kind:string;subject:string;scope:Scope;priority:number;deep:boolean}>=[];
+  for(const audience of [null,...users.map(u=>u.id)]){
+    scopes.push({audience,kind:'baseline30',subject:'baseline30',scope:{universe:'baseline30',communities:BASELINE30,platforms:['reddit'],window:{preset:'90d'},timeBasis:'published_at_or_first_seen'},priority:0,deep:true});
+    for(const name of names)scopes.push({audience,kind:'community',subject:name,scope:{universe:'authorized',communities:[name],platforms:['reddit'],window:{preset:'90d'},timeBasis:'published_at_or_first_seen'},priority:BASELINE30.includes(name)?1:3,deep:BASELINE30.includes(name)});
+  }
+  const {rows:monitors}=await pool.query<{id:string;owner_user_id:string;source_ids:string[];communities:string[]|null;enabled:boolean}>(`SELECT m.id,m.owner_user_id,m.enabled,CASE WHEN m.config->>'bindingMode'='bind_existing' THEN m.config->'subreddits' END communities,COALESCE(array_agg(ms.collection_source_id ORDER BY ms.collection_source_id) FILTER(WHERE ms.collection_source_id IS NOT NULL),'{}') source_ids
+    FROM intel_monitor m LEFT JOIN intel_monitor_source ms ON ms.monitor_id=m.id WHERE m.enabled OR m.config->>'bindingMode'='bind_existing' GROUP BY m.id`);
+  for(const m of monitors)scopes.push({audience:m.owner_user_id,kind:'monitor',subject:m.id,scope:{universe:'authorized',monitorIds:[m.id],sourceIds:m.source_ids,...(m.communities?{communities:m.communities}:{}),window:{preset:'90d'},timeBasis:'published_at_or_first_seen'},priority:2,deep:m.enabled});
+  // Fixed-size seed batches bound startup writes; the queue itself is the resume cursor.
+  for(let offset=0;offset<scopes.length;offset+=500){const rows=scopes.slice(offset,offset+500).map(s=>({...s,key:scopeKey(s.audience,s.kind,s.subject)}));
+    await pool.query(`INSERT INTO intel_precompute_scope(key,audience_id,kind,subject,scope_json,priority,deep)
+      SELECT v->>'key',(v->>'audience')::uuid,v->>'kind',v->>'subject',v->'scope',(v->>'priority')::int,(v->>'deep')::boolean FROM jsonb_array_elements($1) v
+      ON CONFLICT(key) DO UPDATE SET scope_json=EXCLUDED.scope_json,deep=EXCLUDED.deep,
+        seeded=CASE WHEN intel_precompute_scope.scope_json=EXCLUDED.scope_json THEN intel_precompute_scope.seeded ELSE false END,
+        revision=intel_precompute_scope.revision+CASE WHEN intel_precompute_scope.scope_json=EXCLUDED.scope_json THEN 0 ELSE 1 END`,[JSON.stringify(rows)]);
+  }
+}
+
+async function seedDirty(db:PoolClient,row:ScopeRow,acl:string){
+  await db.query(`INSERT INTO intel_rollup_dirty(scope_key,bucket_size,bucket_at)
+    SELECT $1,'1d',at FROM generate_series(date_trunc('day',now(),'UTC')-interval '179 days',date_trunc('day',now(),'UTC'),interval '1 day') at
+    UNION ALL SELECT $1,'6h',at FROM generate_series(date_bin('6 hours',now(),'2000-01-01'::timestamptz)-interval '14 days',date_bin('6 hours',now(),'2000-01-01'::timestamptz),interval '6 hours') at
+    ON CONFLICT(scope_key,bucket_size,bucket_at) DO UPDATE SET revision=intel_rollup_dirty.revision+1`,[row.key]);
+  await db.query('UPDATE intel_precompute_scope SET seeded=true,acl_revision=$2 WHERE key=$1',[row.key,acl]);
+}
+async function refreshBuckets(pool:Pool,row:ScopeRow,actor:Actor,abort?:AbortSignal){
+  const {rows:dirty}=await pool.query<{bucket_at:Date;bucket_size:'1d'|'6h';revision:string}>(`SELECT * FROM intel_rollup_dirty WHERE scope_key=$1 ORDER BY bucket_at,bucket_size LIMIT 1000`,[row.key]);
+  if(!dirty.length)return;
+  // Each range stays <=90d. Empty buckets are published explicitly.
+  for(const size of ['1d','6h'] as const){const selected=dirty.filter(d=>d.bucket_size===size),step=size==='1d'?86400000:21600000;
+    for(let offset=0;offset<selected.length;){
+      let end=offset+1;while(end<selected.length&&selected[end].bucket_at.getTime()-selected[offset].bucket_at.getTime()+step<=90*86400000)end++;
+      const batch=selected.slice(offset,end);offset=end;abort?.throwIfAborted();
+      const from=batch[0].bucket_at,to=new Date(batch.at(-1)!.bucket_at.getTime()+step);
+      const result=await withHeavyRead(signal=>transaction(pool,async db=>{
+        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        const scope=await compileAnalyticsScope(db,actor,{...row.scope_json,window:{from:from.toISOString(),to:to.toISOString()}},resolve);
+        const {rows}=await db.query<{bucket:Date;count:number;posts:number;comments:number;articles:number;authors:number;p90:number|null;eligible:number}>(`${scope.cteSql} SELECT to_timestamp(floor(extract(epoch FROM ts)/${step/1000})*${step/1000}) bucket,
+          COUNT(*)::int count,COUNT(*) FILTER(WHERE kind='post')::int posts,COUNT(*) FILTER(WHERE kind='comment')::int comments,COUNT(*) FILTER(WHERE kind='article')::int articles,
+          COUNT(DISTINCT (platform,author_handle)) FILTER(WHERE author_handle IS NOT NULL)::int authors,percentile_cont(0.9) WITHIN GROUP(ORDER BY engagement_score) p90,
+          COUNT(*)::int eligible FROM scoped_content GROUP BY 1`,scope.compiled.values);
+        const {rows:texts}=await db.query<{bucket:Date;title:string|null;excerpt:string|null;hashtags:string[]}>(`${scope.cteSql}, ranked AS (
+          SELECT to_timestamp(floor(extract(epoch FROM s.ts)/${step/1000})*${step/1000}) bucket,c.title,LEFT(c.body_text,4000) excerpt,c.hashtags,
+            row_number() OVER(PARTITION BY floor(extract(epoch FROM s.ts)/${step/1000}) ORDER BY md5(s.id::text)) rank
+          FROM scoped_content s JOIN content c ON c.id=s.id WHERE c.title IS NOT NULL OR c.body_text IS NOT NULL)
+          SELECT * FROM ranked WHERE rank<=200`,scope.compiled.values);
+        return {rows,texts};
+      },signal),abort);
+      const stats=new Map(result.rows.map(r=>[r.bucket.toISOString(),r]));
+      const texts=new Map<string,typeof result.texts>();for(const t of result.texts){const key=t.bucket.toISOString(),list=texts.get(key)??[];list.push(t);texts.set(key,list);}
+      await transaction(pool,async db=>{for(const d of batch){const s=stats.get(d.bucket_at.toISOString()),terms=extractCooccurringTerms(texts.get(d.bucket_at.toISOString())??[],[],15);
+        await db.query(`INSERT INTO intel_rollup_bucket(bucket_at,bucket_size,scope_kind,scope_id,platform,post_count,comment_count,unique_authors,p90_engagement,top_terms,summary_json,eligible_document_count,method_version)
+          VALUES($1,$2,$3,$4,'all',$5,$6,$7,$8,$9,$10,$11,'shared-df-v3') ON CONFLICT(bucket_at,bucket_size,scope_kind,scope_id,platform)
+          DO UPDATE SET post_count=EXCLUDED.post_count,comment_count=EXCLUDED.comment_count,unique_authors=EXCLUDED.unique_authors,p90_engagement=EXCLUDED.p90_engagement,
+            top_terms=EXCLUDED.top_terms,summary_json=EXCLUDED.summary_json,eligible_document_count=EXCLUDED.eligible_document_count,updated_at=now()`,
+          [d.bucket_at,size,row.kind==='monitor'?'monitor':'subreddit',row.key,s?.posts??0,s?.comments??0,s?.authors??0,s?.p90??null,JSON.stringify(terms),JSON.stringify(s??{count:0,posts:0,comments:0,articles:0,authors:0,p90:null}),terms[0]?.eligibleDocumentCount??0]);
+        await db.query('DELETE FROM intel_rollup_dirty WHERE scope_key=$1 AND bucket_size=$2 AND bucket_at=$3 AND revision=$4',[row.key,size,d.bucket_at,d.revision]);
+      }
+      await db.query('UPDATE intel_precompute_scope SET bucket_cursor=$2 WHERE key=$1',[row.key,batch.at(-1)!.bucket_at]);});
+    }
+  }
+}
+
+export async function refreshPrecomputedScope(pool:Pool,key:string,buildAnalysis?:PrecomputedAnalysisBuilder,abort?:AbortSignal){
+  const {rows:[row]}=await pool.query<ScopeRow>('SELECT * FROM intel_precompute_scope WHERE key=$1',[key]);if(!row)return;
+  const actor=await actorFor(pool,row.audience_id),acl=await aclRevision(pool);
+  if(!row.seeded||String(row.acl_revision)!==acl)await transaction(pool,db=>seedDirty(db,row,acl));
+  await refreshBuckets(pool,row,actor,abort);
+  const now=new Date(),deep=row.deep&&buildAnalysis&&(!row.analysis_refreshed_at||now.getTime()-row.analysis_refreshed_at.getTime()>=15*60000);
+  const responses:Array<{days:number;response:Record<string,unknown>;analysis?:Awaited<ReturnType<PrecomputedAnalysisBuilder>>}>=[];
+  for(const days of [7,30,90]){
+    abort?.throwIfAborted();
+    const scope:Scope={...row.scope_json,window:{from:new Date(now.getTime()-days*86400000).toISOString(),to:now.toISOString()}};
+    const response=await withHeavyRead(signal=>transaction(pool,async db=>{
+      await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const compiled=await compileAnalyticsScope(db,actor,scope,resolve);
+      const {rows:[totals]}=await db.query(`${compiled.cteSql} SELECT COUNT(*)::int total,COUNT(*) FILTER(WHERE kind='post')::int posts,
+        COUNT(*) FILTER(WHERE kind='comment')::int comments,COUNT(*) FILTER(WHERE kind='article')::int articles,
+        COUNT(DISTINCT (platform,author_handle)) FILTER(WHERE author_handle IS NOT NULL)::int authors,
+        COUNT(*) FILTER(WHERE author_handle IS NULL)::int missingAuthors,percentile_cont(0.9) WITHIN GROUP(ORDER BY engagement_score) p90 FROM scoped_content`,compiled.compiled.values);
+      const step=days===7?21600:86400;
+      const {rows:timeline}=await db.query(`${compiled.cteSql} SELECT to_timestamp(floor(extract(epoch FROM ts)/${step})*${step}) bucket,COUNT(*)::int count FROM scoped_content GROUP BY 1 ORDER BY 1`,compiled.compiled.values);
+      const snapshotId='overview:'+Buffer.from(JSON.stringify([row.key,days,String(row.revision),acl,now.getTime()])).toString('base64url');
+      const ref=(moduleId:string,node:unknown)=>({snapshotId,resultId:'statistics',moduleId,nodeId:Buffer.from(JSON.stringify(node)).toString('base64url')});
+      const facets:Record<string,unknown>={};for(const [name,column] of [['platform','platform'],['kind','kind'],['language','language'],['community','community_name']] as const){const {rows}=await db.query(`${compiled.cteSql} SELECT ${column} value,COUNT(*)::int count FROM scoped_content GROUP BY 1 ORDER BY count DESC,value NULLS LAST`,compiled.compiled.values);facets[name]={items:rows.slice(0,30).map(item=>({...item,evidenceRef:ref('facets',{type:'facet',dimension:name,value:item.value})})),otherCount:rows.slice(30).reduce((n,r)=>n+r.count,0),missingCount:rows.find(r=>r.value===null)?.count??0};}
+      const previous=await compileAnalyticsScope(db,actor,{...scope,window:{from:new Date(now.getTime()-days*2*86400000).toISOString(),to:new Date(now.getTime()-days*86400000).toISOString()}},resolve);
+      const previousCount=Number((await db.query(`${previous.cteSql} SELECT COUNT(*)::int count FROM scoped_content`,previous.compiled.values)).rows[0].count);
+      const {rows:[missing]}=await db.query<{count:number}>(`SELECT COUNT(*)::int count FROM intel_rollup_dirty WHERE scope_key=$1 AND bucket_size='1d' AND bucket_at>=$2`,[row.key,new Date(now.getTime()-days*86400000)]);
+      return {schemaVersion:'analytics-v3',snapshotId,scopeKey:row.key,aclRevision:acl,dataRevision:String(row.revision),resolvedScope:scope,window:compiled.resolvedWindow,
+        execution:{layer:'precomputed'},scopeCoverage:{state:'ready',totalScopedCount:totals.total,storedPosts:totals.posts,storedComments:totals.comments,storedArticles:totals.articles,missingBuckets:missing.count},
+        summary:{...totals,evidenceRef:ref('evidence',{type:'scope'})},trends:{currentEvidenceRef:ref('comparison',{type:'scope'}),previousEvidenceRef:ref('comparison',{type:'previous'}),current:totals.total,previous:previousCount,deltaRatio:previousCount?(totals.total-previousCount)/Math.abs(previousCount):null,baselineState:previousCount?'ready':totals.total?'new':'flat',comparisonBasis:'stored_cohort',points:timeline.map(point=>({...point,evidenceRef:ref('trends',{type:'time',at:point.bucket.toISOString(),step:step*1000})}))},facets,
+        freshness:{state:'fresh',generatedAt:now.toISOString()},modules:[]};
+    },signal),abort);
+    responses.push({days,response,analysis:deep?await buildAnalysis!(pool,actor,scope,`${row.key}:${days}`,abort):undefined});
+  }
+  abort?.throwIfAborted();
+  // A concurrent content/ACL mutation keeps its dirty keys and rejects this publication.
+  await transaction(pool,async db=>{
+    const {rows:[gate]}=await db.query<{revision:string}>('SELECT revision FROM intel_precompute_scope WHERE key=$1 FOR UPDATE',[key]);
+    if(String(gate?.revision)!==String(row.revision)||await aclRevision(db)!==acl)return;
+    for(const item of responses){if(item.analysis){item.response.modules=await item.analysis.publish(db);item.response.analysisFreshness={state:'fresh',generatedAt:now.toISOString()};}
+      else {const {rows:[old]}=await db.query<{response_json:Record<string,unknown>;revision:string;acl_revision:string}>('SELECT response_json,revision,acl_revision FROM intel_insight_snapshot WHERE scope_key=$1 AND window_days=$2',[key,item.days]);
+        const reusable=String(old?.revision)===String(row.revision)&&String(old?.acl_revision)===acl;
+        item.response.modules=reusable?old.response_json.modules??[]:[];
+        item.response.analysisFreshness=reusable?old.response_json.analysisFreshness??{state:'not_ready'}:{state:'not_ready'};
+      }
+      await db.query(`INSERT INTO intel_insight_snapshot(scope_key,window_days,revision,acl_revision,generated_at,response_json) VALUES($1,$2,$3,$4,$5,$6)
+        ON CONFLICT(scope_key,window_days) DO UPDATE SET revision=EXCLUDED.revision,acl_revision=EXCLUDED.acl_revision,generated_at=EXCLUDED.generated_at,response_json=EXCLUDED.response_json`,[key,item.days,row.revision,acl,now,item.response]);}
+    await db.query(`UPDATE intel_precompute_scope SET light_refreshed_at=$2,analysis_refreshed_at=CASE WHEN $3 THEN $2 ELSE analysis_refreshed_at END,error_code=NULL,retry_at=NULL WHERE key=$1`,[key,now,Boolean(deep)]);
+  });
+}
+
+export function startPrecomputedWorker(pool:Pool,buildAnalysis:PrecomputedAnalysisBuilder,onError:(e:unknown)=>void){
+  let stopped=false,pending:Promise<void>|undefined,lastSeed=0,turn=0;
+  const controller=new AbortController();
+  const wake=()=>{if(stopped||pending)return;pending=(async()=>{
+    if(Date.now()-lastSeed>10*60000){await seedPrecomputedScopes(pool);lastSeed=Date.now();}
+    const {rows:[row]}=await pool.query<ScopeRow>(`SELECT s.* FROM intel_precompute_scope s WHERE (retry_at IS NULL OR retry_at<now()) AND (
+      NOT seeded OR acl_revision<>(SELECT revision FROM intel_precompute_acl) OR EXISTS(SELECT 1 FROM intel_rollup_dirty d WHERE d.scope_key=s.key)
+      OR light_refreshed_at IS NULL OR light_refreshed_at<now()-CASE WHEN priority<3 THEN interval '5 minutes' ELSE interval '24 hours' END)
+      ORDER BY CASE WHEN $1 AND priority>1 THEN -1 ELSE priority END,light_refreshed_at NULLS FIRST,key LIMIT 1`,[turn++%5===4]);
+    if(row)try{await refreshPrecomputedScope(pool,row.key,buildAnalysis,controller.signal);}catch(error){if(stopped)return;await pool.query("UPDATE intel_precompute_scope SET retry_at=now()+interval '1 minute',error_code=$2 WHERE key=$1",[row.key,(error as {code?:string}).code??'refresh_failed']);onError(error);}
+    await pool.query(`DELETE FROM intel_rollup_bucket WHERE (bucket_at,bucket_size,scope_kind,scope_id,platform) IN (
+      SELECT bucket_at,bucket_size,scope_kind,scope_id,platform FROM intel_rollup_bucket WHERE bucket_at<now()-CASE WHEN bucket_size='6h' THEN interval '14 days' ELSE interval '180 days' END LIMIT 1000)`);
+  })().catch(onError).finally(()=>{pending=undefined;});};
+  const timer=setInterval(wake,1000);timer.unref();wake();return {wake,async stop(){stopped=true;clearInterval(timer);controller.abort();await pending;}};
+}
+
+export async function readPrecomputedOverview(pool:Pool,actor:Actor,kind:'community'|'baseline30'|'monitor',subject:string,days:number){
+  if(![7,30,90].includes(days))fail(422,'Precomputed windows are 7, 30 or 90 days');
+  if(actor.allowedSourceIds!==null)return {schemaVersion:'analytics-v3',scopeCoverage:{state:'restricted',counts:null,reasonCode:'custom_source_scope'},freshness:{state:'not_ready',generatedAt:null},modules:[]};
+  if(kind==='monitor')await loadMonitor(pool,actor,subject);
+  const audience=actor.userId===GUEST?null:actor.userId,key=scopeKey(audience,kind,subject);
+  const {rows:[snapshot]}=await pool.query<{response_json:Record<string,unknown>;revision:string;current_revision:string;acl_revision:string;current_acl:string}>(`SELECT i.response_json,i.revision,s.revision current_revision,i.acl_revision,a.revision current_acl
+    FROM intel_insight_snapshot i JOIN intel_precompute_scope s ON s.key=i.scope_key CROSS JOIN intel_precompute_acl a WHERE i.scope_key=$1 AND i.window_days=$2`,[key,days]);
+  if(!snapshot||String(snapshot.acl_revision)!==String(snapshot.current_acl)||String(snapshot.revision)!==String(snapshot.current_revision))return {schemaVersion:'analytics-v3',scopeKey:key,scopeCoverage:{state:'not_ready',counts:null,reasonCode:snapshot?'input_changed':'backfill_pending'},freshness:{state:'not_ready',generatedAt:null},modules:[]};
+  return snapshot.response_json;
+}
+
+export async function loadPrecomputedEvidenceScope(db:PoolClient,actor:Actor,snapshotId:string){
+  let token:unknown;try{token=JSON.parse(Buffer.from(snapshotId.slice('overview:'.length),'base64url').toString());}catch{fail(422,'Invalid overview snapshot');}
+  if(!Array.isArray(token)||token.length!==5)fail(422,'Invalid overview snapshot');
+  const [key,days,revision,acl,at]=token;
+  if(typeof key!=='string'||![7,30,90].includes(days)||typeof at!=='number')fail(422,'Invalid overview snapshot');
+  const {rows:[row]}=await db.query<ScopeRow>('SELECT * FROM intel_precompute_scope WHERE key=$1',[key]);
+  if(!row||(row.audience_id!==null&&row.audience_id!==actor.userId)||actor.allowedSourceIds!==null)fail(404,'Overview snapshot not found');
+  const {rows:[snapshot]}=await db.query<{response_json:{snapshotId:string;resolvedScope:Scope}}>('SELECT response_json FROM intel_insight_snapshot WHERE scope_key=$1 AND window_days=$2',[key,days]);
+  if(!snapshot||snapshot.response_json.snapshotId!==snapshotId||String(row.revision)!==revision||await aclRevision(db)!==acl)fail(409,'Overview input changed');
+  return {principal:row.audience_id===null?await actorFor(db,null):actor,scope:snapshot.response_json.resolvedScope};
+}
+
+export async function readCommunityDirectory(pool:Pool,actor:Actor,input:{search?:string;after?:string;limit?:number;days?:number;monitorId?:string}){
+  const monitor=input.monitorId?await loadMonitor(pool,actor,input.monitorId):undefined;
+  const sourceIds=monitor?.sourceIds;
+  const filter=monitor?.monitor.config.bindingMode==='bind_existing'?{communities:monitor.monitor.config.subreddits}:{};
+  const compiled=compileContentFilter(actor,filter,sourceIds,{},false,contentVisibility(actor));
+  const values=[...compiled.values,input.after??'',`%${(input.search??'').replace(/[\\%_]/g,'\\$&').toLowerCase()}%`,(input.limit??100)+1];
+  const {rows}=await pool.query<{subreddit:string}>(`SELECT DISTINCT lower(c.community_name) subreddit FROM ${contentSourceTables} WHERE c.community_name IS NOT NULL
+    AND lower(c.community_name)>$${values.length-2} AND lower(c.community_name) LIKE $${values.length-1} AND ${compiled.text}
+    ORDER BY subreddit LIMIT $${values.length}`,values);
+  const selected=rows.slice(0,input.limit??100);
+  const states=await communityCollectionStates(pool,actor,selected.map(r=>r.subreddit));
+  return {items:await Promise.all(selected.map(async r=>({subreddit:r.subreddit,collectionState:states.get(r.subreddit)??'historical',overview:await readPrecomputedOverview(pool,actor,'community',r.subreddit,input.days??30)}))),nextCursor:rows.length>selected.length?selected.at(-1)!.subreddit:null};
+}
+export async function bindExistingCommunity(pool:Pool,actor:Actor,raw:string){
+  const subreddit=raw.replace(/^r\//i,'').toLowerCase();
+  return transaction(pool,async db=>{
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended('community-bind:' || $1 || ':' || $2,0))",[actor.userId,subreddit]);
+    const {rows:[old]}=await db.query<{id:string;enabled:boolean}>(`SELECT id,enabled FROM intel_monitor WHERE owner_user_id=$1 AND kind='community_bundle'
+      AND config->>'bindingMode'='bind_existing' AND config->'subreddits'=to_jsonb(ARRAY[$2::text]) ORDER BY created_at LIMIT 1`,[actor.userId,subreddit]);
+    if(old)return {monitorId:old.id,scopeKey:scopeKey(actor.userId,'monitor',old.id),enabled:old.enabled};
+    const compiled=compileContentFilter(actor,{communities:[subreddit]},undefined,{},false,contentVisibility(actor));
+    const {rows}=await db.query<{id:string}>(`SELECT DISTINCT d.collection_source_id id FROM content c
+      JOIN content_discovery d ON d.content_id=c.id JOIN collection_source cs ON cs.id=d.collection_source_id
+      JOIN source p ON p.id=c.source_id WHERE ${compiled.text} AND ${compiled.discovery}`,compiled.values);
+    if(!rows.length)fail(404,'Community stored content not found');
+    const id=randomUUID();
+    await db.query(`INSERT INTO intel_monitor(id,owner_user_id,kind,name,config,schedule_interval_hours,daily_item_budget,enabled)
+      VALUES($1,$2,'community_bundle',$3,$4,24,NULL,false)`,[id,actor.userId,`r/${subreddit}`,{platforms:['reddit'],subreddits:[subreddit],bindingMode:'bind_existing'}]);
+    await db.query(`INSERT INTO intel_monitor_source(monitor_id,collection_source_id,role,target_label)
+      SELECT $1,id,'bundle_member',$3 FROM unnest($2::uuid[]) id`,[id,rows.map(r=>r.id),`r/${subreddit}`]);
+    await db.query(`INSERT INTO intel_monitor_target(id,monitor_id,target_kind,target_value,platform)
+      VALUES($1,$2,'subreddit',$3,'reddit')`,[randomUUID(),id,subreddit]);
+    return {monitorId:id,scopeKey:scopeKey(actor.userId,'monitor',id),enabled:false};
+  });
+}
+
+export async function communityCollectionStates(pool:Pool,actor:Actor,names:string[]){
+  const {rows}=await pool.query<{name:string;blocked:boolean;collecting:boolean}>(`SELECT lower(cs.target->>'community') name,bool_or(cs.automatic_collection_blocked) blocked,
+    bool_or(cs.state='active' AND NOT cs.automatic_collection_blocked AND ((cs.schedule->>'enabled')::boolean
+      OR EXISTS(SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id WHERE ms.collection_source_id=cs.id AND m.enabled))) collecting FROM collection_source cs WHERE cs.target->>'type'='community'
+      AND lower(cs.target->>'community')=ANY($1::text[]) AND ($2::uuid[] IS NULL OR cs.id=ANY($2))
+      AND ($3::boolean OR NOT EXISTS(SELECT 1 FROM collection_batch b WHERE b.collection_source_id=cs.id AND b.visibility='private' AND b.created_by_user_id<>$4 AND b.discarded_at IS NULL))
+    GROUP BY 1`,[names,actor.allowedSourceIds,actor.role!=='viewer',actor.userId]);
+  return new Map(rows.map(r=>[r.name,r.collecting?'collecting':r.blocked?'blocked':'paused']));
+}

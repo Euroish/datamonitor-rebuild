@@ -1,3 +1,4 @@
+import { withHeavyRead } from '../../platform/heavy-sql';
 import type { Pool } from "pg";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { createPgNotifier } from "../../platform/pg-notify";
@@ -61,7 +62,7 @@ export function startMonitorRefreshWorker(
         for (const id of monitors) {
           if (stopped) break;
           try {
-            await refreshMonitorRollups(pool, id);
+            await withHeavyRead(()=>refreshMonitorRollups(pool, id));
           } catch (error) {
             rollupFailures.set(id, Date.now() + retryDelayMs);
             onError?.(error);

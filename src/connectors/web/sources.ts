@@ -193,6 +193,7 @@ function article(input: {
   url: URL;
   title: string;
   text: string | null;
+  textCompleteness?: 'summary' | 'full';
   publishedAt: string | null;
   feedUrl: string | null;
   board?: string;
@@ -207,7 +208,7 @@ function article(input: {
   const externalId = input.externalId ?? input.url.href;
   const snapshot = Math.floor(Date.parse(input.fetchedAt) / 3600000);
   const language = detectLanguage(input.title, input.text);
-  const textCompleteness = !input.text ? "title_only" : input.text.length < 400 ? "summary" : "full";
+  const textCompleteness = !input.text ? 'title_only' : input.textCompleteness ?? 'summary';
   const channel = detectWebChannel(input.url, input.board);
   const metrics: Record<string, number> = {
     ...(input.rank === undefined ? {} : { "web.rank": input.rank }),
@@ -271,7 +272,7 @@ function article(input: {
 }
 
 type ListConfig = NonNullable<Extract<SourceTarget, { type: "feed" }>["list"]>;
-type Entry = { link?: string; title?: string; summary?: string; publishedAt?: string; author?: string; thumbnail?: string; image?: ExtractedWebImage };
+type Entry = { link?: string; title?: string; summary?: string; textCompleteness?: 'summary'|'full'; publishedAt?: string; author?: string; thumbnail?: string; image?: ExtractedWebImage };
 
 function jsonDocument(body: string): unknown {
   try { return JSON.parse(body); }
@@ -446,6 +447,7 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
               publishedAt: parseFeedPublishedAt(entry, nowMs),
               author: entry.creator ?? entry.author,
               summary: entry.contentEncoded ?? entry.content ?? entry.summary ?? (typeof description === "string" ? description : description?._),
+              textCompleteness: entry.contentEncoded ? 'full' : 'summary',
               image,
               thumbnail: image?.url,
             };
@@ -478,7 +480,7 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
           items.push(article({
             provider, sourceId: input.source.id, fetchedAt, url: link, title,
             publishedAt: Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null,
-            text: clean(entry.summary ?? "") || null, feedUrl: url.href,
+            text: clean(entry.summary ?? "") || null, textCompleteness:entry.textCompleteness, feedUrl: url.href,
             author: clean(entry.author ?? "") || undefined, thumbnail: entry.thumbnail, image: entry.image,
           }));
         }

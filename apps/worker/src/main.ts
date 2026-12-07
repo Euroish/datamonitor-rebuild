@@ -1,13 +1,15 @@
 import { createPool } from "../../../src/storage/db";
 import { createCpuExecutor } from "../../../src/platform/cpu-executor";
 import { createProviders } from "../../shared/providers";
-import { pruneAccessArtifacts } from "../../../src/modules/access/index";
-import { pruneFeedArtifacts } from "../../../src/modules/feed/index";
-import { pruneContentTranslations } from "../../../src/modules/content/index";
-import { createCredentialVault, pruneCollectionJobs, purgeExpiredRawChunks, startWorker } from "../../../src/modules/collection/index";
-import { authorizeScheduledSourceDispatch, startMonitorRefreshWorker } from "../../../src/modules/intelligence/index";
+import { refreshBrowserActor, pruneAccessArtifacts } from "../../../src/modules/access/index";
+import { startFeedTranslationPrewarmer, pruneFeedArtifacts } from "../../../src/modules/feed/index";
+import { createContentTranslationRuntime, startContentTranslationWorker, pruneContentTranslations } from "../../../src/modules/content/index";
+import { contentVisibility, createCredentialVault, pruneCollectionJobs, purgeExpiredRawChunks, startWorker } from "../../../src/modules/collection/index";
+import { startPrecomputedWorker, authorizeScheduledSourceDispatch, startMonitorRefreshWorker } from "../../../src/modules/intelligence/index";
 import { attachBatchToProjectInTx } from "../../../src/modules/projects/index";
-import { createAnalyticsRuntime, createResearchTaskRuntime, pruneResearchArtifacts } from "../../../src/modules/research/index";
+import { buildPrecomputedAnalysis, validateResearchTranslationReference, createAnalyticsRuntime, createResearchTaskRuntime, pruneResearchArtifacts } from "../../../src/modules/research/index";
+
+import { createTranslatorFromEnv } from '../../../src/platform/text-translator';
 
 export async function main() {
   const pool = createPool(undefined, 2, "data");
@@ -29,12 +31,20 @@ export async function main() {
     const vault = createCredentialVault(pool, process.env.SESSION_SECRET ?? "");
     await vault.reload();
     const providers = createProviders(vault);
+    const translations=createContentTranslationRuntime(createTranslatorFromEnv(),refreshBrowserActor,undefined,
+      {visibility:contentVisibility,validateResearch:validateResearchTranslationReference});
+    const translationWorker=startContentTranslationWorker(pool,translations,onError);
+    started.push(()=>translationWorker.stop());
+    const prewarmer=startFeedTranslationPrewarmer(pool,translations,onError);
+    started.push(()=>prewarmer.stop());
     const analytics = createAnalyticsRuntime(pool,control,cpu,onError);
     analytics.start();
     started.push(() => analytics.stop());
     const research = createResearchTaskRuntime(pool, cpu, onError, control);
     research.start();
     started.push(() => research.stop());
+    const precomputed=startPrecomputedWorker(pool,(db,actor,scope,key,signal)=>buildPrecomputedAnalysis(db,actor,scope,key,cpu,signal),onError);
+    started.push(()=>precomputed.stop());
     const monitors = startMonitorRefreshWorker(pool, providers, onError);
     started.push(() => monitors.stop());
     const collection = startWorker(pool, providers, onError, {

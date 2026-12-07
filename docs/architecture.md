@@ -2,29 +2,29 @@
 
 **V3 建设专业数据分析底座。** 后端保留七类分析模块和完整自定义 Scope。预计算层、即时聚合和深度分析引擎共用数据口径。
 
-当前源码已完成 S01–S06 的运行隔离、Scope、特征、配额与七模块持久运行。生产沿用状态页快照中的单进程镜像；双入口发布按 S10 执行。下文分别标明源码实现和后续目标。生产快照见 [状态](status.md)。实施顺序见 [V3 总方案](plans/backend-consolidation-v3.md)。
+当前源码已完成 S01–S09，包括持久预计算、固定 Feed 轮次与翻译 Worker。生产双入口镜像与迁移事实见状态页；本轮源码发布按 S10 执行。下文分别标明源码实现和后续目标。生产快照见 [状态](status.md)。实施顺序见 [V3 总方案](plans/backend-consolidation-v3.md)。
 
 ## 1. 当前实现
 
 ```text
 Web → Caddy → API → PG16 ← Worker
              ├─ HTTP/同步等待   ├─ collection 调度与执行
-             ├─ 翻译内存队列   ├─ research/monitor
-             └─ 翻译预热       └─ 清理与 3 个 LISTEN
+             ├─ 快照与轮次读   ├─ research/monitor/precompute
+             └─ 翻译持久受理   └─ 翻译/预热/清理与 3 个 LISTEN
 ```
 
-- `apps/api/src/server.ts` 创建 API pool=6，另用一个连接执行翻译预热。
+- `apps/api/src/server.ts` 创建 API pool=6。翻译与预热统一由 Worker 执行。
 - `apps/worker/src/main.ts` 创建 data pool=2、control pool=1，启动持久研究、采集、monitor 与清理。
 - Worker 的 Piscina 保留 CpuExecutor 外观；两个独立单线程 lane 处理 fast/long 计算。API 的旧同步分析通过持久 cpu_job 等待 Worker。
-- 研究认领与续租使用 control pool。重型研究 SQL 并发为 1。
+- 研究认领与续租使用 control pool。研究、预计算与旧 monitor rollup 共用重型 SQL 闸门，并发为 1。
 - SQL 期限按 API 3s、data 20s、control 1s 设置。control 锁等待为 250ms。
 - 研究保留 discovery、sentiment、topic_modeling；analysis 承载七模块运行，成功模块独立发布并复用。内部 cpu_job 承载旧同步计算。
 - 同步 discovery/mention-matrix 使用 1 小时结果与证据表。
 - 研究在锁外重验输入。短发布事务检查 token/attempt/有效租约，并原子保存结果。
-- Rollup 只实现 monitor producer。日桶约 30 天，6h 桶约 14 天。
-- 日桶与 6h 桶分别用本桶语料提词，保存 DF、有效文本分母与方法版本。增量脏桶由 S07 接续。
-- Feed 强制 publicOnly，并排除 monitor_only lane。
-- 翻译缓存已持久化。待译任务仍驻内存。
+- 预计算 producer 覆盖社区、baseline30 和 monitor。日桶保留 180 天，6h 桶保留 14 天。脏桶、回填进度和 7/30/90 天快照持久化；旧 monitor 响应继续兼容。
+- 桶内词项保存 DF、有效文本分母与方法版本。旧/新日期和 ACL 变动使对应快照失效，发布重验 revision。重点 Scope 复用主题、情绪和痛点模块。
+- Feed 按当前授权召回；先选窄 ID，再水合。feed_user_round 保存固定 picks，签名游标约束用户与范围。readerPolicy 独立控制阅读用途。
+- content_translation_task/work/usage 保存受理、租约、字符与调用状态。API 只读缓存与受理；MTran 默认共享八个网络槽，可配置 1..8，预热最多一个。unknown 由显式重提恢复。
 - Scope、基础选择器和即时 count/分面已接入。社区摘要与作者榜在 LIMIT 前应用社区条件。
 
 ## 2. 模块与表所有权
@@ -81,7 +81,7 @@ SQL 先收窄 ID，再去重和聚合。执行器最后水合正文。社区 WHE
 
 算法路线为共享中英分词、稀疏TF-IDF/NMF、类级短语、词典情绪和现有需求/共现算法。
 
-NMF已采用scikit-learn 1.7.2。Node保留词项、文档ID和证据坐标。Worker的long计算通道管理有界Python子进程。API与Worker共用包含固定Python依赖的运行镜像。Feed消费者收口按S08执行。
+NMF已采用scikit-learn 1.7.2。Node保留词项、文档ID和证据坐标。Worker的long计算通道管理有界Python子进程。API与Worker共用包含固定Python依赖的运行镜像。Feed 的轻量洞察使用有界共现；深度主题继续复用该求解器。
 
 英文情绪以VADER为适配候选。原同步接口、中文规则和未分类语义保持稳定。
 
@@ -111,7 +111,7 @@ Caddy → API：鉴权、参数、即时小查询、预计算读取、任务提�
             │
 Worker：control pool 1 + data pool 2 + 现有 3 条 LISTEN
   ├─ collection IO 3
-  ├─ translation IO 2，预热≤1
+  ├─ translation IO：MTran 默认 8，预热≤1
   ├─ fast CPU 1：采集准备
   ├─ long CPU 1：分析模块与特征
   └─ Rollup / 清理：低优先级分批
@@ -127,21 +127,21 @@ Python子进程由Worker的long计算通道启动，与Node长任务共用计算
 
 先修原链路，再拆完整 API/Worker 切片。构建、架构检查、Compose 和关停同步接入 Worker。
 
-旧同步响应保留 200 与原错误语义。新异步协议使用新入口。S06 已移除 API 重计算线程；旧同步路由等待统一 Worker。S09 再迁移翻译与预热。
+旧同步响应保留 200 与原错误语义。新异步协议使用新入口。S06 已移除 API 重计算线程；旧同步路由等待统一 Worker。S09 已将翻译与预热迁入 Worker。
 
 ## 5. 资源与费用
 
 迁移期容器预算为 API 384MiB、Worker 768MiB、MTran 512MiB、PG 1350MiB、代理128MiB、出口192MiB。合计3334MiB。
 
-NMT 验收并退出 MTran 后，Worker 可放宽至1280MiB。宿主设计余量保持约577MiB。
+MTran 保留 512MiB，Worker 继续使用 768MiB。
 
 PG 保持 shared_buffers=512MB。目标全局 work_mem=4MB。单重查询局部最多 16MB。
 
 Free/Pro/Owner 采集日额度分别为 5,000/10,000/null。所有采集入口共用原子预扣。Owner 继续受并发、速率、有界计划和费用确认约束。
 
-翻译采用持久 task/work 与共享片段缓存。专用 Google NMT 接口验收后接替 MTran。现有 TextTranslator 接口承接适配器。
+翻译采用持久 task/work 与共享片段缓存。MTran 提供自托管翻译。现有 TextTranslator 接口承接适配器。
 
-任务记录私有文本外发授权、字符量和调用结果。GCP 服务、Key、出口与预算属于独立部署清单。
+任务记录字符量和调用结果。MTran 地址、令牌与并发限额由仓外配置管理。
 
 ## 6. 验收重点
 
@@ -150,7 +150,7 @@ Free/Pro/Owner 采集日额度分别为 5,000/10,000/null。所有采集入口�
 3. 七模块均可独立运行。
 4. 90 天样本与时间曲线保持覆盖。
 5. 任意分析节点可钻取原文证据。
-6. 预计算首屏 p95≤1s。
+6. 预计算首屏 p95≤2s，Feed/内容 p95≤3s，混合请求 p95≤8s。
 7. 混合负载维持零 5xx 与有界 RSS。
 
 具体文件、迁移、回退和阶段门禁见 [V3 总方案](plans/backend-consolidation-v3.md)。前端由用户在后端验收后主导重构。

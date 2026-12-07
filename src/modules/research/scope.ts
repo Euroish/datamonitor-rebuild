@@ -48,6 +48,10 @@ export async function resolveAnalyticsScopeAccess(db: Pool | PoolClient, actor: 
   if (scope.monitorIds) {
     const monitors = await Promise.all(scope.monitorIds.map(id => loadMonitor(db, actor, id)));
     const union = new Set(monitors.flatMap(m => m.sourceIds));
+    if(monitors.every(m=>m.monitor.config.bindingMode==='bind_existing')){
+      const communities=[...new Set(monitors.flatMap(m=>m.monitor.config.subreddits??[]))];
+      filter={...filter,communities:filter.communities?filter.communities.filter(c=>communities.includes(c)):communities};
+    }
     sourceIds = sourceIds ? sourceIds.filter(id => union.has(id)) : [...union].sort();
     revisions.push(...monitors.map(m => ["monitor", m.monitor.id, m.monitor.revision]));
   }

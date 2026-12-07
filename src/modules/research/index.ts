@@ -1,3 +1,5 @@
+export { buildPrecomputedAnalysis } from './precomputed';
+export { validateResearchTranslationReference } from './translations';
 export { createDatabaseCpuExecutor } from "./database-cpu-executor";
 export { analyticsRunRoutes, createAnalyticsRuntime } from "./analytics-runs";
 export { analyticsRoutes } from "./analytics-query";

@@ -36,7 +36,7 @@ import { registerContentModule } from "../../../src/modules/content/index";
 import { registerDocsModule } from "../../../src/modules/docs/index";
 import { registerFeedModule } from "../../../src/modules/feed/index";
 import { registerIntelligenceModule } from "../../../src/modules/intelligence/index";
-import { createResearchTaskRuntime, registerResearchModule } from "../../../src/modules/research/index";
+import { createResearchTaskRuntime, registerResearchModule, validateResearchTranslationReference } from "../../../src/modules/research/index";
 import {
   assertProjectWritable,
   listProjectBatchIds,
@@ -309,14 +309,15 @@ export async function buildApp(options: {
   await jobRoutes(app, options.pool, listProjectBatchIds, providers);
 
   const shutdown = new AbortController();
-  const translator = options.translationRuntime ?? createContentTranslationRuntime(options.translator ?? createTranslatorFromEnv(), refreshBrowserActor);
+  const translator = options.translationRuntime ?? createContentTranslationRuntime(options.translator ?? createTranslatorFromEnv(), refreshBrowserActor, undefined,
+     {visibility:contentVisibility,validateResearch:validateResearchTranslationReference});
   const cpuExecutor = options.cpuExecutor ?? createCpuExecutor();
   const researchRuntime = createResearchTaskRuntime(options.researchPool ?? options.pool, cpuExecutor,
     (error) => app.log.error({ err: error }, "Research task dispatch failed"));
   app.addHook("onReady", async () => { if (options.backgroundTasks !== false) researchRuntime.start(); });
   app.addHook("preClose", async () => {
     shutdown.abort();
-    await Promise.all([researchRuntime.stop(), translator.stop()]);
+    await researchRuntime.stop();
     if (!options.cpuExecutor) await cpuExecutor.stop();
   });
   await registerContentModule(app, options.pool, shutdown.signal,

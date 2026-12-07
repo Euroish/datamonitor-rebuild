@@ -164,6 +164,7 @@ test("M2: RSS media priority, tracking-pixel filter, multi-format dates, future-
       <title>Mixed Media Feed</title>
       <item>
         <title>Priority 1 media:content wins</title>
+        <description>${'A long summary stays a summary. '.repeat(40)}</description>
         <link>https://blog.example/p1</link>
         <dc:date>2026-11-24T10:00:00Z</dc:date>
         <media:content url="https://cdn.example/hero-p1.jpg" medium="image" width="1200" height="630" />
@@ -212,6 +213,8 @@ test("M2: RSS media priority, tracking-pixel filter, multi-format dates, future-
   assert.equal(byUrl.get("https://blog.example/p1")?.media[0]?.url, "https://cdn.example/hero-p1.jpg");
   assert.equal(byUrl.get("https://blog.example/p1")?.media[0]?.width, 1200);
   assert.equal(byUrl.get("https://blog.example/p1")?.publishedAt, "2026-11-24T10:00:00.000Z");
+  const p1=byUrl.get('https://blog.example/p1');assert.ok(p1?.platformDetails.platform==='web');
+  assert.equal(p1.platformDetails.textCompleteness,'summary');
 
   assert.equal(byUrl.get("https://blog.example/p2")?.media[0]?.url, "https://cdn.example/thumb-p2.webp");
   assert.equal(byUrl.get("https://blog.example/p2")?.media[0]?.height, 360);
@@ -219,6 +222,7 @@ test("M2: RSS media priority, tracking-pixel filter, multi-format dates, future-
   const p3 = byUrl.get("https://blog.example/p3");
   assert.equal(p3?.media[0]?.url, "https://cdn.example/article-fig.png");
   assert.equal(p3?.media[0]?.altText, "Architecture diagram");
+  assert.ok(p3?.platformDetails.platform==='web');assert.equal(p3.platformDetails.textCompleteness,'full');
 
   // Absurd future date must become null (not fetchedAt!).
   const p4 = byUrl.get("https://blog.example/p4");

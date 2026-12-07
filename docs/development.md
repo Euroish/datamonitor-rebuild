@@ -56,9 +56,23 @@ docker stop pg16-dev-test
 
 PowerShell 环境变量使用 `$env:TEST_SOURCE_DATABASE_URL = 'postgres://...'`。测试结束后必须停止并清理临时容器。
 
+### S07–S09 定向验证
+
+```sh
+npm run test:postgres -- tests/integration/s07-s09-postgres.test.ts tests/integration/feed-scope-postgres.test.ts tests/integration/rmed-m4-rss-translation-postgres.test.ts
+```
+
+该组覆盖精确窗口/作者/p90、跨 90 天脏桶间隔、统计与分析证据、只绑定存量、固定 Feed 游标、私有 monitor_only、稀疏 Hot、翻译重启/partial/撤销与 unknown。MTran HTTP 单测注入真实外部边界；测试使用隔离 PG16 与固定译文。
+
+翻译配置使用 TRANSLATOR_PROVIDER=mtranserver、MTRAN_API_URL、MTRAN_API_TOKEN、MTRAN_TIMEOUT_MS 和 TRANSLATION_DAILY_CHAR_LIMIT。令牌仅放仓外环境文件。MTRAN_MAX_CONCURRENCY 默认 8，可设 1..8，Worker 与 HTTP 适配器共用限额；预热最多 1。生产回填、首屏 p95 和混合负载在 S10 验证。
+
 ### 迁移静态检查
 
 `npm run lint:policy` 默认对比当前工作区与 `HEAD`。多提交分支检查设置 `MIGRATION_BASE_SHA=<基线提交>`。截至 2026-12-06 已应用迁移至 `089`，保留全部原路径和校验和；下一条从 `090` 顺延。合并前以迁移目录和台账的实际最大编号为准。
+
+### S10 生产拟真验收
+
+S10 直接使用唯一生产部署与现有数据。用户在完成部署后另开对话执行测试。该阶段跳过虚拟环境、隔离压测库、合成造数和数据库备份。固定请求并发、持续时间与后台任务组合，逐档测量 API 延迟、队列年龄、任务完成耗时及整机资源。源码回归与未来 SQL 改动继续使用上述隔离 PG16 规则。
 
 ## 3. 启动与运维入口
 

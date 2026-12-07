@@ -71,32 +71,22 @@ export async function readResearchTranslations(pool: Pool, runtime: ContentTrans
   });
 }
 
-export async function submitResearchTranslations(pool: Pool, runtime: ContentTranslationRuntime, actor: Actor,
-  target: TranslationSource, input: Submission, signal?: AbortSignal): Promise<Page & { accepted: boolean }> {
-  const query = { section: input.section, offset: input.offset, bucket: input.bucket, evidenceLimit: input.evidenceLimit, kind: input.kind, fingerprint: input.fingerprint };
-  const selected = (page: Page) => {
-    if (page.generation !== input.generation || page.fingerprint !== input.fingerprint) fail(409, "Research generation changed");
-    return input.fragmentIds.map(id => {
-      const fragment = page.fragments.find(f => f.id === id);
-      if (!fragment) fail(409, "Research reference changed");
-      return fragment;
-    });
-  };
-  const page = await runtime.prepare(() => withCatalog(pool, actor, target, query, signal, async (db, page) => {
-    const fragments = selected(page);
-    if (fragments.reduce((n, f) => n + Buffer.byteLength(f.text), 0) > 64 * 1024) fail(422, "Translation batch exceeds limits");
-    await runtime.read(db, fragments);
-    return { ...page, fragments };
-  }));
-  if (signal?.aborted) fail(499, "Translation preparation cancelled");
-  const missing = page.fragments.filter(f => f.status === "deferred" || f.status === "pending" || (f.status === "unavailable" && f.retryable));
-  if (missing.length && runtime.enabled) runtime.submit({
-    user: actor.userId, work: missing.map(f => ({ key: runtime.key(f), text: f.text })),
-    validate: signal => runtime.prepare(() => withCatalog(pool, actor, target, query, signal, async (_db, page) => { selected(page); })),
-    publish: (results, signal) => runtime.prepare(() => withCatalog(pool, actor, target, query, signal, async (db, page) => {
-      await runtime.persist(db, selected(page), results, signal);
-    }, false)),
+type ResearchTranslationReference={target:TranslationSource;input:Submission};
+export async function validateResearchTranslationReference(pool:Pool,actor:Actor,value:unknown):Promise<TranslationFragmentDto[]>{
+  const {target,input}=value as ResearchTranslationReference;
+  return withCatalog(pool,actor,target,input,undefined,async(_db,page)=>{
+    if(page.generation!==input.generation||page.fingerprint!==input.fingerprint)fail(409,'Research generation changed');
+    return input.fragmentIds.map(id=>{const fragment=page.fragments.find(f=>f.id===id);if(!fragment)fail(409,'Research reference changed');return fragment;});
   });
-  for (const f of missing) { f.status = "pending"; delete f.reason; f.retryAfterMs = 500; }
-  return { ...page, accepted: missing.length > 0 };
+}
+export async function submitResearchTranslations(pool: Pool, runtime: ContentTranslationRuntime, actor: Actor,
+  target: TranslationSource, input: Submission, signal?: AbortSignal): Promise<Page & { accepted: boolean;taskId:string|null }> {
+  return withCatalog(pool,actor,target,input,signal,async(db,page)=>{
+    const current=await runtime.refreshActor(db,actor);
+    if(page.generation!==input.generation||page.fingerprint!==input.fingerprint)fail(409,'Research generation changed');
+    const fragments=input.fragmentIds.map(id=>{const f=page.fragments.find(f=>f.id===id);if(!f)fail(409,'Research reference changed');return f;});
+    await runtime.read(db,fragments);
+    const result=await runtime.enqueue(db,current,{kind:'research',value:{target,input}},fragments);
+    return {...page,...result,fragments};
+  },false);
 }

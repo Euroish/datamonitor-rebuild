@@ -1,8 +1,8 @@
 # 当前状态
 
-**源码：S01–S06 已实现。实施基线为 main@e08571b，交付提交见 Git 历史。生产发布按 S10 执行。** 唯一实施计划为 [专业后端 V3](plans/backend-consolidation-v3.md)。
+**源码：S01–S09 已实现。S07–S09 基于 main@b692192，用户已授权提交与部署。生产发布按 S10 执行。** 唯一实施计划为 [专业后端 V3](plans/backend-consolidation-v3.md)。
 
-生产事实沿用 2026-12-06 11:48–11:53 UTC 的只读快照。本次交付修改源码、部署配置与迁移文件，生产容器和主库保持原运行状态。
+2026-12-07 07:34 UTC 只读核查：API/Worker 镜像为 s01-s03-b798ff5，主库已应用 90 条迁移，最新 090_research_failure_code.sql。该记录为本轮发布前快照，发布后的实际版本在完成部署后更新。内容与来源数量沿用下表标注的历史快照。
 
 ## 1. 源码交付
 
@@ -14,6 +14,9 @@
 | S04 | 版本化文本特征、派生筛选、UTC 日/社区分层抽样、桶内独立 DF 词项；scikit-learn 1.7.2 稀疏 NMF；主题 12/词表 1500 上界 |
 | S05 | Free/Pro 日资源 5k/10k、单批 5k/10k、回看 90/180 天；Owner 日资源 null；跨 provider 原子总账；共享任务一个计费主体；新 monitor 预算 null |
 | S06 | 七模块独立/组合运行；固定输入、逐模块发布、partial、选择重试、缓存、原文证据与流式导出；旧同步 CPU 经 cpu_job 接入同一 Worker |
+| S07 | 持久脏桶、180 天日桶/14 天 6h 桶；7/30/90 天精确快照；全部授权社区目录、baseline30/monitor 预计算、只绑定存量与证据下钻 |
+| S08 | 授权 monitor_only 召回、显式窗口、持久轮次与签名游标、窄 ID 水合、readerPolicy、稀疏 Hot 实际窗口、RSS 完整度与共享算法收口 |
+| S09 | MTran 自托管翻译，默认并发 8；持久受理与 Worker、租约/unknown、逐片段 partial、字符预算；Google 适配与密钥配置已移除 |
 
 痛点模块按需求意图内的词项相似度聚类。它执行原句去重、簇大小过滤与 MMR 代表句选择。期望、约束和替代方案取明确原句并保留 hash/span；缺失字段返回 null。groupByCommunity 开启时分别在各平台社区内聚类。
 
@@ -21,7 +24,7 @@
 
 旧 sentiment/topic_modeling/discovery 与同步响应继续保留。当前英文情绪继续使用既有词典；VADER 保留为候选。
 
-新增迁移为 090_research_failure_code.sql、091_text_features.sql、092_collection_quota.sql、093_analytics_runs.sql。092 在 source_quota_migration_manifest 保存逐项旧值和处置；存量 monitor 主动预算以 legacyOverride 保留。
+新增迁移为 090_research_failure_code.sql、091_text_features.sql、092_collection_quota.sql、093_analytics_runs.sql。092 在 source_quota_migration_manifest 保存逐项旧值和处置；存量 monitor 主动预算以 legacyOverride 保留。S07–S09 新增 094_precomputed_scopes.sql、095_feed_rounds.sql、096_translation_tasks.sql。
 
 运行配置为 API 384MiB、Worker 768MiB；Worker data pool=2、control pool=1。API 使用只读 Apify relay，Worker 持有派发出口。Python 依赖与本地配置见 [开发手册](development.md)。
 
@@ -40,14 +43,12 @@
 | 付费阻塞 | AskHistorians 保持未决；旧 X 任务 4bcc44a9-3afd-4881-8986-4212ba2ee995 保持 unknown |
 | 注册 | 邮件与公开注册开关 false；Resend Key、Turnstile Secret 待配置 |
 
-生产快照中的旧配额、单进程与 Rollup 缺陷由 S01–S06 源码处理。发布时按 S10 执行备份、迁移和双入口切换。生产运维步骤见 [运行手册](plans/production-readiness.md)。
+生产快照中的旧配额、单进程与 Rollup 缺陷由 S01–S06 源码处理。本轮按用户授权跳过数据库备份，执行迁移和 API/Worker 更新。生产运维步骤见 [运行手册](plans/production-readiness.md)。
 
 ## 3. 后续阶段
 
-- S07：持久脏桶、90 天预计算、全部社区与预设范围消费者。
-- S08：Feed 召回、窗口、正文完整度与分析消费者收口。
-- S09：专用 Google NMT、持久翻译任务、逐片段 partial；完成后退役 MTran。
-- S10：后端生产发布与验收。
+- S07–S09：用户已授权提交与生产部署，更新至 096 迁移并启用 MTran 默认并发 8。
+- S10：部署后由用户在新对话启动生产存量拟真测试，验收首屏、混合异步负载与真实 MTran。直接使用生产现有数据，跳过虚拟环境、造数和数据库备份。
 - S11：用户主导前端产品与交互。
 
 ## 4. 验证记录
@@ -56,5 +57,9 @@
 - S04–S06：lint、TypeScript、OpenAPI、隔离 PG16 的 Scope、七模块/缓存/证据/配额用例通过；NMF 定向单测 4 项通过；build 与 93 条迁移 compiled smoke 通过。
 - 最终编辑复核：七模块链路与 monitor 精确窗口两项隔离 PG16 用例通过。
 - 痛点与立场收口：先复现需求仅按类别汇总、句内多对象情绪串扰；新增两项行为测试通过。配置 ANALYTICS_PYTHON 后，npm run check 全部通过，包含 152 项单测。
+
+- S07–S09：npm run check 通过，含 152 项单测、161 条路径/194 个操作的 OpenAPI 鉴权检查。隔离 PG16 的新阶段用例、Feed 范围与 RSS/翻译共 7 项通过。
+- S07–S09：npm run build 与 npm run smoke:compiled 通过；编译产物应用 96 条迁移，API/Worker 启动、失败清理、在途任务恢复及优雅关停通过。
+- 翻译收尾：unknown 显式重提回归通过，TypeScript 与定向 ESLint 通过。真实 MTran 负载、生产回填和性能验收归 S10 执行。
 
 历史设计与运行证据见 [归档](archive/README.md)。

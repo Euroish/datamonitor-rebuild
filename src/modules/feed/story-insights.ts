@@ -3,7 +3,6 @@ import {
   buildStemCanonicalMap,
   computeTermCooccurrence,
   formatDisplayTerm,
-  solveSparseNmf,
 } from "../../shared/text/analysis";
 import type { readStoryWindow } from "./stories";
 
@@ -392,72 +391,7 @@ export function computeStoryInsights(
   let unassignedCount = analyzedCount;
 
   if (textReadyCount >= 6) {
-    const desiredK =
-      textReadyCount >= 80 ? 5 : textReadyCount >= 36 ? 4 : textReadyCount >= 16 ? 3 : 2;
-    const tokenLists = records.map((r) => [...r.tokenSet]);
-    const nmf = solveSparseNmf(tokenLists, { numTopics: desiredK, maxVocab: 260, iterations: 16, seed: 20261125 });
-
-    if (nmf.effectiveK >= 2) {
-      const V = nmf.vocab.length;
-      const membersByK = Array.from({ length: nmf.effectiveK }, () => [] as number[]);
-      const otherIndices: number[] = [];
-
-      nmf.assignments.forEach((a, d) => {
-        if (a.topicIdx === null || a.score < 0.34) otherIndices.push(d);
-        else membersByK[a.topicIdx].push(d);
-      });
-
-      const validClusters = membersByK
-        .map((members, k) => {
-          const weights: Array<{ term: string; w: number }> = [];
-          for (let v = 0; v < V; v++) weights.push({ term: nmf.vocab[v], w: nmf.H[k * V + v] });
-          weights.sort((a, b) => b.w - a.w);
-          const keywords = weights.slice(0, 4).map((x) => formatDisplayTerm(x.term));
-          return { k, members, keywords };
-        })
-        .filter((c) => c.members.length >= 2);
-
-      // Reassign singleton cluster members to Other so no noise 1-item clusters appear
-      const keptSet = new Set(validClusters.map((c) => c.k));
-      membersByK.forEach((members, k) => {
-        if (!keptSet.has(k)) otherIndices.push(...members);
-      });
-
-      const assignedRatio = validClusters.reduce((s, c) => s + c.members.length, 0) / Math.max(1, analyzedCount);
-      if (validClusters.length >= 2 && assignedRatio >= 0.4) {
-        topicsMode = "nmf";
-        validClusters.sort((a, b) => b.members.length - a.members.length);
-        validClusters.forEach((c, idx) => {
-          const topicId = `topic-${idx + 1}`;
-          const keys = new Set(c.members.map((d) => records[d].storyKey));
-          topicStoryKeys.set(topicId, keys);
-          topicItems.push({
-            topicId,
-            label: c.keywords.slice(0, 3).join(" · "),
-            keywords: c.keywords,
-            docCount: c.members.length,
-            sharePct: pct(c.members.length, analyzedCount),
-            isOther: false,
-            sampleTitles: c.members.slice(0, 3).map((d) => records[d].title),
-          });
-        });
-        assignedCount = validClusters.reduce((s, c) => s + c.members.length, 0);
-        unassignedCount = otherIndices.length;
-        if (otherIndices.length > 0) {
-          topicStoryKeys.set("other", new Set(otherIndices.map((d) => records[d].storyKey)));
-          topicItems.push({
-            topicId: "other",
-            label: lang === "zh" ? "其他 / 未归类" : "Other / Unassigned",
-            keywords: [],
-            docCount: otherIndices.length,
-            sharePct: pct(otherIndices.length, analyzedCount),
-            isOther: true,
-            sampleTitles: otherIndices.slice(0, 2).map((d) => records[d].title),
-          });
-        }
-      }
-    }
-
+    // Feed summaries use bounded co-occurrence; deep topics use the research NMF engine.
     // Co-occurrence fallback if NMF could not separate topics cleanly
     if (topicsMode === "hidden") {
       const cooc = computeTermCooccurrence(records.map((r) => ({ clauses: [[...r.tokenSet]] })), 12);

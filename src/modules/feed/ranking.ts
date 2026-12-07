@@ -284,6 +284,8 @@ export function formatFeedCard(
   return {
     id: row.id,
     platform: row.platform,
+    channelScope: row.platform === 'web' ? 'info' : 'social',
+    readerPolicy: row.readerPolicy,
     cardLayout: row.cardLayout,
     headline: row.title ?? row.cleanExcerpt?.slice(0, 110) ?? `${row.sourceLabel} Discussion`,
     tldr: row.cleanExcerpt,

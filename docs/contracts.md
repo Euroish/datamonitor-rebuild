@@ -1,6 +1,6 @@
 # 数据与 API 契约
 
-**本文件先记录 `main@e3b6f5f` 的已实现语义，再给出目标消费入口。** 生产镜像、产物与数据见 [状态](status.md)。完整路由与 schema 以 [TypeBox](../packages/contracts/src/)、实际注册和 `/v1/openapi.json` 为准。
+**本文件记录 S01–S09 源码的接口语义。** 生产镜像、产物与数据见 [状态](status.md)。完整路由与 schema 以 [TypeBox](../packages/contracts/src/)、实际注册和 `/v1/openapi.json` 为准。
 
 V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可单独调用或组合七类分析模块。完整目标设计见 [专业后端 V3](plans/backend-consolidation-v3.md)。客户端经同源 `/api/v1` 访问服务端 `/v1`。
 
@@ -84,8 +84,10 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 ### 当前信息流与开放话题
 
 - `/feed/stream` 当前 mode=foryou/hot/following/explore；channelScope=info/social/all。info 仅 Web，social 为 Reddit/X/Bluesky，和 platform 取交集。
-- Stream 当前固定 72h，explore 为 120h；先取数百条候选，共用排序池。`includeNews=false` 仍含 release。所有 Feed 候选使用 publicOnly，lane 排除 monitor_only。
-- following 要求登录，SQL 截断前限定 RSS 订阅或显式关注分组，与来源和公开内容边界取交集。无关注返回空。bookmarked 读取 workspace。
+- Stream 支持 window=72h/7d/30d/90d，默认 72h。SQL 先按时间层选取至多 480 个窄 ID，再水合正文。匿名用户读公共内容；登录用户按当前权限召回，包含获准 monitor_only。
+- 首轮保存 seed/asOf/rankVersion/picks，返回签名 nextCursor。续页绑定用户与查询范围，并重验当前权限。换批可更新 seed 并传 excludeIds，近期 seen 内容降权。
+- readerPolicy=primary/updates/discovery/research_only 独立于 usageDomain/feedLane。info 默认 primary，可显式选择其他策略。updates 的 alpha/beta/rc/nightly 同来源同日合并。Hot 稀疏时逐级扩窗，返回 effectiveWindow。
+- following 要求登录，SQL 截断前限定 RSS 订阅或显式关注分组，与当前来源和内容权限取交集。无关注返回空。bookmarked 读取 workspace。
 - `/feed/hot` 为独立榜单。Stories 的真实路径是 `/content/stories` 和 `/content/stories/insights`。insights 当前返回内存异步 `202` 与 Retry-After，窗口缓存/分析 Map 随进程失效。普通 Feed 读取有效译文缓存。
 - 公共 legacy canonical 投影排除含 monitor_only 或人工开放话题发现的内容，保护跨来源富化字段。登录原文入口使用账号权限。公开来源名单、订阅和机器来源范围分别生效。
 - `/open/topics` 默认 7 天、目录最多 30；`/:slug` 可同时指定 from/to，最多 90 天。仅显式上架主题可见，目前目录为空。
@@ -95,11 +97,13 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 ### 当前监测与社区
 
 - monitor preview 与创建使用同一配置编译，只返回来源、估算和阻塞。普通用户访问本人 monitor，浏览器管理员沿用跨账号管理规则；机器限定本人且全部启用来源在其范围内。
-- enabled=false 可保存关注，仅复用同配置已有来源；启用才补源并验证周期和套餐。默认 new 排序；显式 hot/top 表达采样策略。分析绑定与来源采购当前仍耦合，V3 将拆开。
+- enabled=false 可保存关注；启用才补源并验证周期和套餐。POST /intelligence/communities/:subreddit/monitor 幂等绑定已有来源，创建 disabled monitor。绑定范围固定为该社区，调用只保存关注。
 - keyword 显式 redditKeywordScope=subreddits 才按词×社区编译，最多 20 个查询；未设置保持原范围。发现来源统计可多词命中，返回样本归属。
 - overview/posts 支持 days 或成对 from/to，最长 90 天。概览默认 14 天，帖子默认 30 天。Rollup 当前仅约 30/14 天，读时可能补算边界或扫描全窗。
 - KPI 当前 posts 为帖子数、comments 为平台 metric_comments 累计、totalEngagement 为带权热度。已查询前窗但 previous 固定 null，coverage.previousWindowCoverage 固定 unknown。`deltaPct` 算式为比率，消费者需乘 100。
-- 社区目录默认近 14 天 Top40。详情在 TopN 前应用社区过滤；日桶与 6h 桶分别使用桶内语料提取词项并返回 DF、有效文本分母和方法版本。
+- 社区目录按名称分页列出全部授权存量社区，支持 search/after/limit。每项提供 collectionState 与预计算 overview。GET /explore/overview 读取 baseline30；community/monitor overview 使用 window=7d/30d/90d 读取持久快照。
+- Worker 维护 180 天日桶、14 天 6h 桶与固定窗快照。内容、discovery 和 ACL 变动持久失效；前后日期分别标脏。回填分批恢复。读请求返回 not_ready/backfill_pending 或 input_changed；GET 保持只读。
+- 固定窗 total/authors/p90/facets/前窗计数覆盖完整授权 Scope。7 天曲线用 6h，30/90 天用日桶。summary、趋势与分面附 evidenceRef；统计证据分页覆盖完整 Scope，输入变更返回 409。主题、情绪与痛点按 500 条分层输入预计算，返回独立覆盖、方法、证据与 analysisFreshness。
 - 自动社区补评论使用已有 P80 与受限 Top 评论。补采活动去重、未决费用锁、已知 Run 续读保持生效；纯读不水合。手动回填保留定时扫描游标。
 
 ## 5. 研究、证据与导出
@@ -130,16 +134,15 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 - 同一只读快照重验一次，窄 ID keyset 后每批水合 50，按背压流式输出。SQL 闸门当前并发1、等待3、总22s；请求总25s。断连取消本次读取并释放连接，持久任务独立运行。
 - 机器 export scope 足够，仍检查对象/来源。JSON 末尾 `complete=true`、Markdown 末尾 `<!-- siftline-evidence-export:complete -->` 标识完成。V3 保留导出行为，并支持用户选择的模块结果。
 
-## 6. 当前翻译与目标边界
+## 6. 持久翻译
 
 - GET 内容、Feed 和翻译只读缓存。card=标题/关键句，detail=扩展摘要，body=已存正文分段；每页最多 40 片段。原文版本与分页游标绑定。
 - `POST /content/translations` browserOnly，只接收对象、服务端片段 ID、用途与 sourceVersion。原文变化 409、不可读 404。研究 tasks/results 翻译入口先校验代次、指纹和原文引用，再复用 content 翻译能力。
-- 当前 ready=有效缓存、pending=当前进程已受理、deferred=未受理、not_needed=无需、unavailable=分类失败。全命中返回200、受理202，用户容量429、全站容量503，后两者带 Retry-After。
-- 当前共享 2 个 HTTP 槽，预热最多1；全站32片段/128KiB、每用户8未完成片段；提交≤40片段/64KiB、单段≤4KiB，等待10s、批次30s、HTTP默认2s。
-- 成品 fragment 缓存保留30天，版本含分段/模型；待译工作和短暂失败状态存内存。MTranServer 当前为5.5.0 Node/ONNX SSRU。DTO 整体状态可能遮挡局部已成功片段，provider/translatedAt 当前固定 null。
-- **目标待实施：** PG持久任务先提交后202。GET返回任务状态与逐片段partial。
-- 翻译采用专用 Google NMT，复用 TextTranslator。分段使用句界与字符/字节上界。
-- 私有文本外发取得明确授权。任务记录字符量和调用结果。新provider验收后退役MTran。
+- ready=有效缓存、pending=持久受理、deferred=未受理、not_needed=无需、unavailable=分类失败。全命中返回 200；事务提交 task/work 后返回 202/taskId。GET /content/translation-tasks/:id 返回进度、调用计量与逐片段结果；partial 保留已成功译文。
+- MTran 默认共享 8 个 HTTP 槽，MTRAN_MAX_CONCURRENCY 可设为 1..8；Worker 与适配器使用同一限额，预热最多 1。全站 32 片段/128KiB，每用户 8 未完成片段；提交≤40 片段/64KiB，单段≤4KiB。字符预算在受理事务中预留。
+- 缓存保留 30 天，版本包含 segments-v2 与模型。任务绑定提交会话、当前权限与原文版本；网络前后重验。GET 重验当前读取会话。超时与丢租约记录 unknown，显式重新提交触发重试。
+- 翻译使用自托管 MTran，保护 URL/code。后台预热仅选公共内容。provider 与 translatedAt 随成功片段返回。
+- API 仅受理和读缓存。Worker 执行持久翻译与预热。MTran 保持常驻服务。
 - 研究结果、原文偏移与英文检索标识继续独立。
 
 ## 7. V3 接口与后续目标
@@ -160,9 +163,9 @@ V3 保留七类分析模块：`trends`、`facets`、`topics`、`sentiment`、`pa
 
 ### 接口
 
-下列路径均带 `/v1` 前缀。analytics 路径已实现；explore 预计算与全部社区图表按 S07 接入，Feed 改进按 S08 接入，持久翻译任务按 S09 接入。
+下列路径均带 `/v1` 前缀，已在 S01–S09 源码接入。生产切换按 S10 执行。
 
-| 资源 | 目标行为 |
+| 资源 | 源码行为 |
 |---|---|
 | `GET /analytics/modules` | 返回七模块、参数 schema、方法和预算 |
 | `GET /explore/overview` | 读取 30 社区与 union 的预计算结果 |

@@ -22,6 +22,7 @@ export interface FeedCandidateRow {
   sourceTier: "T1" | "T1_5" | "T2";
   sourceGroup: string | null;
   sourceLane: string;
+  readerPolicy?: string;
   communityName: string | null;
   flair: string | null;
   cardLayout: ContentCardLayout;
@@ -137,6 +138,7 @@ function mapCandidateRow(row: import("pg").QueryResultRow): FeedCandidateRow {
     sourceTier: row.source_tier,
     sourceGroup: row.source_group ?? null,
     sourceLane: row.feed_lane ?? "discussion",
+    readerPolicy: row.reader_policy ?? 'primary',
     communityName: row.community_name ?? null,
     flair: row.flair ?? null,
     cardLayout: row.card_layout ?? "compact_signal",
@@ -158,6 +160,10 @@ export async function queryFeedCandidates(
   input: {
     lookbackHours: number;
     limit: number;
+    asOf?: Date;
+    seed?: string;
+    contentIds?: string[];
+    readerPolicy?: string;
     topic?: string;
     platform?: ContentPlatform;
     channelScope?: ChannelScope;
@@ -171,7 +177,7 @@ export async function queryFeedCandidates(
     visibility?: BatchMembership;
   },
 ): Promise<FeedCandidateRow[]> {
-  const lanes = input.includeNews ? ["discussion", "release", "news"] : ["discussion", "release"];
+  const lanes = input.includeNews ? ["discussion", "release", "news", "monitor_only"] : ["discussion", "release", "monitor_only"];
   const excludeIds = input.excludeContentIds ?? [];
   const mutedSources = input.mutedSourceIds ?? [];
   const mutedAuthors = input.mutedAuthors ?? [];
@@ -191,7 +197,11 @@ export async function queryFeedCandidates(
     input.topic ?? null,
     input.platform ?? null,
     input.language ?? null,
-    Math.min(400, Math.max(20, input.limit)),
+    Math.min(480, Math.max(1, input.limit)),
+    input.asOf ?? new Date(),
+    input.seed ?? 'feed-v3',
+    input.contentIds ?? null,
+    input.readerPolicy ?? null,
   ];
   const visSql = input.visibility
     ? ` AND ${input.visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
@@ -207,54 +217,24 @@ export async function queryFeedCandidates(
       : "";
 
   const { rows } = await pool.query(
-    `WITH visible AS (
+    `WITH visible AS MATERIALIZED (
        SELECT DISTINCT ON (c.id)
-         c.id,
-         c.source_id AS platform_id,
-         s.code AS platform,
-         c.kind,
-         c.external_id,
-         c.title,
-         c.clean_excerpt,
-         c.url,
-         c.permalink,
-         c.language,
-         c.created_at_source,
-         c.first_seen_at,
-         c.content_media,
-         c.author_handle,
-         c.content_author->>'handle' AS author_fallback,
-         c.content_author->>'displayName' AS author_json_name,
-         c.content_author->>'avatarUrl' AS author_json_avatar,
-         c.community_name,
-         c.platform_details->>'flair' AS flair,
-         c.card_layout,
-         c.intent_tag,
-         c.hashtags,
-         c.has_media,
-         c.primary_media_url,
-         c.external_domain,
-         c.metric_score,
-         c.metric_comments,
-         c.metric_views,
-         c.metric_likes,
-         c.metric_reposts,
-         c.upvote_ratio,
-         c.engagement_score,
-         c.discussion_ratio,
-         c.velocity_score,
-         cs.id AS collection_source_id,
-         cs.label AS source_label,
-         cs.tier AS source_tier,
-         cs.source_group,
-         cs.feed_lane
+         c.id,c.source_id platform_id,c.created_at_source,c.first_seen_at,c.engagement_score,c.velocity_score,
+         cs.id collection_source_id,cs.label source_label,cs.tier source_tier,cs.source_group,cs.feed_lane,cs.reader_policy,
+         CASE WHEN cs.reader_policy='updates' AND c.title ~* '(alpha|beta|\\mrc[0-9]|nightly|prerelease)'
+           THEN cs.id::text || ':' || to_char(COALESCE(c.created_at_source,c.first_seen_at) AT TIME ZONE 'UTC','YYYY-MM-DD')
+           ELSE c.id::text END release_group
        FROM content c
        JOIN source s ON s.id = c.source_id
        JOIN content_discovery d ON d.content_id = c.id
        JOIN collection_source cs ON cs.id = d.collection_source_id
        WHERE c.availability = 'available'
          AND c.kind IN ('post', 'article')
-         AND COALESCE(c.created_at_source, c.first_seen_at) >= NOW() - ($3::integer * interval '1 hour')
+         AND COALESCE(c.created_at_source, c.first_seen_at) >= $12::timestamptz - ($3::integer * interval '1 hour')
+         AND COALESCE(c.created_at_source, c.first_seen_at) < $12::timestamptz
+         AND c.first_seen_at <= $12::timestamptz
+         AND ($14::uuid[] IS NULL OR c.id=ANY($14))
+         AND ($15::text IS NULL OR cs.reader_policy=$15)
          AND cs.state = 'active'
          AND cs.feed_lane = ANY($2::text[])
          AND ($1::uuid[] IS NULL OR cs.id = ANY($1))
@@ -266,14 +246,30 @@ export async function queryFeedCandidates(
          AND ($9::text IS NULL OR s.code = $9)
          AND ($10::text IS NULL OR c.language = $10)${scopeSql}${followingSql}${visSql}
        ORDER BY c.id, (CASE cs.tier WHEN 'T1' THEN 3 WHEN 'T1_5' THEN 2 ELSE 1 END) DESC, cs.id
+     ), releases AS (
+       SELECT *,row_number() OVER(PARTITION BY release_group ORDER BY COALESCE(created_at_source,first_seen_at) DESC,id) release_rank FROM visible
+     ), layered AS (
+       SELECT v.*, CASE
+         WHEN COALESCE(created_at_source,first_seen_at)>=$12::timestamptz-interval '72 hours' THEN 0
+         WHEN COALESCE(created_at_source,first_seen_at)>=$12::timestamptz-interval '7 days' THEN 1
+         WHEN COALESCE(created_at_source,first_seen_at)>=$12::timestamptz-interval '30 days' THEN 2 ELSE 3 END AS age_layer
+       FROM releases v WHERE release_rank=1
+     ), shortlist AS (
+       SELECT *,row_number() OVER(PARTITION BY age_layer ORDER BY md5(id::text || $13::text)) layer_rank FROM layered
+     ), picked AS (
+       SELECT * FROM shortlist ORDER BY layer_rank,age_layer LIMIT $11
      )
-     SELECT v.*,
+     SELECT v.*,s.code platform,c.kind,c.external_id,c.title,c.clean_excerpt,c.url,c.permalink,c.language,
+       c.content_media,c.author_handle,c.content_author->>'handle' author_fallback,
+       c.content_author->>'displayName' author_json_name,c.content_author->>'avatarUrl' author_json_avatar,
+       c.community_name,c.platform_details->>'flair' flair,c.card_layout,c.intent_tag,c.hashtags,c.has_media,c.primary_media_url,c.external_domain,
+       c.metric_score,c.metric_comments,c.metric_views,c.metric_likes,c.metric_reposts,c.upvote_ratio,c.discussion_ratio,
        ap.display_name AS author_display_name,
        ap.avatar_url AS author_avatar_url,
        COALESCE(ap.verified, FALSE) AS author_verified,
        ap.followers_count AS author_followers_count
-     FROM visible v
-     LEFT JOIN content_author_profile ap ON ap.platform_id = v.platform_id AND ap.author_handle = v.author_handle
+     FROM picked v JOIN content c ON c.id=v.id JOIN source s ON s.id=c.source_id
+     LEFT JOIN content_author_profile ap ON ap.platform_id = v.platform_id AND ap.author_handle = c.author_handle
      ORDER BY (v.engagement_score + v.velocity_score) DESC, COALESCE(v.created_at_source, v.first_seen_at) DESC, v.id
      LIMIT $11`,
     values,
@@ -318,7 +314,7 @@ export async function loadFeedObservationHistory(
        JOIN collection_source cs ON cs.id=o.collection_source_id
        CROSS JOIN LATERAL (SELECT COALESCE(o.source_observed_at, o.fetched_at) AS at) observed
        WHERE o.content_id = ANY($1::uuid[])
-         AND cs.state = 'active' AND cs.feed_lane IN ('discussion', 'release')
+         AND cs.state = 'active' AND cs.feed_lane IN ('discussion', 'release', 'news', 'monitor_only')
          AND ($2::uuid[] IS NULL OR o.collection_source_id = ANY($2))
          AND observed.at BETWEEN $3::timestamptz - interval '48 hours' AND $3
          AND o.fetched_at <= $3
@@ -367,7 +363,7 @@ export async function loadPlatformEngagementBaselines(
        AND COALESCE(c.created_at_source, c.first_seen_at) >= NOW() - interval '7 days'
        AND EXISTS (
          SELECT 1 FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id
-         WHERE d.content_id=c.id AND cs.state='active' AND cs.feed_lane IN ('discussion','release','news')
+         WHERE d.content_id=c.id AND cs.state='active' AND cs.feed_lane IN ('discussion','release','news','monitor_only')
            AND ($1::uuid[] IS NULL OR cs.id=ANY($1::uuid[]))${visSql}
        )
      GROUP BY s.code`,

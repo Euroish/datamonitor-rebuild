@@ -25,7 +25,7 @@ const SENSITIVE_READ_OWNERS: Record<string, string> = {
 const EXPLICIT_OWNERS: Array<{ match: RegExp; owner: string }> = [
   { match: /^app_[a-z0-9_]+$/, owner: "access" },
   { match: /^doc_page$/, owner: "docs" },
-  { match: /^(?:content|content_discovery|content_observation|content_author_profile|content_text_feature|content_translation|public_content_search_document)$/, owner: "content" },
+  { match: /^(?:content|content_discovery|content_observation|content_author_profile|content_text_feature|content_translation(?:_task|_work|_usage)?|public_content_search_document)$/, owner: "content" },
   { match: /^(?:source|collection_source|collection_batch(?:_item)?|source_.+|plan_collection_policy|user_provider_usage|user_source_subscription)$/, owner: "collection" },
   { match: /^monitor_project(?:_source|_batch)?$/, owner: "projects" },
   { match: /^(?:content_saved_query|content_annotation)$/, owner: "workspace" },

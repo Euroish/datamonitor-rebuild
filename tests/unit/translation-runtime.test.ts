@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
-import { createTranslationQueue } from "../../src/platform/translation-queue";
-import { createMTranServerTranslator } from "../../src/platform/text-translator";
+import { createMTranServerTranslator, createTranslatorFromEnv } from "../../src/platform/text-translator";
 import { translationSegments } from "../../src/shared/text/translation-segments";
 import { researchTranslationCatalog } from "../../src/modules/research/translation-catalog";
 
@@ -11,7 +10,7 @@ const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 test("translation HTTP slots cover response consumption and cancellation", async () => {
   let calls = 0;
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
-  const translator = createMTranServerTranslator({ baseUrl: "http://localhost", timeoutMs: 2000, fetcher: async () => {
+  const translator = createMTranServerTranslator({ baseUrl: "http://localhost", timeoutMs: 2000, maxConcurrency:2, fetcher: async () => {
     calls++;
     return new Response(new ReadableStream({ start(controller) { streams.push(controller); } }));
   } });
@@ -30,37 +29,14 @@ test("translation HTTP slots cover response consumption and cancellation", async
   await Promise.all([second, third]);
 });
 
-test("one bounded queue admits atomically, shares work, yields prewarm, and drains publication on stop", async () => {
-  const started: string[] = [];
-  const releases = new Map<string, () => void>();
-  const queue = createTranslationQueue({ provider: "fixture", enabled: true, async translateTexts(input) {
-    const text = input.texts[0];
-    started.push(text);
-    await new Promise<void>(resolve => {
-      releases.set(text, resolve);
-      input.signal!.addEventListener("abort", () => resolve(), { once: true });
-    });
-    return [`中文:${text}`];
-  } });
-  const submit = (user: string | null, keys: string[]) => queue.submit({ user, work: keys.map(key => ({ key, text: key })),
-    validate: async () => {}, publish: async () => {} });
-  submit(null, ["prewarm-a", "prewarm-b"]);
-  await tick();
-  assert.deepEqual(started, ["prewarm-a"]);
-  submit("a", ["user-a"]);
-  submit("b", ["user-a"]);
-  await tick();
-  assert.deepEqual(started, ["prewarm-a", "user-a"], "shared input invokes the translator once");
-  assert.equal(queue.stats().entries, 3);
-  assert.throws(() => submit("a", Array.from({ length: 8 }, (_, i) => `overflow-${i}`)), { statusCode: 429, retryAfterSeconds: 1 });
-  assert.equal(queue.stats().entries, 3);
-  for (let i = 0; i < 3; i++) submit(`bulk-${i}`, Array.from({ length: 8 }, (_, j) => `bulk-${i}-${j}`));
-  assert.throws(() => submit("full", Array.from({ length: 6 }, (_, i) => `full-${i}`)), { statusCode: 503 });
-  assert.equal(queue.stats().entries, 27);
-  assert.equal(queue.stats().active, 2);
-  await queue.stop();
-  assert.equal(queue.stats().entries, 0);
-  assert.throws(() => submit("later", ["later"]), { statusCode: 503 });
+test('MTran defaults to eight slots and rejects concurrency outside 1..8',()=>{
+  assert.equal(createMTranServerTranslator({baseUrl:'http://localhost'}).maxConcurrency,8);
+  assert.equal(createMTranServerTranslator({baseUrl:'http://localhost',maxConcurrency:8}).maxConcurrency,8);
+  assert.throws(()=>createMTranServerTranslator({baseUrl:'http://localhost',maxConcurrency:9}),/1 to 8/);
+});
+
+test('translator configuration rejects unsupported providers',()=>{
+  assert.throws(()=>createTranslatorFromEnv({TRANSLATOR_PROVIDER:'unsupported'}),/Unsupported TRANSLATOR_PROVIDER/);
 });
 
 test("body segmentation is lossless, bounded, versioned, and research glosses retain query tokens and evidence offsets", () => {

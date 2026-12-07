@@ -3,10 +3,9 @@ import {
   bootstrapOwner,
   mfaConfig,
 } from "../../../src/modules/access/index";
-import { startFeedTranslationPrewarmer } from "../../../src/modules/feed/index";
-import { createCredentialVault } from "../../../src/modules/collection/index";
+import { contentVisibility, createCredentialVault } from "../../../src/modules/collection/index";
 import { createProviders } from "../../shared/providers";
-import { createDatabaseCpuExecutor } from "../../../src/modules/research/index";
+import { validateResearchTranslationReference, createDatabaseCpuExecutor } from "../../../src/modules/research/index";
 import { refreshBrowserActor } from "../../../src/modules/access/index";
 import { createTranslatorFromEnv } from "../../../src/platform/text-translator";
 import { createContentTranslationRuntime } from "../../../src/modules/content/index";
@@ -25,7 +24,6 @@ export async function main() {
   const mfa = mfaConfig(process.env);
   if (mfa && new URL(origin).protocol !== "https:") throw new Error("Administrator MFA requires HTTPS");
   const pool = createPool(undefined, 6);
-  const workerPool = createPool(undefined, 1);
   const cpuExecutor = createDatabaseCpuExecutor(pool);
   const started: Array<() => Promise<void>> = [() => cpuExecutor.stop()];
   try {
@@ -46,7 +44,8 @@ export async function main() {
         strongerPasswords,
       );
     }
-    const translator = createContentTranslationRuntime(createTranslatorFromEnv(process.env), refreshBrowserActor);
+    const translator = createContentTranslationRuntime(createTranslatorFromEnv(process.env), refreshBrowserActor,undefined,
+      {visibility:contentVisibility,validateResearch:validateResearchTranslationReference});
     const app = await buildApp({
       pool,
       backgroundTasks: false,
@@ -78,18 +77,15 @@ export async function main() {
       host: process.env.HOST ?? "127.0.0.1",
       port: Number(process.env.PORT ?? 3000),
     });
-    const translationPrewarmer = startFeedTranslationPrewarmer(workerPool, translator,
-      error => app.log.error({ err: error }, "Feed translation prewarm failed"));
-    started.push(() => translationPrewarmer.stop());
     let stopping = false;
     const stop = async () => {
       if (stopping) return;
       stopping = true;
       const deadline = setTimeout(() => process.exit(1), 150_000);
       deadline.unref();
-      await Promise.all([app.close(), translationPrewarmer.stop()]);
+      await app.close();
       await cpuExecutor.stop();
-      await Promise.all([pool.end(), workerPool.end()]);
+      await pool.end();
       clearTimeout(deadline);
     };
     process.once("SIGTERM", () => {
@@ -100,7 +96,7 @@ export async function main() {
     });
   } catch (error) {
     for (const close of started.reverse()) await close().catch(() => {});
-    await Promise.all([pool.end(), workerPool.end()]);
+    await pool.end();
     throw error;
   }
 }

@@ -6,7 +6,8 @@ import type { ContentTranslationDto } from "../../packages/contracts/src/content
 import type { FeedStreamResponse } from "../../packages/contracts/src/feed";
 import { webSource } from "../../src/connectors/web/sources";
 import { bootstrapOwner, refreshBrowserActor } from "../../src/modules/access/index";
-import { commitContentBatch, prepareContentBatch, createContentTranslationRuntime } from "../../src/modules/content/index";
+import { contentVisibility } from '../../src/modules/collection/index';
+import { commitContentBatch, prepareContentBatch, createContentTranslationRuntime, startContentTranslationWorker } from "../../src/modules/content/index";
 import { prewarmTopFeedTranslations } from "../../src/modules/feed/index";
 import type { TextTranslator } from "../../src/platform/text-translator";
 import { transaction } from "../../src/storage/db";
@@ -217,7 +218,10 @@ test("PG16 R Trans: reads stay cache-only; explicit submissions, body pages, ver
     },
   };
 
-  const runtime = createContentTranslationRuntime(spyTranslator, refreshBrowserActor);
+  const runtime = createContentTranslationRuntime(spyTranslator, refreshBrowserActor,undefined,{visibility:contentVisibility});
+  const translationWorker=startContentTranslationWorker(db.pool,runtime,error=>{throw error;});
+  const pending=async()=>Number((await db.pool.query("SELECT COUNT(*)::int n FROM content_translation_work WHERE status IN ('queued','running')")).rows[0].n);
+  t.after(()=>translationWorker.stop());
   const app = await buildApp({
     pool: db.pool,
     origin,
@@ -231,13 +235,11 @@ test("PG16 R Trans: reads stay cache-only; explicit submissions, body pages, ver
 
   const cookie = await registerAndCookie(app, origin, "reader@m4.test", "viewer-pass-123");
   const waitReady = async (id: string, variant = "card") => {
-    for (let i = 0; i < 100; i++) {
-      const response = await app.inject({ url: `/v1/content/${id}/translation?variant=${variant}` });
-      assert.equal(response.statusCode, 200, response.body);
-      if (response.json().status === "ready") return response.json() as ContentTranslationDto;
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    assert.fail("translation did not complete");
+    for(let i=0;i<200&&await pending();i++)await new Promise(resolve=>setTimeout(resolve,20));
+    const response=await app.inject({url:`/v1/content/${id}/translation?variant=${variant}`});
+    assert.equal(response.statusCode,200,response.body);
+    assert.equal(response.json().status,'ready');
+    return response.json() as ContentTranslationDto;
   };
   const submit = (dto: ContentTranslationDto) => app.inject({ method: "POST", url: "/v1/content/translations",
     headers: { origin, cookie }, payload: { items: [{ contentId: dto.contentId, variant: dto.variant,
@@ -417,7 +419,7 @@ test("PG16 R Trans: reads stay cache-only; explicit submissions, body pages, ver
   });
   const prewarmResult = await prewarmTopFeedTranslations(db.pool, runtime, { topWindow: 20, maxItems: 5 });
   assert.equal(prewarmResult.submitted, 1);
-  for (let i = 0; i < 100 && runtime.stats().entries; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  for (let i = 0; i < 100 && (await pending()); i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(translatorCalls > detailCalls);
 
   // Default 60-item window must allocate fragments to the first candidates,
@@ -437,11 +439,11 @@ test("PG16 R Trans: reads stay cache-only; explicit submissions, body pages, ver
     await client.query("UPDATE content SET engagement_score=1000 WHERE external_id LIKE 'https://news.example.org/warm-%'");
   });
   assert.deepEqual(await prewarmTopFeedTranslations(db.pool, runtime), { scanned: 60, submitted: 4 });
-  for (let i = 0; i < 100 && runtime.stats().entries; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(runtime.stats().entries, 0);
+  for (let i = 0; i < 100 && (await pending()); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal((await pending()), 0);
   const firstRoundCalls = translatorCalls;
   assert.deepEqual(await prewarmTopFeedTranslations(db.pool, runtime), { scanned: 60, submitted: 4 });
-  for (let i = 0; i < 100 && runtime.stats().entries; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  for (let i = 0; i < 100 && (await pending()); i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(translatorCalls > firstRoundCalls, "cached first four candidates must not starve the remaining window");
 
   await db.pool.query("UPDATE content SET body_text='Edited English body, with the original evidence replaced.' WHERE id=$1", [enCard.id]);
