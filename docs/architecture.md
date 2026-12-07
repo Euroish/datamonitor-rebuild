@@ -1,65 +1,147 @@
 # 后端架构
 
-源码是系统行为的唯一真源。本文说明当前已部署后端的运行拓扑、模块所有权、事务路径与已知架构瓶颈。运行实测见[当前状态](status.md)，治本改造计划见[主开发路线](plans/v2-reconstruction.md)与[R6 计划](plans/deep-analysis-r6.md)。
+**V3 建设专业数据分析底座。** 后端保留七类分析模块和完整自定义 Scope。预计算层、即时聚合和深度分析引擎共用数据口径。
 
-## 1. 运行拓扑与资源边界
+当前源码仍采用单进程。下文分别标明当前实现和目标设计。生产快照见 [状态](status.md)。实施顺序见 [V3 总方案](plans/backend-consolidation-v3.md)。
 
-系统基于 Fastify 5、TypeBox 与 PostgreSQL 16 构建，部署在 4 vCPU / 3.8 GiB 单机。单个 Node 进程承载 HTTP 服务、采集 Worker、监测刷新、研究任务运行时与清理循环。
-
-- **数据库连接池：** HTTP 池上限 8，后台池上限 4。连接池仅隔离连接数，不隔离 PG CPU 或磁盘 I/O。
-- **共享 CPU 执行器（待 R6.0 升级）：** 当前配置 1 槽运行、2 槽等待，且部分调用在槽内等待 SQL 加载并按次创建/销毁 `Worker` 线程。R6.0 将其重构为“SQL 并发闸门与 CPU 槽彻底分离 + 2-Worker 常驻轻线程池”。
-- **网络与采集出口：** Compose 将 App 与 Caddy 置于内网代理链路。仅 App 接入 Apify Relay 私网，原始 Apify 令牌不进入 App 镜像或环境。详见[生产运行手册](plans/production-readiness.md)。
-- **资源预算：** App 限额 1.5 GiB、DB 限额 1.35 GiB。生产 DB 容器须在 R6.0 同步生效 `docker-compose.yml` 的 `shared_buffers=512MB`、`work_mem=16MB`、`random_page_cost=1.1` 参数。
+## 1. 当前实现
 
 ```text
-客户端 → Caddy (/api/v1) → Fastify 5 → 已授权 SQL 读 / 显式任务写入 → PG16
-                                                  ↑                     ↓
-外置采集 → 限来源 ingest Key → commitContentBatch ← 采集 Worker ← source_collection_job
-                                                  │              ↕
-                                                  │        供应商 Run / Dataset
-                                                  └→ 内容、发现、观测、批次、派生读模型
+Web → Caddy → API 进程 → PG16
+                 ├─ collection 调度与执行
+                 ├─ monitor Rollup 与水合
+                 ├─ research 任务与双 CPU 线程
+                 ├─ 翻译内存队列 → MTran
+                 └─ 预热、清理与 3 个 LISTEN
 ```
 
-[应用装配](../apps/api/src/server.ts)统一管理 HTTP、双连接池、CPU 执行器与所有后台句柄的启动和优雅关停。数据库作业表状态才是唯一事实，PG `LISTEN/NOTIFY` 用于低开销唤醒。
+- `apps/api/src/server.ts` 创建 API pool=8 和后台 pool=4。
+- `app.ts` 在 onReady 启动研究任务。
+- 两个 CPU 线程常驻。空闲 lane 可借用。
+- 采集、研究、Rollup、预热和续租共享后台连接。
+- `storage/db.ts` 默认 SQL 期限 10s，lock 期限 3s。
+- 研究已支持 discovery、sentiment、topic_modeling 三类持久任务。
+- 同步 discovery/mention-matrix 使用 1 小时结果与证据表。
+- 研究发布持任务行锁执行重验。该过程阻塞另一连接的心跳。
+- Rollup 只实现 monitor producer。日桶约 30 天，6h 桶约 14 天。
+- 日桶复制整窗词项。6h 词项为空。
+- Feed 强制 publicOnly，并排除 monitor_only lane。
+- 翻译缓存已持久化。待译任务仍驻内存。
 
 ## 2. 模块与表所有权
 
-系统按数据所有权划分模块。跨模块调用必须通过公开 `index.ts`。写操作归唯一表所有者；普通业务表允许权限受控的跨域 SQL 读取，凭证与会话表禁止跨域读取。
-
-| 模块 | 拥有的数据与对外职责 |
+| 模块 | 职责 |
 |---|---|
-| `access` | 用户、密码、会话、Machine Key、邀请、MFA 与访问审计。 |
-| `content` | canonical 内容、发现、观测、作者档案与搜索投影。唯一内容写入口 `commitContentBatch` 与可见内容读取。 |
-| `collection` | 采集来源、供给注册表、采集任务与 Run、批次成员、预算、raw 归档与供给凭证。连接器仅做协议归一化，不直接写库。 |
-| `projects` | 内部项目、来源/批次成员与访问权限。不拥有分析算法，不扩为通用项目管理平台。 |
-| `research` | 唯一授权范围解析、快照统计、探索、共现矩阵、异步任务、结果与证据索引。R6.0 将清理死表 `intel_research_cache` 与零消费旧项目 L1/L2 冗余路径。 |
-| `intelligence` | 监测器配置、目标编译、用量、聚合刷新、选帖水合与开放话题目录。建源与调度委托 `collection`。 |
-| `feed` | Stories / Stream / Hot 专用读模型、栏目洞察与曝光事件。收藏现态统一读取 `workspace`。 |
-| `workspace` | 个人保存查询、收藏与标注（收藏唯一现态真源）。 |
-| `docs` | 产品文档正文、版本与附件元数据。 |
-| `apps/api` / `platform` / `shared` | 进程装配、无业务平台原语（Worker 池/并发闸门）、无数据库依赖纯算法。 |
+| access | 身份、会话、Machine Key、MFA、授权与审计 |
+| collection | 来源、采集任务、Run、批次、预算、费用与 raw |
+| content | canonical、discovery、observation、授权内容查询、特征与翻译 |
+| intelligence | monitor、社区、集合、预计算层与脏桶 |
+| research | 分析运行、模块结果、抽样、原文证据和导出 |
+| projects | 项目成员与项目范围 |
+| feed | 阅读召回、排序和行为 |
+| workspace | 收藏、笔记和保存查询的现态 |
+| platform / shared | 执行原语 / 无数据库依赖的算法 |
+| apps/api / apps/worker | HTTP 装配 / 后台装配 |
 
-机械校验由[依赖规则](../.dependency-cruiser.cjs)与[表所有权脚本](../scripts/check-table-ownership.ts)在 `npm run lint:arch` 强制执行。
+所有者执行本域写入。跨域调用公开 `index.ts`。`commitContentBatch` 保持唯一内容写入口。
 
-## 3. 核心路径与事务边界
+## 3. V3 目标数据链
 
-### 3.1 内容写入与去重
+```text
+唯一内容写入口
+  → canonical / discovery / observation / 现有来源 revision
+  → 共享文本特征
+  ├─ 脏桶 → 日聚合 → 固定窗结果 → 常规图表
+  └─ 授权 Scope → 输入 manifest
+                   ├─ trends / facets / topics / sentiment
+                   ├─ pain_points / comparison / evidence
+                   └─ 模块结果复用 → 所选模块报告与导出
+```
 
-- 平台级 canonical 内容与采集发现（`content_discovery`）分离存储。多来源或多次查询命中同一帖时共享 canonical 记录，各自保留发现与观测归属。
-- `commitContentBatch` 在单次事务内完成版本比较、发现/观测写入、检索投影更新、批次关联与来源证据版本推进；R6.0 起同步写入 `has_text`/`eligible_text` 元数据列以消除查询期 TOAST 扫描。
-- 同版本冲突拒绝写入；旧数据不能覆盖新证据或复活已删除内容。
+### Scope 与 SQL
 
-### 3.2 付费采集与 raw 保真
+Scope 支持授权全库、社区、monitor、平台、来源、批次、作者、关键词、时间和内容过滤。
 
-- 入队验权，派发重验并原子预扣预算，租约锁定写回权。远端网络请求不包含在数据库事务内。
-- 已知 Run ID 仅续读原 Run；未决启动或 `unknown` 禁止自动重放或换源重购。
-- Kaix 与 Red Crawler 共享 Apify Run 槽；确认远端终态后释放 Run 槽并进入 Dataset 回收，回收积压反压新启动。
-- 内容准备、哈希与 raw 压缩在锁外 CPU Worker 完成；事务内重验租约与额度后，原子提交 raw、内容、成员与 checkpoint。
-- raw 默认保留 30 天，到期即在读取与本地重映射硬拒，后台分批清理载荷。
+research 复用现有 monitor/project/adhoc 权限解析。content 保持叶子域，并提供基础内容选择能力。授权与项目范围沿用装配注入。
 
-### 3.3 分析读取、短期结果与持久任务
+research 和 intelligence 共用基础谓词、选择器与纯算法。现有门禁允许业务表跨域 SELECT/JOIN。写入仍归表所有者。
 
-- **同步分析：** 受请求总期限（25 秒 HTTP、22 秒分析预算、8 秒单条 SQL）约束。`discovery` 与 `mention-matrix` 在 repeatable-read 只读快照内执行全范围统计与 5,000 条分层取样，结果与证据索引保存 1 小时（每主体最多 32 份），分页与人工判断不再重算语料。
-- **异步持久任务（`intel_research_task`）：** 采用短事务认领、租约与代次栅栏，重启可恢复本地计算；R6.0 补齐部分索引与 `LISTEN/NOTIFY`，R6.1 扩展支持监测器范围。
-- **授权与输入重验：** 所有派生结果发布与读取均重验当前主体权限、范围与输入指纹；任一依赖失效即拒绝整份结果。
-- **轻读隔离：** Feed 基础读与 Stories 正文不等待重洞察或翻译；监测刷新在提交后由独立异步循环合并补扫。
+SQL 先收窄 ID，再去重和聚合。执行器最后水合正文。社区 WHERE 在 TopN 之前生效。状态读取保持轻量。
+
+### 预计算层
+
+日桶保留 180 天。单次展示与分析窗口最多 90 天。额外历史桶支持前窗比较。
+
+全部社区维护常规 7/30/90 天图表。30 社区与活跃 monitor 优先维护主题、情绪和痛点结果。后台使用持久脏桶和游标分批更新。
+
+独立作者、p90 和 union 去重按完整 Scope 计算。词项返回 DF 与有效文本分母。后台处理固定窗的首尾部分桶。
+
+### 深度分析引擎
+
+用户可单选或组合七类分析模块。模块共用输入 manifest。模块分别保存参数、方法、状态、覆盖和证据。
+
+算法固定为共享中英分词、稀疏 TF-IDF/NMF、类级短语、词典情绪和现有需求/共现算法。
+
+默认按平台、社区和 UTC 日分层抽样。总体统计覆盖完整 Scope。全量文本沿用 10k/16MiB 边界。
+
+模块结果与证据扩展现有 analysis_result/evidence。内容归属沿用现有 task_item。共享纯算法进入 shared/text。
+
+预计算使用自身的 owner/public 领域入口。交互研究继续验证浏览器执行会话。
+
+### 版本与证据
+
+scopeKey 标识查询意图。预设窗以 7d/30d/90d 保持稳定。绝对边界和 snapshotAt 进入 inputSnapshotId。
+
+dataRevision 复用来源 evidence_revision。aclRevision 取当前授权指纹。methodVersion 使用算法版本常量。模块缓存键包含输入、模块、参数与方法。
+
+每个图表节点返回 evidenceRef。证据保留内容 ID、发布时间、投影 hash 和 UTF-16 偏移。读取时重新验证授权与原文版本。
+
+## 4. V3 目标进程
+
+```text
+Caddy → API：鉴权、参数、即时小查询、预计算读取、任务提交
+         pool 6
+            │
+           PG16
+            │
+Worker：control pool 1 + data pool 2 + 现有 3 条 LISTEN
+  ├─ collection IO 3
+  ├─ translation IO 2，预热≤1
+  ├─ fast CPU 1：采集准备
+  ├─ long CPU 1：分析模块与特征
+  └─ Rollup / 清理：低优先级分批
+```
+
+重 SQL 并发为 1。另一 data 连接处理短提交。control 连接处理认领、续租与取消。
+
+认领事务保持短小。CPU 和网络调用在事务外执行。重验移出任务行锁。发布复用现有 lease_token 和 retry_count。
+
+先修原链路，再拆完整 API/Worker 切片。构建、架构检查、Compose 和关停同步接入 Worker。
+
+旧同步响应保留 200 与原错误语义。新异步协议使用新入口。Phase 3 接通统一 Worker 后移除 API 重计算线程。Phase 5 再迁移翻译与预热。
+
+## 5. 资源与费用
+
+迁移期容器预算为 API 384MiB、Worker 768MiB、MTran 512MiB、PG 1350MiB、代理128MiB、出口192MiB。合计3334MiB。
+
+NMT 验收并退出 MTran 后，Worker 可放宽至1280MiB。宿主设计余量保持约577MiB。
+
+PG 保持 shared_buffers=512MB。目标全局 work_mem=4MB。单重查询局部最多 16MB。
+
+Free/Pro/Owner 采集日额度分别为 5,000/10,000/null。所有采集入口共用原子预扣。Owner 继续受并发、速率、有界计划和费用确认约束。
+
+翻译采用持久 task/work 与共享片段缓存。专用 Google NMT 接口验收后接替 MTran。现有 TextTranslator 接口承接适配器。
+
+任务记录私有文本外发授权、字符量和调用结果。GCP 服务、Key、出口与预算属于独立部署清单。
+
+## 6. 验收重点
+
+1. 锁竞争结束后，心跳与发布保持正确。
+2. 同 Scope 的各接口返回相同计数。
+3. 七模块均可独立运行。
+4. 90 天样本与时间曲线保持覆盖。
+5. 任意分析节点可钻取原文证据。
+6. 预计算首屏 p95≤1s。
+7. 混合负载维持零 5xx 与有界 RSS。
+
+具体文件、迁移、回退和阶段门禁见 [V3 总方案](plans/backend-consolidation-v3.md)。前端由用户在后端验收后主导重构。

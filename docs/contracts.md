@@ -1,76 +1,184 @@
 # 数据与 API 契约
 
-本文描述仓库 `main` 的已实现语义，持续部署版本与实测边界见[状态页](status.md)。完整端点与参数以 `GET /v1/openapi.json`、实际路由注册及 [TypeBox 契约](../packages/contracts/src/) 为准。`npm run check:openapi` 验证路由注册与鉴权；本文只补充 schema 无法表达的语义。未发布的分析与前端演进规划见 [R6 深层分析计划](plans/deep-analysis-r6.md) 与 [R7 Web 产品化计划](plans/web-productization-r7.md)，不能将规划设计当作已发布接口。
+**本文件先记录 `main@e3b6f5f` 的已实现语义，再给出目标消费入口。** 生产镜像、产物与数据见 [状态](status.md)。完整路由与 schema 以 [TypeBox](../packages/contracts/src/)、实际注册和 `/v1/openapi.json` 为准。
+
+V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可单独调用或组合七类分析模块。完整目标设计见 [专业后端 V3](plans/backend-consolidation-v3.md)。客户端经同源 `/api/v1` 访问服务端 `/v1`。
 
 ## 1. 内容、来源与时间
 
-- 平台是 Reddit、X、Bluesky、Web；同平台可以有多个供应商。采集来源 `collection_source` 的身份是 `(platform_id, primary_provider, content_kind, target)`，创建后 `deliveryMode` 不变。`usageDomain` 是管理工作区，`feedLane` 是分发政策；省略可选字段的 PATCH 保留原值。
-- 内容按 `(source_id, kind, external_id)` 去重。`content.source_id` 指平台命名空间表 `source`，**不是** `collection_source.id`：多个关键词或供应商命中同一帖可以共享同一条内容，但归属仍分别存到 `content_discovery`。外部 ID 为字符串；版本按照观测时间、采集时间及证据键比较。同版本冲突拒绝，旧数据不能使已删除内容复活。`textState` 区分正文完整度，摘要不冒充全文。
-- 观测按内容、来源、供应商和证据键唯一；同载荷重放不更新，同键异值拒绝。发布时间、源端观测时间、采集时间分别记录，未知不填造。
-- 批次型项目只读启用且已授权的批次。Viewer 只能看共享或本人批次；查询在同一个 discovery 上求批次、来源范围和过滤条件的交集。
+- 内容唯一键为 `(source_id,kind,external_id)`；`content.source_id` 指平台 `source`，采集来源为 `collection_source`。多个来源发现同一内容共享 canonical，分别保留 discovery、observation 和批次归属。
+- 来源身份为 `(platform_id,primary_provider,content_kind,target)`，deliveryMode 创建后固定。usageDomain、feedLane 当前分别承担管理域和分发用途。PATCH 省略可选字段保留原值。
+- 内容版本按观测时间、采集时间和证据键比较。同版本异值拒绝，旧版本保持较新证据和删除状态。观测同键重放幂等、异值拒绝。
+- 发布时间、来源观测、采集时间各自保存。`textState` 表达已存文本完整度。RSS 摘要按摘要展示。正文/线程 GET 只读已存授权内容，缺父节点返回 `contextMissing`。
+- 研究时间依据为 published、collected、published_at_or_first_seen。后者使用发布时间优先、first_seen 兜底。窗口采用 UTC 半开区间 `[from,to)`。
+- 批次可见性在同一 discovery 上取来源、批次和过滤交集。Viewer 读取共享或本人批次。显式空数组为空选；省略字段按该接口默认范围解析。
+- 内容检索采用与范围绑定的 keyset 游标；范围变化返回 `409 cursor_scope_changed`。分面与检索使用同一授权谓词。
 
-### 1.1 中文阅读层（R Trans 源码，未部署）
+## 2. 认证、注册与个人数据
 
-- 内容详情、Feed、Hot 与翻译 GET 只读当前原文的有效缓存，不发起模型调用。`card` 为标题与最多三条关键句，`detail` 为扩展摘要，`body` 为已存正文的分段视图，不补采上游全文。正文游标绑定原文版本；每次最多返回 40 个片段，不把摘要当作全文。
-- `POST /v1/content/translations` 仅接受浏览器会话提交的内容 ID、用途、服务端片段 ID 和预期 `sourceVersion`，不接受任意文本或 URL。原文变化返回 `409`，删除或不可读返回 `404`。GET 已移除 `fillMissing`；Machine Key 只能以 `read` scope 及来源交集读取缓存。
-- 项目、监测器与独立任务的 `…/research/tasks/:taskId/translations` 支持 GET/POST。项目与监测器的探索、矩阵另用 `…/research/results/:taskId/translations`，其中路径 ID 为原结果的 `resultId`。GET 返回原文引用、片段状态、代次和输入指纹；POST 必须带回这些标识。`section=summary|terms|evidence` 分别选择展示文本、词形释义或当前证据页。矩阵证据使用原结果的桶索引；不会重新计算分析。
-- 每批共享一次准备与一次发布重验。研究沿用 SQL 闸门和原对象的 `404/409/410` 语义。翻译不改变分析状态、英文查询标识或原文引用偏移；译文不使用英文偏移截取。首期仅处理英文到简体中文，代码、标识及其他语言保留原文。
-- `ready` 表示有效缓存，`pending` 仅表示当前进程已受理，`deferred` 表示未受理，`not_needed` 表示无需翻译，`unavailable` 带分类原因与可重试提示。全部无需补译时 POST 返回 `200`；已受理返回 `202`；用户容量满为 `429`，全站容量满为 `503`，两者带 `Retry-After`。
-- 全站共用 2 个 HTTP 槽，槽覆盖响应消费；预热同时最多 1 个且让位交互。全站最多 32 个去重片段、128 KiB 在途输入；每用户最多 8 个未完成片段；提交最多 40 个片段、64 KiB，单片段最多 4 KiB。等待期限 10 秒，受理后的批次期限 30 秒，HTTP 默认 2 秒。成品持久化 30 天，队列不跨重启保存；关闭页面停止提交与轮询，已受理工作按原期限结束。
-- `MTRAN_MODEL_VERSION` 与分段版本参与缓存键。仅调用配置的自托管 MTranServer，不切换外部模型。关停取消队列与 HTTP 并等待发布事务，清理复用现有维护周期。生产启用仍需真实译文质量与同机性能验收，见 [R Trans 计划](plans/translation-r-trans.md)。
+- 浏览器角色为 Owner/Admin/Viewer；planTier 为 Free/Pro。Machine Key 受主体、scope 和来源交集约束。账户、后台、工作区、配额、凭据及 browserOnly 写入限定浏览器。
+- 只读用 `read`，导出用 `export`。浏览器写请求验证同源 JSON。会话可单独或全部撤销；浏览器退出与 Machine Key 撤销独立。
+- MFA 挑战完成后签发会话；敏感写按生效策略检查近期 TOTP。恢复码用于恢复流程。认证规则保持 [核心不变量](invariants.md)。
+- `GET /v1/auth/session` 返回 `publicRead/publicRegistration/turnstileSiteKey?`。生产邮件注册及公开注册当前关闭，启用步骤见 [生产运行手册](plans/production-readiness.md)。
+- 邮箱注册创建 `viewer/free`，验证后单独登录。start 接收 `{email,proof,invite?}`，先校验 Turnstile，再占共享两槽发信容量。忙时 `503` 且未建挑战。可处理时提交挑战并返回 `202 {accepted:true,challengeId}`，Resend 在事务外异步调用，超时 5 秒。
+- 邮箱已占用、邀请无效、关闭公开注册或邮件额度不足返回同格式随机 challengeId。Turnstile 无效 `422`、供应商不可用 `503`、请求限流 `429`；响应保持邮箱枚举隔离。
+- finish 接收 `{challengeId,code,password}`。code 为六位 ASCII 数字，保留前导零；15 分钟有效，最多 5 次错误。扣减提交后返回统一 `422`。正确验证码通过后检查密码并在事务外计算哈希；建号事务重新锁验挑战/邀请，提交账号、验证邮箱、密码、审计、挑战消费和邀请扣减。
+- 新挑战在同事务内使旧注册挑战失效。锁序为挑战后邀请。验证码以注册专用派生密钥 HMAC 保存。全站滚动 24 小时 100 次、每邮箱 3 次、同邮箱冷却 2 分钟。找回密码和已有账号邮箱验证继续使用链接。
+- 发信明文只留在进程内存/邮件；异常退出后由用户冷却期后重发。关闭注册保留邀请、恢复与现有会话。客户端 challengeId、密码、验证码只存页面内存。
+- 收藏唯一现态为 workspace `content_annotation.favorite`，写入保留 note/revision。Feed events 只记录行为。冲突返回 `409`；收藏列表读 workspace。
 
-## 2. 认证与授权
+## 3. 采集、配额与费用
 
-- Owner/Admin/Viewer 是浏览器角色，Machine Key 是受 scope 与来源约束的调用方。只读内容映射 `read`，导出用 `export`；账户、后台、配额、凭证管理、个人工作区和信息流行为写入拒绝 Machine Key。
-- 浏览器写请求校验同源；登录/注册用同源 JSON。浏览器会话支持单独撤销、全部退出，退出浏览器不撤销 Machine Key。记住登录、空闲和绝对有效期按对应角色策略执行。
-- 邮件挑战单次有效。启用 MFA 后登录 `202` 提示完成认证，完成前不签发会话。敏感写要求配置生效时近期 TOTP；恢复码不能代替 TOTP step-up。
-- 邮件注册支持无邀请码自助创建 `viewer/free`，必须先验证邮箱，完成后另行登录。生产开放需显式配置 `AUTH_EMAIL_ENABLED=true`、`PUBLIC_REGISTRATION_ENABLED=true`、HTTPS、Resend 与 Turnstile；默认关闭，不回退为免验证注册。套餐不会授予管理员权限。
-- 邮件注册 `start` 验证 Turnstile 后返回 `202 { accepted: true, challengeId }`，不等待发信。邮箱不可注册、邀请无效或额度不足时返回同格式随机 ID。共享发信槽忙时返回 `503`，不创建挑战或预留额度；邮件预算为滚动 24 小时全站 100 次、每邮箱 3 次，同邮箱冷却 2 分钟。
-- 邮件注册 `finish` 接收 `{ challengeId, code, password }`。六位 ASCII 数字验证码有效 15 分钟，每个挑战允许 5 次错误输入；扣减次数提交后才返回统一 `422`。正确验证码通过后才检查密码。新挑战获准时替换旧挑战；建号、验证邮箱、写密码与审计、消费挑战和邀请扣减在同一事务中提交。验证码使用注册专用派生密钥计算 HMAC，数据库不存明文。找回密码和已有账号邮箱验证仍使用单次链接。
-- `080` 将未被运营修改的旧种子套餐升级为有界自助策略：Free/Pro 每日请求预留数为 20/100、资源预留单位为 5,000/10,000、单次上限为 2,000/5,000、每帖评论上限为 50/200、项目数为 10/50、单次采集窗口为 30/180 天、启用监测数为 2/10、最短间隔为 24/6 小时；均支持授权导出及显式选择获准备用供应商。供应商仍须在固定白名单内且满足运行启用、凭证和预算，不修改全站预算、既有调度或未决收费任务。已定制的套餐保留原策略，实际值读 `/v1/quotas/summary`。
-- 个人 `quotaOverride` 只存例外字段；未提供的字段实时继承套餐。整个覆盖设为 `null` 恢复继承，覆盖中的 `dailyRequests/dailyResources: null` 则表示不设个人上限，`0` 表示零额度。`PUT /v1/quotas/users/:id` 替换整份稀疏覆盖，套餐更新使用 `revision`。窗口限制仅约束单次采集的 `to-from`，不裁掉库内授权历史；请求/资源预留不等于真实上游调用数、独立内容数或金额。
+### 当前实现
 
-## 3. 采集、检索与导出
+- `/sources/:id/collect` 与 `/ingest` 用 Idempotency-Key，同源同键同体复用，异体 `409`。摄入每批 1..100 条、解压后 ≤1 MiB；受限机器摄入还须绑定来源。
+- 独立研究采集先 POST `/research/collection-plans/preview` 读存量、字段、费用和阻塞，再由用户确认 POST `…/collect`。预览 matchedSource.id 在确认时作为 sourceId。projectId 可省略，此时创建发起人的私有批次。派发重验权限与预算。
+- Free 当前日资源 5,000、日请求 20、单批 2,000、每帖评论 50、项目 10、采集窗口 30 天、启用监测 2、最短周期 24 小时。Pro 对应 10,000/100/5,000/200/50/180 天/10/6 小时；实际策略和稀疏个人覆盖由 quotas summary 返回。
+- quotaOverride 仅存例外字段。整份覆盖为 null 恢复继承；dailyRequests/dailyResources 内的 null 表示个人不限量，0 表示零额度。套餐修改使用 revision。
+- 个人窗口规则作用于新采集请求。授权存量读取按各接口自身窗口执行。当前 monitor dailyItemBudget 默认 1,000、schema 最大 20,000；Owner/Admin 跳过部分个人套餐检查，继续受 monitor/global/provider 条件限制。
+- 全站社媒资源上限现场为 **500,000/日**，代码缺省 20,000。provider 预算分开记录日/月请求及资源预留，实际配置见状态页。
+- 定时、手动、回填、自动水合分别走既有预扣入口；估计资源是有界供给预留，处理、新增、更新、去重、次级评论和真实费用分别记录。`accountingVersion:2` 区分 acceptedPrimary/acceptedSecondary；旧运行恢复中无法还原的分类用 null。
+- 多 monitor 引用一个托管来源使用最短启用周期；无引用停止调度及未启动任务，保留来源/历史。旧 per-monitor 与新 per_source 调度仍并存；V3 将统一。
+- Reddit minCommentScore 独立于帖子的 minLikes/minComments；缺测保持未知，本地过滤后写入。它作用于 Kaix、Red Crawler 及继承的水合，不回删历史。X 不接受该评论门槛。
+- provider 原生单次能力继续有效：Kaix/X 单任务最多 10,000，Red Crawler 搜索/评论各自有界，Web/Bluesky 单次最多 100。预览返回实际供给限制和覆盖提示。
 
-- Reddit 来源目标、采集 `queryHints` 与监测 `config` 支持 `minCommentScore`（0–1,000,000，含边界）。该门槛仅过滤评论，独立于帖子 `minLikes` 与 `minComments`；配置门槛时缺失指标不视为零。Kaix 与 Red Crawler 在入库前过滤，分阶段评论和自动水合继承来源门槛。过滤为本地处理，不承诺减少上游收费。X 不接受独立评论门槛；混合平台监测只向 Reddit 来源传递此字段。不追溯删除既有内容。
+### 长期费用与 raw 规则
 
-- `/v1/sources/:id/collect` 和 `/ingest` 用 `Idempotency-Key`；同源同键同体复用回执，异体返回 `409`。摄入每批 `1..100` 条、解压后不超过 1 MiB。受限机器摄入还必须绑定来源。已知付费 Run 只读原 Run；配置的切备并不是任意失败均可重试。
-- 付费 `unknown` 阻断来源并占用远端槽，不能凭确认潜在费用直接重试或解封。浏览器管理员按 `admin_mfa` 策略调用 `POST /v1/source-jobs/:id/reconcile`，核对确属该任务的 Run 后提交 `{ "runId": "…", "verifiedRunBelongsToJob": true }`，只续读该 Run；或确认远端已终止后提交 `{ "confirmedRemoteTerminal": true }`，适用于无 Run 的未决启动及本地 failed/cancelled、已知 Run 仍为 running 的回执。完整供应商账户 Run 列表确认没有创建对应 Run 时可提交 `{ "confirmedRemoteRunAbsent": true }`，但只接受本次派发的本地 provider 调用已结束并持久记录的无 Run 未决启动；lease 过期、取消或进程重启本身不是该证明，旧回执没有这一记录时不能走此路径。本地调用结束不证明远端请求不会延迟生效，管理员还须独立确认供应商侧处理已结束及列表完整。确认终态或不存在均保留回执，需要新采集时须另建任务并重新授权和预算。
-- 关键词样本和基础分析无需项目：用同一筛选和 `from`/`to` 调用 `/v1/content` 与 `/v1/content/facets`。研究采集先调用 `/v1/research/collection-plans/preview` 查看可见存量、字段权限和费用；用户确认后才调用 `…/collect`，并用同一 `Idempotency-Key` 重试确认。预览如有 `matchedSource.id`，提交应传该值作为 `sourceId`。两步都可省略 `projectId`；此时产物是发起人名下的私有批次，不隐式建项目。提交与 Worker 派发重验授权和预算；套餐不开通手动采集不影响存量读取。全站社媒上限当前为每日 20,000 资源预留单位，不等同独立内容数。
-- 采集结果的 `accountingVersion: 2` 按来源目标内容类型区分 `acceptedPrimary` 与 `acceptedSecondary`；`recordsProcessed` 仍为处理的总记录数。`duplicatesSkipped` 和 `overflowCount` 合计适配器上报及 worker 发现的本地剔除，不包含供应商内部未返回的数据。旧版运行中任务恢复时，无法还原的分类总数为 `null`，并保留旧的未分类和 worker 计数；不能把它们当作零。Kaix 的单帖评论也是有界结果，不宣称评论已穷尽。
-- 终态采集任务超过 90 天后，每次维护最多裁剪 100 条。保留幂等键、付费 Run 与分阶段回执、未决/已对账回执及仍被父子或切备链引用的任务；不删除费用事实，不重放收费任务。
-- 采集 raw 默认保留 30 天；到期后即使后台清理尚未运行也不可读取或本地重映射。清理按批删除载荷并保留轻量元数据；恢复备份后仍按原到期时间判断，不恢复已删除正文或重新发起付费采集。
-- 内容列表以 keyset 翻页，游标与 scope 签名绑定，范围变更返回 `409 cursor_scope_changed`。检索、分面及线程只读库内内容，在授权范围内执行；线程缺父节点标 `contextMissing`，不把采样评论当完整线程。
-- `/v1/content/export` 采用单槽并发（忙时 `429`），按相同对象权限和导出资格授权。JSON 的 `complete` 表示写完整；CSV 处理公式前缀。缺少 `complete` 的 JSON 流不能视为成功。
+- 派发前原子预扣。已知 Run 只续读原 Run；unknown、未决启动保留回执并阻断新购。租约失效后失去提交权。
+- 浏览器管理员按 admin_mfa 策略 POST `/source-jobs/:id/reconcile`。`runId + verifiedRunBelongsToJob:true` 仅绑定核实属于该任务的 Run；`confirmedRemoteTerminal:true` 确认远端终态；`confirmedRemoteRunAbsent:true` 还要求本地调用已结束的持久记录及供应商侧处理结束、完整列表核验。
+- 本地超时、取消、lease 过期或进程重启后继续保留未决状态。对账后需新采集时另建任务、重新授权和预扣。
+- raw 30 天到期在读与重映射入口硬拒，后台按批删载荷。保留元数据与费用事实。恢复后沿用原 expiry。
+- 终态采集任务超过 90 天后每轮最多裁剪 100 条，保留幂等键、付费 Run、未决/对账、父子/切备引用等必要事实。
+- 内容导出单槽，忙时 `429`。JSON 末尾 complete 标志表示完整写入，CSV 处理公式前缀；范围与导出资格沿用当前授权。
+
+### V3 目标（待实施）
+
+Free=5,000/日、Pro=10,000/日、Owner=null。手动/定时/水合共用账户账本；单批、monitor 和 provider 限制按“业务额度/用户主动分配/物理能力/费用预算/系统背压”分别返回。Owner 通过明确费用确认、并发和速率执行。完整定义及迁移落点见 V3 计划。
 
 ## 4. 信息流与长期监测
 
-- `GET /v1/open/topics` 列出已上架的公开主题，默认最近 7 天，`limit` 最多 30，`nextAfter` 用于目录翻页。`GET /v1/open/topics/:slug` 同一次数据库读取返回主题、样本数、UTC 日桶、社区及证据页；`from`、`to` 必须同时提供，左闭右开、最多 90 天，默认最近 7 天。时间按发布时间优先、获准来源首次发现兜底，按 canonical 帖子去重，不含评论。无样本日桶省略，不代表零覆盖；社区最多返回 100 项并标明截断，未知或未获准社区为 `null`。覆盖始终是存量样本、完整性未知，附来源状态、最后成功、当前样本最近记录发现时间和读取时间。
-- `query` 只匹配完整可公开标题，`community` 只匹配获准公开的社区；无权字段不参与搜索和分组。标题过长或搜索投影缺失时不展示、不匹配标题；为防历史投影中的 HTML 命中隐藏内容，含 `<` 或 `&` 的标题可以展示净文本但暂不参与搜索。摘要、链接和社区按来源的字段授权分别返回，正文、作者、媒体、评论和互动指标不返回。跨来源 canonical 只有全部发现来源都在主题当前获准范围、每个来源有 provider 观测且所有观测的 provider 均获准、没有当前或已丢弃的私有批次时才进入；有批次记录的来源还需要有效共享批次。备用或刷新 provider 不随主 provider 自动获准。保守排除不能证明字段来源的内容，不将共享自动当公开授权。首次响应提供的绝对窗口必须在后续请求与 `nextCursor` 一起传回；筛选变化返回 `409 cursor_scope_changed`。每页重读当前授权，撤权或删除后旧链接/游标不能恢复数据；已登录浏览器与访客口径相同，Machine Key 不访问此入口。
-- 主题配置与安全撤下见 [R Open](archive/r5-r6-prep/r-open.md#31-受控配置与撤权)。普通匿名内容、Feed 和 Stories 不返回被 `monitor_only` 或开放主题来源发现的 canonical 内容；已登录的原内容入口仍沿用既有账号权限。`POST /v1/workspace/queries` 可传 `{name, openTopic: {slug, from, to, query?, community?}}` 保存条件，存储为 `kind: "open_topic"`；打开时仍需请求公开主题并重验授权。收藏复用既有工作区权限。所有公开主题读取只查库，不采集、不补采、不调用外部模型；`publicRead` 未开启时仍需登录。
+### 当前信息流与开放话题
 
-- Stories、Stories 洞察、Feed 和 Hot 都接受 `channelScope=info|social|all`：`info` 只选 Web，`social` 只选 Reddit/X/Bluesky；与 `platform` 取交集。Stories 的 `includeTrends` 不属于 Feed/Hot 契约。匿名流不使用个人状态；展示层只读取已采评论。独立信源数是当前候选证据，火花线来自真实观测，允许缺测。
-- `GET /v1/content/stories/insights` 在当前窗口的洞察尚未算出时返回 `202`、`{ "status": "pending", "retryAfterMs": 1000 }` 和 `Retry-After`；客户端按相同筛选重试，完成后返回 `200`。Stories 的 `topicId` 下钻也遵循同一约定，普通 Stories 不等待洞察。洞察使用 30 秒窗口锚点；每次读取重新检查当前可见内容，来源或权限变化后不会复用旧输入的结果。
-- `GET /v1/feed/stream?mode=following` 要求登录，匿名请求返回 `401`。候选在截断前限定为当前 RSS 订阅来源或显式关注分组，并与当前来源权限和公开内容边界取交集。没有关注关系时返回空列表，不回退普通推荐。Machine Key 保留原 scope 与来源限制。
-- 曝光和行为按用户与内容记录，收藏/有用事件按语义幂等；`accepted` 返回实际接受数。Feed 的 `bookmarked` 读取 workspace `favorite` 现态；收藏或取消通过 workspace 标注写入，Feed 事件只记录行为，不改变收藏现态。迁移仅将没有标注的历史收藏事件转为收藏，不覆盖明确取消。个性化状态不能进入其他账户或公共缓存。
-- 监测支持关键词、作者组和社区包。`POST /v1/intelligence/monitors/preview` 使用与创建相同的配置和来源规范化，只读返回来源、采样排序、过滤方式、调度资源估算和当前阻塞原因，不建源、排队或扣费；预览不是授权或价格承诺。新监测默认 `new`，显式 `top`/`hot` 是热门样本。关键词监测仅在显式设置 `redditKeywordScope: "subreddits"` 时按词 × 板块生成 Reddit 查询（最多 20 条）；未设置时 `subreddits` 不改变原有全站范围。按词统计基于对应来源的发现证据，同一帖子可以命中多个词，样本份额不是全网覆盖。
-- 监测 `overview` 和 `posts` 支持传同一组 `from`、`to`（ISO 时间，左闭右开，跨度不超过 90 天），与滚动 `days` 互斥。前端可用概览返回的 `window.from`、`window.to` 下钻帖子；`window.previousFrom` 是同长度前一窗口的起点，不表示上期覆盖已确认。时间以发布时间优先、首次发现时间兜底。概览标明新鲜度、样本数和缺测；当前采集证据不能证明上期完整覆盖，环比和上期值返回 `unknown`/`null`。
-- 修改用 `revision`。普通浏览器只访问本人监测器；管理员可跨账号处理，机器只访问本账号；来源受限的 Key 只访问已启用且全部所用来源均在其范围内的监测。创建监测要求浏览器。传 `enabled: false` 可只保存关注，不要求自动调度资格、不新建采集来源、不扣预算；只关联已有的同配置来源。启用监测时才补齐来源并检查查看者的自动调度套餐、来源和周期策略；查看者省略周期时取 6 小时与套餐最短周期中的较长者。停用后监测自身不得发起新采集，历史幂等结果仍可只读；单次补采可走独立的研究采集确认入口。新监测的 `scheduleMode: "per_source"` 按来源独立计费和安排周期；旧监测保留原有每监测周期，除非显式选择该模式或板块关键词范围。
-- 多监测共用托管来源时使用最短启用周期；无启用引用时停止调度并撤未发起任务，不清除来源和历史。定时、手动和自动水合共享预算；`estimate` 的 `estimatedMaxItems` 是用户/监测资源预扣上界，`estimatedSystemResources` 是系统预留上界，均不是保证返回的内容条数；各来源另列请求和阻塞。社区自动补采基于已观测 P80 并仅抓受限 Top 评论。手动与自动补评论共用活动去重，同帖存在活动任务或待对账的付费 Run 时返回冲突或等待；已知 Run 续读，未知扣费不重放。手动补采可使用来源配置的可用评论供给，Red 单次最多 50 条，超限不会静默截断。手动回填不推进定时扫描游标；带时间窗的搜索或回填可能受排序/截断影响，不能声明完整覆盖。
-- 分析和导出以可见样本与真实观测为准；声量、分位数、GEO 和互动率均不得外推为全网结论。项目专属旧 L1/L2 接口已下线，保留探索、矩阵与 L3 异步任务。`batchIds` 省略与显式 `[]` 不同，后者是空选，不回退到全部批次。L3 提交须带 `Idempotency-Key`，返回 `202` 和任务 ID；同项目、主体与键的同体请求复用，异体返回 `409`。之后读取结果、证据或显式取消；任务使用数据库认领和有期限租约，应用重启后恢复本地计算，取消与删除在数据库提交后通知本地执行器，发布按租约及重试代次隔离。执行和发布重验提交或重试时的浏览器会话；无可验证会话的旧任务须显式重试。结果/证据读取重验当前主体、选定范围和实际样本输入；无法证明依赖的旧结果或输入变化返回 `409`，到期返回 `410`（清理后为 `404`），须重新计算。终态任务及其证据保留至到期时间，默认 30 天，重试重新计时；状态的 `sampleCount` 仅在结果当前可用时返回，否则为 `null`；`isStale` 表示数据新鲜度，不是撤权保护。当前结果契约已部署；运行状态见[当前状态](status.md)。
-- **R6.1 已部署（迁移 `086`–`087`）：** 项目与监测器的 `/research/tasks*` 及独立的 `/v1/research/tasks*` 共用现有任务、证据、租约、取消、重试代次和恢复机制。`POST` 提交、`GET` 列表、`GET/DELETE /:taskId`、`GET /:taskId/result`、`GET /:taskId/evidence`、`POST /:taskId/cancel` 与 `POST /:taskId/retry` 均已实现。任务类型为 `discovery|sentiment|topic_modeling`；状态用 `scopeKind: project|monitor|adhoc` 区分主体，项目/监测器另带对应 ID。数据库约束主体严格三选一。幂等按主体类型、主体 ID、发起人和键隔离；每个主体最多同时排队/执行 5 条，重试同样受限。变更仅限浏览器；读取允许具备 `read` 的 Machine Key，并重验当前访问、来源、私有批次及实际输入。任务不建项目或监测器，不触发采集，不外发正文。
-- 独立任务归当前用户所有；`scope` 可按 `query`、来源或本人可读批次选存量，也可用本人浏览器发起的 `collectionJobId` 关联已确认采集。`sourceIds`、`batchIds`、`collectionJobId` 互斥；不接受 `targetKeys`。显式空数组为空选，不回退到全库。关联任务保持排队直到采集终态，再解析已提交、未丢弃且当前可读的批次；分析不重试或重放采集。原采集确认响应的 `analysis.request` 提供后续任务模板，调用方仍须显式提交该模板。监测器不接受批次或独立查询范围；默认时间仍为 `published_at_or_first_seen`。
-- 独立、项目及监测器各有 `POST …/research/discovery/preview`；独立路径为 `/v1/research/discovery/preview`。预览只读返回授权存量、非空文本量、当前可复用的成功任务与补采确认入口。新鲜度按当前获准发现来源的最近采集时间判断，24 小时为提示阈值，不以其他来源更新的 canonical 时间冒充当前范围新鲜度。可复用任务必须未过期且通过当前输入重验。冷启动返回统计后由调用方显式提交异步任务；`requiresConfirmation: true`，不自动补采。
-- `discovery` 固定沿用最多 5,000 条分层抽样，不接受自定义计算配置；情感/NMF 的 `sampleLimit` 为 `20..20,000`。发现任务输出同一快照的探索四块、五类需求字面桶、复制模板关系、Monroe 对比词、窗口漂移/热词趋势/Jaccard、平台内 MMR 原句、行为观测与字面链接证据。需求证据支持 `needBucket`、`deduplicated`、`limit` 和 `offset`；一条内容可命中多桶，分页计数是内容—桶对。偏移采用原投影的 UTF-16 半开区间并携带 SHA-256。父评论/主帖不受子项查询词和时间筛选限制，但仍受当前来源、批次和可见性约束；缺失节点明确标记。发现输入合计上限 24 MiB，摘要上限 2 MiB，CPU 上限 120 秒；超限失败，不发布部分结果。
-- 五类桶、域名与争议/负向原声均为待复核线索，不是已验证意图、推荐或反方立场。Monroe 使用每条最多 240 个词项的出现次数、互斥前景/对照集及全样本词频 Dirichlet 先验，不把 z 排序当显著性证明。作者按 `(platform, handle)` 去重，未知单列。Reddit 争议与 X 收藏比只使用已测量且分母有效的指标；增速只比较同供应商、同指标的两个不同已知观测时点。未知、零基线和未知账号年龄不补零。URL 只从获准有界原文/父评论抽取，不请求外部页面。上下文、指标、账号时间、观测及窗口统计全部进入依赖指纹，发布及读取时重验，变化返回 `409`。
-- **R6.2 导出源码，未部署：** 项目、监测器与独立任务各有 `GET …/research/tasks/:taskId/export`，独立路径为 `/v1/research/tasks/:taskId/export`。仅接受成功、未过期且输入重验通过的 `discovery` 任务。`format=json|markdown`，默认 JSON；不接受条数、分页或分桶筛选。完整导出该任务全部需求记录与桶命中，保留 `duplicateOf` 及同作者记录，不再截取 TOP 200–400。分析本身仍为最多 5,000 条分层样本，且受原输入字节预算约束；完整导出不表示全库、全文或完整讨论树。
-- 证据包 `schemaVersion=pain-evidence-v1`，包含原分析范围、完整摘要、覆盖数量、原文引用及 UTF-16 偏移/哈希、授权评论上下文、原文链接、原始指标和已有雷达。缺测保持 `null`，未入选原有有界雷达不等于测量为零。只导出白名单字段，不含 raw、采集凭据、会话或来源配置。浏览器沿用导出资格；Machine Key 使用 `export` scope，无需同时持有 `read`，但仍受原对象及来源边界约束。
-- 研究导出在同一只读快照中完成一次当前主体、范围与辅助输入重验。后续按主键分页取 ID，再每批水合 50 条，不重跑分析，不占 CPU Worker，不建任务、文件缓存或新表。复用研究 SQL 闸门（并发 3、等待 3、总期限 22 秒），客户端背压参与期限，断连释放连接。授权或输入失效在发出文档前返回原有 `401/403/404/409/410`；其他任务类型返回 `422`。已开始的流遇取消或超时会中断，不生成成功文档。JSON 末尾 `complete=true`、Markdown 末尾 `<!-- siftline-evidence-export:complete -->` 才表示输出完成；缺少标记的下载不得视为完整证据包。
-- 项目研究范围、探索、矩阵和任务状态/结果/证据读取从入场起最多等待 25 秒，超时返回 `503` 和 `Retry-After`；客户端断连会取消该次读取/计算，不等于取消已持久化任务。任务证据在同一快照中校验并读取，返回前重验当前依赖；并发重试改变任务代次时返回 `409`。
-- 探索与矩阵共同返回独立的 `statistics`：同一授权筛选范围按 canonical ID 去重的 `totalCount`、完整已存标题/正文非空的 `availableTextCount`、`withoutTextCount`、`undatedCount`，以及不从样本推算的平台和 UTC 时间分布。时间按 `scope.timeBasis`，支持日/6 小时桶，仅返回最新 366 个非空桶，`omittedTimeBucketCount` 明示省略数量；缺桶是 `unknown_coverage`，不是零。默认分层版本为 `sampling.methodVersion: "platform-time-engagement-text-v2"`：先排除空投影，在各平台内用时间三分位（未知为 0）与互动三分位形成层，再按层内稳定哈希轮转，最后应用条数和累计字节预算；不是比例抽样或总体代表性保证。`eligibleTextCount` 单列可进入分析的非空投影数，`strata.scopeCount` 是各层合格文本数，`sampledCount` 是实际参与数；`shortfallReasons` 区分无文本、文本总体不足、非空原文在投影后为空和字节限制。完整统计、范围成员和选样资格均进入发布/证据读取重验；即使未入样本的材料由空变非空，也会使旧结果返回 `409`。`all` 仍是原有有界全记录模式，版本为 `all-scoped-records-v1`，不改变其 10,000 条限制。
-- `POST /v1/projects/:id/research/discovery` 是无需预设品类、对象或属性的浏览器只读探索；请求 `{}` 即分析当前项目中有权读取的默认范围，也可指定 `scope`。默认或 `analysisMode: "sampled"` 在完整授权存量范围中选择最多 5,000 条非空文本投影，输入估算上限 16 MiB，标题前 512、正文前 4,000 个 Unicode 字符；不再按旧 100,000 条边界预裁总体，SQL/请求期限仍生效；显式 `analysisMode: "all"` 加载最多 10,000 条当前授权的已存记录及完整标题/正文，单条标题加正文最多 256 KiB，序列化输入估算最多 16 MiB，超限返回 `422`，CPU 超时或内存不足返回失败而不发布部分结果。`sampling.strategy` 和 `method.projection` 区分两种模式，`includesAllScopeRecords` 只表示记录覆盖，不表示全文或上游历史覆盖。返回最多 20 个词和 10 个相邻词对的去重内容数、出现次数、样本比例、平台分布、已知作者/显式线程集中度和原句证据。分母是参与记录中标题或正文投影非空的内容；即使 `all` 模式，每条内容仍先标题后正文最多处理 240 个词，返回达到上限和无可识别词的内容数；`fieldTruncated: false` 不代表整条文本参与了词项统计。主要支持中英文，其他语言、名称和单字可能漏检；词形合并、停用词和分词会使词对不必在原文紧邻。结果是探索线索，不是自动识别的实体、需求、情感或事实结论。状态区分 `empty_scope`、`no_text`、`no_recognized_tokens` 与 `ready`。初次计算返回具体 `resultId`、`expiresAt` 和 `analysisFingerprint`；证据分页在 `evidence` 中提交该 `resultId`、`expectedFingerprint`、`kind`、`key`、`offset`（最多 10,000）和 `limit`（最多 20），并保持原始范围和分析模式一致。证据指向实际参与记录的原始句子，含字段投影 SHA-256 和 UTF-16 偏移；`sentenceStart`/`sentenceEnd` 标记整句，摘录最多 512 个 UTF-16 单元，`excerptTruncated` 标记截断。截断的句首未必包含命中的词，长句也可能包含未参与词项统计的后续文本。分页读取该结果的实际证据索引，不重新执行分析或搜索全库；响应前重验会话、范围和输入。输入变化或引用不匹配返回 `409`，结果到期返回 `410`（到期记录清理后返回 `409`），无效词项返回 `422`；不触发采集或外发。
-- `POST /v1/intelligence/monitors/:id/research/discovery` 把同一探索接到已有监测，浏览器提交 `{}` 即可分析该监测来源中当前可读的已存内容；不要求或创建项目、不启动采集、不扣采集费、不向外发送正文。普通用户只能访问本人监测，内容再按当前来源许可和既有内容可见性规则过滤（他人的私人批次不可读）；管理员沿用监测域的访问规则，Machine Key 和访客不可调用。响应给 `monitorId`，采样、线索、状态、指纹和分页规则与项目探索相同，按 canonical 内容去重，包含可读的 pull 和 push 来源。默认是全部可读存量而非概览默认的 14 天；前端从监测概览进入时可把 `window.from` 和 `window.to` 放进 `scope`，默认时间依据 `published_at_or_first_seen` 与监测概览一致（发布时间为空时用首次发现时间），也可显式选择 `published` 或 `collected`。窗口为左闭右开；两端可单独省略，范围超过所选模式上限时需缩小。概览与探索的内容类型、采样和读取时点可能不同，不承诺其计数相等。可选来源、目标、平台、类型、社区、语言及信号筛选；`sourceIds` 与 `targetKeys` 不可同时指定，不支持选择批次或线程去重。发布与读取前重验会话、监测归属、来源与可读成员；权限或输入变化时拒读并重新运行。
-- `POST /v1/projects/:id/research/mention-matrix` 是浏览器同步只读分析：请求 `scope`、`objects` 和 `attributes`，后两者分别提供 `label` 与字面 `aliases`。结果是同一原文句子内、相距不超过 400 个 UTF-16 单元的对象—属性共现**候选**，不是需求、情感、事实支持或产品优劣；别名有歧义时标记，否定和反例保留原句供人工判断。内容按 canonical ID 去重。默认或 `analysisMode: "sampled"` 在完整授权存量范围内按平台/时间/互动分层最多选择 5,000 条非空文本投影，投影标题前 512、正文前 4,000 个 Unicode 字符，输入估算上限 16 MiB；不按旧 100,000 条边界预裁总体，SQL/请求期限仍生效。`analysisMode: "all"` 处理当前授权范围中最多 10,000 条的完整已存标题和正文：单条标题加正文最多 256 KiB，序列化输入估算最多 16 MiB，任一超限返回 `422`，不返回部分结果；CPU 超时或内存不足也不发布部分结果。`all` 的 `sampling.strategy` 为 `all_scoped_records`，`method.projection` 为 `postgres_full_title_body_v1`；只覆盖可读已存范围，不证明采集或平台历史完整。两种模式均为同步有界分析，不是可恢复的分块任务；超限需缩小筛选或明确改用抽样。样本、分层、实际成员和时间、正文截断、未知作者/线程及每格默认最多四条证据均随结果返回；`sampleSharePct` 的分母是样本中标题或正文投影非空的内容数；`shareOfObjectMentionsPct` 的分母是样本中任一投影提到该对象的内容数，分子仍是同句共现数。对象可重叠，标记相同别名的歧义和同文多对象计数；检测到相关别名歧义时 `comparisons` 不给领先对象，其他歧义仍可能存在。两个及以上对象可用时只比较样本内共现比例，不代表产品好坏或统计显著；比较按精确分数，显示百分比四舍五入到两位，小数显示相同不一定真实并列。敏感性对照从每个对象的分子和分母同时去掉其最大已知作者或显式线程；并列最大时返回所有单组排除结果的范围，未知身份保留，零分母为 `null`。可在后续请求附加 `evidence`，指定对象/属性标签、`offset`（最多 10,000）、`limit`、首次结果的 `resultId` 和 `expectedFingerprint`，只读取该结果实际参与分析的该格证据；输入或成员变化时返回 `409`，不能用全库搜索替代原结果。证据偏移是对应字段投影的 UTF-16 半开区间，哈希对应计算时投影，不可直接套用译文或已修改正文。结果以具体 `resultId` 保存至 `expiresAt`，重新运行产生新 ID；发布及每次读取前重验会话、范围及输入，变化则拒绝整份结果。
-- `POST /v1/intelligence/monitors/:id/research/mention-matrix` 将相同候选矩阵接入已有监测，无需创建项目。请求必填 `objects`、`attributes`，可省略 `scope`；响应以 `monitorId` 标识来源。监测权限、来源与批次可见性、时间基准、可选筛选、采样和发布前重验与上面的监测探索一致；支持相同的证据分页和用户判断。范围解析与取样走独立研究读取闸门（并发 3、等待 3）；输入就绪后才进入双常驻 CPU Worker 池。SQL 不占 CPU 槽，队列繁忙返回 `503` 和 `Retry-After`。仅限登录浏览器，不是 R Open 匿名接口，不创建任务，也不触发采集或外发。
-- 矩阵可选 `identifyNeedExpressions: true`：在对象、属性与有限的中英文第一人称需求/困难字面线索同句、整体跨度不超过 400 个 UTF-16 单元时，按内容和格去重返回 `needExpressionCandidates`，以及样本分母、别名歧义、作者/线程缺失和集中度。证据含线索原文及偏移、原句摘录和前后有界上下文；一次仅取每条内容每格首个匹配。分页请求保留原参数并在 `evidence` 中传 `needExpressionsOnly: true`；证据可用于原有人工判断，仍读取同一结果索引并重验授权及输入。该方法会漏掉未列出的表达、语言及跨句关联，也可能命中转述、否定、假设或不相关陈述：它只提供待核验候选，不自动判定需求、场景、反例、产品优劣或人数；无命中不等于无需求。未选择该选项时原矩阵行为不变。源码能力是否上线见[状态页](status.md)。
-- 同一分析请求可选 `review`：提交 `claim`、首次结果的 `resultId`、`expectedFingerprint` 和 0–100 条 `{objectLabel, attributeLabel, verdict, reference}`。`population` 默认为 `co_mentions`，可选 `need_expressions` 仅核验需求线索结果中的证据，须同时保留 `identifyNeedExpressions: true`；该选择与证据分页条件独立。`verdict` 为 `supports|contradicts|uncertain|irrelevant`；`reference` 由结果中证据的 `contentId`、`field`、`projectionSha256`、`objectMatch` 与 `attributeMatch` 的起止偏移组成（分别填入 `objectStart`/`objectEnd`、`attributeStart`/`attributeEnd`）。后端从对应结果索引逐条核对样本、候选格、投影及偏移，不重跑分析；输入或引用变化返回 `409`，结果到期返回 `410`，无效或重复引用返回 `422`。响应标明所选 `population`，按格及整体返回 `candidateCount`、本次判断和未判断数；`unreviewedCandidateCount` 使用同一候选集合，是内容—候选格对数，同一内容可计入多个格。空判断可读取候选总数；超过 100 条时本次提交无法覆盖全部候选。判断与论点均为用户输入，系统只验证来源与定位，**不证明判断正确，也不自动识别支持或反例**；未判断候选不等于反例或无证据。判断不保存，`reviewFingerprint` 标识当前用户、具体结果、所选候选集合及输入而非签名或审核记录，后续请求需重新提交。每主体最多保留 32 个未到期的探索或矩阵结果，额满返回 `429`；结果有效期为取样起一小时，到期后分批清除派生材料并短暂保留到期标记。
+- `/feed/stream` 当前 mode=foryou/hot/following/explore；channelScope=info/social/all。info 仅 Web，social 为 Reddit/X/Bluesky，和 platform 取交集。
+- Stream 当前固定 72h，explore 为 120h；先取数百条候选，共用排序池。`includeNews=false` 仍含 release。所有 Feed 候选使用 publicOnly，lane 排除 monitor_only。
+- following 要求登录，SQL 截断前限定 RSS 订阅或显式关注分组，与来源和公开内容边界取交集。无关注返回空。bookmarked 读取 workspace。
+- `/feed/hot` 为独立榜单。Stories 的真实路径是 `/content/stories` 和 `/content/stories/insights`。insights 当前返回内存异步 `202` 与 Retry-After，窗口缓存/分析 Map 随进程失效。普通 Feed 读取有效译文缓存。
+- 公共 legacy canonical 投影排除含 monitor_only 或人工开放话题发现的内容，保护跨来源富化字段。登录原文入口使用账号权限。公开来源名单、订阅和机器来源范围分别生效。
+- `/open/topics` 默认 7 天、目录最多 30；`/:slug` 可同时指定 from/to，最多 90 天。仅显式上架主题可见，目前目录为空。
+- 人工开放话题只返回白名单标题、摘要、链接、社区及帖子日桶；内容须满足全部 discovery/provider 来源许可、有效共享批次及私有批次隔离。字段来源缺失时排除。body、作者、媒体、评论与互动保持受限。
+- 公开标题搜索使用净文本及现有投影，过长/缺投影标题不匹配；含 `<`/`&` 的历史标题只展示净文本。分页固定绝对窗口，每页重验授权。保存的 openTopic 查询仍需重新请求授权主题。
+
+### 当前监测与社区
+
+- monitor preview 与创建使用同一配置编译，只返回来源、估算和阻塞。普通用户访问本人 monitor，浏览器管理员沿用跨账号管理规则；机器限定本人且全部启用来源在其范围内。
+- enabled=false 可保存关注，仅复用同配置已有来源；启用才补源并验证周期和套餐。默认 new 排序；显式 hot/top 表达采样策略。分析绑定与来源采购当前仍耦合，V3 将拆开。
+- keyword 显式 redditKeywordScope=subreddits 才按词×社区编译，最多 20 个查询；未设置保持原范围。发现来源统计可多词命中，返回样本归属。
+- overview/posts 支持 days 或成对 from/to，最长 90 天。概览默认 14 天，帖子默认 30 天。Rollup 当前仅约 30/14 天，读时可能补算边界或扫描全窗。
+- KPI 当前 posts 为帖子数、comments 为平台 metric_comments 累计、totalEngagement 为带权热度。已查询前窗但 previous 固定 null，coverage.previousWindowCoverage 固定 unknown。`deltaPct` 算式为比率，消费者需乘 100。
+- 社区目录默认近 14 天 Top40；详情从全局 Top50 摘要和 Top15 作者再筛 community。该已知缺陷和日桶热词复制纳入 V3 修复。
+- 自动社区补评论使用已有 P80 与受限 Top 评论。补采活动去重、未决费用锁、已知 Run 续读保持生效；纯读不水合。手动回填保留定时扫描游标。
+
+## 5. 研究、证据与导出
+
+### 当前持久任务
+
+- project/monitor/adhoc 三种主体共用 `intel_research_task/task_item`。支持 taskType=discovery/sentiment/topic_modeling；每主体最多 5 条活动任务。
+- POST 提交需 Idempotency-Key，返回 202/taskId；GET 列表、状态、result、evidence；POST cancel/retry；DELETE 清理。修改限定浏览器；机器读取需 read、导出需 export，并重验对象和来源。
+- 独立范围接受 query，以及 sourceIds、batchIds、本人 collectionJobId 三选一。显式 [] 为空选。关联采集只等待其终态后读取已提交批次，任务提交独立、采集重放独立。
+- discovery preview 返回存量、文本数、新鲜度、可复用任务及补采确认入口。requiresConfirmation 保持 true。默认监测研究使用全部可读历史；前端可明确传入概览绝对窗口。
+- discovery 固定最多 5,000 条分层样本，16 MiB 取样预算，加入上下文后输入合计最多 24 MiB，摘要最多 2 MiB，CPU 最长 120s。sentiment/topic_modeling 的 sampleLimit 为 20..20,000，当前独立使用高互动取样及 8 MiB 预算。
+- 已实现分层为平台×时间三分位×互动三分位，稳定 hash 轮转；statistics 为同范围 canonical 完整统计，最多返回最新 366 个非空桶。样本数、有效文本、字节截断、无日期、分层和投影均返回。
+- 任务每 5 秒续租、lease 30 秒、按 token/retry_count fencing；当前发布持任务行锁执行重型验证，列为待修。成功结果/证据读取重新校验访问、完整范围与实际输入，变化 409，到期 410，清理后按入口返回 404/409。
+- 研究终态与证据默认保留 30 天，重试重新计时。执行会话、来源、私有批次、上下文与指标依赖全部纳入验证。
+
+### 当前同步分析与证据语义
+
+- project/monitor 的 discovery、mention-matrix 仍为同步只读计算，sampled 最多 5,000；all 最多 10,000 条/16 MiB，单条最多 256 KiB。取样投影为标题前 512、正文前 4,000 Unicode 字符。超限显式失败。
+- 同步结果以 resultId/fingerprint 保留 1 小时，每主体最多 32 份。证据分页读实际结果索引；只读人工 review 使用已核验的同句对象/属性引用，最多 100 条，判断随请求返回。V3 将该能力接入可独立调用的 comparison 模块。用户可将它与其他模块组合。
+- 原文引用使用字段投影 SHA-256、UTF-16 半开偏移；句子摘录可能截断，引用保持原坐标。父评论/主帖可超出子项查询与时间，继续受来源/批次权限限制。
+- discovery 现有五类需求 cue、Monroe、MMR、漂移、行为、链接为原文计算结果。缺测和未知作者分别返回；增速使用同供应商同指标双时点；链接仅从授权文本抽取。
+- 时间/互动/作者/全文和总体口径分别标明。跨桶作者去重、p90 和词项比例由同范围数据计算。V3 统一指标定义见计划。
+
+### 已进入生产产物的 R6.2 导出
+
+- 三主体 `GET …/research/tasks/:taskId/export?format=json|markdown`，默认 JSON。成功且有效 discovery 任务导出全部样本需求记录、桶命中、duplicateOf、同作者和获准上下文。
+- schemaVersion=pain-evidence-v1；只输出白名单原文/分析字段，保留缺测 null。原文证据与摘要完整保留，范围仍为原有有界样本。
+- 同一只读快照重验一次，窄 ID keyset 后每批水合 50，按背压流式输出。SQL 闸门当前并发3、等待3、总22s；请求总25s。断连取消本次读取并释放连接，持久任务独立运行。
+- 机器 export scope 足够，仍检查对象/来源。JSON 末尾 `complete=true`、Markdown 末尾 `<!-- siftline-evidence-export:complete -->` 标识完成。V3 保留导出行为，并支持用户选择的模块结果。
+
+## 6. 当前翻译与目标边界
+
+- GET 内容、Feed 和翻译只读缓存。card=标题/关键句，detail=扩展摘要，body=已存正文分段；每页最多 40 片段。原文版本与分页游标绑定。
+- `POST /content/translations` browserOnly，只接收对象、服务端片段 ID、用途与 sourceVersion。原文变化 409、不可读 404。研究 tasks/results 翻译入口先校验代次、指纹和原文引用，再复用 content 翻译能力。
+- 当前 ready=有效缓存、pending=当前进程已受理、deferred=未受理、not_needed=无需、unavailable=分类失败。全命中返回200、受理202，用户容量429、全站容量503，后两者带 Retry-After。
+- 当前共享 2 个 HTTP 槽，预热最多1；全站32片段/128KiB、每用户8未完成片段；提交≤40片段/64KiB、单段≤4KiB，等待10s、批次30s、HTTP默认2s。
+- 成品 fragment 缓存保留30天，版本含分段/模型；待译工作和短暂失败状态存内存。MTranServer 当前为5.5.0 Node/ONNX SSRU。DTO 整体状态可能遮挡局部已成功片段，provider/translatedAt 当前固定 null。
+- **目标待实施：** PG持久任务先提交后202。GET返回任务状态与逐片段partial。
+- 翻译采用专用 Google NMT，复用 TextTranslator。分段使用句界与字符/字节上界。
+- 私有文本外发取得明确授权。任务记录字符量和调用结果。新provider验收后退役MTran。
+- 研究结果、原文偏移与英文检索标识继续独立。
+
+## 7. V3 专业分析契约（待实施）
+
+V3 保留七类分析模块：`trends`、`facets`、`topics`、`sentiment`、`pain_points`、`comparison`、`evidence`。
+
+用户可单独运行每个模块。用户也可组合多个模块。报告用于汇总与导出所选结果。
+
+### Scope
+
+- 全库指当前主体的全部授权存量。
+- Scope 支持 30 社区集合、任意社区、monitor、平台、来源、批次、作者和关键词。
+- 用户可组合内容类型、原生指标门槛、语言、情绪、意图和外链域名。
+- 同维度取并集。跨维度取交集。来源和批次在同一获准 discovery 上生效。
+- 时间支持 7/30/90 天与自定义起止。单次跨度最多 90 天。
+- 用户可选已保留的历史时段。服务端返回绝对边界、UTC 和 timeBasis。
+- 情绪与意图筛选绑定 classificationVersion。特征缺失返回覆盖状态或进入异步运行。
+
+### 接口
+
+下列路径均带 `/v1` 前缀。
+
+| 资源 | 目标行为 |
+|---|---|
+| `GET /analytics/modules` | 返回七模块、参数 schema、方法和预算 |
+| `GET /explore/overview` | 读取 30 社区与 union 的预计算结果 |
+| `GET /intelligence/communities`、`/:subreddit` | 全部授权社区目录与单社区 90 天图表 |
+| `POST /intelligence/communities/:subreddit/monitor` | 幂等绑定存量；采集启用单独确认 |
+| monitor overview/posts | 采用同一 Scope、指标和证据协议 |
+| `POST /analytics/query` | 自定义多维精确聚合；200 结果或 202/runId |
+| `POST /analytics/runs` | 接收 Scope、一个或多个 modules、抽样参数和 coverage |
+| `GET /analytics/runs`、`/:id` | 列出运行与逐模块阶段、进度和失败 |
+| `GET /analytics/runs/:id/results` | 按 module 读取一个或多个结果 |
+| `POST /analytics/runs/:id/cancel`、`/retry` | 取消未完成模块或重试失败模块 |
+| `GET /analytics/evidence` | 按 evidenceRef 与游标返回原帖、评论和 span |
+| `GET /analytics/runs/:id/export` | 导出所选模块与原文证据 |
+| `/feed/stream`、`/content`、`/content/facets` | 保留阅读与检索；共用授权和时间规则 |
+| `/content/translations`、`/content/translation-tasks/:id` | 持久受理与逐片段翻译状态 |
+
+POST 分析运行使用 Idempotency-Key。单模块使用一个元素的 modules 数组。多个模块共享 inputSnapshotId。同主体成功结果按输入、模块、参数与方法版本复用。
+
+现有任务、任务项、analysis_result和压缩证据继续承载结果。主题数上限保持12，词表上限保持1500。算法与回执使用相同参数。
+
+总体统计使用完整Scope。文本分析默认分层抽样。coverage=all沿用10k/16MiB边界。
+
+### 结果与证据
+
+scopeKey标识查询意图。预设时间窗使用稳定标识。inputSnapshotId绑定绝对边界、snapshotAt和输入。
+
+版本分别来自当前授权、既有来源evidence_revision和算法版本常量。
+
+范围总存量、实际样本、模型拟合量、实际分配量和未分类量分别返回。原生互动按平台及 observedAt 计量。deltaRatio 展示百分比时乘 100。
+
+图表节点、词项、主题、情绪与痛点均返回 evidenceRef。证据包含内容 ID、发布时间、字段、projectionSha256 和 UTF-16 偏移。读取继续重验权限和原文版本。
+
+### 兼容与前端解耦
+
+当前 sentiment、topic_modeling、discovery 和 mention-matrix 能力全部继承。新analytics入口使用原生模块DTO。
+
+旧任务列表与结果保持旧协议。旧同步路由保留200与现有错误语义。它们在Phase 3接同一Worker，并在原HTTP期限内等待。
+
+Web迁移后删除同步等待和旧投影。计算算法始终共用一套。
+
+预计算 GET 保持只读。自定义查询使用明确的即时或异步协议。前端由用户在后端验收后决定页面和交互。
+
+完整数据结构、模块参数与迁移门禁见 [V3 总方案](plans/backend-consolidation-v3.md)。

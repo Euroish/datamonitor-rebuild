@@ -1,8 +1,10 @@
 # SIFTLINE 主开发路线与架构决策
 
+> 历史归档（2026-12-06）：本文保留原阶段事实与方案。当前状态以 [状态页](../../status.md) 为准，后续开发按 [后端整合 V3](../../plans/backend-consolidation-v3.md) 执行。
+
 **状态：R1–R5、R Fix、R med、R Open 后端及 R6 首阶段已上线（`04a3234`）。R6.0 系统底座治本已部署（`99cad6a`、迁移 `085`），验收结果见状态页。R6.1 已部署（`f435453`），生产监测器验收待执行；R6.2 证据文档导出源码与隔离验证已完成、未部署，R7 Web 切流待实施。**
 
-本文件定义全局阶段状态、系统级治本决策、模块边界与推进顺序。实时指标见[当前状态](../status.md)，已实现语义见[API 契约](../contracts.md)，历史计划均已移入[历史归档](../archive/README.md)。
+本文件定义全局阶段状态、系统级治本决策、模块边界与推进顺序。实时指标见[当前状态](../../status.md)，已实现语义见[API 契约](../../contracts.md)，历史计划均已移入[历史归档](../README.md)。
 
 ## 1. 产品定位与两条核心路径
 
@@ -16,11 +18,11 @@ SIFTLINE 是以采集与持续监测为核心供给的公开数据分析产品�
 
 | 阶段 | 状态 | 归属 / 去向 |
 |---|---|---|
-| **R1–R5 · 后端重构基座** | 已部署 | [R1–R5 归档](../archive/r1-r5/v2-reconstruction.md) |
-| **R Fix · 后端链路收口** | 已部署（迁移 `081`–`084`） | [R Fix 归档](../archive/r5-r6-prep/r-fix.md) |
-| **R med · 供给解耦与数据整备** | 已部署（M0–M3 / RSS / 翻译） | [R med 归档](../archive/r5-r6-prep/research-readiness-rmed.md) |
+| **R1–R5 · 后端重构基座** | 已部署 | [R1–R5 归档](../r1-r5/v2-reconstruction.md) |
+| **R Fix · 后端链路收口** | 已部署（迁移 `081`–`084`） | [R Fix 归档](../r5-r6-prep/r-fix.md) |
+| **R med · 供给解耦与数据整备** | 已部署（M0–M3 / RSS / 翻译） | [R med 归档](../r5-r6-prep/research-readiness-rmed.md) |
 | **R Open · 开放话题** | 后端已部署 / 前端已建 / 待上架首题 | 运营验收归入 [R7 计划](web-productization-r7.md) |
-| **R6 首阶段 · 全范围统计与 5,000 分层** | 已部署（`04a3234`） | 现行基线见[当前状态](../status.md)与[API 契约](../contracts.md) |
+| **R6 首阶段 · 全范围统计与 5,000 分层** | 已部署（`04a3234`） | 现行基线见[当前状态](../../status.md)与[API 契约](../../contracts.md) |
 | **R6.0 · 底座治本与僵尸清理** | **已部署（`99cad6a`）** | [R6 计划 §2–§3](deep-analysis-r6.md)（SQL/索引、多线程池、减法） |
 | **R6.1–R6.2 · 极简深层分析** | **R6.1 已部署 / R6.2 导出源码及隔离验证完成、未部署** | [R6 计划 §3–§4](deep-analysis-r6.md)（零 LLM 探索/痛点发现 + 完整任务证据导出） |
 | **R7 Web 产品化（R7.1–R7.4）** | **并行推进（`feat/r7-web@3a645c6`）** | [R7 Web 产品化计划](web-productization-r7.md) |
@@ -78,4 +80,4 @@ SIFTLINE 是以采集与持续监测为核心供给的公开数据分析产品�
 
 1. 后端提交必过 `npm run check`；涉及 SQL/索引/权限/事务变更在隔离 PG16 跑通对应集成测试并记录 `EXPLAIN (ANALYZE, BUFFERS)` 前后对照。
 2. 前端提交必过 `npm run typecheck && npm run knip && npm run test && npm run build && npm run check:budget`。
-3. 生产发布执行备份、迁移核对与健康检查，遵循[生产运行手册](production-readiness.md)；上线后同步更新[当前状态](../status.md)。
+3. 生产发布执行备份、迁移核对与健康检查，遵循[生产运行手册](../../plans/production-readiness.md)；上线后同步更新[当前状态](../../status.md)。

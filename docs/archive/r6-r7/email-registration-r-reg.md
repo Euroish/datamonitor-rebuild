@@ -1,5 +1,7 @@
 # R Reg · 邮箱验证码注册
 
+> 历史归档（2026-12-06）：本文保留原阶段事实与方案。当前状态以 [状态页](../../status.md) 为准，后续开发按 [后端整合 V3](../../plans/backend-consolidation-v3.md) 执行。
+
 **状态：后端 `aaecfc3` 与迁移 `088` 已部署；Web `12e2530` 已提交，尚未切流。公开注册保持关闭，真实发信验收待执行。**
 
 **决策：** 在 `access` 模块内，把注册确认链接替换为六位邮箱验证码。复用现有发信通道和挑战表。发信异步执行。建号在一次数据库事务内完成。不新增任务表、队列、常驻 Worker 或公共邮件模块。
@@ -12,11 +14,11 @@
 
 | 现有位置 | R Reg 改动 |
 |---|---|
-| [`access/routes.ts`](../../src/modules/access/routes.ts) | 保留 `GET /v1/auth/session`、旧邀请码注册入口和登录入口的现有职责。邮件功能开启时，旧注册入口仍拒绝直接建号。 |
-| [`access/email-routes.ts`](../../src/modules/access/email-routes.ts) | 在现有 `/v1/auth/email/register/start` 和 `/finish` 上分别接入发码和验码。保留浏览器限制、同源 JSON 和请求限流。 |
-| [`access/email-sql.ts`](../../src/modules/access/email-sql.ts) | 复用邮件额度、挑战清理和邀请检查。新增注册专用的验证码校验。沿用建号事务规则。 |
-| [`access/email-provider.ts`](../../src/modules/access/email-provider.ts) | 复用 Turnstile、Resend、请求超时和供应商幂等键。只替换注册邮件正文。 |
-| [账号 TypeBox 契约](../../packages/contracts/src/access.ts) | 定义注册专用请求和响应。保留密码重置和邮箱验证的 token 契约。 |
+| [`access/routes.ts`](../../../src/modules/access/routes.ts) | 保留 `GET /v1/auth/session`、旧邀请码注册入口和登录入口的现有职责。邮件功能开启时，旧注册入口仍拒绝直接建号。 |
+| [`access/email-routes.ts`](../../../src/modules/access/email-routes.ts) | 在现有 `/v1/auth/email/register/start` 和 `/finish` 上分别接入发码和验码。保留浏览器限制、同源 JSON 和请求限流。 |
+| [`access/email-sql.ts`](../../../src/modules/access/email-sql.ts) | 复用邮件额度、挑战清理和邀请检查。新增注册专用的验证码校验。沿用建号事务规则。 |
+| [`access/email-provider.ts`](../../../src/modules/access/email-provider.ts) | 复用 Turnstile、Resend、请求超时和供应商幂等键。只替换注册邮件正文。 |
+| [账号 TypeBox 契约](../../../packages/contracts/src/access.ts) | 定义注册专用请求和响应。保留密码重置和邮箱验证的 token 契约。 |
 
 ## 2. 接口与 Web 流程
 
@@ -63,4 +65,4 @@
 
 首次切换不保留注册链接的兼容分支。发布前确认生产邮件注册仍关闭且无有效注册链接。新增迁移使用合并时的下一个可用编号。注册与发信验收不使用生产主库夹具。
 
-暂停公开注册时，将 `PUBLIC_REGISTRATION_ENABLED` 设为 `false`，保留邮件邀请和账号恢复。回退镜像前先关闭公开注册。已发验证码作废。保留附加迁移、现有账号和会话。更新 [API 契约](../contracts.md) 和 [当前状态](../status.md) 时，只记录已实现或已验证的行为。
+暂停公开注册时，将 `PUBLIC_REGISTRATION_ENABLED` 设为 `false`，保留邮件邀请和账号恢复。回退镜像前先关闭公开注册。已发验证码作废。保留附加迁移、现有账号和会话。更新 [API 契约](../../contracts.md) 和 [当前状态](../../status.md) 时，只记录已实现或已验证的行为。

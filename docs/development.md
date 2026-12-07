@@ -11,11 +11,13 @@
 | `npm run test:postgres` | 全部 PG16 集成回归与历史迁移升级 | 发布前与 CI 自动执行 |
 | `npm run build && npm run smoke:compiled` | 编译产物迁移空库、启动、登录、受保护接口读取与 Linux 优雅关停 | 修改构建、迁移打包或进程生命周期时 |
 
+后端统一方案及后续 Worker 入口见 [V3 计划](plans/backend-consolidation-v3.md)。当前仅有 API 运行入口；目标 Worker 入口随实施新增。
+
 CI 流水线（[Verify backend](../.github/workflows/verify.yml)）按顺序执行：`npm run check` → `npm run test:postgres` → `npm run build && npm run smoke:compiled`。
 
 ### 写测试原则
 
-- 按缺陷层级选择单一最有效测试层，优先扩展现有领域用例。
+- 按缺陷层级选择单一最有效测试层，优先扩展现有领域用例。每项新增验证覆盖代表性行为、一个真实边界及已复现缺陷。定向验证通过后交付；全量 PG16 由发布与 CI 门禁执行。
 - 纯算法与协议规则用固定 fixture 单测；无数据库依赖的 HTTP 逻辑用 Fastify `inject`；权限、去重、事务与并发必须使用隔离 PG16。
 - 禁止在 mock 中复刻 SQL，禁止锁定机器绝对耗时或整份 JSON 快照；性能对比使用同输入对照。
 
@@ -44,7 +46,7 @@ PowerShell 环境变量使用 `$env:TEST_SOURCE_DATABASE_URL = 'postgres://...'`
 
 ### 迁移静态检查
 
-`npm run lint:policy` 默认对比当前工作区与 `HEAD`。多提交分支检查设置 `MIGRATION_BASE_SHA=<基线提交>`。已应用迁移（`<= 085`）禁止修改、移动或删除；新迁移编号从 `086` 顺延。
+`npm run lint:policy` 默认对比当前工作区与 `HEAD`。多提交分支检查设置 `MIGRATION_BASE_SHA=<基线提交>`。截至 2026-12-06 已应用迁移至 `089`，保留全部原路径和校验和；下一条从 `090` 顺延。合并前以迁移目录和台账的实际最大编号为准。
 
 ## 3. 启动与运维入口
 

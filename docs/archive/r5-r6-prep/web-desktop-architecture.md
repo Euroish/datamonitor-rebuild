@@ -1,8 +1,8 @@
-> **历史归档（2026-12-03）：非现行状态或待办来源。** 当前入口见[当前状态](../../status.md)、[主开发路线](../../plans/v2-reconstruction.md)、[R6 深层分析计划](../../plans/deep-analysis-r6.md)与[R7 Web 产品化计划](../../plans/web-productization-r7.md)。
+> **历史归档。** 本文保留原阶段事实、决策、待办与验证数字，仅供追溯。当前工作入口为[状态页](../../status.md)与[后端整合 V3](../../plans/backend-consolidation-v3.md)。
 
 # Web 技术架构、字段契约与反腐工程规范（SIFTLINE · R7）
 
-> **状态：R7 已确认的工程技术规格；R Fix 已部署，前端与接口联调状态见状态页。** 桌面客户端暂缓，沿用原文件路径以保持仓内链接稳定。本页定义前端基线框架、信息流/RSS 与数据分析全字段契约、高性能高并发同步/异步调用规范、可扩展图表架构、根治 4 类 AI 前端顽疾的硬门禁，以及与后端的实际对接清单。产品视觉规范见[产品设计](client-product-design.md)，实施计划见[R7 开发计划](../../plans/web-productization-r7.md)，分析域补充语义见[分析契约](analysis-and-client-contract.md)。
+> **状态：R7 已确认的工程技术规格；R Fix 已部署，前端与接口联调状态见状态页。** 桌面客户端暂缓，沿用原文件路径以保持仓内链接稳定。本页定义前端基线框架、信息流/RSS 与数据分析全字段契约、高性能高并发同步/异步调用规范、可扩展图表架构、根治 4 类 AI 前端顽疾的硬门禁，以及与后端的实际对接清单。产品视觉规范见[产品设计](client-product-design.md)，实施计划见[R7 开发计划](../r6-r7/web-productization-r7.md)，分析域补充语义见[分析契约](analysis-and-client-contract.md)。
 
 ---
 

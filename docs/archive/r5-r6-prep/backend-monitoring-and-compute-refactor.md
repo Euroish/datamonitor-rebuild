@@ -1,8 +1,8 @@
-> **历史归档（2026-12-03）：非现行状态或待办来源。** 当前入口见[当前状态](../../status.md)、[主开发路线](../../plans/v2-reconstruction.md)、[R6 深层分析计划](../../plans/deep-analysis-r6.md)与[R7 Web 产品化计划](../../plans/web-productization-r7.md)。
+> **历史归档。** 本文保留原阶段事实、决策、待办与验证数字，仅供追溯。当前工作入口为[状态页](../../status.md)与[后端整合 V3](../../plans/backend-consolidation-v3.md)。
 
 # 采集、监测与算力：现行边界
 
-**状态：现行采集、监测与算力边界。** 不恢复旧 A–F/C1/C2 施工路线。源码与运行快照见[状态页](../../status.md)，现有故障和收口由 [R Fix](r-fix.md) 维护；总体决策以[主计划](../../plans/v2-reconstruction.md)为准。旧诊断、Actor/算法实验和完整历史规格已[归档](../README.md)。
+**状态：现行采集、监测与算力边界。** 不恢复旧 A–F/C1/C2 施工路线。源码与运行快照见[状态页](../../status.md)，现有故障和收口由 [R Fix](r-fix.md) 维护；总体决策以[主计划](../r6-r7/v2-reconstruction.md)为准。旧诊断、Actor/算法实验和完整历史规格已[归档](../README.md)。
 
 ## 1. 产品与事实
 
@@ -60,7 +60,7 @@
 
 精确 from/to、去重分母、指标实际样本数和权限范围随结果提供；监测前窗 coverage 无证据仍为 unknown。overview/posts 使用相同窗口下钻，不能以当前页重建总体或伪造缺桶零值；具体语义见[现行契约](../../contracts.md)。
 
-完整规范化正文、搜索投影、模型工作集与客户端卡片是不同层。Apify/X 的有界 raw 到期拒读并定期有限清理，仍可在有效期内本地重映射；Dataset 引用不等于永久归档。保真/重映射按[主计划数据边界](../../plans/v2-reconstruction.md)与 [R Fix](r-fix.md) 执行。新特征/模型与图表见[分析契约](analysis-and-client-contract.md)、[R6](../../plans/deep-analysis-r6.md)和[R7](../../plans/web-productization-r7.md)。
+完整规范化正文、搜索投影、模型工作集与客户端卡片是不同层。Apify/X 的有界 raw 到期拒读并定期有限清理，仍可在有效期内本地重映射；Dataset 引用不等于永久归档。保真/重映射按[主计划数据边界](../r6-r7/v2-reconstruction.md)与 [R Fix](r-fix.md) 执行。新特征/模型与图表见[分析契约](analysis-and-client-contract.md)、[R6](../r6-r7/deep-analysis-r6.md)和[R7](../r6-r7/web-productization-r7.md)。
 
 ## 6. 验收口径
 

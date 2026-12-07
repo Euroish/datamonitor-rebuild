@@ -1,12 +1,12 @@
 # 生产运行、采集出口与恢复手册
 
-**状态：现行生产运维手册。唯一持续部署为 `siftline-production`，当前镜像 `siftline-production:99cad6a`（R6.0，迁移 `085`）。**
+**状态：现行生产运维手册。2026-12-06 基线为唯一部署 `siftline-production`、API 镜像 `rbug-live2`、89 条迁移，Web 已接入代理。后续实时事实统一读 [当前状态](../status.md)。**
 
 本手册定义单套部署拓扑、备份恢复演练、Apify / TwitterAPIs 采集出口、外部模型预算防护与回退步骤。实时运行基线见[当前状态](../status.md)。
 
 ## 1. 单套部署与变更边界
 
-- 生产只维护一套持续部署（`siftline-production-app-1`、`siftline-production-db-1`、`siftline-production-proxy-1`），不维护长期开发或预览实例。
+- 生产只维护一套持续部署。当前包含 App、PG16、Caddy 与 MTran，复用既有 relay/gateway 出口。后续 API/Worker 拆分仍属于同一个 `siftline-production` Compose 项目，按 [V3 计划](backend-consolidation-v3.md) 验收后切换。
 - 数据库迁移与容器常规启动分离。每次发布前先执行逻辑备份并校验哈希，再验证候选镜像迁移链。
 - 生产环境禁止执行清表、夹具写入或自动化压力注入；回归测试一律使用跑完即删的隔离 PG16。
 
@@ -66,14 +66,26 @@
 2. 启动后先核对私网隔离、待派发队列、预算、已知 Run 与 `unknown` 回执；有积压时先处理派发门禁。
 3. 获用户逐次授权后，使用限源、限额样本验证写入与费用回执；已知 Run 只续读，`unknown` 只对账不重放。
 
-## 5. 分析模型、成本边界与离线归档
+## 5. 分析算法、NMT 翻译与离线归档
 
 - AI 行业情报的源码、历史材料与专属数据已移出主线并存于服务器仓外离线归档，不参与构建或运行。
-- R6 后续接入外部 LLM 执行结构化抽取与引用简报时，必须满足四项运行门槛：私有文本外发显式授权、执行前 token/金额估价与原子预算预扣、真实账单回执落库、后端硬引用校验拦截幻觉。模型输出永不决定权限、预算或付费采集派发。
+- V3 分析复用现有分词、NMF、情绪、需求和共现算法。
+- 翻译采用专用 Google NMT，复用 TextTranslator。运行前配置 GCP API、计费账户、受限服务端 Key、出口和字符预算。
+- 私有文本外发取得明确授权。任务保存字符用量、provider、方法版本和调用结果。
+- 超时保留失败记录。费用不明的调用使用显式重试。采集的原子预扣和 unknown 对账保持原规则。
+- 新翻译验收后停用 MTran 常驻服务。切换时升级缓存版本，坏译按需重生成；保留旧缓存至自然过期和回退窗口结束。模型输出继续由后端授权与费用规则约束。
 
-## 6. 工程参考
+## 6. 注册启用与待决费用的继承门禁
+
+1. 当前 `AUTH_EMAIL_ENABLED=false`、`PUBLIC_REGISTRATION_ENABLED=false`。在仓外配置 HTTPS、Resend Key、已验证域名/发件地址及 Turnstile Secret/Site Key，凭据由运行进程读取。
+2. 先保持公开注册关闭，仅启用邮件，使用指定真实邮箱与邀请验收发码、收码、六位前导零、验证码错误扣减、建号和登录。保留15分钟有效期、5次错误、两发信槽、全站100/邮箱3次滚动日预算及两分钟冷却。
+3. 验收后由运营开启公开注册，仅创建 viewer/free。暂停时关闭公开注册，保留邀请、账号恢复和现有会话；回退前关闭公开注册并使未完成挑战失效。挑战、密码和验证码只存必要的页面/进程内存。
+4. 核心定向集合实际为29个启用社区加受阻的 askhistorians。该社区和旧 X 任务保持原收费状态，新增采集须逐次取得用户授权。旧 X 503任务为 `4bcc44a9-3afd-4881-8986-4212ba2ee995`；真实10,000条供给验收留作有授权的独立任务。
+5. 启动后端统一实施前，记录迁移、unknown/reading 回执指纹、在途Run与费用派发计数；发布后复核。已有Run续读，未决费用按当前 reconcile 契约对账。
+
+## 7. 工程参考
 
 - [Google SRE：Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/)：按用户可感知影响定义告警与容量验证。
 - [NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html)：会话撤销与恢复属于认证生命周期核心能力。
 - [PG16：Backup and Restore](https://www.postgresql.org/docs/16/backup.html)：按恢复点目标选择备份与演练策略。
-- [Anthropic：Building Effective Agents](https://www.anthropic.com/research/building-effective-agents)：优先使用可评估的确定性工作流（如 Map-Reduce 漏斗），再决定是否引入自治循环。
+- [Google Cloud Translation NMT](https://docs.cloud.google.com/translate/docs/advanced/nmt-model)：通过专用翻译接口使用 NMT。

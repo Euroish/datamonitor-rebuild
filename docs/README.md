@@ -1,39 +1,31 @@
 # 文档总索引
 
-本目录按“现行事实 / 活跃计划 / 历史归档”三层组织。所有活跃文档遵循受控技术写作原则（ASD-STE100），严格区分**已部署**、**已实现未部署**与**待开发**状态。
+**唯一开发计划：[专业后端数据分析底座 V3](plans/backend-consolidation-v3.md)。** 后端保留七类分析模块和完整自定义 Scope。先完成后端生产验收，再由用户主导前端改版。
 
 ## 阅读顺序
 
-1. 先读[当前状态](status.md)，核对生产镜像、迁移号与各线实际进度。
-2. 再读[主开发路线](plans/v2-reconstruction.md)，确认当前阶段优先级与模块边界。
-3. 生产阅读缺陷先读 [R Bug 修复计划](plans/r-bug.md)。其他任务按范围选择 [R6 深层分析](plans/deep-analysis-r6.md)、[R7 Web 产品化](plans/web-productization-r7.md)、[R Reg 邮箱验证码注册](plans/email-registration-r-reg.md) 或 [R Trans 中文阅读层](plans/translation-r-trans.md)。
-4. 涉及接口或数据库变更时，对照[API 契约](contracts.md)、[后端架构](architecture.md)与[核心不变量](invariants.md)。
+1. [产品定义](../PRODUCT.md)：能力、术语与用户选择权。
+2. [当前状态](status.md)：源码、生产快照和待实施能力。
+3. [V3 总方案](plans/backend-consolidation-v3.md)：现有算法、返工来源、S01–S11依赖、SQL与异步契约。
+4. 按任务读取架构、契约、不变量和开发手册。
 
-## 现行事实文档（活体维护）
+## 活跃文档
 
-| 文档 | 职责 |
+| 文档 | 权威范围 |
 |---|---|
-| [当前状态](status.md) | 生产容器、PG16 基线、已收口里程碑、未闭环缺口与回退边界 |
-| [后端架构](architecture.md) | 单机拓扑、模块表所有权、采集/分析/派生事务与执行路径 |
-| [API 契约](contracts.md) | 补充 OpenAPI / TypeBox 无法表达的权限、幂等、采样与证据语义 |
-| [核心不变量](invariants.md) | 不可破坏的安全、数据、费用、迁移与依赖规则（INV-001 至 INV-009） |
-| [开发手册](development.md) | 本地检查、隔离 PG16 集成回归、编译冒烟与运行入口 |
+| [产品定义](../PRODUCT.md) | 产品能力、模块与可配置范围 |
+| [当前状态](status.md) | 当前实现、部署与实测时间 |
+| [后端架构](architecture.md) | 所有权、数据链、SQL 与运行边界 |
+| [数据与 API 契约](contracts.md) | 已实现语义与待实施的可组合接口 |
+| [核心不变量](invariants.md) | 鉴权隔离、唯一写入口、原子预扣、未决费用与迁移 |
+| [开发手册](development.md) | 定向验证、隔离 PG16 与编译冒烟 |
+| [生产运行手册](plans/production-readiness.md) | 部署、备份、恢复、出口、注册和回退 |
+| [V3 总方案](plans/backend-consolidation-v3.md) | 唯一实施顺序与后端验收门禁 |
 
-## 活跃计划与运维手册
+## 历史归档
 
-| 文档 | 职责 |
-|---|---|
-| [主开发路线](plans/v2-reconstruction.md) | 总体阶段映射、停滞复盘、推进顺序与工程禁令 |
-| [R Bug 修复计划](plans/r-bug.md) | 已部署阅读链路的根因、最小改动、同步/异步边界与并发验收。RB-01 已验收，阅读修复已部署待用户验收；注册配置与 X 收费对账待完成。 |
-| [R6 计划](plans/deep-analysis-r6.md) | R6.0 SQL/轮询/多线程/僵尸代码治本，R6.1–R6.2 监测异步与单一综合分析 |
-| [R7 Web 产品化计划](plans/web-productization-r7.md) | `feat/r7-web` 现状、视觉与技术规范、R7.1–R7.4 联调与上线切流 |
-| [R Reg 邮箱验证码注册](plans/email-registration-r-reg.md) | 注册接口、异步发信、验证码事务与发布门禁。源码已验证，未部署。 |
-| [R Trans 中文阅读层](plans/translation-r-trans.md) | 分析结果、帖子与评论翻译；同步缓存读取、有界异步调度、引用与权限规则。设计完成，待开发。 |
-| [生产运行手册](plans/production-readiness.md) | 单套部署拓扑、备份恢复、Apify Relay / TwitterAPIs 出口与回退 |
+六份 R6/R7 阶段计划位于 [archive/r6-r7](archive/README.md)。早期 11 份归档继续保留。
 
-## 历史归档（仅追溯读取）
+新方案完整继承主题、情绪、痛点、对比和证据能力。重复名称与实现按消费者迁移清理。历史阶段的状态和数字按原记录时间解释。
 
-已完成或被整合的早期计划统一保存在[历史归档](archive/README.md)：
-
-- `archive/r1-r5/`：R1–R5 交接前快照（提交 `05b237e`）。
-- `archive/r5-r6-prep/`：已部署收口的 `r-fix`、`research-readiness-rmed`、`r-open`、`backend-monitoring-and-compute-refactor`，以及已整合至 R6/R7 的旧设计文档。
+事实维护在对应权威文档。拟议能力标为目标或待实施。前端 DESIGN/MAP 的更新由后续前端任务完成。

@@ -1,5 +1,7 @@
 # R Bug · 已部署阅读链路缺陷修复
 
+> 历史归档（2026-12-06）：本文保留原阶段事实与方案。当前状态以 [状态页](../../status.md) 为准，后续开发按 [后端整合 V3](../../plans/backend-consolidation-v3.md) 执行。
+
 **状态：RB-01 已部署并经用户验收。RB-02–RB-05 已部署待验收。RB-06 的能力关闭提示已部署，公开注册待邮件与 Turnstile 配置。**
 
 RB-01 生产镜像为 `siftline-production:rb01-live`。本轮补验 `npm run check`（146 项单测）及隔离 PG16 的 Feed、来源权限回归（3 项）通过。后续生产规模夹具与混合负载补验见 §11。
@@ -55,7 +57,7 @@ RB-01 生产镜像为 `siftline-production:rb01-live`。本轮补验 `npm run ch
 5. 组件关闭后停止新的提交与轮询。已受理工作按原服务端期限结束。
 6. 收藏成功以数据库写入成功为准。邮件注册受理不等于邮件送达。
 
-保留[核心不变量](../invariants.md)。本期不新增表或迁移。若实施发现必须变更契约，先说明具体消费者，再同步 TypeBox、OpenAPI、测试与 Web。不得修改已应用迁移。
+保留[核心不变量](../../invariants.md)。本期不新增表或迁移。若实施发现必须变更契约，先说明具体消费者，再同步 TypeBox、OpenAPI、测试与 Web。不得修改已应用迁移。
 
 ## 3. RB-01：修复 Feed 评论预览查询（P0）
 
@@ -287,10 +289,10 @@ RB-01 生产镜像为 `siftline-production:rb01-live`。本轮补验 `npm run ch
 ### 验证命令
 
 - 本次文档变更：先执行 `npm run lint:policy`，再执行 `npm run check`。
-- 后端实施：执行 `npm run check`。SQL、权限与事务使用[隔离 PG16](../development.md)运行对应领域回归。
+- 后端实施：执行 `npm run check`。SQL、权限与事务使用[隔离 PG16](../../development.md)运行对应领域回归。
 - Web 实施：在 `apps/web` 执行 `npm run check`，再运行针对本期链路的浏览器验收。
 - 若改变进程生命周期或编译入口，执行 `npm run build && npm run smoke:compiled`。
-- 生产发布按[生产运行手册](production-readiness.md)执行。发布后使用正常浏览器会话验收，不伪装 Machine Key。
+- 生产发布按[生产运行手册](../../plans/production-readiness.md)执行。发布后使用正常浏览器会话验收，不伪装 Machine Key。
 
 每项状态只使用“待实施”“隔离验证通过”“已部署待验收”“生产验收通过”。记录实际命令、提交和产物。公开注册单独保留运营开关状态。所有生产验收通过后，才关闭 R Bug。
 

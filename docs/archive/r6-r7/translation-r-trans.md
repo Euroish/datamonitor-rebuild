@@ -1,5 +1,7 @@
 # R Trans · 分析结果与帖子评论的中文阅读层
 
+> 历史归档（2026-12-06）：本文保留原阶段事实与方案。当前状态以 [状态页](../../status.md) 为准，后续开发按 [后端整合 V3](../../plans/backend-consolidation-v3.md) 执行。
+
 **状态：T1–T3 源码与独立 Web 既有阅读/矩阵界面接入已完成，未部署。T4 的真实 MTran 质量、同机性能对照与生产启用待执行。**
 
 **决策：** 复用 MTranServer、现有翻译客户端和 `content_translation`。原文分析、基础读取和翻译分别执行。同步请求只读取有效缓存。冷翻译通过一个有界入口异步执行。翻译失败不改变分析状态。首期不保证跨重启完成待译工作。
@@ -29,12 +31,12 @@
 
 | 现有位置 | 现状 | 实施要求 |
 |---|---|---|
-| [`platform/text-translator.ts`](../../src/platform/text-translator.ts) | 共享 HTTP 客户端已有超时、响应大小限制和 URL 保护。等待列表无上限。并发槽在响应头返回后释放。 | 增加有界调度。并发槽覆盖请求与完整响应读取。 |
-| [`content/translations.ts`](../../src/modules/content/translations.ts) | 已有摘要抽取、哈希缓存和同输入请求合并。后台补译通过未统一管理的 Promise 执行。 | 保留有效逻辑。删除独立后台补译分支。统一管理待译工作与关停。 |
+| [`platform/text-translator.ts`](../../../src/platform/text-translator.ts) | 共享 HTTP 客户端已有超时、响应大小限制和 URL 保护。等待列表无上限。并发槽在响应头返回后释放。 | 增加有界调度。并发槽覆盖请求与完整响应读取。 |
+| [`content/translations.ts`](../../../src/modules/content/translations.ts) | 已有摘要抽取、哈希缓存和同输入请求合并。后台补译通过未统一管理的 Promise 执行。 | 保留有效逻辑。删除独立后台补译分支。统一管理待译工作与关停。 |
 | 同上 | 超出本次处理额度的条目也返回 `pending`。部分缓存只按内容 ID 读取。 | `pending` 只表示已受理。所有缓存读取核对原文版本。 |
-| [`feed/sql.ts`](../../src/modules/feed/sql.ts) | 冷读取会启动翻译并短暂等待。 | 基础读取只附带有效缓存。冷翻译走独立提交入口。 |
-| [`feed/translation-prewarm.ts`](../../src/modules/feed/translation-prewarm.ts) | 已有延迟启动和热门窗口预热。候选查询包含正文投影。 | 先限量选 ID，再取正文。通过同一个低优先级入口预热。 |
-| [`077_content_translations.sql`](../../src/storage/schema/077_content_translations.sql) | 已有 `card`、`detail` 缓存和内容外键。 | 用新迁移追加片段用途。不得修改已应用迁移。 |
+| [`feed/sql.ts`](../../../src/modules/feed/sql.ts) | 冷读取会启动翻译并短暂等待。 | 基础读取只附带有效缓存。冷翻译走独立提交入口。 |
+| [`feed/translation-prewarm.ts`](../../../src/modules/feed/translation-prewarm.ts) | 已有延迟启动和热门窗口预热。候选查询包含正文投影。 | 先限量选 ID，再取正文。通过同一个低优先级入口预热。 |
+| [`077_content_translations.sql`](../../../src/storage/schema/077_content_translations.sql) | 已有 `card`、`detail` 缓存和内容外键。 | 用新迁移追加片段用途。不得修改已应用迁移。 |
 
 替换实现时同步删除旧路径。不得同时保留“GET 内补译”和“POST 异步补译”两套调度。
 
@@ -196,4 +198,4 @@ API 返回目标语言、原文版本、片段 ID、片段状态和可选译文�
 - 不建立独立压力平台、长时间随机故障系统或全组合测试矩阵。不为每个调用模块重复测试同一个调度器。
 - 全部出口复用一个入口、同步路径不发起模型调用、冷负载不阻塞原文读取后，才允许标记开发收口。生产只报告实际部署和验收结果。
 
-现行接口见 [API 契约](../contracts.md)。模块和资源约束见 [核心不变量](../invariants.md)。生产事实见 [当前状态](../status.md)。
+现行接口见 [API 契约](../../contracts.md)。模块和资源约束见 [核心不变量](../../invariants.md)。生产事实见 [当前状态](../../status.md)。
