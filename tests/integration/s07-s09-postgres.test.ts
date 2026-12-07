@@ -15,11 +15,11 @@ import { transaction } from '../../src/storage/db';
 import { batchItem } from '../helpers/content-batch-fixtures';
 import { testDatabase } from '../helpers/database';
 
-async function fixture(){
+async function fixture(role:'owner'|'viewer'='owner'){
   const db=await testDatabase(),userId=randomUUID(),sourceId=randomUUID();
-  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'s079@test.local','owner','active')",[userId]);
+  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'s079@test.local',$2,'active')",[userId,role]);
   const session=await createSession(db.pool,userId,'browser',[],null,1);
-  const actor:Actor={userId,sessionId:session.id,email:'s079@test.local',role:'owner',clientKind:'browser',scopes:[],allowedSourceIds:null};
+  const actor:Actor={userId,sessionId:session.id,email:'s079@test.local',role,clientKind:'browser',scopes:[],allowedSourceIds:null};
   const platformId=(await db.pool.query("SELECT id FROM source WHERE code='reddit'")).rows[0].id as string;
   await db.pool.query(`INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,state,feed_lane,created_at,updated_at)
     VALUES($1,$2,'kaix','stored community','{"type":"community","community":"technology"}','post','push','active','monitor_only',now(),now())`,[sourceId,platformId]);
@@ -70,6 +70,24 @@ test('S10B staff reads owner monitor counts and both evidence paths; restricted 
   const viewer=await refreshBrowserActor(db.pool,{...admin,role:'viewer',sessionId:(await createSession(db.pool,adminId,'browser',[],null,1)).id});
   await assert.rejects(read(viewer),/not found/i);
   for(const ref of refs)await assert.rejects(readPrecomputedEvidence(db.pool,viewer,ref),/not found/i);
+});
+
+test('S10C viewer can read community analysis and evidence across a light refresh; privacy changes discard old modules',async t=>{
+  const db=await fixture('viewer');t.after(db.close);await seedPrecomputedScopes(db.pool);
+  const {rows:[scope]}=await db.pool.query("SELECT key FROM intel_precompute_scope WHERE audience_id=$1 AND kind='community' AND subject='technology'",[db.actor.userId]);
+  const cpu=createCpuExecutor();t.after(()=>cpu.stop());
+  await refreshPrecomputedScope(db.pool,scope.key,(pool,actor,scope,key)=>buildPrecomputedAnalysis(pool,actor,scope,key,cpu));
+  type Ref=Parameters<typeof readPrecomputedEvidence>[2];
+  const read=async()=>await readPrecomputedOverview(db.pool,db.actor,'community','technology',7) as {summary:{total:number};modules:Array<{moduleId:string;evidenceRefs:Ref[]}>;analysisFreshness:{state:string}};
+  const fresh=await read();assert.equal(fresh.summary.total,24);assert.deepEqual(fresh.modules.map(m=>m.moduleId),['topics','sentiment','pain_points']);
+  const ref=fresh.modules[1].evidenceRefs.find(r=>r.nodeId==='sentiment:negative')!;
+  const {rows:[item]}=await db.pool.query('SELECT content_id FROM collection_batch_item LIMIT 1');
+  const {rows:[batch]}=await db.pool.query("INSERT INTO collection_batch(id,collection_source_id,label,visibility) VALUES($1,$2,'viewer analysis','shared') RETURNING id",[randomUUID(),db.sourceId]);
+  await db.pool.query('INSERT INTO collection_batch_item(batch_id,content_id) VALUES($1,$2)',[batch.id,item.content_id]);
+  await refreshPrecomputedScope(db.pool,scope.key);const stale=await read();assert.equal(stale.analysisFreshness.state,'stale');assert.deepEqual(stale.modules,fresh.modules);
+  const evidence=await readPrecomputedEvidence(db.pool,db.actor,ref);assert.ok(evidence.items.length);assert.ok(evidence.items.every(i=>i.community==='technology'));
+  await db.pool.query("UPDATE collection_batch SET visibility='private' WHERE id=$1",[batch.id]);
+  await refreshPrecomputedScope(db.pool,scope.key);assert.deepEqual((await read()).modules,[]);
 });
 
 test('S07 fixed windows, exact union/authors/p90, persisted modules/evidence, old/new dirty keys and bind-only monitoring',async t=>{

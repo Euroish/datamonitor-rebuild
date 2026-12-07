@@ -38,12 +38,15 @@ test("precompute serves pending monitors before communities and schedules deep w
     await db.pool.query(`INSERT INTO intel_precompute_scope(key,kind,subject,scope_json,priority,deep,seeded,acl_revision,light_refreshed_at)
       VALUES($1,$2,$1,'{}',$3,true,true,(SELECT revision FROM intel_precompute_acl),CASE WHEN $4 THEN now() END)`,[key,kind,priority,ready]);
   }
-  assert.equal((await nextPrecomputedScope(db.pool,true))?.key,"monitor");
+  assert.equal((await nextPrecomputedScope(db.pool))?.key,"monitor");
+  assert.equal((await nextPrecomputedScope(db.pool,'analysis'))?.key,"baseline");
+  assert.equal((await nextPrecomputedScope(db.pool,'tail'))?.key,"tail");
   await db.pool.query("UPDATE intel_precompute_scope SET light_refreshed_at=now() WHERE key='monitor'");
-  assert.equal((await nextPrecomputedScope(db.pool,true))?.key,"core");
+  assert.equal((await nextPrecomputedScope(db.pool))?.key,"core");
   await db.pool.query("UPDATE intel_precompute_scope SET light_refreshed_at=now() WHERE key='core'");
-  assert.equal((await nextPrecomputedScope(db.pool,true))?.needs_light,false);
-  assert.equal((await nextPrecomputedScope(db.pool,false))?.key,"tail");
+  await db.pool.query("UPDATE intel_precompute_scope SET light_refreshed_at=now()-interval '6 minutes' WHERE key='monitor'");
+  const due=await nextPrecomputedScope(db.pool,'analysis');
+  assert.equal(due?.key,'monitor');assert.equal(due?.run_analysis,true);assert.equal(due?.needs_light,true);
 });
 
 test("database CPU jobs retain their interactive lane while background computation is blocked",async t=>{

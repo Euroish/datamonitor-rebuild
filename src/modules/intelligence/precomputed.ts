@@ -43,7 +43,9 @@ export async function seedPrecomputedScopes(pool:Pool){
       ON CONFLICT(key) DO UPDATE SET scope_json=EXCLUDED.scope_json,deep=EXCLUDED.deep,priority=EXCLUDED.priority,
         minimum_read_revision=CASE WHEN intel_precompute_scope.scope_json=EXCLUDED.scope_json THEN intel_precompute_scope.minimum_read_revision ELSE intel_precompute_scope.revision+1 END,
         seeded=CASE WHEN intel_precompute_scope.scope_json=EXCLUDED.scope_json THEN intel_precompute_scope.seeded ELSE false END,
-        revision=intel_precompute_scope.revision+CASE WHEN intel_precompute_scope.scope_json=EXCLUDED.scope_json THEN 0 ELSE 1 END`,[JSON.stringify(rows)]);
+        revision=intel_precompute_scope.revision+CASE WHEN intel_precompute_scope.scope_json=EXCLUDED.scope_json THEN 0 ELSE 1 END
+        WHERE (intel_precompute_scope.scope_json,intel_precompute_scope.deep,intel_precompute_scope.priority)
+          IS DISTINCT FROM (EXCLUDED.scope_json,EXCLUDED.deep,EXCLUDED.priority)`,[JSON.stringify(rows)]);
   }
 }
 
@@ -136,20 +138,23 @@ export async function refreshPrecomputedScope(pool:Pool,key:string,buildAnalysis
   await transaction(pool,async db=>{
     const {rows:[gate]}=await db.query<{revision:string}>('SELECT revision FROM intel_precompute_scope WHERE key=$1 FOR UPDATE',[key]);
     if(String(gate?.revision)!==String(row.revision)||await aclRevision(db)!==acl)return;
+    let missingAnalysis=false;
     for(const item of responses){if(item.analysis){item.response.modules=await item.analysis.publish(db);item.response.analysisFreshness={state:'fresh',generatedAt:now.toISOString()};}
-      else {const {rows:[old]}=await db.query<{response_json:Record<string,unknown>;revision:string;acl_revision:string}>('SELECT response_json,revision,acl_revision FROM intel_insight_snapshot WHERE scope_key=$1 AND window_days=$2',[key,item.days]);
-        const reusable=String(old?.revision)===String(row.revision)&&String(old?.acl_revision)===acl;
-        item.response.modules=reusable?old.response_json.modules??[]:[];
-        item.response.analysisFreshness=reusable?old.response_json.analysisFreshness??{state:'not_ready'}:{state:'not_ready'};
+      else {const {rows:[old]}=await db.query<{response_json:{modules:unknown[];analysisFreshness:{state:string;generatedAt?:string}};revision:string}>(`SELECT i.response_json,i.revision FROM intel_insight_snapshot i JOIN intel_precompute_scope s ON s.key=i.scope_key
+          WHERE s.key=$1 AND i.window_days=$2 AND i.acl_revision=$3 AND i.revision>=s.minimum_read_revision`,[key,item.days,acl]);
+        const modules=old?.response_json.modules??[];
+        item.response.modules=modules;
+        missingAnalysis ||= modules.length===0;
+        item.response.analysisFreshness=!modules.length?{state:'not_ready'}:String(old.revision)===String(row.revision)?old.response_json.analysisFreshness:{...old.response_json.analysisFreshness,state:'stale'};
       }
       await db.query(`INSERT INTO intel_insight_snapshot(scope_key,window_days,revision,acl_revision,generated_at,response_json) VALUES($1,$2,$3,$4,$5,$6)
         ON CONFLICT(scope_key,window_days) DO UPDATE SET revision=EXCLUDED.revision,acl_revision=EXCLUDED.acl_revision,generated_at=EXCLUDED.generated_at,response_json=EXCLUDED.response_json`,[key,item.days,row.revision,acl,now,item.response]);}
-    await db.query(`UPDATE intel_precompute_scope SET light_refreshed_at=$2,analysis_refreshed_at=CASE WHEN $3 THEN $2 ELSE analysis_refreshed_at END,error_code=NULL,retry_at=NULL WHERE key=$1`,[key,now,Boolean(deep)]);
+    await db.query(`UPDATE intel_precompute_scope SET light_refreshed_at=$2,analysis_refreshed_at=CASE WHEN $3 THEN $2 WHEN $4 THEN NULL ELSE analysis_refreshed_at END,error_code=NULL,retry_at=NULL WHERE key=$1`,[key,now,Boolean(deep),missingAnalysis]);
   });
 }
 
-export async function nextPrecomputedScope(pool:Pool,analysisTurn=false){
-  const {rows:[row]}=await pool.query<ScopeRow & {needs_light:boolean}>(`WITH eligible AS (
+export async function nextPrecomputedScope(pool:Pool,turn:'light'|'analysis'|'tail'='light'){
+  const {rows:[row]}=await pool.query<ScopeRow & {needs_light:boolean;run_analysis:boolean}>(`WITH eligible AS (
     SELECT s.*,
       (NOT seeded OR acl_revision<>(SELECT revision FROM intel_precompute_acl)
         OR EXISTS(SELECT 1 FROM intel_rollup_dirty d WHERE d.scope_key=s.key)
@@ -157,24 +162,28 @@ export async function nextPrecomputedScope(pool:Pool,analysisTurn=false){
         OR light_refreshed_at<now()-CASE WHEN priority<3 THEN interval '5 minutes' ELSE interval '24 hours' END) needs_light,
       (deep AND (analysis_refreshed_at IS NULL OR analysis_refreshed_at<now()-interval '15 minutes')) needs_analysis
     FROM intel_precompute_scope s WHERE retry_at IS NULL OR retry_at<now()
-  ) SELECT * FROM eligible WHERE needs_light OR needs_analysis
-    ORDER BY CASE WHEN priority<3 AND needs_light THEN 0
-      WHEN $1 AND needs_analysis AND NOT needs_light THEN 1 WHEN needs_light THEN 2 ELSE 3 END,
-      priority,light_refreshed_at NULLS FIRST,key LIMIT 1`,[analysisTurn]);
+  ) SELECT *,needs_analysis AND light_refreshed_at IS NOT NULL AND ($1='analysis' OR NOT needs_light) AS run_analysis
+    FROM eligible WHERE needs_light OR needs_analysis
+    ORDER BY CASE WHEN $1='analysis' AND needs_analysis AND light_refreshed_at IS NOT NULL THEN 0
+      WHEN $1='tail' AND priority=3 AND needs_light THEN 0
+      WHEN priority<3 AND needs_light THEN 1 WHEN needs_light THEN 2 ELSE 3 END,
+      CASE WHEN $1='analysis' AND needs_analysis THEN analysis_refreshed_at END NULLS FIRST,
+      priority,light_refreshed_at NULLS FIRST,key LIMIT 1`,[turn]);
   return row;
 }
 
 export function startPrecomputedWorker(pool:Pool,buildAnalysis:PrecomputedAnalysisBuilder,onError:(e:unknown)=>void){
   let stopped=false,pending:Promise<void>|undefined,lastSeed=0,turn=0;
   const controller=new AbortController();
-  const wake=()=>{if(stopped||pending)return;pending=(async()=>{
+  const wake=()=>{if(stopped||pending)return;let more=false;pending=(async()=>{
     if(Date.now()-lastSeed>10*60000){await seedPrecomputedScopes(pool);lastSeed=Date.now();}
-    const row=await nextPrecomputedScope(pool,turn++%5===4);
-    // Publish light statistics before spending CPU on derived analysis.
-    if(row)try{await refreshPrecomputedScope(pool,row.key,row.needs_light?undefined:buildAnalysis,controller.signal);}catch(error){if(stopped)return;await pool.query("UPDATE intel_precompute_scope SET retry_at=now()+interval '1 minute',error_code=$2 WHERE key=$1",[row.key,(error as {code?:string}).code??'refresh_failed']);onError(error);}
+    const slot=turn++%6;
+    const row=await nextPrecomputedScope(pool,slot===4?'analysis':slot===5?'tail':'light');
+    if(row)try{await refreshPrecomputedScope(pool,row.key,row.run_analysis?buildAnalysis:undefined,controller.signal);}catch(error){if(stopped)return;await pool.query("UPDATE intel_precompute_scope SET retry_at=now()+interval '1 minute',error_code=$2 WHERE key=$1",[row.key,(error as {code?:string}).code??'refresh_failed']);onError(error);}
     await pool.query(`DELETE FROM intel_rollup_bucket WHERE (bucket_at,bucket_size,scope_kind,scope_id,platform) IN (
       SELECT bucket_at,bucket_size,scope_kind,scope_id,platform FROM intel_rollup_bucket WHERE bucket_at<now()-CASE WHEN bucket_size='6h' THEN interval '14 days' ELSE interval '180 days' END LIMIT 1000)`);
-  })().catch(onError).finally(()=>{pending=undefined;});};
+    more=Boolean(row);
+  })().catch(onError).finally(()=>{pending=undefined;if(more&&!stopped)setImmediate(wake);});};
   const timer=setInterval(wake,1000);timer.unref();wake();return {wake,async stop(){stopped=true;clearInterval(timer);controller.abort();await pending;}};
 }
 
