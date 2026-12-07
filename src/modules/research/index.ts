@@ -1,8 +1,10 @@
+export { analyticsRoutes } from "./analytics-query";
 export { researchRoutes, researchRoutes as registerResearchModule } from "./routes";
 export { runResearchDiscovery } from "./discovery";
 export { runMentionMatrix } from "./mention-matrix";
 export {
   buildScopedSql,
+  resolveAnalyticsScopeAccess,
   deriveTargetIdentity,
   getProjectResearchScopeTree,
   resolveResearchContext,

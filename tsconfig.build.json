@@ -9,7 +9,7 @@
   },
   "include": [
     "src/**/*.ts",
-    "apps/api/src/**/*.ts",
+    "apps/**/*.ts",
     "packages/**/*.ts"
   ],
   "exclude": [

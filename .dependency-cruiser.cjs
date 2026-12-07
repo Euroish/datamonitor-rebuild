@@ -5,7 +5,7 @@ module.exports = {
       name: "no-circular",
       severity: "error",
       comment: "Prevent circular dependencies across backend modules, connectors, platform, and contracts.",
-      from: { path: "^(src|apps/api/src|packages/contracts/src)" },
+      from: { path: "^(src|apps|packages/contracts/src)" },
       to: { circular: true },
     },
     {
@@ -53,7 +53,7 @@ module.exports = {
       name: "app-entry-modules-facade-only",
       severity: "error",
       comment: "Composition root apps/api/src must wire modules strictly via src/modules/<domain>/index.ts.",
-      from: { path: "^apps/api/src/" },
+      from: { path: "^apps/" },
       to: {
         path: "^src/modules/[^/]+/",
         pathNot: "^src/modules/[^/]+/index\\.ts$",

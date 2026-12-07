@@ -488,6 +488,7 @@ export async function queryAuthorDirectory(
     platform?: "reddit" | "x";
     sourceIds?: readonly string[];
     search?: string;
+    community?: string;
     handle?: string;
     sort?: "followers" | "engagement" | "posts";
     from?: Date;
@@ -512,6 +513,7 @@ export async function queryAuthorDirectory(
     input.handle ?? null,
     input.from?.toISOString() ?? null,
     input.to?.toISOString() ?? null,
+    input.community ?? null,
   ];
   const visSql = input.visibility
     ? ` AND ${input.visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
@@ -537,6 +539,7 @@ export async function queryAuthorDirectory(
          AND ($6::text IS NULL OR c.author_handle = $6)
          AND ($7::timestamptz IS NULL OR COALESCE(c.created_at_source, c.first_seen_at) >= $7)
          AND ($8::timestamptz IS NULL OR COALESCE(c.created_at_source, c.first_seen_at) < $8)
+         AND ($9::text IS NULL OR c.community_name=$9)
          AND ($1::uuid[] IS NULL OR d.collection_source_id = ANY($1))
          AND ($2::uuid[] IS NULL OR d.collection_source_id = ANY($2))${visSql}
        ORDER BY c.id
@@ -599,6 +602,7 @@ export async function queryCommunityMatrix(
     from: Date;
     to: Date;
     sort?: "heat" | "posts" | "comments";
+    community?: string;
     limit: number;
     visibility?: BatchMembership;
   },
@@ -615,6 +619,7 @@ export async function queryCommunityMatrix(
     input.from.toISOString(),
     input.to.toISOString(),
     input.limit,
+    input.community ?? null,
   ];
   const visSql = input.visibility
     ? ` AND ${input.visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
@@ -638,6 +643,7 @@ export async function queryCommunityMatrix(
          AND c.availability = 'available'
          AND c.kind = 'post'
          AND c.community_name IS NOT NULL
+         AND ($6::text IS NULL OR c.community_name=$6)
          AND COALESCE(c.created_at_source, c.first_seen_at) >= $3
          AND COALESCE(c.created_at_source, c.first_seen_at) < $4
          AND ($1::uuid[] IS NULL OR d.collection_source_id = ANY($1))

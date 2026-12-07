@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
+import type { QueryExpression } from "../../../packages/contracts/src/analytics-scope";
 import type { Filter } from "../../../packages/contracts/src/content";
 import { fail } from "../../shared/errors";
 import { stripHtmlToPlainText } from "../../shared/text/html";
@@ -94,6 +95,23 @@ function buildTextPredicate(
   return selected ? `(${candidate} AND ${selected} LIKE ${pattern})` : candidate;
 }
 
+export function compileQueryExpression(node: QueryExpression, bind: (value: unknown) => string): string {
+  let leaves = 0;
+  const compile = (n: QueryExpression, depth: number): string => {
+    if (depth > 8) fail(422, "Query expression exceeds 8 levels");
+    if (n.op === "not") return `NOT (${compile(n.arg, depth + 1)})`;
+    if ("args" in n) {
+      if (!n.args.length) fail(422, "Boolean query requires operands");
+      return `(${n.args.map(child => compile(child, depth + 1)).join(n.op === "and" ? " AND " : " OR ")})`;
+    }
+    if (++leaves > 64) fail(422, "Query expression exceeds 64 leaves");
+    const fields = n.fields ?? ["title", "body"];
+    if (!fields.length) fail(422, "Query expression requires fields");
+    return `(${fields.map(field => buildTextPredicate(n.value, field === "title" ? "title" : "text", bind)).join(" OR ")})`;
+  };
+  return compile(node, 1);
+}
+
 function buildSignalPredicate(signal: NonNullable<Filter["signal"]>, discoveryExpr: string) {
   const metric = (key: string) => `(latest.metrics->>'${key}')::numeric`;
   const qualifies =
@@ -123,19 +141,21 @@ function applyScopeFilter(
 ): boolean {
   let needsSearchDocument = false;
   if (filter.platform) where.push(`p.code=${bind(filter.platform)}`);
-  if (filter.platforms?.length) where.push(`p.code=ANY(${bind(filter.platforms)}::text[])`);
+  if (filter.platforms !== undefined) where.push(`p.code=ANY(${bind(filter.platforms)}::text[])`);
   if (filter.kind) where.push(`c.kind=${bind(filter.kind)}`);
-  if (filter.kinds?.length) where.push(`c.kind=ANY(${bind(filter.kinds)}::text[])`);
+  if (filter.kinds !== undefined) where.push(`c.kind=ANY(${bind(filter.kinds)}::text[])`);
   if (filter.community) where.push(`c.community_name=${bind(normalizeCommunityName(filter.community))}`);
-  if (filter.communities?.length) {
+  if (filter.communities !== undefined) {
     where.push(`c.community_name=ANY(${bind(filter.communities.map(normalizeCommunityName))}::text[])`);
   }
   if (filter.language) where.push(`c.language=${bind(filter.language)}`);
-  if (filter.languages?.length) where.push(`c.language=ANY(${bind(filter.languages)}::text[])`);
+  if (filter.languages !== undefined) where.push(`c.language=ANY(${bind(filter.languages)}::text[])`);
   if (filter.hasMedia !== undefined) {
     where.push(filter.hasMedia ? "jsonb_array_length(c.content_media)>0" : "jsonb_array_length(c.content_media)=0");
   }
-  const tsCol = filter.timeBasis === "collected" ? "c.first_seen_at" : "c.created_at_source";
+  const firstSeen = `(SELECT MIN(d.first_fetched_at) FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id WHERE ${discoveryExpr})`;
+  const tsCol = filter.timeBasis === "collected" ? firstSeen
+    : filter.timeBasis === "published_at_or_first_seen" ? `COALESCE(c.created_at_source,${firstSeen})` : "c.created_at_source";
   if (filter.from) where.push(`${tsCol}>=${bind(filter.from)}::timestamptz`);
   if (filter.to) where.push(`${tsCol}<${bind(filter.to)}::timestamptz`);
   if (filter.from && filter.to && Date.parse(filter.from) >= Date.parse(filter.to)) {
@@ -146,6 +166,18 @@ function applyScopeFilter(
     return buildTextPredicate(raw, filter.searchScope, bind);
   };
   if (filter.query) where.push(pred(filter.query));
+  if (filter.expression) {
+    needsSearchDocument = true;
+    where.push(compileQueryExpression(filter.expression, bind));
+  }
+  if (filter.domains) where.push(`c.external_domain=ANY(${bind(filter.domains)}::text[])`);
+  if (filter.authors) where.push(`(${filter.authors.length ? filter.authors.map(author => {
+    if (!author.id && !author.handle) fail(422, "Author requires id or handle");
+    return `(p.code=${bind(author.platform)}${author.id ? ` AND c.author_external_id=${bind(author.id)}` : ""}${author.handle ? ` AND c.author_handle=${bind(author.handle)}` : ""})`;
+  }).join(" OR ") : "FALSE"})`);
+  for (const [key, column] of [["minScore", "metric_score"], ["minLikes", "metric_likes"], ["minNativeComments", "metric_comments"]] as const) {
+    if (filter[key] !== undefined) where.push(`(c.${column}>=${bind(filter[key])}${filter.metricMissing === "include" ? ` OR c.${column} IS NULL` : ""})`);
+  }
   if (filter.anyTerms?.length) where.push(`(${filter.anyTerms.map(pred).join(" OR ")})`);
   for (const term of filter.allTerms ?? []) where.push(pred(term));
   for (const term of filter.exclusions ?? []) where.push(`NOT (${pred(term)})`);
@@ -209,7 +241,13 @@ export function compileContentFilter(
   for (const filter of [projectFilter, requestFilter]) {
     if (applyScopeFilter(filter, bind, discoveryExpr, where)) needsSearchDocument = true;
   }
+  const firstSeenExpression = `(SELECT MIN(d.first_fetched_at) FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id WHERE ${discoveryExpr})`;
+  const timeBasis = requestFilter.timeBasis ?? projectFilter.timeBasis;
+  const timeExpression = timeBasis === "collected" ? firstSeenExpression
+    : timeBasis === "published_at_or_first_seen" ? `COALESCE(c.created_at_source,${firstSeenExpression})` : "c.created_at_source";
   return {
+    firstSeenExpression,
+    timeExpression,
     text: where.join(" AND "),
     values,
     discovery: discoveryExpr,
@@ -292,7 +330,7 @@ export function pageObservations(
 
 export function matchingNodes(compiled: ReturnType<typeof compileContentFilter>, threadAware: boolean) {
   const tables = compiled.needsSearchDocument ? contentTables : contentSourceTables;
-  return `SELECT c.id,c.created_at_source,c.kind,p.code AS platform,
+  return `SELECT c.id,${compiled.timeExpression} AS created_at_source,c.kind,p.code AS platform,
       ${threadAware ? "COALESCE(root.id,c.id) AS anchor_id,root.id IS NULL AND ref.value IS NOT NULL AS context_missing" : "c.id AS anchor_id,FALSE AS context_missing"}
     FROM ${tables}
     ${threadAware ? `LEFT JOIN LATERAL (

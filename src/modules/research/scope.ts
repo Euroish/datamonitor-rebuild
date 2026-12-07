@@ -22,9 +22,37 @@ import {
   listSourcesByIds,
   loadAuthorizedBatches,
 } from "../collection/index";
-import { compileContentFilter, contentSourceTables, contentTables } from "../content/index";
+import type { Scope } from "../../../packages/contracts/src/analytics-scope";
+import { compileContentFilter, contentSourceTables, contentTables, type AnalyticsScopeAccess } from "../content/index";
 import { loadMonitor } from "../intelligence/index";
 import { loadProjectAccess, type Project } from "../projects/index";
+
+export async function resolveAnalyticsScopeAccess(db: Pool | PoolClient, actor: Actor, scope: Scope): Promise<AnalyticsScopeAccess> {
+  const revisions: unknown[] = [];
+  let sourceIds: string[] | undefined;
+  let filter: Filter = {};
+  let visibility = contentVisibility(actor);
+  let pullOnly = false;
+  if (scope.projectId) {
+    const project = await loadProjectAccess(db, actor, scope.projectId);
+    revisions.push(["project", project.id, project.revision]);
+    filter = project.filter;
+    sourceIds = project.source_ids;
+    pullOnly = project.dataset_mode === "source_filter" && !project.include_push_in_trends && !project.filter.deliveryMode;
+    if (project.dataset_mode === "batch") {
+      const batches = await loadAuthorizedProjectBatches(db, actor, project);
+      sourceIds = [...new Set(batches.map(b => b.sourceId))];
+      visibility = batchMembership(batches.map(b => b.batchId), actor);
+    }
+  }
+  if (scope.monitorIds) {
+    const monitors = await Promise.all(scope.monitorIds.map(id => loadMonitor(db, actor, id)));
+    const union = new Set(monitors.flatMap(m => m.sourceIds));
+    sourceIds = sourceIds ? sourceIds.filter(id => union.has(id)) : [...union].sort();
+    revisions.push(...monitors.map(m => ["monitor", m.monitor.id, m.monitor.revision]));
+  }
+  return { sourceIds, filter, visibility, pullOnly, revision: revisions };
+}
 
 export interface AuthorizedTargetMember {
   targetKey: string;
@@ -394,8 +422,9 @@ export async function resolveAdhocResearchContext(
 }
 
 function validateResearchWindow(input: Pick<AnalysisScopeRequest, "from" | "to">) {
-  if (input.from && input.to && Date.parse(input.from) >= Date.parse(input.to)) {
-    fail(422, "from must precede to");
+  if (input.from && input.to) {
+    const span = Date.parse(input.to) - Date.parse(input.from);
+    if (!Number.isFinite(span) || span <= 0 || span > 90 * 86_400_000) fail(422, "Research window must be positive and at most 90 days");
   }
 }
 
@@ -465,6 +494,11 @@ function selectResearchScope<T extends NormalizedMonitorResearchScope["timeBasis
     if (effectiveSourceMappings.length === 0) emptySelection = true;
   }
 
+  if ([input.platforms, input.kinds, input.communities, input.languages].some(values => values !== undefined && values.length === 0)) {
+    emptySelection = true;
+    effectiveBatchMappings = [];
+    effectiveSourceMappings = [];
+  }
   const selectedSourceIds = useBatchMappings
     ? [...new Set(effectiveBatchMappings.map((m) => m.sourceId))]
     : [...new Set(effectiveSourceMappings.map((m) => m.sourceId))];
@@ -506,11 +540,10 @@ export function buildScopedSql(
   values: unknown[];
 } {
   const { dataset, scope, effectiveBatchMappings, effectiveSourceMappings, useBatchMappings } = ctx;
-  const monitorTime = scope.timeBasis === "published_at_or_first_seen";
   const requestFilter: Filter = {
-    ...(!monitorTime && scope.from ? { from: scope.from } : {}),
-    ...(!monitorTime && scope.to ? { to: scope.to } : {}),
-    timeBasis: scope.timeBasis === "published_at_or_first_seen" ? "published" : scope.timeBasis,
+    ...(scope.from ? { from: scope.from } : {}),
+    ...(scope.to ? { to: scope.to } : {}),
+    timeBasis: scope.timeBasis,
     ...(scope.platforms.length ? { platforms: scope.platforms } : {}),
     ...(scope.kinds.length ? { kinds: scope.kinds } : {}),
     ...(scope.communities.length ? { communities: scope.communities } : {}),
@@ -537,18 +570,14 @@ export function buildScopedSql(
     return `$${values.length}`;
   };
   const selectedIds = options.contentIds ? bind(options.contentIds) : null;
-  const timeColumn = monitorTime ? "COALESCE(c.created_at_source,c.first_seen_at)"
-    : scope.timeBasis === "collected" ? "c.first_seen_at" : "c.created_at_source";
-  const monitorTimeClause = monitorTime
-    ? `${scope.from ? ` AND ${timeColumn} >= ${bind(scope.from)}::timestamptz` : ""}${scope.to ? ` AND ${timeColumn} < ${bind(scope.to)}::timestamptz` : ""}`
-    : "";
+  const timeColumn = compiled.timeExpression;
 
   // Text analysis needs only membership, not one row per target/discovery.
   if (options.contentProjection) {
     const tables = compiled.needsSearchDocument ? contentTables : contentSourceTables;
     return { values, discoverySql: compiled.discovery, cteSql: `WITH dedup_content AS MATERIALIZED (
-      SELECT ${options.contentProjection} FROM ${tables}
-      WHERE c.availability='available' AND (${compiled.text})${monitorTimeClause}
+      SELECT ${options.contentProjection.replaceAll("c.first_seen_at", compiled.firstSeenExpression)} FROM ${tables}
+      WHERE c.availability='available' AND (${compiled.text})
         ${scope.includeUndated ? "" : ` AND ${timeColumn} IS NOT NULL`}
         ${selectedIds ? ` AND c.id=ANY(${selectedIds}::uuid[])` : ""}
       ${options.limit === undefined ? "" : `ORDER BY c.id LIMIT ${bind(options.limit)}`}
@@ -620,7 +649,7 @@ export function buildScopedSql(
         c.external_domain,
         c.intent_tag,
         c.created_at_source,
-        c.first_seen_at,
+        ${compiled.firstSeenExpression} AS first_seen_at,
         c.metric_score,
         c.metric_comments,
         c.metric_views,
@@ -632,7 +661,7 @@ export function buildScopedSql(
         p.code AS platform
       FROM ${tables}
       JOIN raw_memberships rm ON rm.content_id = c.id
-      WHERE c.availability = 'available' AND (${compiled.text})${monitorTimeClause}${includeUndatedClause}${idClause}
+      WHERE c.availability = 'available' AND (${compiled.text})${includeUndatedClause}${idClause}
       ORDER BY c.id${limitClause}
     ),
     scoped_memberships AS MATERIALIZED (
@@ -652,7 +681,7 @@ export async function getProjectResearchScopeTree(
 ): Promise<ResearchScopeTreeResponse> {
   return transaction(pool, async (client) => {
     await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    await client.query("SET LOCAL statement_timeout = '8000'");
+    await client.query("SET LOCAL statement_timeout = '20000'");
     const currentActor = actor.clientKind === "browser"
       ? await refreshBrowserActor(client, actor) : await refreshMachineActor(client, actor);
     const ctx = await resolveResearchContext(client, currentActor, projectId, {});

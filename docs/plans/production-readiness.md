@@ -6,7 +6,7 @@
 
 ## 1. 单套部署与变更边界
 
-- 生产只维护一套持续部署。当前包含 App、PG16、Caddy 与 MTran，复用既有 relay/gateway 出口。后续 API/Worker 拆分仍属于同一个 `siftline-production` Compose 项目，按 [V3 计划](backend-consolidation-v3.md) 验收后切换。
+- 生产只维护一套持续部署。当前包含 App、PG16、Caddy 与 MTran，复用既有 relay/gateway 出口。S01–S03 源码已提供 API/Worker 双入口。它们属于同一个 `siftline-production` Compose 项目，由用户人工验收后切换。
 - 数据库迁移与容器常规启动分离。每次发布前先执行逻辑备份并校验哈希，再验证候选镜像迁移链。
 - 生产环境禁止执行清表、夹具写入或自动化压力注入；回归测试一律使用跑完即删的隔离 PG16。
 
@@ -47,12 +47,12 @@
 
 ### Apify 出口
 
-链路：`siftline-production-app-1` → 私有 client 网络 → [Apify Relay](../../deploy/apify-relay.compose.yml) → 独立受限网关 → Apify。
+当前生产链路：`siftline-production-app-1` → 私有 client 网络 → [Apify Relay](../../deploy/apify-relay.compose.yml) → 独立受限网关 → Apify。
 
 - 生产使用 `docker-compose.yml` 加[采集出口覆盖配置](../../deploy/collection-production.compose.yml)。
-- 仅 App 接入 Relay 私网并沿用允许的唯一地址；DB 与 Caddy 不接入该网络；Relay 不暴露公网端口。
+- S02 切换配置将 Worker 绑定 .3 派发地址，将 API 绑定 .4 只读地址。配套 Relay 使用 APIFY_RELAY_READ_CLIENT，只允许 .4 发起 GET。DB 与 Caddy 保持独立；Relay 保持私网监听。
 - 原始 Apify 令牌只留在 Relay 只读主机挂载中。App 内 `APIFY_API_TOKEN` 保持为空；Relay 不可用时排查私网与网关，禁止切回直连。
-- 同一时刻只允许运行一个付费 Worker；维护窗口交接私网地址，不重启旧容器或重放旧回执。
+- 同一时刻只运行一个付费 Worker。S02 发布先优雅停止旧 App，等待退出并交出 .3。随后升级配套 Relay，执行一次 compiled 迁移至 090，启动新 API 与 Worker。回退先停止新 Worker，再恢复旧 App 的 .3 网络配置；费用回执按原状态保留。
 
 ### TwitterAPIs 出口
 

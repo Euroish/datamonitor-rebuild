@@ -3,6 +3,7 @@
  * Other modules MUST import shared content primitives through this file only
  * (enforced by `.dependency-cruiser.cjs` `modules-public-api-only`).
  */
+export { compileAnalyticsScope, type AnalyticsScopeResolver, type AnalyticsScopeAccess } from "./analytics-scope";
 export { canonical } from "./batch";
 export {
   heuristicV1Enricher,

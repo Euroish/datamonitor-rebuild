@@ -54,9 +54,11 @@ async function sanitizedStart402(body) {
 
 export async function handleApifyRelay(request, response, client, {
   fetcher = fetch,
+  readClient,
   readToken = () => readFile("/run/apify-credentials/apify_token", "utf8"),
 } = {}) {
-  if (request.socket.remoteAddress !== client) {
+  const peer = request.socket.remoteAddress;
+  if (peer !== client && (!readClient || peer !== readClient || request.method !== "GET")) {
     response.writeHead(403).end();
     return;
   }
@@ -103,10 +105,10 @@ export async function handleApifyRelay(request, response, client, {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { APIFY_RELAY_BIND: bind, APIFY_RELAY_CLIENT: client } = process.env;
+  const { APIFY_RELAY_BIND: bind, APIFY_RELAY_CLIENT: client, APIFY_RELAY_READ_CLIENT: readClient } = process.env;
   if (!bind || !client || process.env.HTTPS_PROXY !== "http://10.250.247.2:7890") {
     throw new Error("Apify relay requires its private listener, client and gateway");
   }
   createServer({ requestTimeout: 10_000, headersTimeout: 5_000 },
-    (request, response) => handleApifyRelay(request, response, client)).listen(8080, bind);
+    (request, response) => handleApifyRelay(request, response, client, { readClient })).listen(8080, bind);
 }

@@ -4,6 +4,16 @@
 
 生产数字沿用下列快照。产品研究沿用上一轮记录。本轮补核源码、构建、消费者和专用NMT接口。实施按 [专业后端 V3](plans/backend-consolidation-v3.md) 执行。
 
+## S01–S03 源码交付（待用户人工验收）
+
+- 本轮在当前 main@62964f7 工作区实现，保留开工前文档改动。提交由用户完成。
+- S01：研究输入在锁外重验；发布事务保留租约栅栏和原子写入。新增 failure_code。后台重 SQL 20 秒，发布 SQL 1 秒、锁等待 250ms。状态读按版本复用范围授权检查，结果与证据读继续重验原文。
+- S02：API 与 Worker 双编译入口。Worker 运行采集、研究、monitor 和清理；API 保留同步分析、翻译与预热。Piscina 两个独立 lane 保留受理上界、取消、超时和错误码。
+- Compose：API 384MiB、Worker 768MiB；data pool=2、control pool=1。API 的 Apify relay 地址为只读 .4，Worker 的派发地址为 .3。
+- S03：Scope 契约、稳定 scopeKey、UTC 绝对窗口、Boolean AST、授权基础选择器和社区 WHERE 下推。POST /v1/analytics/query 提供浏览器即时 count 与基础分面。新异步模块按 S06 接入；派生特征过滤返回 feature_pending，按 S04 接入。
+- 新迁移为 090_research_failure_code.sql。生产仍保留原镜像与 89 条已应用迁移。此次仅修改源码与部署配置。
+- 已完成隔离 PG16 定向验证、150 项单测和双入口 compiled smoke。最终命令结果在本轮交付消息记录。
+
 ## 1. 仓库与部署
 
 | 对象 | 当前记录 |
@@ -131,5 +141,17 @@ V3 保留 trends、facets、topics、sentiment、pain_points、comparison、evid
 - 工作包固定为S01–S11，分别列出依赖、迁移、消费者、验证与回退。
 - 本轮npm run check通过。文档/迁移策略、ESLint、依赖/表归属、TypeScript、OpenAPI与147项单测通过。
 - 日志：`/tmp/master_simplification_check.log`。
+
+### 本轮全链路开源选型
+
+- 核对现有依赖、数值求解器、情绪、RSS、正文完整性、CPU池与消费者。
+- 主推scikit-learn替换NMF核心。VADER与Readability按具体适配边界接入。
+- 保留现有PG、采集、权限、配额、任务和证据。取消整套框架迁移。
+- 文档记录Worker镜像、Python依赖、BLAS线程、UTF-16坐标及Feed消费者。
+- 首次venv遇到ensurepip缺失。改用已有uv后完成临时Python实测。
+- 5k×1500合成稀疏矩阵探针计算段约0.17s，峰值RSS约127MiB。真实语料门禁在S04执行。
+- Piscina通过Node24命名导出、运行中取消、取消后执行与优雅关闭。自定义错误码由薄适配器保留。
+- 本轮npm run check通过，147项单测全绿。日志：`/tmp/master_oss_selection_check.log`。
+- 业务代码和生产环境保持原样。
 
 历史证据见 [归档](archive/README.md)。发布与费用门禁见 [生产运行手册](plans/production-readiness.md)。

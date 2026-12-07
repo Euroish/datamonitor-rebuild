@@ -1,14 +1,16 @@
 # SIFTLINE V3：专业后端数据分析底座总方案
 
-**状态：算法收敛与任务重排。本文描述待实施设计。** 后端源码基线为 main@e3b6f5f。生产基线沿用2026-12-06 11:48–11:53 UTC只读快照。
+**状态：S01–S03 已实现源码，待用户人工验收与提交。后续工作包保留待实施设计。** 后端源码基线为 main@e3b6f5f。生产基线沿用2026-12-06 11:48–11:53 UTC只读快照。
 
 **结论：以现有统计算法交付完整七模块。按源码依赖拆成可验收工作包。** 本轮收敛技术范围，并把已知迁移、消费者和构建阻力写入对应任务。
 
-先完成后端实施与生产验收。用户随后决定前端产品与交互。本轮只改文档，保持业务代码与生产环境原样。
+先完成后端实施与生产验收。用户随后决定前端产品与交互。本轮已完成 S01–S03 源码及部署配置。生产保持原运行镜像。
 
 ## 1. 方向、术语与退出条件
 
-**采用现有 TypeScript 算法、PG16 和领域任务。保留七类分析与完整自定义能力。** 本版移除 LLM、Embedding、向量库与模型编排任务。
+**采用成熟开源计算组件、PG16 和现有领域任务。保留七类分析与完整自定义能力。** 本版移除 LLM、Embedding、向量库与模型编排任务。
+
+本轮核对各链路的可替换边界。直接复用已适配组件。主题求解器以 scikit-learn 为替换首选。候选先完成有界适配切片，再进入默认运行链。
 
 ### 1.1 交付范围
 
@@ -78,7 +80,7 @@ Sprout 官方页面直抓返回 403。上轮使用官方域名的检索摘录核
 |---|---|---|
 | 趋势与分面 | SQL 精确计数、真实前窗、稳健 MAD 异动检测 | intelligence queries/analytics；补覆盖和缺测 |
 | 关键短语 | 现有中英分词、词形归一、停用词、文档频次与背景降权 | shared/text/analysis；统一 span 和 DF 分母 |
-| 主题 | 稀疏 TF-IDF + NMF；类级短语命名 | research/algorithms 已实现；修抽样和标签 |
+| 主题 | 稀疏 TF-IDF + 成熟 NMF；类级短语命名 | 首选 scikit-learn 替换求解器；保留 Node 输入、标签和证据 |
 | 情绪 | 现有双语词典、否定、转折与分句 | shared/text/sentiment；返回未分类量 |
 | 对象立场 | 对象所在分句的支持/反对规则 | 复用对象匹配与情绪；冲突为 mixed，证据不足为 unclassified |
 | 痛点与需求 | 现有五类需求规则、词项相似度、去重与 MMR 代表句 | findings-analysis、need-expressions；返回结构化原句 |
@@ -109,6 +111,104 @@ LLM、Embedding、pgvector、HDBSCAN、模型路由、prompt 管理、向量索�
 - [翻译请求规范](https://docs.cloud.google.com/translate/docs/translate-text)：通过现有 TextTranslator 接口接入 model=nmt。
 
 本轮通过 Context7 读取 Google 官方文档。翻译采用专用 NMT。现有 MTran 的错译、生成长度错误和内存队列问题继续列为必修。
+
+### 2.5 全链路开源替换决策
+
+决策按源码、官方文档、依赖、数据契约和运行边界制定。以净工作量与质量收益选型。允许薄包装、字段映射和少量源码调整。适配后保留原业务契约，并删除被替代的自研职责。
+
+| 链路 | 成熟工程 | 本期决定 | 工作量变化 |
+|---|---|---|---|
+| API/schema/OpenAPI | 已有 Fastify/TypeBox/Ajv | 直接沿用 | 继续由契约生成校验与文档 |
+| PG查询/流式导出 | 已有 pg/pg-query-stream | 直接沿用 | 复用连接、事务、背压与游标 |
+| RSS/XML | 已有 rss-parser | 直接沿用 | 只维护来源字段映射与阅读政策 |
+| HTML/清洗 | 已有 Cheerio/sanitize-html | 直接沿用 | 合并重复清洗策略 |
+| 语言/词干 | 已有 franc-min/Intl.Segmenter/wink | 直接沿用 | 共用分词与偏移，减少独立实现 |
+| 主题数值计算 | scikit-learn + SciPy | 替换首选；在S04完成适配切片 | 删除自研矩阵更新、初始化与迭代调参 |
+| 英文情绪 | VADER | 有界候选；保留现有同步评分接口 | 可替换AFINN英文规则，复用标点、否定与程度处理 |
+| 中文情绪/对象立场 | 现有词典与对象分句 | 保留 | 继续修已复现文本；维持未分类标签 |
+| 关键短语 | 现有TF-IDF/DF；YAKE作对照 | 保留共享短语管线 | 省去多套提词引擎和坐标适配 |
+| 痛点/需求 | 现有规则、聚类、MMR | 保留领域装配 | 主题可复用成熟求解器；需求字段保持原句依据 |
+| 共现/异常/趋势 | PG集合计数、已有统计与稳健检测 | 保留 | 共现定义、窗口和分母由领域确定 |
+| API/Worker任务 | 当前持久任务与lease | 保留 | 只修锁、续租、超时和装配 |
+| Node CPU线程池 | Piscina | 薄适配替换首选，纳入S02 | 删除手写spawn、消息调度、线程恢复与关停核心 |
+| 新持久翻译 | 现有TextTranslator + 专用NMT | 薄适配器接入 | 省去自建模型和生成格式修复 |
+| Feed分发 | 现有候选、分层、多样性与轮次 | 保留 | 只修召回资格、窗口、曝光和游标 |
+| 采集provider | 现有连接器和Run/费用协议 | 保留 | 复用SDK/HTTP接口，保留付款和写入语义 |
+| 文章正文 | Mozilla Readability | 按全文采集需求接入 | 用成熟正文抽取替代站点正文启发式 |
+| 权限/配额/审计 | 现有领域模型 | 保留 | 统一调用路径和原子预扣 |
+| 部署/迁移/验证 | 当前镜像、SQL迁移链、隔离PG16 | 沿用并补完整产物 | 接入新入口与计算依赖 |
+
+### 2.6 首选替换的最小适配
+
+**NMF：替换数值核心，保留数据边界。**
+
+[scikit-learn NMF](https://scikit-learn.org/stable/modules/generated/sklearn.decomposition.NMF.html)提供稀疏输入、初始化、收敛判定与迭代回执。S04优先复用这些实现。
+
+- Node继续产生规范化词项、词表、稀疏计数与文档ID。
+- Python只接收有界矩阵和参数，返回主题权重与归属。
+- Node继续生成主题名、响应投影与原文证据。
+- 共享词表支持中文、英文和技术标识。原文span始终使用Node坐标。
+- Python按任务启动，归入现有long CPU槽。超时和取消终止子进程。
+- 显式限制BLAS/OpenMP线程为1。内存包含父进程、子进程和序列化副本。
+- 固定随机种子，记录n_iter、收敛状态和methodVersion。
+- 研究任务和Feed story-insights共同使用当前求解器。两者迁移或退役完成后再删除旧实现。
+
+S04同时处理Worker镜像、Python/SciPy二进制包与compiled smoke。现有Node Alpine镜像需要实际构建适配。API镜像保持现有运行依赖。
+
+替换门禁为代表语料、空词表边界、默认5k输入和取消。比较主题混杂、代表原文、耗时与RSS。门禁通过后使用唯一默认实现。
+
+**英文情绪：保留原接口和标签语义。**
+
+[VADER原版](https://github.com/cjhutto/vaderSentiment)采用MIT许可证。[JS移植版](https://github.com/nimaeskandary/vaderSentiment-js)采用Apache-2.0。npm元数据为1.1.3，修改时间2022-06-28。
+
+Node版最接近当前同步scoreBilingualSentiment接口。先核对官方例句和现有技术词样例。保留中文评分。
+
+VADER的compound与当前score分别标明方法版本。零情绪线索继续标记unclassified。对象立场继续按对象所在分句判断。
+
+**正文抽取：在真实HTML入口接入。**
+
+[Mozilla Readability](https://github.com/mozilla/readability)采用Apache-2.0。Node需要DOM实现。继续使用既有HTTP入口、SSRF限制、响应上界和sanitize-html。
+
+当前RSS链路主要读取feed内文本。Readability消费已取得的文章HTML。全文抓取作为明确采集动作受理。
+
+sources.ts的article函数按400字符推定full。改为按来源字段与抽取结果记录summary/full。长摘要保持summary。
+
+### 2.7 保留现有链路的选型依据
+
+[pg-boss](https://github.com/timgit/pg-boss)支持独立队列表、事务投递、优先级与重试。现有系统的主要工作是费用、授权、证据和发布。迁移队列还需适配历史任务与未决Run。本期复用现有任务表。
+
+[Piscina](https://github.com/piscinajs/piscina)已通过Node24临时适配探针。采用两个单线程池，分别服务fast与long。保留CpuExecutor.run/stop外观与受理上界。
+
+薄适配器负责lane选择、source/compiled路径、超时和preadmitted容量。Piscina负责排队、线程生命周期、AbortSignal、resourceLimits与关闭。按既定独立lane目标移除借槽分支。
+
+现有runCpuJob命名导出可直接调用。错误经包装器返回message/statusCode。探针确认Piscina传输的Error会丢失自定义statusCode。
+
+Python子进程由Worker主进程持有。它与Node long任务共用一个计算许可。取消和关停直接管理子进程。Piscina负责Node线程。
+
+DuckDB/Polars适合独立批处理。本期范围查询直接使用PG16。继续维护唯一授权数据真源。
+
+Superset/Metabase/Orange适合通用BI或人工分析参考。本产品保留来源/批次授权、原文span、收费确认和模块API。继续采用组件级替换。
+
+### 2.8 本轮研究结果与任务删减
+
+- 取消自研NMF数值优化、额外初始化方法与收敛求解器开发。
+- 取消新RSS解析器、通用任务框架和通用推荐系统迁移。
+- 分词与清洗继续合并现有成熟库调用。
+- S04增加一个成熟求解器适配切片，S06复用其输出。
+- S08处理Feed NMF消费者和正文完整性标识。
+- S09继续只做NMT薄适配器与持久任务。
+- 原有S01–S11依赖保持有效。
+
+本轮读取官方文档、源码说明与npm元数据，并在/tmp运行两组独立探针。
+
+- Python venv首次遇到ensurepip缺失。使用已安装uv建立临时环境后完成实测。
+- scikit-learn1.7.2/SciPy1.15.3处理5000×1500合成稀疏矩阵，nnz=100000。探针计算段约0.17s，进程峰值RSS约127MiB，NMF迭代6次。
+- 空词表返回ValueError。Node适配器按现有协议返回insufficient_data。
+- 原版VADER通过肯定、否定、标点强调与无线索例句。
+- Piscina在Node24通过命名导出、运行中取消、取消后继续执行和优雅关闭。
+- 合成矩阵用于检查接口和资源路径。真实语料质量与Worker镜像门禁在S04完成。
+
+临时结果为/tmp/siftline-oss-nmf-result.json与/tmp/siftline-piscina-result.json。业务代码与生产保持原样。
 
 ## 3. 当前源码与生产基线
 
@@ -370,7 +470,7 @@ SQL 超时返回明确错误。执行器保留所选层与失败阶段。用户�
 |---|---|---|
 | trends | 粒度、指标、前窗、异动敏感度 | 精确量、deltaRatio、真实基线与异动 |
 | facets | 维度、指标、TopN、游标 | 社区/平台/作者/域名/kind/语言/意图分面 |
-| topics | 2–12 主题、50–1500 词表、1–3 词短语 | 稀疏 NMF、主题占比、稳定编号与时间曲线 |
+| topics | 2–12 主题、50–1500 词表、1–3 词短语 | 成熟稀疏NMF、主题占比、稳定编号与时间曲线 |
 | sentiment | 时间粒度、语言、stanceTargets | 双语情绪、对象立场、分时分布与原句 |
 | pain_points | 意图、最小簇量、社区分组 | 需求规则、痛点簇、频次、社区和代表句 |
 | comparison | 对象/社区分组、别名、属性、共现单位 | 横向指标、share、差异词与共现矩阵 |
@@ -749,7 +849,7 @@ type ModuleRequest =
 
 **依赖顺序：现有任务可靠性→Scope/特征/配额→七模块→预计算→阅读与翻译→后端发布→用户前端。**
 
-迁移从实际下一编号 090 顺延。每个工作包单独提交实现与对应验证。当前只完成文档设计。
+迁移从实际下一编号 090 顺延。每个工作包交付实现与对应验证。S01–S03 留在当前工作区，由用户人工验收后提交。
 
 ### 12.1 工作包依赖
 
@@ -794,7 +894,8 @@ NMT 的 Key、计费和出口只阻塞 S09 放行。其他已验收工作包继�
 
 **S02：再交完整运行切片。**
 
-- 文件：apps/api/src/{server,app}；新 apps/worker/src/main；package、tsconfig.build、dependency-cruiser、build-api、smoke、Compose。
+- 文件：apps/api/src/{server,app}；新apps/worker/src/main；platform/cpu-executor/cpu-worker；package、tsconfig.build、dependency-cruiser、build-api、smoke、Compose。
+- 开源适配：用Piscina承接Node线程生命周期，保留CpuExecutor外观。迁移lane、错误码和受理上界后，删除旧spawn/pump分支。
 - 输出：Worker 运行采集/研究/monitor/清理；API 保留旧同步 CPU 和翻译，直到 S06/S09 接替。
 - 验收：编译产物包含两个入口；一次 Worker 重启恢复本地任务；关停后仅一套付费派发权。
 - 资源：MTran 保持运行，Worker 硬预算 768MiB。
@@ -815,7 +916,8 @@ NMT 的 Key、计费和出口只阻塞 S09 放行。其他已验收工作包继�
 
 - 文件：shared/text；content/text-features 与公开 index；research/algorithms/sample-snapshot；intelligence/metrics/rollups；contracts。
 - 迁移：content_text_feature；已有桶补 DF/eligible/methodVersion。
-- 输出：统一分词、真实日桶词项、代表性抽样、指标字典和 12/1500 一致上界。
+- 输出：统一分词、真实日桶词项、代表性抽样、指标字典和12/1500一致上界。
+- 开源适配：首选scikit-learn求解器；同包交Worker依赖、矩阵协议、取消和compiled smoke。英文VADER只在保持同步评分契约的适配通过后切换。
 - 验收：相邻日期返回不同词项；42,041→47,537 为 +13.1%；默认样本覆盖非空日期与社区；12/1500 回执与实际执行一致。
 - 旧接口：保留原字段含义，新增明确单位和新投影。Web 格式修复在 S11。
 - 回退：保留原文与版本化特征；暂停新方法预计算。
@@ -858,7 +960,8 @@ NMT 的 Key、计费和出口只阻塞 S09 放行。其他已验收工作包继�
 
 - 文件：feed sql/queries/ranking/routes/prewarm；connectors/web；feed/source contracts。
 - 迁移：reader_policy 与必要公开字段政策。
-- 输出：两频道、RSS 归类、授权召回、分层候选、稳定轮次和新批次。
+- 输出：两频道、RSS归类、授权召回、分层候选、稳定轮次和新批次。
+- 消费者：迁移或退役Feed Insights的旧NMF调用后，删除共享旧求解器。正文完整性按真实来源字段记录。
 - 验收：频道和授权隔离；充分候选下同轮无重复、换批有新ID；稀疏热门返回实际窗口。
 - 兼容：保留当前参数和默认响应；新消费者显式选择频道。
 - 回退：恢复旧默认投影，保留新参数与数据事实。

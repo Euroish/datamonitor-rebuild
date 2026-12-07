@@ -6,7 +6,7 @@ import { readdir } from "node:fs/promises";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { Worker } from "node:worker_threads";
+import Piscina from "piscina";
 import { createTestDatabase } from "../tests/helpers/database";
 
 async function main() {
@@ -26,17 +26,17 @@ async function main() {
     const migrate = spawn(process.execPath, ["dist/src/storage/schema/run-migrations.js"], { env, stdio: "inherit" });
     assert.equal((await once(migrate, "close"))[0], 0, "Compiled migration failed");
 
-    const preparation = new Worker(resolve("dist/src/platform/cpu-worker.js"));
-    preparation.postMessage({ entry: resolve("dist/src/modules/collection/prepare-page-worker.js"),
+    const preparation = new Piscina({ filename: resolve("dist/src/platform/cpu-worker.js"), name: "run", minThreads: 1, maxThreads: 1 });
+    const preparedWork = preparation.run({ entry: resolve("dist/src/modules/collection/prepare-page-worker.js"),
       data: { items: [], acceptedItems: [], rawCapture: { kind: "x_page", requestKey: "smoke", rowOffset: 0,
         rowCount: 0, normalizerVersion: "smoke", fetchedAt: "2026-01-01T00:00:00.000Z", payload: [] } },
     });
     try {
-      const [{ value: prepared }] = await once(preparation, "message", { signal: AbortSignal.timeout(10_000) }) as [{ value: { ok: boolean; page?: { raw: { compressed: Uint8Array } } } }];
+      const { value: prepared } = await preparedWork as { value: { ok: boolean; page?: { raw: { compressed: Uint8Array } } } };
       assert.equal(prepared.ok, true);
       assert.ok(prepared.page?.raw.compressed instanceof Uint8Array);
     } finally {
-      await preparation.terminate();
+      await preparation.destroy();
     }
 
     const socket = createServer();
@@ -53,6 +53,13 @@ async function main() {
         ADMIN_BOOTSTRAP_EMAIL: "compiled@example.test", ADMIN_BOOTSTRAP_PASSWORD: "compiled-fixture-password" },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    const worker = spawn(process.execPath, ["dist/apps/worker/src/main.js"], {
+      env: { ...env, SESSION_SECRET: "compiled-smoke-fixture-secret".repeat(2) }, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let workerLogs = "";
+    worker.stdout.on("data", data => { workerLogs += data; });
+    worker.stderr.on("data", data => { workerLogs += data; });
+    const workerClosed = once(worker, "close");
     let logs = "";
     server.stdout.on("data", data => { logs += data; });
     server.stderr.on("data", data => { logs += data; });
@@ -135,11 +142,11 @@ async function main() {
             if (!blocked) await delay(20);
           }
           assert.ok(blocked, "Research load did not reach the database lock");
-          server.kill("SIGTERM");
-          const stopTimer = setTimeout(() => server.kill("SIGKILL"), 16_000);
+          worker.kill("SIGTERM");
+          const stopTimer = setTimeout(() => worker.kill("SIGKILL"), 16_000);
           try {
-            const [code, signal] = await closed;
-            assert.equal(code, 0, `In-flight shutdown failed (${signal}): ${logs}`);
+            const [code, signal] = await workerClosed;
+            assert.equal(code, 0, `In-flight shutdown failed (${signal}): ${workerLogs}`);
           } finally { clearTimeout(stopTimer); }
           const saved = (await db.pool.query<{ status: string; lease_token: string | null }>(
             "SELECT status,lease_token FROM intel_research_task WHERE id=$1", [taskId])).rows[0];
@@ -148,7 +155,7 @@ async function main() {
           await locker.query("ROLLBACK");
           locker.release();
         }
-        const restarted = spawn(process.execPath, ["dist/apps/api/src/server.js"], {
+        const restarted = spawn(process.execPath, ["dist/apps/worker/src/main.js"], {
           env: { ...env, PORT: String(address.port), HOST: "127.0.0.1", APP_ORIGIN: publicOrigin,
             SESSION_SECRET: "compiled-smoke-fixture-secret".repeat(2) }, stdio: ["ignore", "pipe", "pipe"],
         });
@@ -176,6 +183,9 @@ async function main() {
       }
       passed = true;
     } finally {
+      worker.kill("SIGTERM");
+      const workerTimer = setTimeout(() => worker.kill("SIGKILL"), 16_000);
+      try { await workerClosed; } finally { clearTimeout(workerTimer); }
       server.kill("SIGTERM");
       const timer = setTimeout(() => server.kill("SIGKILL"), 16_000);
       try {

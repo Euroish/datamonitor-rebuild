@@ -58,7 +58,7 @@ export async function contentFacets(
   const project = projectId
     ? await (resolveProjectScope ?? (() => fail(500, "Project scope resolver is unavailable")))(pool, actor, projectId)
     : undefined;
-  const pullOnly = !project?.batchMembership && !filter.deliveryMode && !project?.include_push_in_trends;
+  const pullOnly = Boolean(project && !project.batchMembership && !filter.deliveryMode && !project.include_push_in_trends);
   const compiled = compileContentFilter(
     actor,
     filter,

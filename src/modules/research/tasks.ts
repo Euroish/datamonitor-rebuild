@@ -25,7 +25,7 @@ import { contentVisibility } from "../collection/index";
 import { loadProjectAccess } from "../projects/index";
 import { buildScopedSql, loadResearchDataVersion, type ScopedResearchContext } from "./scope";
 import { loadResearchSample, researchSampleDependencies, validateResearchSample, resolveResearchSampleContext,
-  type ResearchSampleDependencies, type ResearchSampleSource, type ResearchSampleValidationCache } from "./sample-snapshot";
+  type ResearchSampleDependencies, type ResearchSampleSource } from "./sample-snapshot";
 import { FINDINGS_METHOD } from "./findings-analysis";
 import { loadFindingsInput, findingsFingerprint } from "./findings-input";
 import type { DeepDiscoverySummary, NeedFinding, NeedBucket } from "../../../packages/contracts/src/research-findings";
@@ -44,7 +44,7 @@ export interface ResearchTaskRuntime {
   stop(): Promise<void>;
 }
 
-export function createResearchTaskRuntime(pool: Pool, cpuExecutor: CpuExecutor, onError: (error: unknown) => void = () => {}): ResearchTaskRuntime {
+export function createResearchTaskRuntime(pool: Pool, cpuExecutor: CpuExecutor, onError: (error: unknown) => void = () => {}, controlPool: Pool = pool): ResearchTaskRuntime {
   const maxConcurrent = Math.max(1, Math.min(2, Number(process.env.RESEARCH_MAX_CONCURRENT_TASKS ?? "2") || 2));
   const activeControllers = new Map<string, { retryCount: number; controller: AbortController }>();
   const activeRuns = new Set<Promise<void>>();
@@ -64,7 +64,7 @@ export function createResearchTaskRuntime(pool: Pool, cpuExecutor: CpuExecutor, 
     polling = (async () => {
       while (!stopping && runningCount < maxConcurrent) {
         const token = randomUUID();
-        const { rows: [claimed] } = await pool.query<TaskRow>(
+        const { rows: [claimed] } = await controlPool.query<TaskRow>(
           `WITH candidate AS (
              SELECT id FROM intel_research_task
              WHERE status IN ('queued','running')
@@ -88,7 +88,7 @@ export function createResearchTaskRuntime(pool: Pool, cpuExecutor: CpuExecutor, 
           break;
         }
         runningCount++;
-        const run = executeClaimedTask(pool, cpuExecutor, claimed, token, activeControllers, () => stopping).finally(() => {
+        const run = executeClaimedTask(pool, controlPool, cpuExecutor, claimed, token, activeControllers, () => stopping).finally(() => {
           activeRuns.delete(run);
           runningCount--;
           setImmediate(wake);
@@ -130,6 +130,15 @@ export function createResearchTaskRuntime(pool: Pool, cpuExecutor: CpuExecutor, 
   };
 }
 
+function taskFailureCode(error: unknown): string {
+  const failure = error as { code?: string; statusCode?: number; message?: string };
+  if (failure.code === "57014" || failure.message?.includes("timed out")) return "timeout";
+  if (failure.code === "55P03") return "publish_lock_timeout";
+  if (failure.statusCode === 409) return "input_changed";
+  if (failure.statusCode === 403 || failure.statusCode === 404) return "authorization_changed";
+  return "execution_failed";
+}
+
 type DiscoveryDependencies = { sample: ResearchSampleDependencies; auxiliaryFingerprint: string };
 
 interface TaskRow {
@@ -153,6 +162,7 @@ interface TaskRow {
   progress_stage: string;
   summary_json: L3SentimentSummary | L3TopicSummary | DeepDiscoverySummary | null;
   error_message: string | null;
+  failure_code: string | null;
   retry_count: number;
   input_fingerprint: string | null;
   execution_user_id: string | null;
@@ -168,12 +178,12 @@ interface TaskRow {
 
 type TaskStatusRow = Pick<TaskRow,
   "id" | "project_id" | "monitor_id" | "adhoc_owner_id" | "dependencies_json" | "scope_kind" | "task_type" | "status" | "data_version" | "algorithm_version" |
-  "sample_limit" | "sample_count" | "progress_pct" | "progress_stage" | "error_message" |
+  "sample_limit" | "sample_count" | "progress_pct" | "progress_stage" | "error_message" | "failure_code" |
   "retry_count" | "started_at" | "finished_at" | "created_at" | "input_fingerprint" | "expires_at" | "scope_json"
 >;
 
 const TASK_STATUS_COLUMNS = `id, project_id, monitor_id, adhoc_owner_id, dependencies_json, scope_kind, task_type, status, data_version, algorithm_version,
-  sample_limit, sample_count, progress_pct, progress_stage, error_message, retry_count,
+  sample_limit, sample_count, progress_pct, progress_stage, error_message, failure_code, retry_count,
   started_at, finished_at, created_at, input_fingerprint, expires_at, scope_json`;
 
 function rowToTaskStatus(row: TaskStatusRow, currentDataVersion: string, resultAvailable = false): ResearchTaskStatusRecord {
@@ -192,6 +202,7 @@ function rowToTaskStatus(row: TaskStatusRow, currentDataVersion: string, resultA
     progressStage: row.progress_stage,
     resultAvailable,
     errorMessage: row.error_message,
+    failureCode: row.failure_code,
     retryCount: row.retry_count,
     createdAt: row.created_at.toISOString(),
     startedAt: row.started_at ? row.started_at.toISOString() : null,
@@ -206,8 +217,11 @@ function scopeInputForTask(scope: NormalizedMonitorResearchScope) {
     ...(scope.collectionJobId ? { collectionJobId: scope.collectionJobId } : scope.selectedBatchIds.length ? { batchIds: scope.selectedBatchIds } : { sourceIds: scope.selectedSourceIds }),
     ...(scope.query ? { query: scope.query } : {}),
     ...(scope.from ? { from: scope.from } : {}), ...(scope.to ? { to: scope.to } : {}),
-    timeBasis: scope.timeBasis, platforms: scope.platforms, kinds: scope.kinds,
-    communities: scope.communities, languages: scope.languages,
+    timeBasis: scope.timeBasis,
+    ...(scope.platforms.length ? { platforms: scope.platforms } : {}),
+    ...(scope.kinds.length ? { kinds: scope.kinds } : {}),
+    ...(scope.communities.length ? { communities: scope.communities } : {}),
+    ...(scope.languages.length ? { languages: scope.languages } : {}),
     ...(scope.signal ? { signal: scope.signal } : {}),
     threadAware: scope.threadAware, bucket: scope.bucket, includeUndated: scope.includeUndated,
   };
@@ -243,14 +257,14 @@ function taskDocument(row: TaskDocumentRow): L3SourceDocument {
 
 async function verifyTaskInputs(
   db: PoolClient, actor: Actor, source: ResearchSampleSource, scope: NormalizedMonitorResearchScope,
-  expected: string | null, contentIds: string[], dependencies?: DiscoveryDependencies | null, scopes?: ResearchSampleValidationCache,
+  expected: string | null, contentIds: string[], dependencies?: DiscoveryDependencies | null,
   machineScope: "read" | "export" = "read",
 ): Promise<void> {
   if (!expected) fail(409, "Research task input cannot be verified; retry the task");
   if (dependencies) {
     if (createHash("sha256").update(canonical(dependencies)).digest("hex") !== expected ||
         scopeIdentity(dependencies.sample.ctx.scope) !== scopeIdentity(scope)) fail(409, "Discovery dependencies changed; retry");
-    const { ctx, currentActor, documents } = await validateResearchSample(db, actor, source, scopeInputForTask(scope), dependencies.sample, true, scopes, machineScope);
+    const { ctx, currentActor, documents } = await validateResearchSample(db, actor, source, scopeInputForTask(scope), dependencies.sample, true, undefined, machineScope);
     const input = await loadFindingsInput(db, currentActor, ctx, dependencies.sample.documents.map(d => documents.get(d.id)!));
     if (findingsFingerprint(input.documents, input.windows) !== dependencies.auxiliaryFingerprint) fail(409, "Discovery context or observations changed; retry");
     return;
@@ -281,27 +295,31 @@ async function verifyTaskInputs(
   }
 }
 
-type TaskReadValidation = { scopes: ResearchSampleValidationCache; inputs: Map<string, boolean> };
+async function taskStatusAvailable(db: PoolClient, actor: Actor, row: TaskStatusRow, dataVersion: string): Promise<boolean> {
+  if (row.status !== "succeeded" || !row.input_fingerprint || row.expires_at.getTime() <= Date.now()) return false;
+  if (actor.allowedSourceIds && row.scope_json.selectedSourceIds.some(id => !actor.allowedSourceIds!.includes(id))) return false;
+  if (row.data_version === dataVersion) return true;
+  try {
+    const ctx = await resolveResearchSampleContext(db, actor, taskSource(row), scopeInputForTask(row.scope_json));
+    return scopeIdentity(ctx.scope) === scopeIdentity(row.scope_json);
+  } catch (error) {
+    if ([403, 404, 409, 410, 422].includes(Number((error as { statusCode?: number }).statusCode))) return false;
+    throw error;
+  }
+}
 
-async function taskResultAvailable(db: PoolClient, actor: Actor, row: TaskStatusRow, validation?: TaskReadValidation,
+async function taskResultAvailable(db: PoolClient, actor: Actor, row: TaskStatusRow,
   machineScope: "read" | "export" = "read"): Promise<boolean> {
   if (row.status !== "succeeded" || !row.input_fingerprint || (row.task_type === "discovery" && !row.dependencies_json) || row.expires_at.getTime() <= Date.now()) return false;
   const { rows } = await db.query<{ content_id: string }>("SELECT content_id FROM intel_research_task_item WHERE task_id=$1", [row.id]);
   if (rows.length !== row.sample_count) return false;
   const contentIds = rows.map(item => item.content_id).sort();
-  const key = validation ? createHash("sha256").update(canonical([
-    taskSource(row), row.scope_json, row.input_fingerprint, row.dependencies_json, contentIds,
-  ])).digest("hex") : "";
-  const known = validation?.inputs.get(key);
-  if (known !== undefined) return known;
   try {
-    await verifyTaskInputs(db, actor, taskSource(row), row.scope_json, row.input_fingerprint, contentIds, row.dependencies_json, validation?.scopes, machineScope);
-    validation?.inputs.set(key, true);
+    await verifyTaskInputs(db, actor, taskSource(row), row.scope_json, row.input_fingerprint, contentIds, row.dependencies_json, machineScope);
     return true;
   } catch (error) {
     if (typeof error === "object" && error !== null && "statusCode" in error &&
         [403, 404, 409, 410, 422].includes(Number(error.statusCode))) {
-      validation?.inputs.set(key, false);
       return false;
     }
     throw error;
@@ -309,7 +327,7 @@ async function taskResultAvailable(db: PoolClient, actor: Actor, row: TaskStatus
 }
 
 async function executeClaimedTask(
-  pool: Pool, cpuExecutor: CpuExecutor, claimed: TaskRow, token: string,
+  pool: Pool, controlPool: Pool, cpuExecutor: CpuExecutor, claimed: TaskRow, token: string,
   activeControllers: Map<string, { retryCount: number; controller: AbortController }>,
   isStopping: () => boolean,
 ) {
@@ -319,7 +337,7 @@ async function executeClaimedTask(
   let renewal: Promise<void> | undefined;
   const heartbeat = setInterval(() => {
     if (renewal) return;
-    renewal = pool.query(
+    renewal = controlPool.query(
       `UPDATE intel_research_task SET lease_until=clock_timestamp()+interval '30 seconds'
        WHERE id=$1 AND status='running' AND retry_count=$2 AND lease_token=$3 AND lease_until>clock_timestamp()`,
       [taskId, retryCount, token],
@@ -348,7 +366,9 @@ async function executeClaimedTask(
     if (ctx.scope.emptySelection && claimed.task_type !== "discovery") {
       await pool.query(
         `UPDATE intel_research_task
-         SET status = 'failed', error_message = 'Selected scope contains 0 targets or batches', finished_at = NOW(), updated_at = NOW()
+         SET status = 'failed', progress_stage='failed', failure_code='empty_scope',
+             error_message = 'Selected scope contains 0 targets or batches', lease_token=NULL, lease_until=NULL,
+             finished_at = NOW(), updated_at = NOW()
          WHERE id = $1 AND status = 'running' AND retry_count = $2 AND lease_token=$3 AND lease_until>clock_timestamp()`,
         [taskId, retryCount, token],
       );
@@ -385,7 +405,7 @@ async function executeClaimedTask(
           timeoutMs: 120_000, lane: "background" as const, signal: controller.signal };
       }
       const docsRes = await transaction(pool, async (client) => {
-        await client.query("SET LOCAL statement_timeout = '8000'");
+        await client.query("SET LOCAL statement_timeout = '20000'");
         return client.query<{
         id: string;
         platform: "reddit" | "x" | "bluesky" | "web";
@@ -477,8 +497,19 @@ async function executeClaimedTask(
       throw new Error("Task cancelled");
     }
 
-    // Publication revalidates heavy input SQL before writing items and summary atomically.
-    await withResearchRead(readSignal => transaction(pool, async (client) => {
+    const sampledIdSet = new Set(sampledIds);
+    if (!inputFingerprint || result.items.length !== sampledIds.length ||
+        new Set(result.items.map(item => item.contentId)).size !== sampledIds.length ||
+        result.items.some(item => !sampledIdSet.has(item.contentId))) {
+      fail(409, "Research task output does not match its input");
+    }
+    await withResearchRead(readSignal => transaction(pool, async client => {
+      await configureTaskRead(client);
+      await verifyTaskInputs(client, actor, source, claimed.scope_json, inputFingerprint, sampledIds, dependencies);
+    }, readSignal), controller.signal);
+    await transaction(pool, async (client) => {
+      await client.query("SET LOCAL statement_timeout = '1000'");
+      await client.query("SET LOCAL lock_timeout = '250'");
       const { rows: [curRow] } = await client.query<{ status: string; retry_count: number; lease_token: string; lease_valid: boolean }>(
         `SELECT status, retry_count, lease_token, lease_until>clock_timestamp() AS lease_valid
          FROM intel_research_task WHERE id = $1 FOR UPDATE`,
@@ -486,16 +517,8 @@ async function executeClaimedTask(
       );
       if (!curRow || curRow.status !== "running" || curRow.retry_count !== retryCount ||
           curRow.lease_token !== token || !curRow.lease_valid || controller.signal.aborted) {
-        return;
+        throw new Error("Task lease lost before publication");
       }
-
-      const sampledIdSet = new Set(sampledIds);
-      if (!inputFingerprint || result.items.length !== sampledIds.length ||
-          new Set(result.items.map(item => item.contentId)).size !== sampledIds.length ||
-          result.items.some(item => !sampledIdSet.has(item.contentId))) {
-        fail(409, "Research task output does not match its input");
-      }
-      await verifyTaskInputs(client, actor, source, claimed.scope_json, inputFingerprint, sampledIds, dependencies);
       await client.query(`DELETE FROM intel_research_task_item WHERE task_id = $1`, [taskId]);
 
       if (result.items.length > 0) {
@@ -537,7 +560,7 @@ async function executeClaimedTask(
         [taskId, sampleCount, JSON.stringify({ ...result.summary, inputLimits: { byteBudgetReached, maxTitleChars: 512, maxBodyChars: 4000 } }), retryCount, inputFingerprint, token, dependencies ? JSON.stringify(dependencies) : null, outputDataVersion],
       );
       if (!published.rowCount) throw new Error("Task lease lost before publication");
-    }, readSignal), controller.signal);
+    }, controller.signal);
   } catch (err) {
     if (isStopping()) {
       await pool.query(
@@ -546,14 +569,18 @@ async function executeClaimedTask(
          WHERE id=$1 AND status='running' AND retry_count=$2 AND lease_token=$3`,
         [taskId, retryCount, token],
       ).catch(() => undefined);
-    } else if (!controller.signal.aborted) {
+    } else if (controller.signal.aborted) {
+      await controlPool.query(`UPDATE intel_research_task SET status='failed',progress_stage='failed',failure_code='lease_lost',
+        error_message='Task lease lost',lease_token=NULL,lease_until=NULL,finished_at=NOW(),updated_at=NOW()
+        WHERE id=$1 AND status='running' AND retry_count=$2 AND lease_token=$3`, [taskId,retryCount,token]);
+    } else {
       const msg = err instanceof Error ? err.message : "Unknown task execution failure";
       await pool.query(
         `UPDATE intel_research_task
-         SET status='failed', progress_stage='failed', error_message=$2, finished_at=NOW(), updated_at=NOW(),
+         SET status='failed', progress_stage='failed', error_message=$2, failure_code=$5, finished_at=NOW(), updated_at=NOW(),
              lease_token=NULL, lease_until=NULL
          WHERE id=$1 AND status='running' AND retry_count=$3 AND lease_token=$4 AND lease_until>clock_timestamp()`,
-        [taskId, msg.slice(0, 400), retryCount, token],
+        [taskId, msg.slice(0, 400), retryCount, token, taskFailureCode(err)],
       ).catch(() => undefined);
     }
   } finally {
@@ -594,7 +621,7 @@ export async function pruneResearchArtifacts(pool: Pool): Promise<{ tasks: numbe
 
 async function configureTaskRead(client: PoolClient, readOnly = true) {
   await client.query(`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ ${readOnly ? "READ ONLY" : "READ WRITE"}`);
-  await client.query("SET LOCAL statement_timeout = '8000'");
+  await client.query("SET LOCAL statement_timeout = '20000'");
 }
 
 export async function listResearchTasks(
@@ -614,10 +641,7 @@ export async function listResearchTasks(
       [taskSourceId(source)],
     );
     const tasks: ResearchTaskStatusRecord[] = [];
-    const validation: TaskReadValidation = { scopes: new Map(), inputs: new Map() };
-    for (const row of rows) {
-      tasks.push(rowToTaskStatus(row, dataVersion, await taskResultAvailable(client, actor, row, validation)));
-    }
+    for (const row of rows) tasks.push(rowToTaskStatus(row, dataVersion, await taskStatusAvailable(client, actor, row, dataVersion)));
     return { dataVersion, tasks };
   }, readSignal), signal);
 }
@@ -637,7 +661,7 @@ export async function getResearchTask(
       [taskId, taskSourceId(source)],
     );
     if (!row) fail(404, "Research task not found");
-    return rowToTaskStatus(row, dataVersion, await taskResultAvailable(client, actor, row));
+    return rowToTaskStatus(row, dataVersion, await taskStatusAvailable(client, actor, row, dataVersion));
   }, readSignal), signal);
 }
 
@@ -657,7 +681,7 @@ async function readResearchTaskResult(
   if (!row) fail(404, "Research task not found");
   if (row.status !== "succeeded" || !row.summary_json) fail(409, "Research task result is not available");
   if (row.expires_at.getTime() <= Date.now()) fail(410, "Research task result has expired; retry the task");
-  if (!(await taskResultAvailable(db, actor, row, undefined, machineScope))) fail(409, "Research task input changed or is no longer authorized; retry the task");
+  if (!(await taskResultAvailable(db, actor, row, machineScope))) fail(409, "Research task input changed or is no longer authorized; retry the task");
   return {
     task: rowToTaskStatus(row, dataVersion, true),
     scope: row.scope_json,
@@ -833,6 +857,7 @@ export async function cancelResearchTask(
       `UPDATE intel_research_task
        SET status = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE status END,
            progress_stage = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE progress_stage END,
+           failure_code = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE failure_code END,
            finished_at = CASE WHEN status IN ('queued', 'running') THEN NOW() ELSE finished_at END,
            lease_token = NULL, lease_until = NULL, updated_at = NOW()
        WHERE id = $1 AND ${taskSourceColumn(source)} = $2
@@ -866,7 +891,7 @@ export async function retryResearchTask(
     await requireTaskCapacity(client, source);
     const { rows: [row] } = await client.query<TaskStatusRow>(
       `UPDATE intel_research_task
-       SET status = 'queued', progress_pct = 0, progress_stage = 'queued', error_message = NULL,
+       SET status = 'queued', progress_pct = 0, progress_stage = 'queued', error_message = NULL, failure_code = NULL,
            summary_json = NULL, input_fingerprint = NULL, dependencies_json=NULL, data_version = $3, retry_count = retry_count + 1,
            started_at = NULL, finished_at = NULL, expires_at = NOW() + interval '30 days', updated_at = NOW(),
            execution_user_id=$4, execution_session_id=$5, execution_role=$6, lease_token=NULL, lease_until=NULL

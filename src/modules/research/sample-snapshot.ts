@@ -116,7 +116,7 @@ export async function loadResearchSample(
   const sampleLimit = selection === "all" ? FULL_SCOPE_LIMIT : SAMPLE_LIMIT;
   const byteBudget = selection === "all" ? FULL_BYTE_BUDGET : BYTE_BUDGET;
   await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-  await client.query("SET LOCAL statement_timeout = '8000'");
+  await client.query("SET LOCAL statement_timeout = '20000'");
   const { rows: [clock] } = await client.query<{ snapshot_at: Date }>("SELECT transaction_timestamp() AS snapshot_at");
   const snapshotAt = clock.snapshot_at.toISOString();
   const ctx = await resolveResearchSampleContext(client, actor, source, scope);
@@ -227,7 +227,7 @@ export async function loadResearchSample(
 
 export async function configureResearchSampleRead(client: PoolClient, readOnly = true) {
   await client.query(`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ ${readOnly ? "READ ONLY" : "READ WRITE"}`);
-  await client.query("SET LOCAL statement_timeout = '8000'");
+  await client.query("SET LOCAL statement_timeout = '20000'");
 }
 
 // Reuse only inside one repeatable-read transaction, never across requests or actors.

@@ -5,6 +5,7 @@ services:
     environment:
       APIFY_RELAY_BIND: "10.250.249.2"
       APIFY_RELAY_CLIENT: "10.250.249.3"
+      APIFY_RELAY_READ_CLIENT: "10.250.249.4"
       HTTPS_PROXY: http://10.250.247.2:7890
     user: "10002:10002"
     read_only: true

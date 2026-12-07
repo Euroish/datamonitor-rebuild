@@ -13,5 +13,6 @@ docker build --target proxy -t monitoring-ci:proxy .
 docker run --rm -i --entrypoint sh monitoring-ci:runtime -s <<'CHECK'
 set -eu
 test -f dist/apps/api/src/server.js
+test -f dist/apps/worker/src/main.js
 test -f dist/src/storage/schema/run-migrations.js
 CHECK

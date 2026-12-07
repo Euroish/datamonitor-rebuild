@@ -664,6 +664,7 @@ export type ResearchTaskStatusRecord = ({ scopeKind: "project"; projectId: strin
   progressStage: string;
   resultAvailable: boolean;
   errorMessage: string | null;
+  failureCode: string | null;
   retryCount: number;
   createdAt: string;
   startedAt: string | null;

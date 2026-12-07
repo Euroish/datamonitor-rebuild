@@ -337,6 +337,8 @@ async function admitJobDispatch(
 }
 
 export type WorkerHooks = {
+  controlPool?: Pool;
+  refreshCredentials?: () => Promise<void>;
   // Runs in the content transaction: a failed project attachment rolls back the page.
   onProjectBatchCommitted?: BatchCommittedHook;
   // Runs in the admission transaction for scheduled jobs before charging upstream.
@@ -449,7 +451,7 @@ export function startWorker(pool: Pool, providers: ContentProvider[], onError?: 
   const workerHooks = { ...hooks, cpuExecutor: executor };
   const startedAt = new Date();
   const hostCooldown = new Map<string, number>();
-  const concurrency = Math.min(12, Math.max(1, Number(process.env.WORKER_CONCURRENCY ?? 6) || 6));
+  const concurrency = Math.min(12, Math.max(1, Number(process.env.WORKER_CONCURRENCY ?? 3) || 3));
   const waiters = new Set<() => void>();
   const wakeAll = () => {
     for (const resolve of [...waiters]) {
@@ -483,7 +485,7 @@ export function startWorker(pool: Pool, providers: ContentProvider[], onError?: 
   const notifier = createPgNotifier(connStr, "collection_jobs_ready", wakeAll, onError);
 
   const heartbeat = (state: "active" | "stopped") =>
-    pool.query(
+    (hooks.controlPool ?? pool).query(
       `INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state)
        VALUES('unified-collection',$1,now(),$2)
        ON CONFLICT (id) DO UPDATE SET started_at=EXCLUDED.started_at,last_heartbeat_at=EXCLUDED.last_heartbeat_at,state=EXCLUDED.state
@@ -501,6 +503,7 @@ export function startWorker(pool: Pool, providers: ContentProvider[], onError?: 
   const run = async (leader: boolean) => {
     let scanAt = 0;
     while (!controller.signal.aborted) {
+      await hooks.refreshCredentials?.();
       if (leader && Date.now() >= scanAt) {
         scanAt = Date.now() + 5000;
         const scheduled = await scheduleDueSourcesOnce(pool, providers).catch((error) => {

@@ -1,15 +1,15 @@
 import { Client, Pool, type PoolClient } from "pg";
 import { AppError } from "../shared/errors";
 
-export function createPool(connectionString = process.env.DATABASE_URL, max = 10) {
+export function createPool(connectionString = process.env.DATABASE_URL, max = 10, profile: "api" | "data" | "control" = "api") {
   if (!connectionString) throw new Error("DATABASE_URL is required");
   return new Pool({
     connectionString,
     options: "-c timezone=UTC",
     max,
     connectionTimeoutMillis: 3000,
-    statement_timeout: 10000,
-    lock_timeout: 3000,
+    statement_timeout: profile === "control" ? 1000 : profile === "data" ? 20000 : 3000,
+    lock_timeout: profile === "control" ? 250 : 3000,
     idle_in_transaction_session_timeout: 10000,
   });
 }

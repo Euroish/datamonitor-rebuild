@@ -15,19 +15,19 @@ function barrier() {
     release: () => { Atomics.store(gate, 1, 1); Atomics.notify(gate, 1); } };
 }
 
-test("CPU workers reuse modules and recycle after the execution limit or a failure", async (t) => {
-  const cpu = createCpuExecutor({ concurrency: 1, recycleAfter: 2 });
+test("CPU workers reuse modules and preserve worker errors", async (t) => {
+  const cpu = createCpuExecutor({ concurrency: 1 });
   t.after(() => cpu.stop());
   const first = await cpu.run<Result>(job), second = await cpu.run<Result>(job);
   assert.equal(first.threadId, second.threadId);
   assert.deepEqual([first.runs, second.runs], [1, 2]);
   const third = await cpu.run<Result>(job);
-  assert.notEqual(third.threadId, first.threadId);
+  assert.equal(third.threadId, first.threadId);
   await assert.rejects(cpu.run({ ...job, workerData: { fail: true } }), /fixture failure/);
-  assert.notEqual((await cpu.run<Result>(job)).threadId, third.threadId);
+  assert.equal((await cpu.run<Result>(job)).threadId, third.threadId);
 });
 
-test("slow SQL does not occupy CPU lanes; background and interactive work share only idle capacity", async (t) => {
+test("slow SQL does not occupy CPU lanes; background and interactive work use separate lanes", async (t) => {
   const cpu = createCpuExecutor();
   t.after(() => cpu.stop());
   let release!: () => void;

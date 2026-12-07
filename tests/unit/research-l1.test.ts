@@ -10,7 +10,7 @@ test("research filters bind normalized communities and use the selected time bas
     timeBasis: "collected", from: "2026-11-01T00:00:00.000Z",
   });
   assert.ok(collected.values.some(value => JSON.stringify(value) === '["localllama","machinelearning"]'));
-  assert.match(collected.text, /c\.first_seen_at>=/);
+  assert.match(collected.text, /MIN\(d\.first_fetched_at\)/);
   const disabled = compileContentFilter({ role: "viewer", allowedSourceIds: [] }, {
     batchIds: ["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"],
   });

@@ -11,7 +11,7 @@
 | `npm run test:postgres` | 全部 PG16 集成回归与历史迁移升级 | 发布前与 CI 自动执行 |
 | `npm run build && npm run smoke:compiled` | 编译产物迁移空库、启动、登录、受保护接口读取与 Linux 优雅关停 | 修改构建、迁移打包或进程生命周期时 |
 
-后端统一方案及后续 Worker 入口见 [V3 计划](plans/backend-consolidation-v3.md)。当前仅有 API 运行入口；目标 Worker 入口随实施新增。
+后端统一方案及后续 Worker 入口见 [V3 计划](plans/backend-consolidation-v3.md)。当前源码已有 API 与 Worker 两个入口。迁移执行一次后分别启动；生产切换先停止旧单进程，再启动新 Worker。
 
 CI 流水线（[Verify backend](../.github/workflows/verify.yml)）按顺序执行：`npm run check` → `npm run test:postgres` → `npm run build && npm run smoke:compiled`。
 
@@ -51,5 +51,5 @@ PowerShell 环境变量使用 `$env:TEST_SOURCE_DATABASE_URL = 'postgres://...'`
 ## 3. 启动与运维入口
 
 - **源码运行：** 参照[环境变量样例](../deploy/env/app.env.example)在仓外准备配置，`DATABASE_URL` 指向独立开发库。先运行 `node --env-file=<配置> --import tsx src/storage/schema/run-migrations.ts`，再运行 `node --env-file=<配置> --import tsx apps/api/src/server.ts`。非生产 HTTP 需显式设 `ALLOW_HTTP_DEV=true`。
-- **容器与编译检查：** `npm run start:api` 运行编译产物；`bash scripts/verify-container-build.sh` 验证 Compose 解析与镜像构建。
+- **容器与编译检查：** `npm run start:api` 与 `npm run start:worker` 分别运行编译产物；`bash scripts/verify-container-build.sh` 验证 Compose 解析与镜像构建。
 - **运维与批量采集：** 备份、恢复、密钥轮换与回退见[生产运行手册](plans/production-readiness.md)。`npm run collect:batch -- <plan.json>` 默认仅预览；真实付费执行前必须核对授权与预算。

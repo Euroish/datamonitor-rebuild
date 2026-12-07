@@ -4,6 +4,16 @@
 
 V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可单独调用或组合七类分析模块。完整目标设计见 [专业后端 V3](plans/backend-consolidation-v3.md)。客户端经同源 `/api/v1` 访问服务端 `/v1`。
 
+## S01–S03 源码增量（待人工验收）
+
+- 研究任务增加 failureCode。发布前锁外重验；状态仅验证到期与范围授权，结果和证据读重验输入。
+- Scope 定义位于 packages/contracts/src/analytics-scope.ts。统一授权全库、baseline30、monitor/project、来源/批次、社区、平台、作者、Boolean 表达式及 UTC 窗口。显式空数组为空选。
+- POST /v1/analytics/query 为 browserOnly 即时读取。接受 Scope、dimensions、metrics=['count']、limit 和 execution=auto/instant。返回 scopeKey、resolvedScope、绝对 window、snapshotAt、版本、精确计数和分面。当前 dimensions 支持 platform/community/kind/language/author/domain。
+- Scope 预设为 7d/30d/90d；自定义跨度最多 90 天。Boolean 表达式最多 64 叶节点、8 层。
+- 内容检索和分面共用 Boolean、作者、域名、独立原生指标及时间谓词。collected 采用获准 discovery 的首次发现时间。
+- 情绪/意图过滤要求 classificationVersion；S04 特征可用前返回 409 feature_pending。
+- 后文“当前实现”保留原生产基线。运行隔离、Scope 增量按本节读取。
+
 ## 1. 内容、来源与时间
 
 - 内容唯一键为 `(source_id,kind,external_id)`；`content.source_id` 指平台 `source`，采集来源为 `collection_source`。多个来源发现同一内容共享 canonical，分别保留 discovery、observation 和批次归属。

@@ -9,7 +9,7 @@ export async function withResearchRead<T>(action: (signal: AbortSignal) => Promi
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const cancelled = () => new AppError(combined.reason === deadline.reason ? 503 : 499, "Research read cancelled or timed out");
   if (combined.aborted) throw cancelled();
-  if (active >= 3) {
+  if (active >= 1) {
     if (waiting.length >= 3) throw new AppError(503, "Research reads are busy");
     await new Promise<void>((resolve, reject) => {
       const admit = () => { combined.removeEventListener("abort", abort); resolve(); };

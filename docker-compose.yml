@@ -14,7 +14,7 @@ services:
       - -c
       - shared_buffers=512MB
       - -c
-      - work_mem=16MB
+      - work_mem=4MB
       - -c
       - maintenance_work_mem=128MB
       - -c
@@ -42,7 +42,7 @@ services:
       retries: 30
     restart: unless-stopped
   app:
-    mem_limit: 1536m
+    mem_limit: 384m
     logging: *log-policy
     image: ${APP_IMAGE:-siftline-local-app}
     build:
@@ -50,7 +50,7 @@ services:
       target: runtime
     init: true
     stop_grace_period: 155s
-    environment:
+    environment: &app-environment
       DATABASE_URL: postgres://monitoring:${POSTGRES_PASSWORD:?required}@db:5432/monitoring
       SESSION_SECRET: ${SESSION_SECRET:?required}
       APP_ORIGIN: ${APP_ORIGIN:?required}
@@ -63,7 +63,7 @@ services:
       TWITTERAPIS_API_KEY: ${TWITTERAPIS_API_KEY:-}
       SCRAPEBADGER_API_KEY: ${SCRAPEBADGER_API_KEY:-}
       FEED_ALLOWED_URLS: ${FEED_ALLOWED_URLS:-}
-      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-6}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-3}
       KAIX_MAX_CONCURRENT_JOBS: ${KAIX_MAX_CONCURRENT_JOBS:-2}
       PUBLIC_READ_ENABLED: ${PUBLIC_READ_ENABLED:-true}
       AUTH_THROTTLE_KEY: ${AUTH_THROTTLE_KEY:-}
@@ -96,6 +96,26 @@ services:
       interval: 3s
       timeout: 3s
       retries: 30
+    restart: unless-stopped
+  worker:
+    mem_limit: 768m
+    logging: *log-policy
+    image: ${APP_IMAGE:-siftline-local-app}
+    build:
+      context: .
+      target: runtime
+    command: [node, dist/apps/worker/src/main.js]
+    init: true
+    stop_grace_period: 155s
+    environment: *app-environment
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, node, -e, "const {Client}=require('pg'); const c=new Client({connectionString:process.env.DATABASE_URL}); c.connect().then(()=>c.query(\"SELECT 1 FROM source_worker_heartbeat WHERE id='unified-collection' AND state='active' AND last_heartbeat_at>now()-interval '90 seconds'\")).then(r=>c.end().then(()=>process.exit(r.rowCount?0:1))).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
     restart: unless-stopped
   proxy:
     mem_limit: 128m

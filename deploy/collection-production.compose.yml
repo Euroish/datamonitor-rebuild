@@ -1,7 +1,14 @@
-# Use with docker-compose.yml. The existing relay admits only this app address.
-# Attach only the app, not the database or public proxy. Never publish the relay port.
+# Worker owns paid dispatch (.3). API uses the relay read-only client (.4).
+# Apply the matching relay configuration before starting these entries.
 services:
   app:
+    environment:
+      APIFY_RELAY_ORIGIN: http://10.250.249.2:8080
+      APIFY_API_TOKEN: ""
+    networks:
+      apify_client:
+        ipv4_address: 10.250.249.4
+  worker:
     environment:
       APIFY_RELAY_ORIGIN: http://10.250.249.2:8080
       APIFY_API_TOKEN: ""

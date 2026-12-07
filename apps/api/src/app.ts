@@ -51,6 +51,7 @@ import { createTranslatorFromEnv, type TextTranslator } from "../../../src/platf
 import { createContentTranslationRuntime, type ContentTranslationRuntime } from "../../../src/modules/content/index";
 import { fail } from "../../../src/shared/errors";
 import { resolveRoutePolicy } from "./route-policy";
+import { analyticsRoutes } from "../../../src/modules/research/index";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -116,6 +117,7 @@ async function authorizeAuthenticatedRequest(
 export async function buildApp(options: {
   pool: Pool;
   researchPool?: Pool;
+  backgroundTasks?: boolean;
   cpuExecutor?: CpuExecutor;
   sessionSecret: string;
   origin: string;
@@ -311,7 +313,7 @@ export async function buildApp(options: {
   const cpuExecutor = options.cpuExecutor ?? createCpuExecutor();
   const researchRuntime = createResearchTaskRuntime(options.researchPool ?? options.pool, cpuExecutor,
     (error) => app.log.error({ err: error }, "Research task dispatch failed"));
-  app.addHook("onReady", async () => { researchRuntime.start(); });
+  app.addHook("onReady", async () => { if (options.backgroundTasks !== false) researchRuntime.start(); });
   app.addHook("preClose", async () => {
     shutdown.abort();
     await Promise.all([researchRuntime.stop(), translator.stop()]);
@@ -319,6 +321,7 @@ export async function buildApp(options: {
   });
   await registerContentModule(app, options.pool, shutdown.signal,
     actor => assertBrowserExportAllowed(options.pool, actor), resolveProjectScope, contentVisibility, translator);
+  await analyticsRoutes(app, options.pool);
   await registerDocsModule(app, options.pool);
   await registerProjectsModule(app, options.pool, providers);
   await registerWorkspaceModule(app, options.pool, contentVisibility);

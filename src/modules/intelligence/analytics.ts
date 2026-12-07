@@ -439,7 +439,7 @@ export async function getCommunityDeepDive(
   const to = new Date();
   const from = new Date(to.getTime() - days * 86_400_000);
   const [matrix, breakdowns, posts, authors, trend] = await Promise.all([
-    queryCommunityMatrix(pool, actor, { sourceIds, from, to, limit: 50, visibility }),
+    queryCommunityMatrix(pool, actor, { sourceIds, community: cleanSub, from, to, limit: 1, visibility }),
     queryCommunityBreakdowns(pool, actor, cleanSub, from, to, { sourceIds, visibility }),
     queryMonitorPosts(pool, actor, {
       sourceIds,
@@ -452,7 +452,7 @@ export async function getCommunityDeepDive(
       offset: 0,
       visibility,
     }),
-    queryAuthorDirectory(pool, actor, { platform: "reddit", sourceIds, sort: "engagement", limit: 15, visibility }),
+    queryAuthorDirectory(pool, actor, { platform: "reddit", sourceIds, community: cleanSub, from, to, sort: "engagement", limit: 15, visibility }),
     queryScopedBucketStats(pool, {
       sourceIds,
       allowedSourceIds: actor.allowedSourceIds,
@@ -474,7 +474,7 @@ export async function getCommunityDeepDive(
     trend,
     flairs: breakdowns.flairs,
     postingHeatmap: breakdowns.postingHeatmap,
-    topAuthors: authors.filter((a) => a.topCommunities.includes(cleanSub)),
+    topAuthors: authors,
     topPosts: posts.items,
   };
 }

@@ -1,4 +1,5 @@
 import { Type, type Static } from "@sinclair/typebox";
+import { QueryExpression, Scope } from "./analytics-scope";
 import {
   DateTime, Id, Kind, NullableText, Platform,
   SourceGroupPattern, SourceLocalePattern, SourceTier, strictMerge,
@@ -174,7 +175,14 @@ export const ContentFilter = Type.Object(
     exclusions: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 20 })),
     from: Type.Optional(DateTime),
     to: Type.Optional(DateTime),
-    timeBasis: Type.Optional(Type.Union([Type.Literal("published"), Type.Literal("collected")])),
+    timeBasis: Type.Optional(Scope.properties.timeBasis),
+    expression: Type.Optional(QueryExpression),
+    authors: Scope.properties.authors,
+    domains: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 100 })),
+    minScore: Type.Optional(Type.Number()),
+    minLikes: Type.Optional(Type.Number({ minimum: 0 })),
+    minNativeComments: Type.Optional(Type.Number({ minimum: 0 })),
+    metricMissing: Type.Optional(Type.Union([Type.Literal("exclude"), Type.Literal("include")])),
     threadAware: Type.Optional(Type.Boolean()),
     signal: Type.Optional(Type.Union([Type.Literal("discussion"), Type.Literal("pain")])),
     sourceGroup: Type.Optional(Type.String({ pattern: SourceGroupPattern })),
