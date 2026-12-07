@@ -89,19 +89,28 @@ test("translation markers survive model token normalization and restore literal 
     baseUrl: "http://127.0.0.1:8989",
     fetcher: async (_url, init) => {
       const body = JSON.parse(String(init?.body)) as { text: string };
-      // Protect complete prerelease versions, including punctuation that the model localizes.
+      // Preserve literal code, including punctuation that the model localizes.
       assert.ok(!body.text.includes("alpha.4"));
       // Observed Bergamot output: URLTOKEN0END becomes URLTOKENNED.
       return new Response(JSON.stringify({ result: body.text.replace(/URLTOKEN\d+END/g, "URLTOKENNED") }));
     },
   });
-  const texts = ["Release 0.176.0-alpha.4", "Keep https://siftline.invalid/1 and NodeJS release 2."];
+  const texts = ["Release `0.176.0-alpha.4`", "Keep https://siftline.invalid/1 and NodeJS release 2."];
   for (const text of texts) {
     assert.deepEqual(await translator.translateTexts({ texts: [text], from: "en", to: "zh-CN" }), [text]);
   }
   const corrupt = createMTranServerTranslator({ baseUrl: "http://127.0.0.1:8989",
     fetcher: async () => new Response(JSON.stringify({ result: "missing identifier" })) });
-  await assert.rejects(corrupt.translateTexts({ texts: ["Release 42"], from: "en", to: "zh-CN" }), /protected identifier/);
+  await assert.rejects(corrupt.translateTexts({ texts: ["Read https://example.org/release"], from: "en", to: "zh-CN" }), /protected identifier/);
+});
+
+test("MTran translates acronyms and numbers without quality-gating a completed result", async () => {
+  const source="Starting Jan 1st, CA will require employers to disclose if layoffs are related to AI displacement";
+  const translator=createMTranServerTranslator({baseUrl:"http://127.0.0.1:8989",fetcher:async(_url,init)=>{
+    assert.equal(JSON.parse(String(init?.body)).text,source);
+    return Response.json({result:"从一月起，雇主需要披露裁员是否与人工智能有关"});
+  }});
+  assert.deepEqual(await translator.translateTexts({texts:[source],from:"en",to:"zh-CN"}),["从一月起，雇主需要披露裁员是否与人工智能有关"]);
 });
 
 test("createMTranServerTranslator packs sentences cleanly, preserves URLs, and falls back on line drift", async () => {

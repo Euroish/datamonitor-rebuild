@@ -28,7 +28,8 @@ export interface MTranServerConfig {
 
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const MAX_PACKED_CHARS = 900;
-const RAW_URL_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|https?:\/\/[^\s<>()]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s<>()]*)?|[@#][\w-]+|\b[ru]\/[A-Za-z0-9_-]+|\b[A-Za-z]*[a-z][A-Z][A-Za-z0-9]*\b|\b[A-Z][A-Z0-9_]{1,}\b|\bv?\d+(?:\.\d+)+(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?(?:\+[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?\b|\b\d+(?:[.,]\d+)*(?:%|[a-zA-Z]+)?\b/g;
+// Preserve structural links and code; let NMT translate words, acronyms and numbers.
+const RAW_URL_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`|https?:\/\/[^\s<>()]+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s<>()]*)?/g;
 
 async function readBoundedText(response: Response, maxBytes: number, signal: AbortSignal): Promise<string> {
   const reader = response.body?.getReader();
