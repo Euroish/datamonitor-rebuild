@@ -1,3 +1,5 @@
+export { createDatabaseCpuExecutor } from "./database-cpu-executor";
+export { analyticsRunRoutes, createAnalyticsRuntime } from "./analytics-runs";
 export { analyticsRoutes } from "./analytics-query";
 export { researchRoutes, researchRoutes as registerResearchModule } from "./routes";
 export { runResearchDiscovery } from "./discovery";

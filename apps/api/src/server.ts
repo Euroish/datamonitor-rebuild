@@ -6,7 +6,7 @@ import {
 import { startFeedTranslationPrewarmer } from "../../../src/modules/feed/index";
 import { createCredentialVault } from "../../../src/modules/collection/index";
 import { createProviders } from "../../shared/providers";
-import { createCpuExecutor } from "../../../src/platform/cpu-executor";
+import { createDatabaseCpuExecutor } from "../../../src/modules/research/index";
 import { refreshBrowserActor } from "../../../src/modules/access/index";
 import { createTranslatorFromEnv } from "../../../src/platform/text-translator";
 import { createContentTranslationRuntime } from "../../../src/modules/content/index";
@@ -26,7 +26,7 @@ export async function main() {
   if (mfa && new URL(origin).protocol !== "https:") throw new Error("Administrator MFA requires HTTPS");
   const pool = createPool(undefined, 6);
   const workerPool = createPool(undefined, 1);
-  const cpuExecutor = createCpuExecutor();
+  const cpuExecutor = createDatabaseCpuExecutor(pool);
   const started: Array<() => Promise<void>> = [() => cpuExecutor.stop()];
   try {
     const sessionSecret = process.env.SESSION_SECRET ?? "";

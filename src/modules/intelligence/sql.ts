@@ -18,6 +18,7 @@ import { canonical } from "../content/index";
 import {
   cancelUnstartedMonitorHydrations,
   checkAndDebitViewerQuota,
+  assignScheduledBillingPrincipal,
   enqueueCollectionForSource,
   listLegacySources,
   listSourcesByIds,
@@ -57,7 +58,7 @@ function mapMonitorRow(
     name: String(r.name),
     config: r.config as IntelMonitorDto["config"],
     scheduleIntervalHours: Number(r.schedule_interval_hours),
-    dailyItemBudget: Number(r.daily_item_budget),
+    dailyItemBudget: r.daily_item_budget === null ? null : Number(r.daily_item_budget),
     enabled: Boolean(r.enabled),
     projectId: (r.project_id as string | null | undefined) ?? null,
     pausedReason: (r.paused_reason as string | null | undefined) ?? null,
@@ -198,7 +199,7 @@ export async function previewMonitorPlan(
   assertWritableProject?: AssertWritableProjectFn,
 ) {
   const config = newMonitorConfig(input);
-  const dailyItemBudget = input.dailyItemBudget ?? 1000;
+  const dailyItemBudget = input.dailyItemBudget ?? null;
   const enabled = input.enabled ?? true;
   const scheduleIntervalHours = await assertMonitorSchedulePolicy(pool, actor, {
     platforms: config.platforms, intervalHours: input.scheduleIntervalHours, enabled, enabling: enabled, preview: true,
@@ -260,8 +261,8 @@ export async function previewMonitorPlan(
   const cycles = enabled ? 24 / scheduleIntervalHours : 0;
   const estimatedDaily = { requests: sources.length * cycles,
     systemResources: sources.reduce((sum, s) => sum + s.scheduled.systemResources, 0) * cycles };
-  if (estimatedDaily.systemResources > dailyItemBudget) blockers.push("The daily monitor budget cannot cover every estimated scheduled run");
-  if (globalUsed + sources.reduce((sum, source) => sum + source.scheduled.systemResources, 0) > globalBudget.dailySocialItemCeiling)
+  if (dailyItemBudget !== null && estimatedDaily.systemResources > dailyItemBudget) blockers.push("The daily monitor budget cannot cover every estimated scheduled run");
+  if (globalBudget.dailySocialItemCeiling !== null && globalUsed + sources.reduce((sum, source) => sum + source.scheduled.systemResources, 0) > globalBudget.dailySocialItemCeiling)
     blockers.push("The remaining system social budget cannot cover one run of every source");
   const notes = [enabled ? "Every source is scheduled independently; each dispatch consumes budget."
     : "Saving without a schedule links only existing sources; it does not create sources or start collection.",
@@ -282,7 +283,7 @@ export async function createMonitor(
   assertWritableProject?: AssertWritableProjectFn,
 ): Promise<IntelMonitorDto> {
   const id = randomUUID();
-  const dailyItemBudget = input.dailyItemBudget ?? 1000;
+  const dailyItemBudget = input.dailyItemBudget ?? null;
   const enabled = input.enabled ?? true;
   const config = newMonitorConfig(input);
   await transaction(pool, async (client) => {
@@ -314,7 +315,7 @@ function resolveMonitorPatchState(
     project_id: string | null;
     config: Static<typeof MonitorCreateBody>["config"];
     schedule_interval_hours: number;
-    daily_item_budget: number;
+    daily_item_budget: number | null;
     enabled: boolean;
   },
   patch: Static<typeof MonitorPatchBody>,
@@ -326,7 +327,7 @@ function resolveMonitorPatchState(
   const nextDueExpr = nextEnabled && !row.enabled ? "NOW()" : nextEnabled ? "COALESCE(next_due_at, NOW())" : "NULL";
   return {
     nextName: patch.name?.trim() ?? row.name,
-    nextBudget: patch.dailyItemBudget ?? row.daily_item_budget,
+    nextBudget: patch.dailyItemBudget === undefined ? row.daily_item_budget : patch.dailyItemBudget,
     nextProjectId: patch.projectId === undefined ? row.project_id : patch.projectId,
     nextConfig: patch.config ?? row.config,
     nextInterval,
@@ -396,7 +397,7 @@ export async function updateMonitor(
     } else if (next.enabledChanged || next.scheduleChanged) {
       await reconcileMonitorSources(client, await monitorSourceIds(client, id));
     }
-    if (!next.nextEnabled || patch.config || next.nextBudget < row.daily_item_budget) {
+    if (!next.nextEnabled || patch.config || (next.nextBudget !== null && (row.daily_item_budget === null || next.nextBudget < row.daily_item_budget))) {
       await cancelUnstartedMonitorHydrations(client, id);
     }
   });
@@ -528,8 +529,8 @@ export async function triggerMonitorCollect(
     const anyCreated = createdCount > 0;
     // Replays must remain retrievable after quotas change. New jobs and their
     // personal/monitor reservations roll back together if the budget rejects.
-    const dailyBudget = Number(current.daily_item_budget);
-    if (anyCreated && lockedUsedToday + newlyReserved > dailyBudget) {
+    const dailyBudget = current.daily_item_budget === null ? null : Number(current.daily_item_budget);
+    if (anyCreated && dailyBudget !== null && lockedUsedToday + newlyReserved > dailyBudget) {
       fail(
         422,
         `Estimated collection (${lockedUsedToday + newlyReserved} today with this run) exceeds monitor daily budget (${dailyBudget})`,
@@ -611,16 +612,17 @@ async function isMonitorOwnerEntitled(
   ownerUserId: string | null,
   intervalHours: number,
   provider: string,
+  sourceId: string,
 ): Promise<{ ok: boolean; viewerPolicy?: Awaited<ReturnType<typeof loadEffectivePolicyForUser>> }> {
-  if (!ownerUserId) return { ok: true };
+  if (!ownerUserId) return { ok: false };
   const user = await getUserRoleStatus(client, ownerUserId);
   if (!user || user.status !== "active") return { ok: false };
-  if (user.role !== "viewer") return { ok: true };
+  if (user.role === "owner") return { ok: true, viewerPolicy: await loadEffectivePolicyForUser(client, ownerUserId, true) };
   const policy = await loadEffectivePolicyForUser(client, ownerUserId, true);
   if (
     !policy.allowAutoSchedule ||
     policy.maxScheduledTasks <= 0 ||
-    policy.allowedSourceIds !== null ||
+    (policy.allowedSourceIds !== null && !policy.allowedSourceIds.includes(sourceId)) ||
     intervalHours < policy.minScheduleIntervalHours ||
     !policy.allowedProviders.includes(provider)
   ) {
@@ -631,13 +633,13 @@ async function isMonitorOwnerEntitled(
 
 export async function authorizeScheduledSourceDispatch(
   client: PoolClient,
-  info: { sourceId: string; provider: string; resources: number },
+  info: { sourceId: string; provider: string; resources: number; jobId?: string },
 ): Promise<{ admitted: boolean; deferReason?: string; deferUntilIso?: string }> {
   const { rows: monitors } = await client.query<{
     id: string;
     owner_user_id: string | null;
     schedule_interval_hours: number;
-    daily_item_budget: number;
+    daily_item_budget: number | null;
     next_due_at: Date | null;
     per_source: boolean;
   }>(
@@ -650,14 +652,15 @@ export async function authorizeScheduledSourceDispatch(
      ORDER BY m.id FOR UPDATE OF m, ms`,
     [info.sourceId],
   );
-  if (!monitors.length) return { admitted: true };
+  if (!monitors.length) return { admitted: false, deferReason: "needs_owner" };
 
   const pausedIds: string[] = [];
   const deferredIds: string[] = [];
-  const duePaying: Array<{ id: string; intervalHours: number; perSource: boolean }> = [];
+  const duePaying: Array<{ id: string; intervalHours: number; perSource: boolean; ownerUserId:string; policy:Awaited<ReturnType<typeof loadEffectivePolicyForUser>> }> = [];
 
+  let billingUserId: string | undefined;
   for (const m of monitors) {
-    const ent = await isMonitorOwnerEntitled(client, m.owner_user_id, m.schedule_interval_hours, info.provider);
+    const ent = await isMonitorOwnerEntitled(client, m.owner_user_id, m.schedule_interval_hours, info.provider, info.sourceId);
     if (!ent.ok) {
       pausedIds.push(m.id);
       continue;
@@ -665,18 +668,11 @@ export async function authorizeScheduledSourceDispatch(
     const isDue = !m.next_due_at || m.next_due_at.getTime() <= Date.now();
     if (!isDue) continue;
     const used = await readMonitorResourcesUsedToday(client, m.id);
-    if (used + info.resources > m.daily_item_budget) {
+    if (m.daily_item_budget !== null && used + info.resources > m.daily_item_budget) {
       deferredIds.push(m.id);
       continue;
     }
-    if (ent.viewerPolicy && m.owner_user_id) {
-      const okQuota = await checkAndDebitViewerQuota(client, m.owner_user_id, info.provider, info.resources, ent.viewerPolicy);
-      if (!okQuota) {
-        deferredIds.push(m.id);
-        continue;
-      }
-    }
-    duePaying.push({ id: m.id, intervalHours: m.schedule_interval_hours, perSource: m.per_source });
+    duePaying.push({ id: m.id, intervalHours: m.schedule_interval_hours, perSource: m.per_source, ownerUserId:m.owner_user_id!,policy:ent.viewerPolicy! });
   }
 
   if (pausedIds.length > 0) {
@@ -688,7 +684,12 @@ export async function authorizeScheduledSourceDispatch(
     await reconcileMonitorSources(client, [info.sourceId]);
   }
 
+  for(const candidate of duePaying){
+    if(await checkAndDebitViewerQuota(client,candidate.ownerUserId,info.provider,info.resources,candidate.policy)){billingUserId=candidate.ownerUserId;break;}
+  }
+  if(duePaying.length && !billingUserId){deferredIds.push(...duePaying.map(m=>m.id));duePaying.length=0;}
   if (duePaying.length > 0) {
+    if (info.jobId) await assignScheduledBillingPrincipal(client, info.jobId, billingUserId!);
     for (const m of duePaying) {
       await recordMonitorUsage(client, m.id, 1, info.resources);
       await client.query(

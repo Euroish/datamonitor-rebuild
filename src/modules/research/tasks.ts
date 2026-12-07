@@ -67,7 +67,7 @@ export function createResearchTaskRuntime(pool: Pool, cpuExecutor: CpuExecutor, 
         const { rows: [claimed] } = await controlPool.query<TaskRow>(
           `WITH candidate AS (
              SELECT id FROM intel_research_task
-             WHERE status IN ('queued','running')
+             WHERE status IN ('queued','running') AND task_type IN ('discovery','sentiment','topic_modeling')
                AND (status='queued' OR lease_until IS NULL OR lease_until <= clock_timestamp())
                AND (after_collection_job_id IS NULL OR EXISTS (
                  SELECT 1 FROM source_collection_job j WHERE j.id=after_collection_job_id AND j.status IN ('succeeded','failed','cancelled')))
@@ -375,10 +375,6 @@ async function executeClaimedTask(
       return;
     }
 
-    const { cteSql, values } = buildScopedSql(currentActor, ctx);
-    const tsExpr = ctx.scope.timeBasis === "published_at_or_first_seen" ? "COALESCE(dc.created_at_source,dc.first_seen_at)"
-      : ctx.scope.timeBasis === "collected" ? "dc.first_seen_at" : "dc.created_at_source";
-
     let sampleCount = 0;
     let byteBudgetReached = false;
     let inputFingerprint: string | null = null;
@@ -404,47 +400,23 @@ async function executeClaimedTask(
             dataVersion: outputDataVersion, truncatedByByteBudget: byteBudgetReached },
           timeoutMs: 120_000, lane: "background" as const, signal: controller.signal };
       }
-      const docsRes = await transaction(pool, async (client) => {
-        await client.query("SET LOCAL statement_timeout = '20000'");
-        return client.query<{
-        id: string;
-        platform: "reddit" | "x" | "bluesky" | "web";
-        title: string | null;
-        body_text: string | null;
-        ts_utc: Date | null;
-        engagement_score: number;
-        target_pairs: Array<{ key: string; label: string }>;
-        byte_budget_reached: boolean;
-      }>(
-        `${cteSql},
-         ranked AS MATERIALIZED (
-           SELECT dc.id, dc.platform, ${tsExpr} AS ts_utc, dc.engagement_score,
-                  COALESCE(dc.created_at_source, dc.first_seen_at) AS rank_time
-           FROM dedup_content dc
-           ORDER BY dc.engagement_score DESC, rank_time DESC, dc.id
-           LIMIT $${values.length + 1}
-         ), doc_targets AS (
-           SELECT m.content_id,
-                  JSONB_AGG(DISTINCT JSONB_BUILD_OBJECT('key', m.target_key, 'label', m.target_label)) AS target_pairs
-           FROM ranked r JOIN scoped_memberships m ON m.content_id = r.id
-           GROUP BY m.content_id
-         ), projected AS (
-           SELECT r.*, LEFT(c.title, 512) AS title, LEFT(COALESCE(NULLIF(c.body_text, ''), c.clean_excerpt), 4000) AS body_text,
-                  COALESCE(dt.target_pairs, '[]'::jsonb) AS target_pairs
-           FROM ranked r JOIN content c ON c.id = r.id
-           LEFT JOIN doc_targets dt ON dt.content_id = r.id
-         ), budgeted AS MATERIALIZED (
-           SELECT p.*, SUM(COALESCE(octet_length(title), 0) + COALESCE(octet_length(body_text), 0)
-                    + octet_length(target_pairs::text) + 128) OVER (ORDER BY engagement_score DESC, rank_time DESC, id) AS input_bytes
-           FROM projected p
-         )
-         SELECT *, EXISTS (SELECT 1 FROM budgeted WHERE input_bytes > 8388608) AS byte_budget_reached
-         FROM budgeted WHERE input_bytes <= 8388608
-         ORDER BY engagement_score DESC, rank_time DESC, id`,
-        [...values, claimed.sample_limit],
-      );
+      const docsRes = await transaction(pool, async client => {
+        const snapshot = await loadResearchSample(client, currentActor, source, scopeInputForTask(claimed.scope_json), "sampled",
+          { sampleLimit: claimed.sample_limit });
+        const { cteSql, values } = buildScopedSql(currentActor, snapshot.ctx, { contentIds: snapshot.documents.map(d => d.id) });
+        const tsExpr = ctx.scope.timeBasis === "published_at_or_first_seen" ? "COALESCE(dc.created_at_source,dc.first_seen_at)"
+          : ctx.scope.timeBasis === "collected" ? "dc.first_seen_at" : "dc.created_at_source";
+        const result = await client.query<TaskDocumentRow & { byte_budget_reached: boolean }>(
+          `${cteSql}, doc_targets AS (
+            SELECT m.content_id, JSONB_AGG(DISTINCT JSONB_BUILD_OBJECT('key',m.target_key,'label',m.target_label)) AS target_pairs
+            FROM scoped_memberships m GROUP BY m.content_id)
+          SELECT dc.id,dc.platform,${tsExpr} AS ts_utc,dc.engagement_score,LEFT(c.title,512) AS title,
+            LEFT(COALESCE(NULLIF(c.body_text,''),c.clean_excerpt),4000) AS body_text,
+            COALESCE(dt.target_pairs,'[]'::jsonb) AS target_pairs
+          FROM dedup_content dc JOIN content c ON c.id=dc.id LEFT JOIN doc_targets dt ON dt.content_id=dc.id`, values);
+        for (const row of result.rows) row.byte_budget_reached = snapshot.truncatedByByteBudget;
+        return result;
       }, readSignal);
-
       if (controller.signal.aborted) {
         throw new Error("Task cancelled");
       }
@@ -594,7 +566,7 @@ export async function pruneResearchArtifacts(pool: Pool): Promise<{ tasks: numbe
   const tasks = await pool.query(
     `WITH expired AS (
        SELECT id FROM intel_research_task
-       WHERE status IN ('succeeded','failed','cancelled') AND expires_at <= NOW()
+       WHERE expires_at <= NOW() AND (status IN ('succeeded','partial','failed','cancelled') OR (task_type='cpu_job' AND (lease_until IS NULL OR lease_until<=now())))
        ORDER BY expires_at, id LIMIT 100 FOR UPDATE SKIP LOCKED
      )
      DELETE FROM intel_research_task task USING expired WHERE task.id=expired.id`,
@@ -635,7 +607,7 @@ export async function listResearchTasks(
     const { dataVersion } = await loadTaskDataVersion(client, actor, source);
     const { rows } = await client.query<TaskStatusRow>(
       `SELECT ${TASK_STATUS_COLUMNS} FROM intel_research_task
-       WHERE ${taskSourceColumn(source)} = $1
+       WHERE ${taskSourceColumn(source)} = $1 AND task_type IN ('discovery','sentiment','topic_modeling')
        ORDER BY created_at DESC
        LIMIT 30`,
       [taskSourceId(source)],
@@ -657,7 +629,7 @@ export async function getResearchTask(
     await configureTaskRead(client);
     const { dataVersion } = await loadTaskDataVersion(client, actor, source);
     const { rows: [row] } = await client.query<TaskStatusRow>(
-      `SELECT ${TASK_STATUS_COLUMNS} FROM intel_research_task WHERE id = $1 AND ${taskSourceColumn(source)} = $2`,
+      `SELECT ${TASK_STATUS_COLUMNS} FROM intel_research_task WHERE id = $1 AND task_type IN ('discovery','sentiment','topic_modeling') AND ${taskSourceColumn(source)} = $2`,
       [taskId, taskSourceId(source)],
     );
     if (!row) fail(404, "Research task not found");
@@ -675,7 +647,7 @@ async function readResearchTaskResult(
   const { dataVersion } = await loadTaskDataVersion(db, actor, source);
   const { rows: [row] } = await db.query<TaskRow>(
     `SELECT ${TASK_STATUS_COLUMNS}, config_json, summary_json
-     FROM intel_research_task WHERE id = $1 AND ${taskSourceColumn(source)} = $2`,
+     FROM intel_research_task WHERE id = $1 AND task_type IN ('discovery','sentiment','topic_modeling') AND ${taskSourceColumn(source)} = $2`,
     [taskId, taskSourceId(source)],
   );
   if (!row) fail(404, "Research task not found");
@@ -850,7 +822,7 @@ export async function cancelResearchTask(
   const updated = await transaction(pool, async (client) => {
     await lockTaskSource(client, actor, source);
     const { rows: [existing] } = await client.query<{ status: ResearchTaskStatusValue; retry_count: number }>(
-      `SELECT status,retry_count FROM intel_research_task WHERE id=$1 AND ${taskSourceColumn(source)}=$2 FOR UPDATE`, [taskId, taskSourceId(source)],
+      `SELECT status,retry_count FROM intel_research_task WHERE id=$1 AND task_type IN ('discovery','sentiment','topic_modeling') AND ${taskSourceColumn(source)}=$2 FOR UPDATE`, [taskId, taskSourceId(source)],
     );
     if (!existing) fail(404, "Research task not found");
     const { rows: [row] } = await client.query<TaskStatusRow>(
@@ -860,7 +832,7 @@ export async function cancelResearchTask(
            failure_code = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE failure_code END,
            finished_at = CASE WHEN status IN ('queued', 'running') THEN NOW() ELSE finished_at END,
            lease_token = NULL, lease_until = NULL, updated_at = NOW()
-       WHERE id = $1 AND ${taskSourceColumn(source)} = $2
+       WHERE id = $1 AND task_type IN ('discovery','sentiment','topic_modeling') AND ${taskSourceColumn(source)} = $2
        RETURNING ${TASK_STATUS_COLUMNS}`,
       [taskId, taskSourceId(source)],
     );
@@ -883,7 +855,7 @@ export async function retryResearchTask(
     const currentRevision = await lockTaskSource(client, actor, source);
     if (currentRevision !== ctx.revision) fail(409, "Research scope changed during task admission; retry");
     const { rows: [existing] } = await client.query<TaskStatusRow>(
-      `SELECT ${TASK_STATUS_COLUMNS} FROM intel_research_task WHERE id = $1 AND ${taskSourceColumn(source)} = $2 FOR UPDATE`,
+      `SELECT ${TASK_STATUS_COLUMNS} FROM intel_research_task WHERE id = $1 AND task_type IN ('discovery','sentiment','topic_modeling') AND ${taskSourceColumn(source)} = $2 FOR UPDATE`,
       [taskId, taskSourceId(source)],
     );
     if (!existing) fail(404, "Research task not found");
@@ -895,7 +867,7 @@ export async function retryResearchTask(
            summary_json = NULL, input_fingerprint = NULL, dependencies_json=NULL, data_version = $3, retry_count = retry_count + 1,
            started_at = NULL, finished_at = NULL, expires_at = NOW() + interval '30 days', updated_at = NOW(),
            execution_user_id=$4, execution_session_id=$5, execution_role=$6, lease_token=NULL, lease_until=NULL
-       WHERE id = $1 AND ${taskSourceColumn(source)} = $2
+       WHERE id = $1 AND task_type IN ('discovery','sentiment','topic_modeling') AND ${taskSourceColumn(source)} = $2
        RETURNING ${TASK_STATUS_COLUMNS}`,
       [taskId, taskSourceId(source), ctx.dataVersion, actor.userId, actor.sessionId, actor.role],
     );
@@ -916,7 +888,7 @@ export async function deleteResearchTask(
   await transaction(pool, async (client) => {
     await lockTaskSource(client, actor, source);
     const { rowCount } = await client.query(
-      `DELETE FROM intel_research_task WHERE id = $1 AND ${taskSourceColumn(source)} = $2`,
+      `DELETE FROM intel_research_task WHERE id = $1 AND task_type IN ('discovery','sentiment','topic_modeling') AND ${taskSourceColumn(source)} = $2`,
       [taskId, taskSourceId(source)],
     );
     if (!rowCount) fail(404, "Research task not found");

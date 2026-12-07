@@ -21,6 +21,18 @@ CI 流水线（[Verify backend](../.github/workflows/verify.yml)）按顺序执�
 - 纯算法与协议规则用固定 fixture 单测；无数据库依赖的 HTTP 逻辑用 Fastify `inject`；权限、去重、事务与并发必须使用隔离 PG16。
 - 禁止在 mock 中复刻 SQL，禁止锁定机器绝对耗时或整份 JSON 快照；性能对比使用同输入对照。
 
+### 主题计算依赖
+
+主题求解器使用 Python、NumPy、SciPy 和 scikit-learn。镜像按 deploy/analytics-requirements.txt 安装固定版本。本机开发先准备独立环境，再运行 check 或主题测试：
+
+```sh
+uv venv /tmp/siftline-analytics
+uv pip install --python /tmp/siftline-analytics/bin/python -r deploy/analytics-requirements.txt
+export ANALYTICS_PYTHON=/tmp/siftline-analytics/bin/python
+```
+
+BLAS/OpenMP 线程固定为 1。构建同时复制 nmf.py。API 与 Worker 使用同一运行镜像。
+
 ## 2. 隔离 PG16 集成验证
 
 禁止在生产主库执行清表或夹具测试。使用跑完即删的专用 loopback PG16 容器，并显式启用 ICU locale（匹配中文短词检索所需的 Unicode 分类）。

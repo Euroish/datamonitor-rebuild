@@ -363,7 +363,8 @@ export async function getUserQuotaRecord(
       status: string;
       plan_tier: "free" | "pro";
       quota_override: Record<string, unknown> | null;
-    }>(`SELECT status, plan_tier, quota_override FROM app_user WHERE id=$1${lockClause}`, [userId])
+      role: string;
+    }>(`SELECT role, status, plan_tier, quota_override FROM app_user WHERE id=$1${lockClause}`, [userId])
   ).rows[0];
 }
 

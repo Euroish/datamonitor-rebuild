@@ -3,7 +3,8 @@ import type {
   L3TopicItem,
   L3TopicSummary,
 } from "../../../packages/contracts/src/research";
-import { cleanTextForAnalysis, runSparseNmfUpdates, tokenizeClauses } from "../../shared/text/analysis";
+import { cleanTextForAnalysis, tokenizeClauses } from "../../shared/text/analysis";
+import { runSparseNmf, NMF_METHOD_VERSION } from "../../platform/nmf";
 import { scoreBilingualSentiment, SENTIMENT_ALGO_VERSION } from "../../shared/text/sentiment";
 
 export interface L3SourceDocument {
@@ -25,7 +26,7 @@ export interface L3ItemAssignment {
 }
 
 export { SENTIMENT_ALGO_VERSION };
-export const TOPIC_ALGO_VERSION = "nmf_tfidf_v1";
+export const TOPIC_ALGO_VERSION = NMF_METHOD_VERSION;
 
 function yieldTick(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
@@ -176,6 +177,7 @@ export async function runTopicDiscoveryTask(
   options: {
     numTopics?: number;
     maxVocab?: number;
+    phraseLength?: number;
     lang?: "zh" | "en";
     signal?: AbortSignal;
     onProgress?: (pct: number, stage: string) => void | Promise<void>;
@@ -183,7 +185,7 @@ export async function runTopicDiscoveryTask(
 ): Promise<{ summary: L3TopicSummary; items: L3ItemAssignment[] }> {
   const lang = options.lang ?? "zh";
   const D = docs.length;
-  const maxVocab = Math.max(50, Math.min(1200, options.maxVocab ?? 400));
+  const maxVocab = Math.max(50, Math.min(1500, options.maxVocab ?? 400));
 
   if (D === 0) {
     const emptyMsg = lang === "zh" ? "所选范围内暂无可用于主题建模的文本样本。" : "No documents in scope for topic discovery.";
@@ -204,7 +206,7 @@ export async function runTopicDiscoveryTask(
     };
   }
 
-  const requestedK = Math.max(2, Math.min(10, options.numTopics ?? (D < 12 ? 3 : 5)));
+  const requestedK = Math.max(2, Math.min(12, options.numTopics ?? (D < 12 ? 3 : 5)));
   const K = Math.min(requestedK, Math.max(2, Math.floor(D / 2)));
 
   // Step 1: Tokenize & compute DF/TF
@@ -212,7 +214,8 @@ export async function runTopicDiscoveryTask(
   const docTermCounts: Array<Map<string, number>> = [];
   for (let i = 0; i < D; i++) {
     if (options.signal?.aborted) throw new Error("Task cancelled");
-    const toks = tokenizeClauses([docs[i].title, docs[i].text].filter(Boolean).join(" ")).flat();
+    const clauses = tokenizeClauses([docs[i].title, docs[i].text].filter(Boolean).join(" "));
+    const toks = clauses.flatMap(clause => clause.flatMap((_,at) => Array.from({length:Math.min(options.phraseLength ?? 1,clause.length-at)},(_,n)=>clause.slice(at,at+n+1).join(" "))));
     const cMap = new Map<string, number>();
     for (const tok of toks) cMap.set(tok, (cMap.get(tok) ?? 0) + 1);
     for (const tok of cMap.keys()) df.set(tok, (df.get(tok) ?? 0) + 1);
@@ -274,23 +277,10 @@ export async function runTopicDiscoveryTask(
     rows.push(entries);
   }
 
-  // Step 2: Shared deterministic sparse NMF multiplicative updates (preserving L3 seed, iterations, and progress/cancel hooks)
   const effectiveK = Math.min(K, V, Math.max(1, nonEmptyDocIndices.length));
-  const maxIter = 18;
-  const { W, H } = await runSparseNmfUpdates({
-    rows,
-    vocabSize: V,
-    effectiveK,
-    iterations: maxIter,
-    seed: 20261124,
-    signal: options.signal,
-    onIteration: async (iter, total) => {
-      if (iter % 4 === 3) {
-        const pct = Math.min(90, 35 + Math.round(((iter + 1) / total) * 55));
-        await options.onProgress?.(pct, lang === "zh" ? `NMF 主题分解迭代 ${iter + 1}/${total}` : `NMF iteration ${iter + 1}/${total}`);
-        await yieldTick();
-      }
-    },
+  await options.onProgress?.(35, "NMF factorization");
+  const { W, H, nIter, converged } = await runSparseNmf({
+    rows, vocabSize: V, effectiveK, seed: 20261124, signal: options.signal,
   });
 
   // Normalize each topic row in H and assign documents to dominant topic
@@ -424,6 +414,7 @@ export async function runTopicDiscoveryTask(
       algorithmVersion: TOPIC_ALGO_VERSION,
       sampleCount: D,
       vocabularySize: V,
+      solver: { nIter, converged, requestedTopics: requestedK, requestedMaxVocab: maxVocab },
       numTopics: topics.length,
       unassignedCount,
       topics,

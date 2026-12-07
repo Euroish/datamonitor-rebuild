@@ -842,28 +842,6 @@ function stepSparseNmfMultiplicativeUpdate(
   for (let i = 0; i < W.length; i++) W[i] = W[i] * (VHt[i] / (WHHt[i] + EPS));
 }
 
-/**
- * Shared async sparse NMF multiplicative-update numeric core.
- * Callers retain their own preprocessing, DF thresholds, seeds, iterations, and progress/cancel semantics.
- */
-export async function runSparseNmfUpdates(options: {
-  rows: ReadonlyArray<ReadonlyArray<[number, number]>>;
-  vocabSize: number;
-  effectiveK: number;
-  iterations: number;
-  seed: number;
-  signal?: AbortSignal;
-  onIteration?: (iter: number, total: number) => void | Promise<void>;
-}): Promise<{ W: Float64Array; H: Float64Array }> {
-  const buf = initSparseNmfBuffers(options.rows.length, options.vocabSize, options.effectiveK, options.seed);
-  for (let iter = 0; iter < options.iterations; iter++) {
-    if (options.signal?.aborted) throw new Error("Task cancelled");
-    stepSparseNmfMultiplicativeUpdate(options.rows, options.vocabSize, options.effectiveK, buf);
-    if (options.onIteration) await options.onIteration(iter, options.iterations);
-  }
-  return { W: buf.W, H: buf.H };
-}
-
 /** Deterministic seeded sparse TF-IDF NMF factorization used by Feed insights (shares core updates with L3). */
 export function solveSparseNmf(
   tokenLists: ReadonlyArray<readonly string[]>,

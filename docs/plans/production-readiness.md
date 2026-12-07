@@ -6,7 +6,7 @@
 
 ## 1. 单套部署与变更边界
 
-- 生产只维护一套持续部署。当前包含 App、PG16、Caddy 与 MTran，复用既有 relay/gateway 出口。S01–S03 源码已提供 API/Worker 双入口。它们属于同一个 `siftline-production` Compose 项目，由用户人工验收后切换。
+- 生产只维护一套持续部署。当前包含 App、PG16、Caddy 与 MTran，复用既有 relay/gateway 出口。S01–S06 源码已提供 API/Worker 双入口与七模块分析。它们属于同一个 `siftline-production` Compose 项目，按 S10 发布切换。
 - 数据库迁移与容器常规启动分离。每次发布前先执行逻辑备份并校验哈希，再验证候选镜像迁移链。
 - 生产环境禁止执行清表、夹具写入或自动化压力注入；回归测试一律使用跑完即删的隔离 PG16。
 

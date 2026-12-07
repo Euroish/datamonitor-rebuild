@@ -330,7 +330,7 @@ export const MentionMatrixResponse = Type.Object({
   })]),
   statistics: ResearchScopeStatistics,
   sampling: Type.Object({
-    methodVersion: Type.Union([Type.Literal("platform-time-engagement-text-v2"), Type.Literal("all-scoped-records-v1")]),
+    methodVersion: Type.Union([Type.Literal("utc-day-community-engagement-v3"), Type.Literal("platform-time-engagement-text-v2"), Type.Literal("all-scoped-records-v1")]),
     eligibleTextCount: Type.Integer({ minimum: 0 }),
     shortfallReasons: Type.Array(Type.Union([Type.Literal("no_text"), Type.Literal("text_population_exhausted"),
       Type.Literal("projection_without_text"), Type.Literal("byte_budget")])),
@@ -355,6 +355,8 @@ export const MentionMatrixResponse = Type.Object({
     bodyTruncatedCount: Type.Integer({ minimum: 0 }),
     strata: Type.Array(Type.Object({
       platform: Platform,
+      community: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+      day: Type.Optional(Type.Union([Type.String(), Type.Null()])),
       timeTier: Type.Integer({ minimum: 0, maximum: 3 }),
       engagementTier: Type.Integer({ minimum: 1, maximum: 3 }),
       scopeCount: Type.Integer({ minimum: 0 }),
@@ -638,6 +640,7 @@ export interface L3TopicSummary {
   algorithmVersion: string;
   sampleCount: number;
   vocabularySize: number;
+  solver?: { nIter: number; converged: boolean; requestedTopics: number; requestedMaxVocab: number };
   numTopics: number;
   unassignedCount: number;
   topics: L3TopicItem[];

@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import Fastify from "fastify";
+import type { Actor } from "../../packages/contracts/src/access";
+import type { CreateAnalyticsRun } from "../../packages/contracts/src/analytics";
+import { createSession } from "../../src/modules/access/sql";
+import { analyticsRunRoutes, createAnalyticsRuntime, submitAnalyticsRun, readAnalyticsResults } from "../../src/modules/research/analytics-runs";
+import { createCpuExecutor } from "../../src/platform/cpu-executor";
+import { createDatabaseCpuExecutor } from "../../src/modules/research/database-cpu-executor";
+import { commitContentBatch, prepareContentBatch } from "../../src/modules/content/index";
+import { createSnapshotBatch } from "../../src/modules/collection/batches";
+import { admitViewerCollection } from "../../src/modules/collection/policy";
+import { transaction } from "../../src/storage/db";
+import { testDatabase } from "../helpers/database";
+
+test("seven-module run, frozen-input cache, evidence spans and shared account quota",async t=>{
+  const db=await testDatabase();t.after(db.close);
+  const userId=randomUUID(),sourceId=randomUUID();
+  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'analytics@test.local','owner','active')",[userId]);
+  const session=await createSession(db.pool,userId,"browser",[],null,1);
+  const actor:Actor={userId,sessionId:session.id,email:"analytics@test.local",role:"owner",clientKind:"browser",scopes:[],allowedSourceIds:null};
+  const platformId=(await db.pool.query("SELECT id FROM source WHERE code='reddit'")).rows[0].id as string;
+  await db.pool.query(`INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,state,created_at,updated_at)
+    VALUES($1,$2,'external_ingest','analytics','{"type":"search","query":"analytics"}','post','push','active',now(),now())`,[sourceId,platformId]);
+  const at="2026-12-01T12:00:00Z";
+  for(let day=0;day<3;day++){
+    const publishedAt=`2026-12-0${day+1}T12:00:00Z`;
+    const items=Array.from({length:12},(_,index)=>({id:randomUUID(),platform:"reddit" as const,kind:"post" as const,externalId:`t3_analytics${day}${index}`,
+      title:index%2?"Battery excellent charger":"Cloud database broken pricing",text:index%2?"Battery works great. I love the charger and battery life.":"Cloud database is terrible. Looking for a tool to replace this broken database, too expensive.",
+      url:null,language:"en",publishedAt,fetchedAt:publishedAt,availability:"available" as const,
+      author:{externalId:`author${index}`,handle:`author${index}`,displayName:null,url:null},references:[],media:[],
+      platformDetails:{platform:"reddit" as const,community:index%2?"technology":"smallbusiness",flair:null,nsfw:false},
+      observation:{sourceId,provider:"external_ingest",sourceObservedAt:publishedAt,fetchedAt:publishedAt,timeBasis:"provider_snapshot" as const,maturity:"initial" as const,metrics:{"reddit.score":index},evidenceKey:`analytics-${day}-${index}`}}));
+    const prepared=await prepareContentBatch(items);
+    await transaction(db.pool,async client=>{const committed=await commitContentBatch(client,{id:sourceId,platformId,platform:"reddit",provider:"external_ingest",contentKinds:["post"]},prepared,at);
+      await createSnapshotBatch(client,{sourceId,userId,contentIds:committed.contentIds,label:"analytics",visibility:"private"});});
+  }
+  const cpu=createCpuExecutor();const errors:unknown[]=[];const runtime=createAnalyticsRuntime(db.pool,db.pool,cpu,e=>errors.push(e));runtime.start();
+  t.after(async()=>{await runtime.stop();await cpu.stop();});
+  const app=Fastify();app.addHook("preHandler",async request=>{request.actor=actor;});await analyticsRunRoutes(app,db.pool);t.after(()=>app.close());
+  const modules:CreateAnalyticsRun["modules"]=[{id:"trends",parameters:{}},{id:"facets",parameters:{dimensions:["community"]}},{id:"topics",parameters:{numTopics:12,maxVocab:1500}},
+    {id:"sentiment",parameters:{stanceTargets:["database"]}},{id:"pain_points",parameters:{}},
+    {id:"comparison",parameters:{groups:[{id:"battery",label:"Battery",aliases:["battery"]},{id:"cloud",label:"Cloud",aliases:["cloud"]}],attributes:[{id:"pricing",aliases:["expensive"]}]}},{id:"evidence",parameters:{limit:5}}];
+  const body:CreateAnalyticsRun={scope:{universe:"authorized",sourceIds:[sourceId],window:{from:"2026-12-01T00:00:00Z",to:"2026-12-04T00:00:00Z"},timeBasis:"published"},modules};
+  const wait=async(id:string)=>{for(let i=0;i<300;i++){const row=(await db.pool.query("SELECT status,error_message,summary_json FROM intel_research_task WHERE id=$1",[id])).rows[0];
+    if(!["queued","running"].includes(row.status))return row;await sleep(100);}throw new Error("Run did not finish");};
+  const run=await submitAnalyticsRun(db.pool,actor,body,"seven-modules");const terminal=await wait(run.runId);
+  assert.equal(terminal.status,"succeeded",JSON.stringify(terminal));assert.deepEqual(errors,[]);
+  const result=await readAnalyticsResults(db.pool,actor,run.runId);assert.equal(result.modules.length,7);assert.equal(result.scopeCoverage.totalScopedCount,36);
+  const topic=result.modules.find(m=>m.moduleId==="topics")! as unknown as {data:{solver:{requestedTopics:number;requestedMaxVocab:number}}};
+  assert.equal(topic.data.solver.requestedTopics,12);assert.equal(topic.data.solver.requestedMaxVocab,1500);
+  const input=(await db.pool.query("SELECT dependencies_json FROM intel_research_task WHERE id=$1",[run.runId])).rows[0].dependencies_json;
+  assert.equal(input.strata.length,6);assert.ok(input.strata.every((s:{sampledCount:number})=>s.sampledCount>0));
+  const second=await submitAnalyticsRun(db.pool,actor,{...body,modules:[modules[3]],inputSnapshotId:run.runId},"cache");
+  assert.equal((await wait(second.runId)).status,"succeeded");const cached=await readAnalyticsResults(db.pool,actor,second.runId);assert.equal(cached.modules[0].cacheHit,true);
+  const state=terminal.summary_json.modules.find((m:{moduleId:string})=>m.moduleId==="sentiment");
+  const evidence=await app.inject({method:"GET",url:`/v1/analytics/evidence?ref=${encodeURIComponent(JSON.stringify({runId:run.runId,resultId:state.resultId,moduleId:"sentiment",nodeId:"scope"}))}`});
+  assert.equal(evidence.statusCode,200,evidence.body);for(const item of evidence.json().items){const field=item.reference.field==="title"?item.title:item.body;
+    assert.equal(field.slice(item.reference.start,item.reference.end),item.reference.text);}
+  const remote=createDatabaseCpuExecutor(db.pool);t.after(()=>remote.stop());
+  const scored=await remote.run<{summary:{sampleCount:number}}>({sourceEntry:"src/modules/research/worker.ts",compiledEntry:"dist/src/modules/research/worker.js",workerData:{taskType:"sentiment",docs:[],lang:"en",numTopics:2,maxVocab:50},timeoutMs:5000});assert.equal(scored.summary.sampleCount,0);
+  const empty=await submitAnalyticsRun(db.pool,actor,{...body,scope:{...body.scope,sourceIds:[]},modules:[{id:"topics",parameters:{}}],coverage:"all"},"empty");
+  assert.equal((await wait(empty.runId)).status,"succeeded");assert.equal((await readAnalyticsResults(db.pool,actor,empty.runId)).scopeCoverage.totalScopedCount,0);
+  const viewer=randomUUID();await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'quota@test.local','viewer','active')",[viewer]);
+  const principal={...actor,userId:viewer,role:"viewer" as const};
+  await transaction(db.pool,c=>admitViewerCollection(c,principal,{provider:"kaix",sourceId,limit:4999,resources:4999}));
+  const outcomes=await Promise.allSettled(["kaix","twitterapis"].map(provider=>transaction(db.pool,c=>admitViewerCollection(c,principal,{provider,sourceId,limit:1,resources:1}))));
+  assert.equal(outcomes.filter(r=>r.status==="fulfilled").length,1);
+  assert.equal(Number((await db.pool.query("SELECT SUM(resources_reserved) n FROM user_provider_usage WHERE user_id=$1",[viewer])).rows[0].n),5000);
+});

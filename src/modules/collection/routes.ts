@@ -219,7 +219,7 @@ export async function collectionRoutes(
       schema: {
         body: Type.Object(
           {
-            dailySocialItemCeiling: Type.Integer({ minimum: 0, maximum: 1_000_000 }),
+            dailySocialItemCeiling: Type.Union([Type.Integer({ minimum: 0, maximum: 1_000_000 }), Type.Null()]),
             autoHydrationEnabled: Type.Boolean(),
             revision: Type.Integer({ minimum: 1 }),
           },
@@ -249,8 +249,8 @@ export async function collectionRoutes(
             enabled: Type.Boolean(),
             dailyRequests: Type.Integer(providerBudgetBounds.dailyRequests),
             monthlyRequests: Type.Integer(providerBudgetBounds.monthlyRequests),
-            dailyResources: Type.Integer(providerBudgetBounds.dailyResources),
-            monthlyResources: Type.Integer(providerBudgetBounds.monthlyResources),
+            dailyResources: Type.Union([Type.Integer(providerBudgetBounds.dailyResources), Type.Null()]),
+            monthlyResources: Type.Union([Type.Integer(providerBudgetBounds.monthlyResources), Type.Null()]),
             minimumIntervalMs: Type.Integer(providerBudgetBounds.minimumIntervalMs),
             revision: Type.Integer({ minimum: 1 }),
           },

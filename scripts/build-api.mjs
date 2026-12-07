@@ -4,6 +4,8 @@ import { spawnSync } from 'node:child_process';
 rmSync('dist', { recursive: true, force: true });
 const result = spawnSync(process.execPath, ['node_modules/typescript/bin/tsc', '--project', 'tsconfig.build.json'], { stdio: 'inherit' });
 if (result.status !== 0) process.exit(result.status ?? 1);
+mkdirSync('dist/src/platform', { recursive: true });
+cpSync('src/platform/nmf.py', 'dist/src/platform/nmf.py');
 const source = 'src/storage/schema';
 const target = `dist/${source}`;
 mkdirSync(target, { recursive: true });

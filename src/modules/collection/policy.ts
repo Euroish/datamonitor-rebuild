@@ -89,7 +89,9 @@ export async function loadEffectivePolicyForUser(
     await client.query<PolicyRow>("SELECT * FROM plan_collection_policy WHERE plan_tier=$1", [userRow.plan_tier])
   ).rows[0];
   if (!policyRow) fail(lockForUpdate ? 403 : 500, lockForUpdate ? "Collection policy unavailable" : "Plan policy missing");
-  return resolveEffectivePolicy(policyRow, userRow.quota_override as UserQuotaOverride | null);
+  const effective = resolveEffectivePolicy(policyRow, userRow.quota_override as UserQuotaOverride | null);
+  if (userRow.role === "owner") return { ...effective, dailyRequests: null, dailyResources: null };
+  return effective;
 }
 
 export async function assertBrowserExportAllowed(db: Pool | PoolClient, actor: Actor) {
@@ -115,29 +117,28 @@ export async function admitViewerCollection(
     to?: string;
   },
 ) {
-  if (actor.clientKind !== "browser" || actor.role !== "viewer") return;
   const effective = await loadEffectivePolicyForUser(client, actor.userId, true);
 
-  if (req.useFallback && !effective.allowProviderChoice) {
+  if (actor.role !== "owner" && req.useFallback && !effective.allowProviderChoice) {
     fail(403, "Your plan does not allow choosing a backup provider");
   }
 
-  if (!effective.manualCollectEnabled) {
+  if (actor.role !== "owner" && !effective.manualCollectEnabled) {
     fail(403, `Manual collection is disabled for ${effective.planTier} tier`);
   }
-  if (!effective.allowedProviders.includes(req.provider)) {
+  if (actor.role !== "owner" && !effective.allowedProviders.includes(req.provider)) {
     fail(403, `Provider ${req.provider} is not enabled for your plan`);
   }
-  if (effective.allowedSourceIds !== null && !effective.allowedSourceIds.includes(req.sourceId)) {
+  if (actor.role !== "owner" && effective.allowedSourceIds !== null && !effective.allowedSourceIds.includes(req.sourceId)) {
     fail(403, "This source is outside your allowed collection scope");
   }
-  if (req.limit > effective.maxBatchLimit) {
+  if (actor.role !== "owner" && req.limit > effective.maxBatchLimit) {
     fail(422, `Requested limit ${req.limit} exceeds your plan max (${effective.maxBatchLimit})`);
   }
-  if (req.includeComments && (req.maxCommentsPerPost ?? 15) > effective.maxCommentsPerPost) {
+  if (actor.role !== "owner" && req.includeComments && (req.maxCommentsPerPost ?? 15) > effective.maxCommentsPerPost) {
     fail(422, `Comment hydration exceeds your plan max (${effective.maxCommentsPerPost})`);
   }
-  if (req.from && req.to) {
+  if (actor.role !== "owner" && req.from && req.to) {
     const spanDays = (Date.parse(req.to) - Date.parse(req.from)) / 86_400_000;
     if (Number.isFinite(spanDays) && spanDays > effective.maxLookbackDays + 0.05) {
       fail(422, `Requested window exceeds your plan max lookback (${effective.maxLookbackDays} days)`);
@@ -179,6 +180,7 @@ export async function checkAndDebitViewerQuota(
   resources: number,
   effective: EffectivePolicy,
 ): Promise<boolean> {
+  await getUserRoleStatus(client, userId, true);
   await client.query(
     `INSERT INTO user_provider_usage(user_id,provider,day,requests_reserved,requests_executed,resources_reserved)
      VALUES($1,$2,(NOW() AT TIME ZONE 'UTC')::date,0,0,0) ON CONFLICT (user_id,provider,day) DO NOTHING`,
@@ -202,6 +204,10 @@ export async function checkAndDebitViewerQuota(
     [userId, provider, resources],
   );
   return true;
+}
+
+export async function assignScheduledBillingPrincipal(client:PoolClient,jobId:string,userId:string) {
+  await client.query(`UPDATE source_collection_job SET requested_by_user_id=$2,requested_by_client_kind='browser' WHERE id=$1`,[jobId,userId]);
 }
 
 export async function recordUserExecutedRequest(client: PoolClient, jobId: string, provider: string) {
@@ -232,7 +238,7 @@ export async function isViewerJobStillAuthorized(db: Pool | PoolClient, job: {
   if (!job.requested_by_user_id || job.requested_by_client_kind !== "browser") return true;
   const user = await getUserRoleStatus(db, job.requested_by_user_id);
   if (!user || user.status !== "active") return false;
-  if (user.role !== "viewer") return true;
+  if (user.role === "owner") return true;
   const effective = await loadEffectivePolicyForUser(db, job.requested_by_user_id);
   if (!effective.manualCollectEnabled) return false;
   if (job.request_json?.useFallback === true && !effective.allowProviderChoice) return false;

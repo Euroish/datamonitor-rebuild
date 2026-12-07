@@ -260,7 +260,7 @@ export interface ProviderDailyUsageSummary {
   provider: string;
   enabled: boolean;
   dailyRequests: number;
-  dailyResources: number;
+  dailyResources: number | null;
   requestsToday: number;
   resourcesToday: number;
 }
@@ -284,7 +284,7 @@ export async function getProviderDailyUsage(
     provider: r.provider,
     enabled: Boolean(r.enabled),
     dailyRequests: Number(r.daily_requests),
-    dailyResources: Number(r.daily_resources),
+    dailyResources: r.daily_resources === null ? null : Number(r.daily_resources),
     requestsToday: Number(r.requests_today),
     resourcesToday: Number(r.resources_today),
   }));

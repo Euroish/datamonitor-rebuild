@@ -87,7 +87,7 @@ export async function getIntelligenceOpsSummary(pool: Pool) {
       enabled: Boolean(r.enabled),
       pausedReason: r.paused_reason,
       scheduleIntervalHours: Number(r.schedule_interval_hours),
-      dailyItemBudget: Number(r.daily_item_budget),
+      dailyItemBudget: r.daily_item_budget === null ? null : Number(r.daily_item_budget),
       lastDispatchedAt: r.last_dispatched_at?.toISOString() ?? null,
       nextDueAt: r.next_due_at?.toISOString() ?? null,
       revision: Number(r.revision),

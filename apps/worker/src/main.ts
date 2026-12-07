@@ -7,7 +7,7 @@ import { pruneContentTranslations } from "../../../src/modules/content/index";
 import { createCredentialVault, pruneCollectionJobs, purgeExpiredRawChunks, startWorker } from "../../../src/modules/collection/index";
 import { authorizeScheduledSourceDispatch, startMonitorRefreshWorker } from "../../../src/modules/intelligence/index";
 import { attachBatchToProjectInTx } from "../../../src/modules/projects/index";
-import { createResearchTaskRuntime, pruneResearchArtifacts } from "../../../src/modules/research/index";
+import { createAnalyticsRuntime, createResearchTaskRuntime, pruneResearchArtifacts } from "../../../src/modules/research/index";
 
 export async function main() {
   const pool = createPool(undefined, 2, "data");
@@ -29,6 +29,9 @@ export async function main() {
     const vault = createCredentialVault(pool, process.env.SESSION_SECRET ?? "");
     await vault.reload();
     const providers = createProviders(vault);
+    const analytics = createAnalyticsRuntime(pool,control,cpu,onError);
+    analytics.start();
+    started.push(() => analytics.stop());
     const research = createResearchTaskRuntime(pool, cpu, onError, control);
     research.start();
     started.push(() => research.stop());

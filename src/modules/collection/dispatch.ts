@@ -12,6 +12,7 @@ import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { cancelHydrationOutsideBudget, deferSocialCollectionOutsideBudget, lockSocialDispatchBudget } from "./automatic-hydration";
 import { tryReserveHydrationPost } from "./hydrate";
+import { getUserRoleStatus } from "../access/index";
 import { isViewerJobStillAuthorized, recordUserExecutedRequest, requestedCommentLimit } from "./policy";
 import {
   isApifyProvider,
@@ -250,6 +251,11 @@ async function admitJobDispatch(
         return false;
       }
     }
+    // Account locks precede provider usage locks, including shared scheduled sources.
+    const principals = job.purpose === "scheduled"
+      ? (await client.query<{owner_user_id:string}>(`SELECT DISTINCT m.owner_user_id FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id WHERE ms.collection_source_id=$1 AND m.enabled ORDER BY m.owner_user_id`,[source.id])).rows.map(r=>r.owner_user_id)
+      : job.requested_by_user_id ? [job.requested_by_user_id] : [];
+    for(const userId of principals)await getUserRoleStatus(client,userId,true);
     const socialProvider = listBudgetedSocialProviders(providers).includes(job.provider);
     if (socialProvider) await lockSocialDispatchBudget(client);
     const maxConcurrent = providerMaxConcurrentRuns(job.provider, providers);
@@ -290,6 +296,7 @@ async function admitJobDispatch(
     if (job.purpose === "scheduled" && !monitorAuthorized && hooks.authorizeScheduledSourceDispatch) {
       const auth = await hooks.authorizeScheduledSourceDispatch(client, {
         sourceId: source.id,
+        jobId: job.id,
         provider: job.provider,
         resources,
       });
@@ -344,7 +351,7 @@ export type WorkerHooks = {
   // Runs in the admission transaction for scheduled jobs before charging upstream.
   authorizeScheduledSourceDispatch?: (
     client: PoolClient,
-    info: { sourceId: string; provider: string; resources: number },
+    info: { sourceId: string; provider: string; resources: number; jobId?: string },
   ) => Promise<{ admitted: boolean; deferReason?: string; deferUntilIso?: string }>;
   // Runs after commit: failures must never replay an already charged collection.
   onSourceContentCommitted?: (sourceId: string, result: { changed: boolean; hydration: boolean }) => void | Promise<void>;

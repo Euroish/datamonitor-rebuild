@@ -206,7 +206,7 @@ async function previewMatchedSource(
   policyBlockers: Restriction[],
   getCredentialState?: CredentialStateResolver,
 ) {
-  const isViewer = actor.role === "viewer";
+  const isViewer = actor.role !== "owner";
   const allowFallback = !isViewer || effective.allowProviderChoice;
   const fallbackRequested = Boolean(body.useFallback) && allowFallback;
   const providerName: string =
@@ -301,7 +301,7 @@ async function previewUnmatchedTarget(
   policyBlockers: Restriction[],
   getCredentialState?: CredentialStateResolver,
 ) {
-  const isViewer = actor.role === "viewer";
+  const isViewer = actor.role !== "owner";
   const allowOnDemand = actor.allowedSourceIds === null && (!isViewer || effective.allowedSourceIds === null);
   const providerName = body.platform ? PRIMARY_ON_DEMAND_PROVIDER[body.platform] : undefined;
   const provider = providerName
@@ -419,7 +419,7 @@ export async function planRoutes(
       const fromMs = Date.parse(body.from);
       const toMs = Date.parse(body.to);
       if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) fail(422, "Invalid collection window");
-      const isViewer = actor.role === "viewer";
+      const isViewer = actor.role !== "owner";
       const effective = await loadEffectivePolicyForUser(pool, actor.userId);
       const policyBlockers = collectPolicyBlockers(isViewer, effective, body, (toMs - fromMs) / 86_400_000);
 

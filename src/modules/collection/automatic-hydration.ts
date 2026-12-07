@@ -11,7 +11,7 @@ import { listBudgetedSocialProviders } from "./provider-registry";
 import { audit, lockSource } from "./sql";
 
 export const budgetedSocialProviders = listBudgetedSocialProviders();
-export const DAILY_SOCIAL_ITEM_CEILING = 20_000;
+export const DAILY_SOCIAL_ITEM_CEILING = null;
 const commentLimit = 15;
 
 function hydrationResources(provider: string, pageSize: number) {
@@ -20,7 +20,7 @@ function hydrationResources(provider: string, pageSize: number) {
 }
 
 export interface GlobalSocialBudget {
-  dailySocialItemCeiling: number;
+  dailySocialItemCeiling: number | null;
   autoHydrationEnabled: boolean;
   revision: number;
   updatedAt: string | null;
@@ -28,7 +28,7 @@ export interface GlobalSocialBudget {
 
 export async function getGlobalSocialBudget(db: Pool | PoolClient): Promise<GlobalSocialBudget> {
   const { rows: [row] } = await db.query<{
-    daily_social_item_ceiling: number;
+    daily_social_item_ceiling: number | null;
     auto_hydration_enabled: boolean;
     revision: number;
     updated_at: Date;
@@ -44,7 +44,7 @@ export async function getGlobalSocialBudget(db: Pool | PoolClient): Promise<Glob
     };
   }
   return {
-    dailySocialItemCeiling: Number(row.daily_social_item_ceiling),
+    dailySocialItemCeiling: row.daily_social_item_ceiling === null ? null : Number(row.daily_social_item_ceiling),
     autoHydrationEnabled: Boolean(row.auto_hydration_enabled),
     revision: Number(row.revision),
     updatedAt: row.updated_at?.toISOString() ?? null,
@@ -54,10 +54,10 @@ export async function getGlobalSocialBudget(db: Pool | PoolClient): Promise<Glob
 export async function updateGlobalSocialBudget(
   client: PoolClient,
   actor: Actor,
-  input: { dailySocialItemCeiling: number; autoHydrationEnabled: boolean; revision: number },
+  input: { dailySocialItemCeiling: number | null; autoHydrationEnabled: boolean; revision: number },
 ): Promise<GlobalSocialBudget> {
   const { rows: [updated] } = await client.query<{
-    daily_social_item_ceiling: number;
+    daily_social_item_ceiling: number | null;
     auto_hydration_enabled: boolean;
     revision: number;
     updated_at: Date;
@@ -77,7 +77,7 @@ export async function updateGlobalSocialBudget(
   );
   await audit(client, actor, "provider.global_budget", "default");
   return {
-    dailySocialItemCeiling: Number(updated.daily_social_item_ceiling),
+    dailySocialItemCeiling: updated.daily_social_item_ceiling === null ? null : Number(updated.daily_social_item_ceiling),
     autoHydrationEnabled: Boolean(updated.auto_hydration_enabled),
     revision: Number(updated.revision),
     updatedAt: updated.updated_at.toISOString(),
@@ -104,7 +104,7 @@ export async function socialResourcesReservedToday(db: Pool | PoolClient): Promi
 
 export async function deferSocialCollectionOutsideBudget(client: PoolClient, jobId: string, token: string, resources: number) {
   const { dailySocialItemCeiling } = await getGlobalSocialBudget(client);
-  if (await socialResourcesReservedToday(client) + resources <= dailySocialItemCeiling) return false;
+  if (dailySocialItemCeiling === null || await socialResourcesReservedToday(client) + resources <= dailySocialItemCeiling) return false;
   await client.query(
     `UPDATE source_collection_job SET status='queued',next_run_at=date_trunc('day',now(),'UTC')+interval '24 hours',
        lease_token=NULL,lease_until=NULL,attempts=attempts-1,error='Waiting for system social budget'
@@ -117,7 +117,7 @@ export async function deferSocialCollectionOutsideBudget(client: PoolClient, job
 export async function enqueueAutomaticCommunityHydration(
   client: PoolClient,
   providers: ContentProvider[],
-  input: { sourceId: string; monitorId: string; dailyItemBudget: number; ownerUserId: string },
+  input: { sourceId: string; monitorId: string; dailyItemBudget: number | null; ownerUserId: string },
 ): Promise<{ status: "enqueued"; resources: number } | { status: "consumed" | "deferred" }> {
   const globalBudget = await getGlobalSocialBudget(client);
   if (!globalBudget.autoHydrationEnabled) return { status: "deferred" };
@@ -186,8 +186,8 @@ export async function enqueueAutomaticCommunityHydration(
   );
   for (const choice of choices) {
     if (!choice.name || !choice.ready_at || choice.resources === null) return { status: "deferred" };
-    if (usedMonitorBudget + choice.resources > input.dailyItemBudget ||
-        usedSocialBudget + choice.resources > globalBudget.dailySocialItemCeiling) continue;
+    if ((input.dailyItemBudget !== null && usedMonitorBudget + choice.resources > input.dailyItemBudget) ||
+        (globalBudget.dailySocialItemCeiling !== null && usedSocialBudget + choice.resources > globalBudget.dailySocialItemCeiling)) continue;
     try {
       const result = await enqueueHydration(client, providers, actor, {
         sourceId: source.id, postId: choice.post_id, provider: choice.name, limit: commentLimit,
@@ -230,7 +230,7 @@ export async function cancelHydrationOutsideBudget(client: PoolClient, jobId: st
        error='Automatic hydration reservation is unavailable'
      WHERE id=$1 AND lease_token=$2 AND request_json ? 'autoMonitorId'
        AND (request_count > 0 OR NOT $6::boolean OR created_at < date_trunc('day', now(), 'UTC')
-         OR $3::float8 > $4::float8
+         OR ($4::float8 IS NOT NULL AND $3::float8 > $4::float8)
          OR provider_ready_at(provider, $5) >= date_trunc('day', now(), 'UTC') + interval '24 hours')`,
     [jobId, token, reserved + resources, globalBudget.dailySocialItemCeiling, resources, globalBudget.autoHydrationEnabled],
   );

@@ -84,7 +84,7 @@ function sampleTimeColumn(ctx: ScopedResearchContext) {
 }
 
 function sampleProjection(ctx: ScopedResearchContext) {
-  return `c.id, p.code COLLATE "C" AS platform, ${sampleTimeColumn(ctx)} AS ts, c.engagement_score, c.has_text, c.eligible_text`;
+  return `c.id, c.community_name, p.code COLLATE "C" AS platform, ${sampleTimeColumn(ctx)} AS ts, c.engagement_score, c.has_text, c.eligible_text`;
 }
 function selectedRecords(scopeLimit: number | null) {
   return `SELECT d.* FROM dedup_content d
@@ -110,17 +110,17 @@ export function resolveResearchSampleContext(client: Pool | PoolClient, actor: A
 }
 
 export async function loadResearchSample(
-  client: PoolClient, actor: Actor, source: ResearchSampleSource, scope: ResearchSampleScope, selection: ResearchSelection = "sampled",
+  client: PoolClient, actor: Actor, source: ResearchSampleSource, scope: ResearchSampleScope, selection: ResearchSelection = "sampled", options: { sampleLimit?: number; seed?: string } = {},
 ): Promise<ResearchTextSample> {
   const scopeLimit = selection === "all" ? FULL_SCOPE_LIMIT : null;
-  const sampleLimit = selection === "all" ? FULL_SCOPE_LIMIT : SAMPLE_LIMIT;
+  const sampleLimit = selection === "all" ? FULL_SCOPE_LIMIT : options.sampleLimit ?? SAMPLE_LIMIT;
   const byteBudget = selection === "all" ? FULL_BYTE_BUDGET : BYTE_BUDGET;
   await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
   await client.query("SET LOCAL statement_timeout = '20000'");
   const { rows: [clock] } = await client.query<{ snapshot_at: Date }>("SELECT transaction_timestamp() AS snapshot_at");
   const snapshotAt = clock.snapshot_at.toISOString();
   const ctx = await resolveResearchSampleContext(client, actor, source, scope);
-  const seed = createHash("sha256").update(JSON.stringify([source, ctx.dataVersion, ctx.scope])).digest("hex").slice(0, 16);
+  const seed = options.seed ?? createHash("sha256").update(JSON.stringify([source, ctx.dataVersion, ctx.scope])).digest("hex").slice(0, 16);
   const emptyStatistics: ResearchScopeStatistics = {
     population: "authorized_stored_records", totalCount: 0, availableTextCount: 0, withoutTextCount: 0,
     undatedCount: 0, timeBasis: ctx.scope.timeBasis, bucket: ctx.scope.bucket, timezone: "UTC",
@@ -139,7 +139,7 @@ export async function loadResearchSample(
     ? "date_trunc('day', ts AT TIME ZONE 'UTC') + floor(extract(hour from ts AT TIME ZONE 'UTC') / 6) * interval '6 hours'"
     : "date_trunc('day', ts AT TIME ZONE 'UTC')";
   const selectedCte = `${cteSql}, selected AS MATERIALIZED (${selectedRecords(scopeLimit)})`;
-  type Candidate = { id: string; platform: string; ts: string | null; time_tier: number; engagement_tier: number };
+  type Candidate = { id: string; platform: string; community: string | null; day: string | null; ts: string | null; time_tier: number; engagement_tier: number };
   const { rows: [row] } = await client.query<{
     scope_count: number; scope_fingerprint: string; available_text_count: number; eligible_text_count: number;
     undated_count: number; platform_rows: ResearchScopeStatistics["byPlatform"]; time_rows: ResearchScopeStatistics["byTime"];
@@ -150,17 +150,19 @@ export async function loadResearchSample(
          COUNT(*)::int AS "totalCount", COUNT(*) FILTER (WHERE has_text)::int AS "availableTextCount"
        FROM selected WHERE ts IS NOT NULL GROUP BY 1
      ), tiers AS (
-       SELECT s.id, s.platform, s.ts,
-         CASE WHEN ts IS NULL THEN 0 ELSE NTILE(3) OVER (PARTITION BY platform, (ts IS NULL) ORDER BY ts, id) END AS time_tier,
+       SELECT s.id, s.platform, s.ts, s.community_name AS community,
+         to_char(ts AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,
+         CASE WHEN ts IS NULL THEN 0 ELSE 1 END AS time_tier,
          NTILE(3) OVER (PARTITION BY platform ORDER BY COALESCE(engagement_score, 0), id) AS engagement_tier,
          md5(id::text || ':' || ${seedParam}::text) COLLATE "C" AS sample_hash
        FROM selected s WHERE ${scopeLimit === null ? "eligible_text" : "TRUE"}
      ), stratified AS MATERIALIZED (
-       SELECT t.*, ROW_NUMBER() OVER (PARTITION BY platform, time_tier, engagement_tier ORDER BY sample_hash, id) AS stratum_rank
+       SELECT t.*, ROW_NUMBER() OVER (PARTITION BY platform, community, day, engagement_tier ORDER BY sample_hash, id) AS stratum_rank
        FROM tiers t
      ), candidates AS (
-       SELECT id, platform, ts, time_tier, engagement_tier, stratum_rank, sample_hash
-       FROM stratified ORDER BY stratum_rank, sample_hash, id LIMIT ${sampleLimit}
+       SELECT id, platform, community, day, ts, time_tier, engagement_tier, stratum_rank, sample_hash,
+         ROW_NUMBER() OVER (PARTITION BY day ORDER BY stratum_rank, sample_hash, id) AS day_rank
+       FROM stratified ORDER BY day_rank, stratum_rank, sample_hash, id LIMIT ${sampleLimit}
      )
      SELECT ${scopeIdentity},
        COUNT(*) FILTER (WHERE has_text)::int AS available_text_count,
@@ -174,11 +176,11 @@ export async function loadResearchSample(
          SELECT * FROM time_counts ORDER BY bucket DESC LIMIT 366
        ) t) AS time_rows,
        (SELECT GREATEST(COUNT(*) - 366, 0)::int FROM time_counts) AS omitted_time_bucket_count,
-       (SELECT COALESCE(json_agg(r ORDER BY stratum_rank, sample_hash, id), '[]'::json) FROM candidates r) AS candidates,
+       (SELECT COALESCE(json_agg(r ORDER BY day_rank, stratum_rank, sample_hash, id), '[]'::json) FROM candidates r) AS candidates,
        (SELECT COALESCE(json_agg(g), '[]'::json) FROM (
-         SELECT platform, time_tier AS "timeTier", engagement_tier AS "engagementTier",
+         SELECT platform, community, day, time_tier AS "timeTier", engagement_tier AS "engagementTier",
            COUNT(*)::int AS "scopeCount", 0 AS "sampledCount"
-         FROM stratified GROUP BY platform,time_tier,engagement_tier ORDER BY platform,time_tier,engagement_tier
+         FROM stratified GROUP BY platform,community,day,time_tier,engagement_tier ORDER BY platform,community,day,engagement_tier
        ) g) AS strata
      FROM selected`, [...values, seed],
   );
@@ -201,10 +203,10 @@ export async function loadResearchSample(
   for (const candidate of row.candidates) {
     const document = projected.get(candidate.id)!;
     const bytes = Buffer.byteLength(JSON.stringify(document)) + 128;
-    if (inputBytes + bytes > byteBudget) { truncatedByByteBudget = true; break; }
+    if (inputBytes + bytes > byteBudget) { truncatedByByteBudget = true; continue; }
     inputBytes += bytes;
     documents.push(document);
-    strata.find(s => s.platform === candidate.platform && s.timeTier === candidate.time_tier && s.engagementTier === candidate.engagement_tier)!.sampledCount++;
+    strata.find(s => s.platform === candidate.platform && s.community === candidate.community && s.day === candidate.day && s.engagementTier === candidate.engagement_tier)!.sampledCount++;
     if (candidate.ts === null) undatedSampleCount++;
     else {
       const ts = new Date(candidate.ts).toISOString();
@@ -287,7 +289,7 @@ export function describeResearchSample(snapshot: ResearchTextSample): MentionMat
   }
   if (snapshot.truncatedByByteBudget) shortfallReasons.push("byte_budget");
   return {
-    methodVersion: snapshot.selection === "all" ? "all-scoped-records-v1" : "platform-time-engagement-text-v2",
+    methodVersion: snapshot.selection === "all" ? "all-scoped-records-v1" : "utc-day-community-engagement-v3",
     eligibleTextCount: snapshot.eligibleTextCount,
     shortfallReasons,
     strategy: snapshot.selection === "all" ? "all_scoped_records" : "platform_time_engagement_stratified",

@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { Scope } from "../../../packages/contracts/src/analytics-scope";
 import type { Filter } from "../../../packages/contracts/src/content";
+import { textFeatureProjectionSql } from "./text-features";
 import { BASELINE30, normalizeScope } from "../../shared/analytics-scope";
 import { fail } from "../../shared/errors";
 import { compileContentFilter, contentSourceTables, contentTables, type BatchMembership } from "./search";
@@ -15,12 +16,11 @@ export type AnalyticsScopeAccess = {
 };
 export type AnalyticsScopeResolver = (db: Pool | PoolClient, actor: Actor, scope: Scope) => Promise<AnalyticsScopeAccess>;
 
-export async function compileAnalyticsScope(db: Pool | PoolClient, actor: Actor, input: Scope, resolve: AnalyticsScopeResolver, snapshotAt = new Date()) {
+export async function compileAnalyticsScope(db: Pool | PoolClient, actor: Actor, input: Scope, resolve: AnalyticsScopeResolver, snapshotAt = new Date(), options: { prepareFeatures?: boolean; projection?: string; checkFeatureCoverage?: boolean } = {}) {
   const normalized = normalizeScope(input, actor.userId, snapshotAt);
   const { scope, resolvedWindow } = normalized;
   if (scope.filters?.sentiment || scope.filters?.intents) {
     if (!scope.filters.classificationVersion) fail(422, "classificationVersion is required for derived filters");
-    fail(409, "feature_pending");
   }
   const access = await resolve(db, actor, scope);
   let communities = scope.communities;
@@ -34,9 +34,29 @@ export async function compileAnalyticsScope(db: Pool | PoolClient, actor: Actor,
     minNativeComments: scope.filters?.minNativeComments, metricMissing: scope.filters?.metricMissing,
   };
   const compiled = compileContentFilter(actor, filter, access.sourceIds, access.filter, access.pullOnly, access.visibility);
-  return { ...normalized, access, filter, compiled,
+  const baseCte = `WITH scoped_content AS MATERIALIZED (
+    SELECT c.id FROM ${compiled.needsSearchDocument ? contentTables : contentSourceTables}
+    WHERE c.availability='available' AND ${compiled.text})`;
+  const feature = scope.filters;
+  if ((feature?.sentiment || feature?.intents) && !options.prepareFeatures) {
+    const version = `$${compiled.values.push(feature.classificationVersion)}`;
+    const valid = `f.method_version=${version} AND f.projection_sha256=${textFeatureProjectionSql}`;
+    if (!options.prepareFeatures) {
+      if(options.checkFeatureCoverage!==false){
+      const { rows: [coverage] } = await db.query<{ missing: number }>(`${baseCte}
+        SELECT COUNT(*)::int AS missing FROM scoped_content s JOIN content c ON c.id=s.id
+        LEFT JOIN content_text_feature f ON f.content_id=c.id WHERE f.content_id IS NULL OR NOT (${valid})`, compiled.values);
+      if (coverage.missing) fail(409, `feature_pending: ${coverage.missing} records require ${feature.classificationVersion}`);
+      }
+      const predicates = [valid];
+      if (feature.sentiment) predicates.push(`f.sentiment_label=ANY($${compiled.values.push(feature.sentiment)}::text[])`);
+      if (feature.intents) predicates.push(`f.intents && $${compiled.values.push(feature.intents)}::text[]`);
+      compiled.text += ` AND EXISTS(SELECT 1 FROM content_text_feature f WHERE f.content_id=c.id AND ${predicates.join(" AND ")})`;
+    }
+  }
+  return { ...normalized, access, filter, compiled, baseCte,
     cteSql: `WITH scoped_content AS MATERIALIZED (
-      SELECT c.id,p.code AS platform,c.kind,c.community_name,c.author_handle,c.source_id,c.external_domain,c.language
+      SELECT ${options.projection ?? `c.id,p.code AS platform,c.kind,c.community_name,c.author_handle,c.source_id,c.external_domain,c.language,${compiled.timeExpression} AS ts,c.engagement_score,c.metric_score,c.metric_likes,c.metric_comments` }
       FROM ${compiled.needsSearchDocument ? contentTables : contentSourceTables}
       WHERE c.availability='available' AND ${compiled.text}
     )` };

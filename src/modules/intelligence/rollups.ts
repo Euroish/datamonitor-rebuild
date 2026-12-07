@@ -3,7 +3,7 @@ import type { Actor } from "../../../packages/contracts/src/access";
 import type { ContentPlatform } from "../../../packages/contracts/src/common";
 import { getUserRoleStatus } from "../access/index";
 import { contentVisibility } from "../collection/index";
-import { queryScopedBucketStats, queryScopedTextSamples, type RawBucketStats } from "./queries";
+import { queryScopedBucketStats, type RawBucketStats } from "./queries";
 import { extractCooccurringTerms } from "./metrics";
 
 interface UpsertBucketRow {
@@ -45,6 +45,7 @@ async function upsertRollupBuckets(db: Pool | PoolClient, rows: readonly UpsertB
       intentCounts: r.stats.intentCounts,
       topDomains: r.stats.topDomains,
       topTerms: r.topTerms,
+      eligibleDocumentCount: (r.topTerms[0] as { eligibleDocumentCount?: number } | undefined)?.eligibleDocumentCount ?? 0,
     }),
   );
   await db.query(
@@ -54,7 +55,7 @@ async function upsertRollupBuckets(db: Pool | PoolClient, rows: readonly UpsertB
        sum_score, sum_comments, sum_views, sum_likes, sum_reposts, sum_bookmarks,
        avg_engagement_rate, p90_engagement, intent_counts, top_domains, top_terms,
        score_sample_size, comments_sample_size, views_sample_size, likes_sample_size, engagement_sample_size,
-       engagement_rate_sample_size, updated_at
+       engagement_rate_sample_size, eligible_document_count, method_version, updated_at
      )
      SELECT
        (v->>'bucketAt')::timestamptz, v->>'bucketSize', v->>'scopeKind', v->>'scopeId', v->>'platform',
@@ -64,7 +65,7 @@ async function upsertRollupBuckets(db: Pool | PoolClient, rows: readonly UpsertB
        (v->>'avgEngagementRate')::float8, (v->>'p90Engagement')::real,
        v->'intentCounts', v->'topDomains', v->'topTerms',
        (v->>'scoreSampleSize')::int, (v->>'commentsSampleSize')::int, (v->>'viewsSampleSize')::int,
-       (v->>'likesSampleSize')::int, (v->>'engagementSampleSize')::int, (v->>'engagementRateSampleSize')::int, NOW()
+       (v->>'likesSampleSize')::int, (v->>'engagementSampleSize')::int, (v->>'engagementRateSampleSize')::int, (v->>'eligibleDocumentCount')::int, 'shared-df-v3', NOW()
      FROM UNNEST($1::jsonb[]) AS input(v)
      ON CONFLICT (bucket_at, bucket_size, scope_kind, scope_id, platform) DO UPDATE SET
        post_count = EXCLUDED.post_count,
@@ -87,6 +88,7 @@ async function upsertRollupBuckets(db: Pool | PoolClient, rows: readonly UpsertB
        intent_counts = EXCLUDED.intent_counts,
        top_domains = EXCLUDED.top_domains,
        top_terms = EXCLUDED.top_terms,
+       eligible_document_count = EXCLUDED.eligible_document_count, method_version = EXCLUDED.method_version,
        updated_at = NOW()`,
     [payload],
   );
@@ -142,13 +144,34 @@ export async function refreshMonitorRollups(pool: Pool, monitorId: string, lookb
     h6From.setUTCHours(0, 0, 0, 0);
     const dailyBuckets = await queryScopedBucketStats(client, { sourceIds, from, to, bucketSize: "1d", visibility });
     const h6Buckets = await queryScopedBucketStats(client, { sourceIds, from: h6From, to, bucketSize: "6h", visibility });
-    const samples = await queryScopedTextSamples(client, sourceIds, from, to, 200, visibility);
-    const topTerms = extractCooccurringTerms(samples, targets.map((target) => target.target_value), 15);
+    const termRows = async (bucketSize: "1d" | "6h", start: Date) => {
+      const values: unknown[] = [sourceIds, start, to];
+      const visible = visibility.contains(value => `$${values.push(value)}`, "d.content_id");
+      const bucket = bucketSize === "1d" ? "date_trunc('day',COALESCE(c.created_at_source,c.first_seen_at),'UTC')"
+        : "date_bin('6 hours',COALESCE(c.created_at_source,c.first_seen_at),'2000-01-01'::timestamptz)";
+      const { rows } = await client.query<{ bucket: Date; platform: string; title: string | null; excerpt: string | null; hashtags: string[] }>(
+        `WITH ranked AS (
+          SELECT ${bucket} AS bucket,p.code AS platform,c.title,LEFT(c.body_text,4000) AS excerpt,c.hashtags,
+            ROW_NUMBER() OVER(PARTITION BY ${bucket},p.code ORDER BY md5(c.id::text)) AS rank
+          FROM content c JOIN source p ON p.id=c.source_id
+          WHERE c.availability='available' AND COALESCE(c.created_at_source,c.first_seen_at)>=$2
+            AND COALESCE(c.created_at_source,c.first_seen_at)<$3 AND EXISTS(
+              SELECT 1 FROM content_discovery d WHERE d.content_id=c.id AND d.collection_source_id=ANY($1::uuid[]) AND ${visible}))
+         SELECT * FROM ranked WHERE rank<=200`, values);
+      const grouped = new Map<string, typeof rows>();
+      for (const row of rows) {
+        const key = row.bucket.toISOString() + ":" + row.platform;
+        const list = grouped.get(key) ?? []; list.push(row); grouped.set(key, list);
+      }
+      return new Map([...grouped].map(([key, docs]) => [key, extractCooccurringTerms(docs, targets.map(t => t.target_value),15)]));
+    };
+    const dailyTerms = await termRows("1d", from);
+    const h6Terms = await termRows("6h", h6From);
     const rows: UpsertBucketRow[] = [
       ...dailyBuckets.map((stats) => ({ bucketAt: stats.bucketAt, bucketSize: "1d" as const,
-        scopeKind: "monitor" as const, scopeId: monitorId, platform: stats.platform, stats, topTerms })),
+        scopeKind: "monitor" as const, scopeId: monitorId, platform: stats.platform, stats, topTerms: dailyTerms.get(stats.bucketAt + ":" + stats.platform) ?? [] })),
       ...h6Buckets.map((stats) => ({ bucketAt: stats.bucketAt, bucketSize: "6h" as const,
-        scopeKind: "monitor" as const, scopeId: monitorId, platform: stats.platform, stats, topTerms: [] })),
+        scopeKind: "monitor" as const, scopeId: monitorId, platform: stats.platform, stats, topTerms: h6Terms.get(stats.bucketAt + ":" + stats.platform) ?? [] })),
     ];
     await client.query("COMMIT");
     inTransaction = false;

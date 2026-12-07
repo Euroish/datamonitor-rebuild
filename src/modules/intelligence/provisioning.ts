@@ -242,7 +242,7 @@ export async function estimateMonitorCollection(
     sources: Array<{ id: string; primaryProvider: string; target: Static<typeof SourceInput>["target"]; platform: string;
       state: string; automaticCollectionBlocked?: boolean }>;
     providers: ContentProvider[];
-    dailyItemBudget: number;
+    dailyItemBudget: number | null;
     monitorUsedToday?: number;
     limitPerSource: number;
     includeComments: boolean;
@@ -266,7 +266,7 @@ export async function estimateMonitorCollection(
     if (source.state !== "active") blockers.push("Source is not active");
     if (source.automaticCollectionBlocked) blockers.push("Source has an unresolved paid request");
     const budget = usage.find(item => item.provider === source.primaryProvider);
-    if (!budget?.enabled || !budget.dailyRequests || !budget.dailyResources) blockers.push("Provider budget is unavailable");
+    if (!budget?.enabled || !budget.dailyRequests) blockers.push("Provider budget is unavailable");
     return { sourceId: source.id, platform: source.platform, provider: source.primaryProvider, target: source.target,
       requests: demand.requests, personalResources: demand.personalResources, systemResources: demand.systemResources, blockers };
   });
@@ -280,12 +280,12 @@ export async function estimateMonitorCollection(
     estimatedSystemResources,
     monitorDailyBudget: input.dailyItemBudget,
     monitorResourcesToday,
-    remainingMonitorDailyBudget: Math.max(0, input.dailyItemBudget - monitorResourcesToday),
+    remainingMonitorDailyBudget: input.dailyItemBudget === null ? null : Math.max(0, input.dailyItemBudget - monitorResourcesToday),
     systemDailyCeiling: globalBudget.dailySocialItemCeiling,
     systemResourcesToday: resourcesToday,
-    remainingSystemDailyBudget: Math.max(0, globalBudget.dailySocialItemCeiling - resourcesToday),
-    exceedsMonitorBudget: monitorResourcesToday + estimatedMaxItems > input.dailyItemBudget,
-    exceedsSystemCeiling: resourcesToday + estimatedSystemResources > globalBudget.dailySocialItemCeiling,
+    remainingSystemDailyBudget: globalBudget.dailySocialItemCeiling === null ? null : Math.max(0, globalBudget.dailySocialItemCeiling - resourcesToday),
+    exceedsMonitorBudget: input.dailyItemBudget !== null && monitorResourcesToday + estimatedMaxItems > input.dailyItemBudget,
+    exceedsSystemCeiling: globalBudget.dailySocialItemCeiling !== null && resourcesToday + estimatedSystemResources > globalBudget.dailySocialItemCeiling,
     sources,
     providers: usage,
   };

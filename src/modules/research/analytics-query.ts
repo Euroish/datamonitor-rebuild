@@ -1,19 +1,25 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool } from "pg";
 import { AnalyticsQuery } from "../../../packages/contracts/src/analytics-scope";
 import { compileAnalyticsScope } from "../content/index";
 import { resolveAnalyticsScopeAccess } from "./scope";
+import { analyticsRunRoutes, submitAnalyticsRun } from "./analytics-runs";
 import { canonical } from "../../shared/canonical";
 import { transaction } from "../../storage/db";
 
 const dimensions = { platform: "platform", community: "community_name", kind: "kind", language: "language", author: "author_handle", domain: "external_domain" } as const;
 export async function analyticsRoutes(app: FastifyInstance, pool: Pool) {
+  await analyticsRunRoutes(app,pool);
   app.withTypeProvider<TypeBoxTypeProvider>().post("/v1/analytics/query", {
     config: { auth: { access: "authenticated", browserOnly: true } },
     schema: { body: AnalyticsQuery },
-  }, async request => transaction(pool, async db => {
+  }, async (request,reply) => {
+    if(request.body.execution==="async" || (request.body.execution!=="instant" && (request.body.scope.filters?.sentiment || request.body.scope.filters?.intents))) {
+      return reply.code(202).send(await submitAnalyticsRun(pool,request.actor!,{scope:request.body.scope,modules:[{id:"facets",parameters:{dimensions:request.body.dimensions?.length?request.body.dimensions:["kind"],limit:request.body.limit}}],coverage:"sampled"},String(request.headers["idempotency-key"]??randomUUID())));
+    }
+    return transaction(pool, async db => {
     await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await db.query("SET LOCAL statement_timeout='3000'");
     const actor = request.actor!;
@@ -43,5 +49,6 @@ export async function analyticsRoutes(app: FastifyInstance, pool: Pool) {
       scopeCoverage: { state: "ready", totalScopedCount: totals.total, storedPosts: totals.posts, storedComments: totals.comments, storedArticles: totals.articles },
       data,
     };
-  }));
+  });
+  });
 }

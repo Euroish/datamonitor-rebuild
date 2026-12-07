@@ -15,7 +15,7 @@ export async function hydrateHotCommunityPost(pool: Pool, providers: ContentProv
       `SELECT m.id FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
        JOIN collection_source cs ON cs.id=ms.collection_source_id WHERE ${filter} ORDER BY m.id`, [sourceId, pendingOnly],
     )).rows;
-    const { rows } = await client.query<{ id: string; daily_item_budget: number; owner_user_id: string; discovery_revision: string }>(
+    const { rows } = await client.query<{ id: string; daily_item_budget: number | null; owner_user_id: string; discovery_revision: string }>(
       `SELECT m.id, m.daily_item_budget, m.owner_user_id, cs.discovery_revision::text
        FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
        JOIN collection_source cs ON cs.id=ms.collection_source_id

@@ -2,27 +2,27 @@
 
 **V3 建设专业数据分析底座。** 后端保留七类分析模块和完整自定义 Scope。预计算层、即时聚合和深度分析引擎共用数据口径。
 
-当前源码已完成 S01–S03 的 API/Worker 拆分与 Scope 基础层。生产仍使用原单进程镜像，等待用户人工验收后发布。下文分别标明源码实现和后续目标。生产快照见 [状态](status.md)。实施顺序见 [V3 总方案](plans/backend-consolidation-v3.md)。
+当前源码已完成 S01–S06 的运行隔离、Scope、特征、配额与七模块持久运行。生产沿用状态页快照中的单进程镜像；双入口发布按 S10 执行。下文分别标明源码实现和后续目标。生产快照见 [状态](status.md)。实施顺序见 [V3 总方案](plans/backend-consolidation-v3.md)。
 
 ## 1. 当前实现
 
 ```text
 Web → Caddy → API → PG16 ← Worker
-             ├─ HTTP/同步分析   ├─ collection 调度与执行
+             ├─ HTTP/同步等待   ├─ collection 调度与执行
              ├─ 翻译内存队列   ├─ research/monitor
              └─ 翻译预热       └─ 清理与 3 个 LISTEN
 ```
 
 - `apps/api/src/server.ts` 创建 API pool=6，另用一个连接执行翻译预热。
 - `apps/worker/src/main.ts` 创建 data pool=2、control pool=1，启动持久研究、采集、monitor 与清理。
-- Piscina 保留 CpuExecutor 外观；两个独立单线程 lane 处理 fast/long 计算。API 暂时保留旧同步分析 CPU。
+- Worker 的 Piscina 保留 CpuExecutor 外观；两个独立单线程 lane 处理 fast/long 计算。API 的旧同步分析通过持久 cpu_job 等待 Worker。
 - 研究认领与续租使用 control pool。重型研究 SQL 并发为 1。
 - SQL 期限按 API 3s、data 20s、control 1s 设置。control 锁等待为 250ms。
-- 研究已支持 discovery、sentiment、topic_modeling 三类持久任务。
+- 研究保留 discovery、sentiment、topic_modeling；analysis 承载七模块运行，成功模块独立发布并复用。内部 cpu_job 承载旧同步计算。
 - 同步 discovery/mention-matrix 使用 1 小时结果与证据表。
 - 研究在锁外重验输入。短发布事务检查 token/attempt/有效租约，并原子保存结果。
 - Rollup 只实现 monitor producer。日桶约 30 天，6h 桶约 14 天。
-- 日桶复制整窗词项。6h 词项为空。
+- 日桶与 6h 桶分别用本桶语料提词，保存 DF、有效文本分母与方法版本。增量脏桶由 S07 接续。
 - Feed 强制 publicOnly，并排除 monitor_only lane。
 - 翻译缓存已持久化。待译任务仍驻内存。
 - Scope、基础选择器和即时 count/分面已接入。社区摘要与作者榜在 LIMIT 前应用社区条件。
@@ -81,11 +81,13 @@ SQL 先收窄 ID，再去重和聚合。执行器最后水合正文。社区 WHE
 
 算法路线为共享中英分词、稀疏TF-IDF/NMF、类级短语、词典情绪和现有需求/共现算法。
 
-NMF首选scikit-learn替换数值核心。Node保留词项、文档ID和证据坐标。Worker在S04完成有界子进程、镜像与资源适配。Feed和研究共同迁移后删除旧求解器。
+NMF已采用scikit-learn 1.7.2。Node保留词项、文档ID和证据坐标。Worker的long计算通道管理有界Python子进程。API与Worker共用包含固定Python依赖的运行镜像。Feed消费者收口按S08执行。
 
 英文情绪以VADER为适配候选。原同步接口、中文规则和未分类语义保持稳定。
 
 默认按平台、社区和 UTC 日分层抽样。总体统计覆盖完整 Scope。全量文本沿用 10k/16MiB 边界。
+
+痛点模块在需求意图内按加权词项相似度聚类，去重后应用minClusterSize，并用MMR选择代表原句。期望、约束和替代方案使用明确原句的TextReference。对象立场仅评分目标所在分句，并将同一内容内的冲突合为mixed。
 
 模块结果与证据扩展现有 analysis_result/evidence。内容归属沿用现有 task_item。共享纯算法进入 shared/text。
 
@@ -119,13 +121,13 @@ Worker：control pool 1 + data pool 2 + 现有 3 条 LISTEN
 
 Node CPU线程采用Piscina薄适配器，保留CpuExecutor.run/stop。fast与long各一个线程，保留资源和受理上界。
 
-Python计算由Worker主进程管理子进程，并与long任务共用计算许可。超时、取消和关停覆盖子进程。
+Python子进程由Worker的long计算通道启动，与Node长任务共用计算许可。超时、取消和关停覆盖子进程。
 
 认领事务保持短小。CPU 和网络调用在事务外执行。重验移出任务行锁。发布复用现有 lease_token 和 retry_count。
 
 先修原链路，再拆完整 API/Worker 切片。构建、架构检查、Compose 和关停同步接入 Worker。
 
-旧同步响应保留 200 与原错误语义。新异步协议使用新入口。Phase 3 接通统一 Worker 后移除 API 重计算线程。Phase 5 再迁移翻译与预热。
+旧同步响应保留 200 与原错误语义。新异步协议使用新入口。S06 已移除 API 重计算线程；旧同步路由等待统一 Worker。S09 再迁移翻译与预热。
 
 ## 5. 资源与费用
 

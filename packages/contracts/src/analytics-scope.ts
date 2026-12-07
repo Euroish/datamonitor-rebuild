@@ -34,5 +34,5 @@ export const AnalyticsQuery = Type.Object({
   dimensions: Type.Optional(Type.Array(Type.Union([Type.Literal("platform"), Type.Literal("community"), Type.Literal("kind"), Type.Literal("language"), Type.Literal("author"), Type.Literal("domain")]), { maxItems: 6, uniqueItems: true })),
   metrics: Type.Optional(Type.Array(Type.Literal("count"), { maxItems: 1 })),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
-  execution: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("instant")])),
+  execution: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("instant"), Type.Literal("async")])),
 });

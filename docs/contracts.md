@@ -4,15 +4,29 @@
 
 V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可单独调用或组合七类分析模块。完整目标设计见 [专业后端 V3](plans/backend-consolidation-v3.md)。客户端经同源 `/api/v1` 访问服务端 `/v1`。
 
-## S01–S03 源码增量（待人工验收）
+## S04–S06 已实现能力
+
+- 新入口均为 browserOnly。GET /analytics/modules 返回七模块 schema、方法版本与预算。POST /analytics/runs 接收 Scope、modules、coverage、sampling 和可选 inputSnapshotId，要求 Idempotency-Key。
+- GET /analytics/runs、/:id、/:id/results 提供主体列表、逐模块状态与结果。POST /:id/cancel 保留成功模块；POST /:id/retry 选择失败或取消模块，复用冻结输入。状态支持 partial。
+- 模块为 trends、facets、topics、sentiment、pain_points、comparison、evidence。统计覆盖完整 Scope；文本结果标明实际样本。
+- pain_points.clusters 按意图内的词项相似度聚类，返回簇 ID、标签、原始/去重内容数、作者、社区、词项与 MMR 代表句。minClusterSize 约束簇内去重内容数；groupByCommunity 开启后各平台社区分别聚类。expectation/constraint/alternative 为原句 TextReference 或 null。
+- sentiment.stance 采用 target_clause_lexicon，只评分显式包含目标的分句。同一内容同一目标有正负分句时标为 mixed。两个模块使用新方法版本隔离旧缓存。证据引用带 runId/resultId/moduleId/nodeId；GET /analytics/evidence 的 ref 参数使用该对象的 JSON 字符串。
+- GET /analytics/runs/:id/export?format=json|markdown 流式导出所选结果与冻结原文，末尾保留完整标记。证据读重验权限与投影，并返回获准父上下文和已存高分评论。
+- POST /analytics/query 支持 execution=async；auto 的派生过滤交给 Worker。instant 在特征缺失时返回 feature_pending。classificationVersion 为 bilingual-clauses-need-v1。
+- 主题使用 scikit-learn 1.7.2。numTopics=2..12、maxVocab=50..1500、phraseLength=1..3；solver 回执包含实际迭代、收敛与请求上界。
+- coverage=all 保持 10k/16MiB/单文档 256KiB。sampled 默认 5k，可选 20..20k。inputSnapshotId 固定 Scope、覆盖和抽样；已有 SQL 结果保留原 asOf，更换 SQL 参数时使用版本相同的存量。
+- Free/Pro 日资源为 5k/10k，单批为 5k/10k。Owner 日额度为 null。账户请求次数继续计量。新 monitor 的 dailyItemBudget=null 表示继承账户额度；存量预算在迁移清单标记 legacyOverride。
+- global/provider 资源业务帽退役。provider 开关、请求预算、并发、速率、费用回执与 unknown 规则继续生效。
+- 本文“当前实现”均指源码。生产部署版本与应用迁移数量单独记录在状态页。
+
+## S01–S03 已实现能力
 
 - 研究任务增加 failureCode。发布前锁外重验；状态仅验证到期与范围授权，结果和证据读重验输入。
 - Scope 定义位于 packages/contracts/src/analytics-scope.ts。统一授权全库、baseline30、monitor/project、来源/批次、社区、平台、作者、Boolean 表达式及 UTC 窗口。显式空数组为空选。
 - POST /v1/analytics/query 为 browserOnly 即时读取。接受 Scope、dimensions、metrics=['count']、limit 和 execution=auto/instant。返回 scopeKey、resolvedScope、绝对 window、snapshotAt、版本、精确计数和分面。当前 dimensions 支持 platform/community/kind/language/author/domain。
 - Scope 预设为 7d/30d/90d；自定义跨度最多 90 天。Boolean 表达式最多 64 叶节点、8 层。
 - 内容检索和分面共用 Boolean、作者、域名、独立原生指标及时间谓词。collected 采用获准 discovery 的首次发现时间。
-- 情绪/意图过滤要求 classificationVersion；S04 特征可用前返回 409 feature_pending。
-- 后文“当前实现”保留原生产基线。运行隔离、Scope 增量按本节读取。
+- 情绪/意图过滤要求 classificationVersion。即时查询在特征缺失时返回 409 feature_pending；异步运行先补齐特征。
 
 ## 1. 内容、来源与时间
 
@@ -43,10 +57,10 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 
 - `/sources/:id/collect` 与 `/ingest` 用 Idempotency-Key，同源同键同体复用，异体 `409`。摄入每批 1..100 条、解压后 ≤1 MiB；受限机器摄入还须绑定来源。
 - 独立研究采集先 POST `/research/collection-plans/preview` 读存量、字段、费用和阻塞，再由用户确认 POST `…/collect`。预览 matchedSource.id 在确认时作为 sourceId。projectId 可省略，此时创建发起人的私有批次。派发重验权限与预算。
-- Free 当前日资源 5,000、日请求 20、单批 2,000、每帖评论 50、项目 10、采集窗口 30 天、启用监测 2、最短周期 24 小时。Pro 对应 10,000/100/5,000/200/50/180 天/10/6 小时；实际策略和稀疏个人覆盖由 quotas summary 返回。
+- Free 日资源 5,000、单批 5,000、每帖评论 50、项目 10、采集窗口 90 天、启用监测 2、最短周期 24 小时。Pro 对应 10,000/10,000/200/50/180 天/10/6 小时。日请求继续计量，套餐请求业务额度为 null；实际策略和个人覆盖由 quotas summary 返回。
 - quotaOverride 仅存例外字段。整份覆盖为 null 恢复继承；dailyRequests/dailyResources 内的 null 表示个人不限量，0 表示零额度。套餐修改使用 revision。
-- 个人窗口规则作用于新采集请求。授权存量读取按各接口自身窗口执行。当前 monitor dailyItemBudget 默认 1,000、schema 最大 20,000；Owner/Admin 跳过部分个人套餐检查，继续受 monitor/global/provider 条件限制。
-- 全站社媒资源上限现场为 **500,000/日**，代码缺省 20,000。provider 预算分开记录日/月请求及资源预留，实际配置见状态页。
+- 个人窗口规则作用于新采集请求。授权存量读取按接口窗口执行。新 monitor dailyItemBudget=null，继承账户预算；存量显式预算保留 legacyOverride。Owner 日资源额度为 null；其余主体按生效个人策略受理。
+- global/provider 资源业务帽退役。provider 开关、请求预算、并发、速率和费用回执继续生效。个人日资源跨 provider 汇总并在账户锁内预扣；共享来源任务只扣一个计费主体。
 - 定时、手动、回填、自动水合分别走既有预扣入口；估计资源是有界供给预留，处理、新增、更新、去重、次级评论和真实费用分别记录。`accountingVersion:2` 区分 acceptedPrimary/acceptedSecondary；旧运行恢复中无法还原的分类用 null。
 - 多 monitor 引用一个托管来源使用最短启用周期；无引用停止调度及未启动任务，保留来源/历史。旧 per-monitor 与新 per_source 调度仍并存；V3 将统一。
 - Reddit minCommentScore 独立于帖子的 minLikes/minComments；缺测保持未知，本地过滤后写入。它作用于 Kaix、Red Crawler 及继承的水合，不回删历史。X 不接受该评论门槛。
@@ -61,9 +75,9 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 - 终态采集任务超过 90 天后每轮最多裁剪 100 条，保留幂等键、付费 Run、未决/对账、父子/切备引用等必要事实。
 - 内容导出单槽，忙时 `429`。JSON 末尾 complete 标志表示完整写入，CSV 处理公式前缀；范围与导出资格沿用当前授权。
 
-### V3 目标（待实施）
+### 配额迁移
 
-Free=5,000/日、Pro=10,000/日、Owner=null。手动/定时/水合共用账户账本；单批、monitor 和 provider 限制按“业务额度/用户主动分配/物理能力/费用预算/系统背压”分别返回。Owner 通过明确费用确认、并发和速率执行。完整定义及迁移落点见 V3 计划。
+092_collection_quota.sql 保存逐项迁移清单。单批、monitor 与 provider 限制区分业务额度、主动预算、物理能力、费用预算和背压。Owner 继续受费用确认、并发和速率约束。
 
 ## 4. 信息流与长期监测
 
@@ -85,7 +99,7 @@ Free=5,000/日、Pro=10,000/日、Owner=null。手动/定时/水合共用账户�
 - keyword 显式 redditKeywordScope=subreddits 才按词×社区编译，最多 20 个查询；未设置保持原范围。发现来源统计可多词命中，返回样本归属。
 - overview/posts 支持 days 或成对 from/to，最长 90 天。概览默认 14 天，帖子默认 30 天。Rollup 当前仅约 30/14 天，读时可能补算边界或扫描全窗。
 - KPI 当前 posts 为帖子数、comments 为平台 metric_comments 累计、totalEngagement 为带权热度。已查询前窗但 previous 固定 null，coverage.previousWindowCoverage 固定 unknown。`deltaPct` 算式为比率，消费者需乘 100。
-- 社区目录默认近 14 天 Top40；详情从全局 Top50 摘要和 Top15 作者再筛 community。该已知缺陷和日桶热词复制纳入 V3 修复。
+- 社区目录默认近 14 天 Top40。详情在 TopN 前应用社区过滤；日桶与 6h 桶分别使用桶内语料提取词项并返回 DF、有效文本分母和方法版本。
 - 自动社区补评论使用已有 P80 与受限 Top 评论。补采活动去重、未决费用锁、已知 Run 续读保持生效；纯读不水合。手动回填保留定时扫描游标。
 
 ## 5. 研究、证据与导出
@@ -96,15 +110,15 @@ Free=5,000/日、Pro=10,000/日、Owner=null。手动/定时/水合共用账户�
 - POST 提交需 Idempotency-Key，返回 202/taskId；GET 列表、状态、result、evidence；POST cancel/retry；DELETE 清理。修改限定浏览器；机器读取需 read、导出需 export，并重验对象和来源。
 - 独立范围接受 query，以及 sourceIds、batchIds、本人 collectionJobId 三选一。显式 [] 为空选。关联采集只等待其终态后读取已提交批次，任务提交独立、采集重放独立。
 - discovery preview 返回存量、文本数、新鲜度、可复用任务及补采确认入口。requiresConfirmation 保持 true。默认监测研究使用全部可读历史；前端可明确传入概览绝对窗口。
-- discovery 固定最多 5,000 条分层样本，16 MiB 取样预算，加入上下文后输入合计最多 24 MiB，摘要最多 2 MiB，CPU 最长 120s。sentiment/topic_modeling 的 sampleLimit 为 20..20,000，当前独立使用高互动取样及 8 MiB 预算。
-- 已实现分层为平台×时间三分位×互动三分位，稳定 hash 轮转；statistics 为同范围 canonical 完整统计，最多返回最新 366 个非空桶。样本数、有效文本、字节截断、无日期、分层和投影均返回。
-- 任务每 5 秒续租、lease 30 秒、按 token/retry_count fencing；当前发布持任务行锁执行重型验证，列为待修。成功结果/证据读取重新校验访问、完整范围与实际输入，变化 409，到期 410，清理后按入口返回 404/409。
+- discovery 固定最多 5,000 条分层样本，16 MiB 取样预算，加入上下文后输入合计最多 24 MiB，摘要最多 2 MiB，CPU 最长 120s。sentiment/topic_modeling 的 sampleLimit 为 20..20,000，使用共享分层选择器。
+- 抽样按平台、UTC 日、社区及互动层稳定 hash 轮转。statistics 为同范围 canonical 完整统计，最多返回最新 366 个非空桶。样本数、有效文本、字节截断、无日期、分层和投影均返回。
+- 任务每 5 秒续租、lease 30 秒，按 token/retry_count fencing。输入在锁外重验，短事务持锁发布。成功结果/证据读取重验授权与输入，变化 409，到期 410，清理后按入口返回 404/409。
 - 研究终态与证据默认保留 30 天，重试重新计时。执行会话、来源、私有批次、上下文与指标依赖全部纳入验证。
 
 ### 当前同步分析与证据语义
 
 - project/monitor 的 discovery、mention-matrix 仍为同步只读计算，sampled 最多 5,000；all 最多 10,000 条/16 MiB，单条最多 256 KiB。取样投影为标题前 512、正文前 4,000 Unicode 字符。超限显式失败。
-- 同步结果以 resultId/fingerprint 保留 1 小时，每主体最多 32 份。证据分页读实际结果索引；只读人工 review 使用已核验的同句对象/属性引用，最多 100 条，判断随请求返回。V3 将该能力接入可独立调用的 comparison 模块。用户可将它与其他模块组合。
+- 同步结果以 resultId/fingerprint 保留 1 小时，每主体最多 32 份。证据分页读实际结果索引；只读人工 review 使用已核验的同句对象/属性引用，最多 100 条，判断随请求返回。独立 comparison 模块已接入新 analytics 入口，可与其他模块组合。旧同步 API 经 cpu_job 等待同一 Worker。
 - 原文引用使用字段投影 SHA-256、UTF-16 半开偏移；句子摘录可能截断，引用保持原坐标。父评论/主帖可超出子项查询与时间，继续受来源/批次权限限制。
 - discovery 现有五类需求 cue、Monroe、MMR、漂移、行为、链接为原文计算结果。缺测和未知作者分别返回；增速使用同供应商同指标双时点；链接仅从授权文本抽取。
 - 时间/互动/作者/全文和总体口径分别标明。跨桶作者去重、p90 和词项比例由同范围数据计算。V3 统一指标定义见计划。
@@ -113,7 +127,7 @@ Free=5,000/日、Pro=10,000/日、Owner=null。手动/定时/水合共用账户�
 
 - 三主体 `GET …/research/tasks/:taskId/export?format=json|markdown`，默认 JSON。成功且有效 discovery 任务导出全部样本需求记录、桶命中、duplicateOf、同作者和获准上下文。
 - schemaVersion=pain-evidence-v1；只输出白名单原文/分析字段，保留缺测 null。原文证据与摘要完整保留，范围仍为原有有界样本。
-- 同一只读快照重验一次，窄 ID keyset 后每批水合 50，按背压流式输出。SQL 闸门当前并发3、等待3、总22s；请求总25s。断连取消本次读取并释放连接，持久任务独立运行。
+- 同一只读快照重验一次，窄 ID keyset 后每批水合 50，按背压流式输出。SQL 闸门当前并发1、等待3、总22s；请求总25s。断连取消本次读取并释放连接，持久任务独立运行。
 - 机器 export scope 足够，仍检查对象/来源。JSON 末尾 `complete=true`、Markdown 末尾 `<!-- siftline-evidence-export:complete -->` 标识完成。V3 保留导出行为，并支持用户选择的模块结果。
 
 ## 6. 当前翻译与目标边界
@@ -128,7 +142,7 @@ Free=5,000/日、Pro=10,000/日、Owner=null。手动/定时/水合共用账户�
 - 私有文本外发取得明确授权。任务记录字符量和调用结果。新provider验收后退役MTran。
 - 研究结果、原文偏移与英文检索标识继续独立。
 
-## 7. V3 专业分析契约（待实施）
+## 7. V3 接口与后续目标
 
 V3 保留七类分析模块：`trends`、`facets`、`topics`、`sentiment`、`pain_points`、`comparison`、`evidence`。
 
@@ -146,7 +160,7 @@ V3 保留七类分析模块：`trends`、`facets`、`topics`、`sentiment`、`pa
 
 ### 接口
 
-下列路径均带 `/v1` 前缀。
+下列路径均带 `/v1` 前缀。analytics 路径已实现；explore 预计算与全部社区图表按 S07 接入，Feed 改进按 S08 接入，持久翻译任务按 S09 接入。
 
 | 资源 | 目标行为 |
 |---|---|
@@ -185,7 +199,7 @@ scopeKey标识查询意图。预设时间窗使用稳定标识。inputSnapshotId
 
 当前 sentiment、topic_modeling、discovery 和 mention-matrix 能力全部继承。新analytics入口使用原生模块DTO。
 
-旧任务列表与结果保持旧协议。旧同步路由保留200与现有错误语义。它们在Phase 3接同一Worker，并在原HTTP期限内等待。
+旧任务列表与结果保持旧协议。旧同步路由保留200与现有错误语义。它们已接同一Worker，并在原HTTP期限内等待。
 
 Web迁移后删除同步等待和旧投影。计算算法始终共用一套。
 

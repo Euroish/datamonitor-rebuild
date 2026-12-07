@@ -1,3 +1,5 @@
+import { extractTfIdfKeywords, tokenizeClauses } from "../../shared/text/analysis";
+
 export function computeEngagementRate(input: {
   score?: number | null;
   likes?: number | null;
@@ -72,40 +74,14 @@ export function mergeTopDomains(
     .slice(0, limit);
 }
 
-const STOPWORDS = new Set(
-  "the and for with that this from have what your you are was were they will been more about into than when where how why which can could would should just like using use very also much over only them their there here out get got make made best top new".split(" "),
-);
-
 export function extractCooccurringTerms(
   samples: ReadonlyArray<{ title: string | null; excerpt: string | null; hashtags: readonly string[] }>,
-  seedTerms: readonly string[],
-  limit = 15,
-): Array<{ term: string; count: number }> {
-  const excluded = new Set(
-    seedTerms
-      .flatMap((t) => t.toLowerCase().split(/\s+/))
-      .map((s) => s.replace(/[^a-z0-9\u4e00-\u9fff_-]/g, ""))
-      .filter(Boolean),
-  );
-  const counts = new Map<string, number>();
-  for (const s of samples) {
-    const seenInDoc = new Set<string>();
-    for (const tag of s.hashtags) {
-      const low = tag.toLowerCase();
-      if (low.length >= 2 && !excluded.has(low)) seenInDoc.add(`#${low}`);
-    }
-    const text = `${s.title ?? ""} ${s.excerpt ?? ""}`.toLowerCase();
-    for (const m of text.matchAll(/\b[a-z][a-z0-9_-]{2,24}\b/g)) {
-      const tok = m[0];
-      if (!STOPWORDS.has(tok) && !excluded.has(tok)) seenInDoc.add(tok);
-    }
-    for (const tok of seenInDoc) {
-      counts.set(tok, (counts.get(tok) ?? 0) + 1);
-    }
-  }
-  return [...counts.entries()]
-    .filter(([, c]) => c >= 1)
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, limit)
-    .map(([term, count]) => ({ term, count }));
+  seedTerms: readonly string[], limit = 15,
+): Array<{ term: string; count: number; documentCount: number; eligibleDocumentCount: number; methodVersion: string }> {
+  const excluded = new Set(seedTerms.flatMap(t => tokenizeClauses(t).flat()));
+  const docs = samples.map(s => ({ clauses: tokenizeClauses([s.title, s.excerpt, ...s.hashtags].filter(Boolean).join(" ")) }))
+    .filter(d => d.clauses.some(c => c.length));
+  return extractTfIdfKeywords(docs, limit + excluded.size).filter(t => !excluded.has(t.term)).slice(0, limit)
+    .map(t => ({ term: t.term, count: t.docCount, documentCount: t.docCount,
+      eligibleDocumentCount: docs.length, methodVersion: "shared-df-v3" }));
 }
