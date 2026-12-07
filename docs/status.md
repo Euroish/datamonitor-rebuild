@@ -1,6 +1,6 @@
 # 当前状态
 
-**S10 第二轮复测已完成。生产代码为 main@33f71d1，API/Worker 镜像为 siftline-production:s10-fix-33f71d1，迁移为 097。5k 分析、矩阵与 Kaix/Red Crawler/RSS 链路通过对应复测。验收继续阻塞于预计算失效与主体键、X 供应商 503/unknown，以及心跳尾延迟验收。** 唯一实施计划为 [专业后端 V3](plans/backend-consolidation-v3.md)。
+**S10A 已在生产发布：源码 e034328，API/Worker 镜像 siftline-production:s10a-e034328，迁移 098。以下第二轮拟真数据来自升级前的 33f71d1 / 097。5k 分析、矩阵与 Kaix/Red Crawler/RSS 链路通过对应复测。验收继续阻塞于预计算失效与主体键、X 供应商 503/unknown，以及心跳尾延迟验收。** 唯一实施计划为 [专业后端 V3](plans/backend-consolidation-v3.md)。
 
 S01–S09 首次发布快照（2026-12-07 09:09 UTC）：API/Worker 均为 healthy，主库已应用 96 条迁移，最新 096_translation_tasks.sql。MTran 自托管并发为 8；Worker 的 SOURCE_NETWORK_ENABLED=false，继续关闭真实采集派发。后台预计算回填已启动。内容与来源数量沿用下表标注的历史快照。
 
@@ -144,5 +144,13 @@ S01–S09 首次发布快照（2026-12-07 09:09 UTC）：API/Worker 均为 healt
 - ebfa504：check 的 154 项单测、PG16 持久 CPU 证据传输及其余 S10 定向回归、97 条迁移 compiled smoke 通过。
 - 33f71d1：词汇质量阻断先复现；URL/代码保护及数字/缩写可翻译的 11 项定向单测通过。旧版“所有数字必须原样保留”的断言已随当前验收要求更新。
 - 临时 PG16 容器已删除。生产 API/Worker/PG 保持 healthy。前端生产镜像保持原版本。
+
+## 7. S10A 范围失效发布
+
+098 将批次成员新增、删除和批次可见性变更定位到相关范围，区分可读旧统计与必须拒读的旧版本。角色、来源政策与 monitor 配置变更仍使用保守全局权限版本。范围粒度允许同社区的不同主体同时失效。后续主体键、调度、租约和缓存列入 S10 B–E。
+
+- 隔离 PG16：共享成员新增后相关社区 stale、范围外 fresh；批次转私有后相关社区 not_ready。定向 5 项通过，常规 check 155 项单测通过；compiled smoke 应用 98 条迁移通过。
+- 生产发布前完成逻辑备份与 SHA-256 校验。升级后 API/Worker healthy，readyz 200；运行生产概览读函数，匿名 baseline30 / 7d 返回 fresh、49 条。生产使用存量只读验收，写入与撤权场景在隔离 PG16 执行。
+- 发布前后 48 条未决回执的状态、请求计数与 provider_state 聚合指纹一致。本次没有发起付费采集。
 
 历史设计与运行证据见 [归档](archive/README.md)。
