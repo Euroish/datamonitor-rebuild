@@ -1,8 +1,8 @@
 # 当前状态
 
-**源码：S01–S09 已实现。S07–S09 基于 main@b692192，用户已授权提交与部署。生产发布按 S10 执行。** 唯一实施计划为 [专业后端 V3](plans/backend-consolidation-v3.md)。
+**S01–S09 已提交并部署。生产代码为 main@c2ad818，API/Worker 镜像为 siftline-production:s01-s09-c2ad818。S10 生产拟真测试留给用户的新对话执行。** 唯一实施计划为 [专业后端 V3](plans/backend-consolidation-v3.md)。
 
-2026-12-07 07:34 UTC 只读核查：API/Worker 镜像为 s01-s03-b798ff5，主库已应用 90 条迁移，最新 090_research_failure_code.sql。该记录为本轮发布前快照，发布后的实际版本在完成部署后更新。内容与来源数量沿用下表标注的历史快照。
+2026-12-07 09:09 UTC 发布完成：API/Worker 均为 healthy，主库已应用 96 条迁移，最新 096_translation_tasks.sql。MTran 自托管并发为 8；Worker 的 SOURCE_NETWORK_ENABLED=false，继续关闭真实采集派发。后台预计算回填已启动。内容与来源数量沿用下表标注的历史快照。
 
 ## 1. 源码交付
 
@@ -47,7 +47,7 @@
 
 ## 3. 后续阶段
 
-- S07–S09：用户已授权提交与生产部署，更新至 096 迁移并启用 MTran 默认并发 8。
+- S07–S09：c2ad818 已提交并部署，091–096 六条新增迁移已应用，MTran 并发 8 已生效。
 - S10：部署后由用户在新对话启动生产存量拟真测试，验收首屏、混合异步负载与真实 MTran。直接使用生产现有数据，跳过虚拟环境、造数和数据库备份。
 - S11：用户主导前端产品与交互。
 
@@ -61,5 +61,8 @@
 - S07–S09：npm run check 通过，含 152 项单测、161 条路径/194 个操作的 OpenAPI 鉴权检查。隔离 PG16 的新阶段用例、Feed 范围与 RSS/翻译共 7 项通过。
 - S07–S09：npm run build 与 npm run smoke:compiled 通过；编译产物应用 96 条迁移，API/Worker 启动、失败清理、在途任务恢复及优雅关停通过。
 - 翻译收尾：unknown 显式重提回归通过，TypeScript 与定向 ESLint 通过。真实 MTran 负载、生产回填和性能验收归 S10 执行。
+
+- 最终 MTran 收口：npm run check 通过，含 153 项单测；八并发/第九项排队、重启/partial/unknown 重提、RSS/翻译三项定向 PG16 用例通过。96 条迁移 compiled smoke 通过。
+- 生产部署：2026-12-07 09:09 UTC，API/Worker healthy；容器 /readyz 与 /healthz 为 200；TLS 代理 /healthz 为 200，匿名 /api/v1/quotas/summary 为 401。用户授权本轮跳过数据库备份；本轮部署阶段保持生产大规模测试待执行。
 
 历史设计与运行证据见 [归档](archive/README.md)。
