@@ -41,6 +41,7 @@ export async function seedPrecomputedScopes(pool:Pool){
     await pool.query(`INSERT INTO intel_precompute_scope(key,audience_id,kind,subject,scope_json,priority,deep)
       SELECT v->>'key',(v->>'audience')::uuid,v->>'kind',v->>'subject',v->'scope',(v->>'priority')::int,(v->>'deep')::boolean FROM jsonb_array_elements($1) v
       ON CONFLICT(key) DO UPDATE SET scope_json=EXCLUDED.scope_json,deep=EXCLUDED.deep,priority=EXCLUDED.priority,
+        minimum_read_revision=CASE WHEN intel_precompute_scope.scope_json=EXCLUDED.scope_json THEN intel_precompute_scope.minimum_read_revision ELSE intel_precompute_scope.revision+1 END,
         seeded=CASE WHEN intel_precompute_scope.scope_json=EXCLUDED.scope_json THEN intel_precompute_scope.seeded ELSE false END,
         revision=intel_precompute_scope.revision+CASE WHEN intel_precompute_scope.scope_json=EXCLUDED.scope_json THEN 0 ELSE 1 END`,[JSON.stringify(rows)]);
   }
@@ -93,7 +94,14 @@ async function refreshBuckets(pool:Pool,row:ScopeRow,actor:Actor,abort?:AbortSig
 
 export async function refreshPrecomputedScope(pool:Pool,key:string,buildAnalysis?:PrecomputedAnalysisBuilder,abort?:AbortSignal){
   const {rows:[row]}=await pool.query<ScopeRow>('SELECT * FROM intel_precompute_scope WHERE key=$1',[key]);if(!row)return;
-  const actor=await actorFor(pool,row.audience_id),acl=await aclRevision(pool);
+  const acl=await aclRevision(pool),actor=await actorFor(pool,row.audience_id);
+  if(row.kind==='monitor'){
+    // A binding change bumps ACL immediately, but seed enumeration runs every ten minutes.
+    const live=await pool.query(`SELECT 1 FROM intel_monitor m WHERE id=$1 AND owner_user_id IS NOT DISTINCT FROM $2
+      AND (enabled OR config->>'bindingMode'='bind_existing') AND ARRAY(SELECT collection_source_id FROM intel_monitor_source WHERE monitor_id=m.id ORDER BY collection_source_id)=$3::uuid[]
+      AND (CASE WHEN config->>'bindingMode'='bind_existing' THEN config->'subreddits' END) IS NOT DISTINCT FROM $4::jsonb`,[row.subject,row.audience_id,row.scope_json.sourceIds,JSON.stringify(row.scope_json.communities)]);
+    if(!live.rowCount)fail(409,'Monitor scope awaiting reseed');
+  }
   if(!row.seeded||String(row.acl_revision)!==acl)await transaction(pool,db=>seedDirty(db,row,acl));
   await refreshBuckets(pool,row,actor,abort);
   const now=new Date(),deep=row.deep&&buildAnalysis&&(!row.analysis_refreshed_at||now.getTime()-row.analysis_refreshed_at.getTime()>=15*60000);
@@ -175,9 +183,10 @@ export async function readPrecomputedOverview(pool:Pool,actor:Actor,kind:'commun
   if(actor.allowedSourceIds!==null)return {schemaVersion:'analytics-v3',scopeCoverage:{state:'restricted',counts:null,reasonCode:'custom_source_scope'},freshness:{state:'not_ready',generatedAt:null},modules:[]};
   if(kind==='monitor')await loadMonitor(pool,actor,subject);
   const audience=actor.userId===GUEST?null:actor.userId,key=scopeKey(audience,kind,subject);
-  const {rows:[snapshot]}=await pool.query<{response_json:Record<string,unknown>;revision:string;current_revision:string;acl_revision:string;current_acl:string}>(`SELECT i.response_json,i.revision,s.revision current_revision,i.acl_revision,a.revision current_acl
+  const {rows:[snapshot]}=await pool.query<{response_json:Record<string,unknown>;revision:string;current_revision:string;safe_revision:boolean;acl_revision:string;current_acl:string}>(`SELECT i.response_json,i.revision,s.revision current_revision,i.revision>=s.minimum_read_revision safe_revision,i.acl_revision,a.revision current_acl
     FROM intel_insight_snapshot i JOIN intel_precompute_scope s ON s.key=i.scope_key CROSS JOIN intel_precompute_acl a WHERE i.scope_key=$1 AND i.window_days=$2`,[key,days]);
-  if(!snapshot||String(snapshot.acl_revision)!==String(snapshot.current_acl)||String(snapshot.revision)!==String(snapshot.current_revision))return {schemaVersion:'analytics-v3',scopeKey:key,scopeCoverage:{state:'not_ready',counts:null,reasonCode:snapshot?'input_changed':'backfill_pending'},freshness:{state:'not_ready',generatedAt:null},modules:[]};
+  if(!snapshot||String(snapshot.acl_revision)!==String(snapshot.current_acl)||!snapshot.safe_revision)return {schemaVersion:'analytics-v3',scopeKey:key,scopeCoverage:{state:'not_ready',counts:null,reasonCode:snapshot?'input_changed':'backfill_pending'},freshness:{state:'not_ready',generatedAt:null},modules:[]};
+  if(String(snapshot.revision)!==String(snapshot.current_revision))return {...snapshot.response_json,freshness:{...(snapshot.response_json.freshness as object),state:'stale'}};
   return snapshot.response_json;
 }
 

@@ -36,6 +36,19 @@ async function fixture(){
   return {...db,actor,sourceId,items,metadata};
 }
 
+test('S10A shared membership stales only the affected snapshot; privacy changes close it',async t=>{
+  const db=await fixture();t.after(db.close);await seedPrecomputedScopes(db.pool);
+  const {rows}=await db.pool.query<{key:string;subject:string}>("SELECT key,subject FROM intel_precompute_scope WHERE audience_id=$1 AND kind='community' AND subject IN ('technology','movies')",[db.actor.userId]);
+  assert.equal(rows.length,2);for(const row of rows)await refreshPrecomputedScope(db.pool,row.key);
+  const state=async(name:string)=>((await readPrecomputedOverview(db.pool,db.actor,'community',name,7)).freshness as {state:string}).state;
+  const {rows:[item]}=await db.pool.query('SELECT content_id FROM collection_batch_item LIMIT 1');
+  const {rows:[batch]}=await db.pool.query("INSERT INTO collection_batch(id,collection_source_id,label,visibility) VALUES($1,$2,'shared','shared') RETURNING id",[randomUUID(),db.sourceId]);
+  await db.pool.query('INSERT INTO collection_batch_item(batch_id,content_id) VALUES($1,$2)',[batch.id,item.content_id]);
+  assert.equal(await state('technology'),'stale');assert.equal(await state('movies'),'fresh');
+  await db.pool.query("UPDATE collection_batch SET visibility='private' WHERE id=$1",[batch.id]);
+  assert.equal(await state('technology'),'not_ready');assert.equal(await state('movies'),'fresh');
+});
+
 test('S07 fixed windows, exact union/authors/p90, persisted modules/evidence, old/new dirty keys and bind-only monitoring',async t=>{
   const db=await fixture();t.after(db.close);
   await seedPrecomputedScopes(db.pool);
