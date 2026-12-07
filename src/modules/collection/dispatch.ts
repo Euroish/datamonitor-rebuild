@@ -102,6 +102,7 @@ async function claimNextJob(
   cooledHosts: string[],
   hostCooldown?: Map<string, number>,
   providers?: readonly ContentProvider[],
+  automaticCollectionEnabled = true,
 ) {
   const apifyProviderList = listApifyProviderNames(providers);
   const kaixMaxConcurrent = providerMaxConcurrentRuns("kaix", providers) ?? 6;
@@ -113,6 +114,7 @@ async function claimNextJob(
           SELECT DISTINCT ON (j.collection_source_id) j.collection_source_id,j.id,j.status,j.purpose,j.provider,j.provider_state,
             j.next_run_at,j.lease_until,j.created_at
           FROM source_collection_job j WHERE j.status IN ('queued','retrying','running')
+            AND ($4::boolean OR (j.purpose<>'scheduled' AND NOT (j.request_json ? 'autoMonitorId')))
           ORDER BY j.collection_source_id,
             (j.status='running' AND j.lease_until>NOW()) DESC,
             (j.status='running' OR j.provider_state->>'runId' IS NOT NULL
@@ -143,7 +145,7 @@ async function claimNextJob(
             ))
           )
         ORDER BY ${dispatchOrder("head")},head.created_at,cs.id FOR UPDATE OF cs SKIP LOCKED LIMIT 1`,
-        [cooledHosts, kaixMaxConcurrent, apifyProviderList],
+        [cooledHosts, kaixMaxConcurrent, apifyProviderList, automaticCollectionEnabled],
       )
     ).rows[0];
     if (!candidate) return null;
@@ -344,6 +346,7 @@ async function admitJobDispatch(
 }
 
 export type WorkerHooks = {
+  automaticCollectionEnabled?: boolean;
   controlPool?: Pool;
   refreshCredentials?: () => Promise<void>;
   // Runs in the content transaction: a failed project attachment rolls back the page.
@@ -366,7 +369,7 @@ export async function workOnce(
   hooks: WorkerHooks = {},
 ) {
   if (signal?.aborted) return false;
-  const claim = await claimNextJob(pool, pruneCooldownHosts(hostCooldown), hostCooldown, providers);
+  const claim = await claimNextJob(pool, pruneCooldownHosts(hostCooldown), hostCooldown, providers, hooks.automaticCollectionEnabled);
   if (!claim) return false;
   const { source, job, token } = claim;
   const provider = providers.find((item) => item.capability.provider === job.provider && item.capability.platform === source.platform);
@@ -493,11 +496,11 @@ export function startWorker(pool: Pool, providers: ContentProvider[], onError?: 
 
   const heartbeat = (state: "active" | "stopped") =>
     (hooks.controlPool ?? pool).query(
-      `INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state)
-       VALUES('unified-collection',$1,now(),$2)
-       ON CONFLICT (id) DO UPDATE SET started_at=EXCLUDED.started_at,last_heartbeat_at=EXCLUDED.last_heartbeat_at,state=EXCLUDED.state
+      `INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state,enabled_providers)
+       VALUES('unified-collection',$1,now(),$2,$3)
+       ON CONFLICT (id) DO UPDATE SET started_at=EXCLUDED.started_at,last_heartbeat_at=EXCLUDED.last_heartbeat_at,state=EXCLUDED.state,enabled_providers=EXCLUDED.enabled_providers
        WHERE source_worker_heartbeat.started_at<=EXCLUDED.started_at`,
-      [startedAt, state],
+      [startedAt, state, providers.filter(p=>p.capability.enabled).map(p=>p.capability.provider)],
     ).catch((error) => onError?.(error));
 
   const reportLiveness = async () => {
@@ -511,7 +514,7 @@ export function startWorker(pool: Pool, providers: ContentProvider[], onError?: 
     let scanAt = 0;
     while (!controller.signal.aborted) {
       await hooks.refreshCredentials?.();
-      if (leader && Date.now() >= scanAt) {
+      if (leader && hooks.automaticCollectionEnabled !== false && Date.now() >= scanAt) {
         scanAt = Date.now() + 5000;
         const scheduled = await scheduleDueSourcesOnce(pool, providers).catch((error) => {
           onError?.(error);

@@ -19,6 +19,7 @@ import { collectionDemand } from "./demand";
 import { batchMembership, type RequireWritableProject } from "./batches";
 import { enqueueOnDemandCollection } from "./managed";
 import { sourceSelect } from "./sql";
+import { collectionWorkerDisabled } from "./worker-capabilities";
 import {
   collectionRequestRestriction,
   compiledQueryRestriction,
@@ -147,6 +148,9 @@ async function collectProviderRunBlockers(
   const blockers: Restriction[] = [];
   const diag = providerDiagnosticBlocker(providerName, provider, getCredentialState, health);
   if (diag) blockers.push(diag);
+  if (await collectionWorkerDisabled(pool,providerName)) {
+    blockers.push({code:"network_disabled",message:`Collection worker has disabled provider ${providerName}`});
+  }
   if (isViewer && !effective.allowedProviders.includes(providerName)) {
     blockers.push({ code: "source_access", message: `Provider ${providerName} is not enabled for ${effective.planTier} tier` });
   }

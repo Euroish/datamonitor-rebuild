@@ -45,11 +45,13 @@ export async function main() {
     started.push(() => research.stop());
     const precomputed=startPrecomputedWorker(pool,(db,actor,scope,key,signal)=>buildPrecomputedAnalysis(db,actor,scope,key,cpu,signal),onError);
     started.push(()=>precomputed.stop());
-    const monitors = startMonitorRefreshWorker(pool, providers, onError);
+    const automaticCollectionEnabled = process.env.SOURCE_AUTOMATIC_COLLECTION_ENABLED !== "false";
+    const monitors = startMonitorRefreshWorker(pool, providers, onError, automaticCollectionEnabled);
     started.push(() => monitors.stop());
     const collection = startWorker(pool, providers, onError, {
       cpuExecutor: cpu,
       controlPool: control,
+      automaticCollectionEnabled,
       refreshCredentials: () => vault.reload(),
       onProjectBatchCommitted: attachBatchToProjectInTx,
       authorizeScheduledSourceDispatch,

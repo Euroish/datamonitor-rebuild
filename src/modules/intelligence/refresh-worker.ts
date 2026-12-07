@@ -24,6 +24,7 @@ export function startMonitorRefreshWorker(
   pool: Pool,
   providers: ContentProvider[],
   onError?: (error: unknown) => void,
+  automaticCollectionEnabled = true,
 ) {
   let stopped = false;
   let signaled = false;
@@ -68,7 +69,7 @@ export function startMonitorRefreshWorker(
             onError?.(error);
           }
         }
-        const sources = await pendingHydrationSources(pool, [...hydrationFailures.keys()]);
+        const sources = automaticCollectionEnabled ? await pendingHydrationSources(pool, [...hydrationFailures.keys()]) : [];
         full ||= sources.length === batchSize;
         for (const id of sources) {
           if (stopped) break;

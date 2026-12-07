@@ -18,6 +18,7 @@ import { normalizeScope } from "../../shared/analytics-scope";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { withResearchRead } from "./read-gate";
+import { renewResearchLease } from "./lease";
 import type { CpuExecutor, CpuJob } from "../../platform/cpu-executor";
 import { MODULE_METHODS, MODULE_ORDER, type ModuleOutput } from "./analytics-engine";
 import { analyticsHash, exactAnalyticsModule, loadAnalyticsInput, prepareAnalyticsFeatures, validateAnalyticsInput, type AnalyticsInput } from "./analytics-input";
@@ -30,7 +31,12 @@ type Row = { id:string; task_type:string; status:string; scope_hash:string; scop
   lease_token:string; retry_count:number; sample_count:number; progress_pct:number; progress_stage:string; input_fingerprint:string|null;
   expires_at:Date; created_at:Date; finished_at:Date|null; error_message:string|null; request_hash:string };
 const identityActor=(row:Row):Actor=>({userId:row.execution_user_id,sessionId:row.execution_session_id,role:row.execution_role,clientKind:"browser",email:"",scopes:[],allowedSourceIds:null});
-const failure=(error:unknown,stage:string)=>({code:(error as {code?:string}).code??((error as {statusCode?:number}).statusCode===409?"input_changed":"execution_failed"),stage,retryable:true});
+const failure=(error:unknown,stage:string)=>{
+  const value=error as {code?:unknown;name?:string;statusCode?:number};
+  const code=value.name==="AbortError"?"cancelled":value.name==="TimeoutError"?"execution_timeout":
+    typeof value.code==="string"?value.code:value.statusCode===409?"input_changed":"execution_failed";
+  return {code,stage,retryable:true};
+};
 function initialSummary(body:CreateAnalyticsRun):Summary {return {modules:MODULE_ORDER.filter(id=>body.modules.some(m=>m.id===id)).map(id=>{
   const module=body.modules.find(m=>m.id===id)!;return {moduleId:id,parameters:module.parameters,methodVersion:MODULE_METHODS[id],status:"queued",resultId:null,cacheHit:false,error:null};})};}
 async function loadOwned(db:Pool|PoolClient,actor:Actor,id:string,lock=false) {
@@ -94,12 +100,11 @@ export function createAnalyticsRuntime(pool:Pool,control:Pool,cpu:CpuExecutor,on
   async function execute(row:Row,token:string){
     const controller=new AbortController();controllers.set(row.id,controller);
     let renewal:Promise<unknown>|undefined;
-    const heartbeat=setInterval(()=>{if(renewal)return;renewal=control.query(`UPDATE intel_research_task SET lease_until=clock_timestamp()+interval '30 seconds'
-      WHERE id=$1 AND status='running' AND lease_token=$2 AND lease_until>clock_timestamp()`,[row.id,token]).then(r=>{if(!r.rowCount)controller.abort();},()=>controller.abort()).finally(()=>{renewal=undefined;});},5000);heartbeat.unref();
+    const heartbeat=setInterval(()=>{if(renewal)return;renewal=renewResearchLease(control,row.id,token).then(valid=>{if(!valid)controller.abort();},()=>controller.abort()).finally(()=>{renewal=undefined;});},5000);heartbeat.unref();
     try{
       if(row.task_type==="cpu_job"){
         const job=row.config_json as unknown as CpuJob<unknown>;
-        const result=await cpu.run({...job,lane:"background",preAdmitted:true},controller.signal);
+        const result=await cpu.run({...job,preAdmitted:true},controller.signal);
         await control.query(`UPDATE intel_research_task SET status='succeeded',summary_json=$3,progress_pct=100,finished_at=now(),lease_token=NULL,lease_until=NULL WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp()`,[row.id,token,JSON.stringify({value:result})]);return;
       }
       const actor=await refreshBrowserActor(pool,identityActor(row));

@@ -19,6 +19,7 @@ import { fail } from "../../shared/errors";
 import { CpuExecutorBusyError, type CpuExecutor } from "../../platform/cpu-executor";
 import { transaction } from "../../storage/db";
 import { withResearchRead } from "./read-gate";
+import { renewResearchLease } from "./lease";
 import { createPgNotifier, notifyChannel } from "../../platform/pg-notify";
 import { refreshBrowserActor, refreshMachineActor } from "../access/index";
 import { contentVisibility } from "../collection/index";
@@ -337,11 +338,8 @@ async function executeClaimedTask(
   let renewal: Promise<void> | undefined;
   const heartbeat = setInterval(() => {
     if (renewal) return;
-    renewal = controlPool.query(
-      `UPDATE intel_research_task SET lease_until=clock_timestamp()+interval '30 seconds'
-       WHERE id=$1 AND status='running' AND retry_count=$2 AND lease_token=$3 AND lease_until>clock_timestamp()`,
-      [taskId, retryCount, token],
-    ).then(result => { if (!result.rowCount) controller.abort(); }, () => { controller.abort(); })
+    renewal = renewResearchLease(controlPool, taskId, token)
+      .then(valid => { if (!valid) controller.abort(); }, () => { controller.abort(); })
       .finally(() => { renewal = undefined; });
   }, 5000);
   heartbeat.unref();

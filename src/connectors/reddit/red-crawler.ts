@@ -52,7 +52,7 @@ function fullname(value: unknown, prefix: "t1" | "t3") {
   return /^[a-z0-9]{2,32}$/.test(id) ? `${prefix}_${id}` : null;
 }
 
-function normalize(row: RedditRow, sourceId: string, fetchedAt: string, runId: string, kindHint: "post" | "comment", postId?: string): CollectedContent {
+function normalize(row: RedditRow, sourceId: string, fetchedAt: string, runId: string, kindHint: "post" | "comment", postId?: string, communityHint?: string): CollectedContent {
   const prefix = kindHint === "comment" ? "t1" : "t3";
   const id = fullname(row.id, prefix) ?? fullname(row.name, prefix);
   const time = Date.parse(row.createdAt ?? row.created_at ?? "");
@@ -62,7 +62,7 @@ function normalize(row: RedditRow, sourceId: string, fetchedAt: string, runId: s
   const permalink = text(row.permalink);
   const root = kind === "comment" ? fullname(row.postInfo?.id ?? row.post_id ?? postId, "t3") : null;
   const handle = text(row.authorInfo?.name ?? row.author ?? row.authorName)?.replace(/^u\//, "");
-  const community = text(row.subreddit?.prefixedName ?? (typeof row.postInfo?.subreddit === "object" ? row.postInfo.subreddit.prefixedName : row.postInfo?.subreddit) ?? permalink?.match(/^\/r\/([^/]+)/i)?.[1])?.replace(/^r\//i, "").toLowerCase();
+  const community = text(row.subreddit?.prefixedName ?? (typeof row.postInfo?.subreddit === "object" ? row.postInfo.subreddit.prefixedName : row.postInfo?.subreddit) ?? permalink?.match(/^\/r\/([^/]+)/i)?.[1] ?? communityHint)?.replace(/^r\//i, "").toLowerCase();
   if (!community) throw new ContentProviderError("red_crawler record has no subreddit", false);
   const references: ContentReference[] = [];
   const parentId = row.parent?.id ?? row.parent_id;
@@ -74,7 +74,7 @@ function normalize(row: RedditRow, sourceId: string, fetchedAt: string, runId: s
       references.push({ relation, kind: target.startsWith("t1_") ? "comment" : "post", externalId: target });
     }
   }
-  const body = text(row.content?.markdown ?? row.body ?? row.content?.preview);
+  const body = text(row.content?.markdown ?? row.body ?? row.text ?? row.content?.preview);
   const deleted = body === "[deleted]";
   const removed = body === "[removed]" || Boolean(row.removedByCategory ?? row.removed_by_category ?? row.is_removed);
   const postUrl = permalink?.startsWith("/r/") ? `https://www.reddit.com${permalink}` :
@@ -232,7 +232,7 @@ export function redCrawler(
       if (!Array.isArray(rows) || rows.length > chunkSize) throw new ContentProviderError("Invalid red_crawler dataset", false);
       const fetchedAt = new Date().toISOString();
       const kind = post || (target.type === "search" && request.source.contentKind === "comment") ? "comment" : "post";
-      const items = rows.map((row) => normalize(row, request.source.id, fetchedAt, runId, kind, post ? target.postId : undefined))
+      const items = rows.map((row) => normalize(row, request.source.id, fetchedAt, runId, kind, post ? target.postId : undefined, target.type === "community" ? target.community : undefined))
         .filter((item) => post || (item.publishedAt! >= request.from && item.publishedAt! < request.to))
         .filter((item) => passesRedditEngagementFilters(item, target));
       const hasMore = rows.length === chunkSize;

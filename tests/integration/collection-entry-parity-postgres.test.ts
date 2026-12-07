@@ -234,7 +234,30 @@ test("PG16 collection entry parity: constraints, atomic rejection, and relative-
     assert.equal((await sourceState()).schedule.enabled, true);
   });
 
+  await t.test("worker-disabled providers block previews and both collection entries before quota reservation", async () => {
+    await db.pool.query(`INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state,enabled_providers)
+      VALUES('unified-collection',now(),now(),'active','{}')`);
+    try {
+      await db.pool.query("UPDATE collection_source SET primary_provider='kaix',state='active' WHERE id=$1",[sourceId]);
+      await db.pool.query("UPDATE intel_monitor SET enabled=true,daily_item_budget=10000 WHERE id=$1",[monitorId]);
+      const to=new Date().toISOString(),from=new Date(Date.now()-3600000).toISOString();
+      const preview=await app.inject({method:"POST",url:"/v1/research/collection-plans/preview",headers:owner,
+        payload:{sourceId,from,to,limit:10}});
+      assert.equal(preview.statusCode,200,preview.body);
+      assert.match(preview.body,/Collection worker has disabled provider kaix/);
+      const direct=await app.inject({method:"POST",url:`/v1/sources/${sourceId}/collect`,headers:{...owner,"idempotency-key":"worker-disabled"},payload:{from,to,limit:10}});
+      assert.equal(direct.statusCode,503,direct.body);
+      const monitor=await collect(owner,"monitor-worker-disabled",{lookbackHours:1,limitPerSource:10});
+      assert.equal(monitor.statusCode,503,monitor.body);
+      assert.equal((await db.pool.query("SELECT 1 FROM source_collection_job")).rowCount,0);
+      assert.equal((await db.pool.query("SELECT 1 FROM user_provider_usage")).rowCount,0);
+      await db.pool.query("UPDATE source_worker_heartbeat SET enabled_providers='{kaix}'");
+      assert.equal((await collect(owner,"worker-enabled",{lookbackHours:1,limitPerSource:10})).statusCode,200);
+    } finally {await db.pool.query("DELETE FROM source_worker_heartbeat");}
+  });
+
   await t.test("scheduled dispatch enforces the cross-provider social ceiling before any charge", async () => {
+    await db.pool.query("UPDATE source_global_budget SET daily_social_item_ceiling=20000 WHERE id='default'");
     const monitored = await app.inject({ method: "POST", url: "/v1/intelligence/monitors", headers: owner,
       payload: { kind: "community_bundle", name: "Global budget", config: { platforms: ["reddit"], subreddits: ["global_budget"] } } });
     assert.equal(monitored.statusCode, 200, monitored.body);

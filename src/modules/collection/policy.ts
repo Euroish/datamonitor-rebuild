@@ -8,6 +8,7 @@ import { PlanPolicyInput, UserQuotaOverrideInput, type UserQuotaOverride } from 
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
+import { collectionWorkerDisabled } from "./worker-capabilities";
 import {
   getUserQuotaRecord,
   getUserRoleStatus,
@@ -117,6 +118,7 @@ export async function admitViewerCollection(
     to?: string;
   },
 ) {
+  if (await collectionWorkerDisabled(client,req.provider)) fail(503, `Collection worker has disabled provider ${req.provider}`);
   const effective = await loadEffectivePolicyForUser(client, actor.userId, true);
 
   if (actor.role !== "owner" && req.useFallback && !effective.allowProviderChoice) {
