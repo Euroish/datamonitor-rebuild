@@ -1,6 +1,6 @@
 # 当前状态
 
-**生产当前为 S10B：源码 1e68fcd，API/Worker 镜像 siftline-production:s10b-1e68fcd，迁移 098。第三轮生产结果见第 9 节。以下第二轮拟真数据来自升级前的 33f71d1 / 097。5k 分析、矩阵与 Kaix/Red Crawler/RSS 链路通过对应复测。验收继续阻塞于预计算失效与主体键、X 供应商 503/unknown，以及心跳尾延迟验收。** 唯一实施计划为 [专业后端 V3](plans/backend-consolidation-v3.md)。
+**生产当前为 S10B：源码 1e68fcd，API/Worker 镜像 siftline-production:s10b-1e68fcd，迁移 098。第三轮生产结果见第 9 节。48/48 次概览读取为 fresh；4 个活跃监测任务的 7 天概览都缺少深分析模块。下一步是 S10C：定位模块在调度、生成或发布的哪一步缺失。** 唯一实施计划为 [专业后端 V3](plans/backend-consolidation-v3.md)。
 
 S01–S09 首次发布快照（2026-12-07 09:09 UTC）：API/Worker 均为 healthy，主库已应用 96 条迁移，最新 096_translation_tasks.sql。MTran 自托管并发为 8；Worker 的 SOURCE_NETWORK_ENABLED=false，继续关闭真实采集派发。后台预计算回填已启动。内容与来源数量沿用下表标注的历史快照。
 
@@ -43,12 +43,12 @@ S01–S09 首次发布快照（2026-12-07 09:09 UTC）：API/Worker 均为 healt
 | 付费阻塞 | AskHistorians 保持未决；旧 X 任务 4bcc44a9-3afd-4881-8986-4212ba2ee995 保持 unknown |
 | 注册 | 邮件与公开注册开关 false；Resend Key、Turnstile Secret 待配置 |
 
-生产快照中的旧配额、单进程与 Rollup 缺陷由 S01–S06 源码处理。本轮按用户授权跳过数据库备份，执行迁移和 API/Worker 更新。生产运维步骤见 [运行手册](plans/production-readiness.md)。
+生产快照中的旧配额、单进程与 Rollup 缺陷由 S01–S06 源码处理。S01–S09 首次发布按当次授权跳过备份；S10A/B 发布前均完成备份。生产运维步骤见 [运行手册](plans/production-readiness.md)。
 
 ## 3. 后续阶段
 
 - S07–S09：c2ad818 已提交并部署，091–096 六条新增迁移已应用，MTran 并发 8 已生效。
-- S10：两轮生产存量测试与定向修复已完成，最新记录见第 6 节。后续按 V3 Phase 6 实施 A–E：范围失效、monitor 主体、调度收敛、租约、精确缓存。前四项有生产现象；缓存项来自源码审查，待隔离 PG16 复现。X unknown 保持待对账。翻译按成功率验收，继续使用 MTran。
+- S10：A/B 已发布。C 验收普通用户的预计算与按需分析；D 测实际续租尾延迟；E 在隔离 PG16 复现精确结果缓存问题。X unknown 保持待对账。翻译按成功率验收，继续使用 MTran。
 - S11：待 S10 通过，再统一三条分析路径的指标、证据与性能契约，交付消费验收；用户主导前端产品与交互。
 
 ## 4. 验证记录

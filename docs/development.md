@@ -72,7 +72,7 @@ npm run test:postgres -- tests/integration/s07-s09-postgres.test.ts tests/integr
 
 ### S10 生产拟真验收
 
-两轮已执行的生产基线见[状态页](status.md)。按[V3 Phase 6 与 Phase 7](plans/backend-consolidation-v3.md)先修复再验收。SQL、权限与调度回归使用临时 PG16；生产只读存量做分析对照，不写夹具。最终候选按原负载组合记录业务就绪率、已就绪延迟、队列年龄、实际续租与整机资源。生产发布按运行手册执行；每次真实付费采集单独授权。
+已执行的生产负载与结果见[状态页](status.md)。拟真主流程使用普通用户自己的授权范围；管理员跨所有者读取单列为权限回归。按[V3 Phase 6 与 Phase 7](plans/backend-consolidation-v3.md)先修复再验收。SQL、权限与调度回归使用临时 PG16；生产只读存量做分析对照，不写夹具。最终候选按原负载组合记录业务就绪率、已就绪延迟、队列年龄、实际续租与整机资源。生产发布按运行手册执行；每次真实付费采集单独授权。
 
 ## 3. 启动与运维入口
 

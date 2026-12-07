@@ -2,7 +2,7 @@
 
 **V3 建设专业数据分析底座。** 后端保留七类分析模块和完整自定义 Scope。预计算层、即时聚合和深度分析引擎共用数据口径。
 
-当前源码已完成 S01–S09，包括持久预计算、固定 Feed 轮次与翻译 Worker。生产双入口镜像与迁移事实见状态页；本轮源码发布按 S10 执行。下文分别标明源码实现和后续目标。生产快照见 [状态](status.md)。实施顺序见 [V3 总方案](plans/backend-consolidation-v3.md)。
+当前源码已完成 S01–S09，包括持久预计算、固定 Feed 轮次与翻译 Worker。API 与 Worker 分开运行。生产版本、迁移与验收结果见[状态](status.md)。实施顺序见 [V3 总方案](plans/backend-consolidation-v3.md)。
 
 ## 1. 当前实现
 
