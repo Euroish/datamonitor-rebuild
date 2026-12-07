@@ -108,6 +108,8 @@ services:
     init: true
     stop_grace_period: 155s
     environment: *app-environment
+    networks:
+      default: {}
     depends_on:
       db:
         condition: service_healthy
