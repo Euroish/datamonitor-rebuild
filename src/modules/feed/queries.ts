@@ -22,6 +22,11 @@ export interface FeedCandidateRow {
   sourceTier: "T1" | "T1_5" | "T2";
   sourceGroup: string | null;
   sourceLane: string;
+  publisher?: string;
+  readerType?: string;
+  gaming?: boolean;
+  dailyFrequency?: number;
+  completeness?: string;
   readerPolicy?: string;
   communityName: string | null;
   flair: string | null;
@@ -135,6 +140,8 @@ function mapCandidateRow(row: import("pg").QueryResultRow): FeedCandidateRow {
     firstFetchedAt: row.first_seen_at.toISOString(),
     sourceId: row.collection_source_id,
     sourceLabel: row.source_label,
+    publisher: row.reader_publisher ?? undefined, readerType:row.reader_type ?? undefined,
+    gaming:row.gaming, dailyFrequency:Number(row.posts14 ?? 0)/14, completeness:row.completeness,
     sourceTier: row.source_tier,
     sourceGroup: row.source_group ?? null,
     sourceLane: row.feed_lane ?? "discussion",
@@ -164,6 +171,7 @@ export async function queryFeedCandidates(
     seed?: string;
     contentIds?: string[];
     readerPolicy?: string;
+    editorial?: boolean;
     topic?: string;
     platform?: ContentPlatform;
     channelScope?: ChannelScope;
@@ -221,6 +229,7 @@ export async function queryFeedCandidates(
        SELECT DISTINCT ON (c.id)
          c.id,c.source_id platform_id,c.created_at_source,c.first_seen_at,c.engagement_score,c.velocity_score,
          cs.id collection_source_id,cs.label source_label,cs.tier source_tier,cs.source_group,cs.feed_lane,cs.reader_policy,
+         cs.reader_publisher,cs.reader_type,'gaming'=ANY(cs.tags) gaming,
          CASE WHEN cs.reader_policy='updates' AND c.title ~* '(alpha|beta|\\mrc[0-9]|nightly|prerelease)'
            THEN cs.id::text || ':' || to_char(COALESCE(c.created_at_source,c.first_seen_at) AT TIME ZONE 'UTC','YYYY-MM-DD')
            ELSE c.id::text END release_group
@@ -230,11 +239,11 @@ export async function queryFeedCandidates(
        JOIN collection_source cs ON cs.id = d.collection_source_id
        WHERE c.availability = 'available'
          AND c.kind IN ('post', 'article')
-         AND COALESCE(c.created_at_source, c.first_seen_at) >= $12::timestamptz - ($3::integer * interval '1 hour')
+         AND COALESCE(c.created_at_source, c.first_seen_at) >= $12::timestamptz - (GREATEST($3::integer,${input.editorial && !input.contentIds ? 336 : 0}) * interval '1 hour')
          AND COALESCE(c.created_at_source, c.first_seen_at) < $12::timestamptz
          AND c.first_seen_at <= $12::timestamptz
          AND ($14::uuid[] IS NULL OR c.id=ANY($14))
-         AND ($15::text IS NULL OR cs.reader_policy=$15)
+         AND ($15::text IS NULL OR cs.reader_policy=$15 ${input.editorial ? "OR cs.reader_policy='media'" : ''})
          AND cs.state = 'active'
          AND cs.feed_lane = ANY($2::text[])
          AND ($1::uuid[] IS NULL OR cs.id = ANY($1))
@@ -247,20 +256,23 @@ export async function queryFeedCandidates(
          AND ($10::text IS NULL OR c.language = $10)${scopeSql}${followingSql}${visSql}
        ORDER BY c.id, (CASE cs.tier WHEN 'T1' THEN 3 WHEN 'T1_5' THEN 2 ELSE 1 END) DESC, cs.id
      ), releases AS (
-       SELECT *,row_number() OVER(PARTITION BY release_group ORDER BY COALESCE(created_at_source,first_seen_at) DESC,id) release_rank FROM visible
+       SELECT *,count(*) FILTER (WHERE COALESCE(created_at_source,first_seen_at)>=$12::timestamptz-interval '14 days')
+         OVER(PARTITION BY collection_source_id) posts14,row_number() OVER(PARTITION BY release_group ORDER BY COALESCE(created_at_source,first_seen_at) DESC,id) release_rank FROM visible
      ), layered AS (
        SELECT v.*, CASE
          WHEN COALESCE(created_at_source,first_seen_at)>=$12::timestamptz-interval '72 hours' THEN 0
          WHEN COALESCE(created_at_source,first_seen_at)>=$12::timestamptz-interval '7 days' THEN 1
          WHEN COALESCE(created_at_source,first_seen_at)>=$12::timestamptz-interval '30 days' THEN 2 ELSE 3 END AS age_layer
-       FROM releases v WHERE release_rank=1
+       FROM releases v WHERE release_rank=1 AND COALESCE(created_at_source,first_seen_at)>=$12::timestamptz-($3::integer * interval '1 hour')
      ), shortlist AS (
-       SELECT *,row_number() OVER(PARTITION BY age_layer ORDER BY md5(id::text || $13::text)) layer_rank FROM layered
+       SELECT *,row_number() OVER(PARTITION BY age_layer ORDER BY
+           ${input.editorial ? "CASE reader_type WHEN 'deep_essay' THEN 30 WHEN 'indie_blog' THEN 28 WHEN 'curated_digest' THEN 27 WHEN 'visual_story' THEN 23 ELSE 14 END / log(2::numeric+GREATEST(0,posts14/14.0-1)) DESC," : ''}md5(id::text || $13::text)) layer_rank,
+         row_number() OVER(PARTITION BY source_group ORDER BY age_layer,engagement_score DESC,md5(id::text || $13::text)) domain_rank FROM layered
      ), picked AS (
-       SELECT * FROM shortlist ORDER BY layer_rank,age_layer LIMIT $11
+       SELECT * FROM shortlist ORDER BY ${input.editorial ? "(domain_rank<=8) DESC," : ""}layer_rank,age_layer,id LIMIT $11
      )
      SELECT v.*,s.code platform,c.kind,c.external_id,c.title,c.clean_excerpt,c.url,c.permalink,c.language,
-       c.content_media,c.author_handle,c.content_author->>'handle' author_fallback,
+       c.platform_details->>'textCompleteness' completeness,c.content_media,c.author_handle,c.content_author->>'handle' author_fallback,
        c.content_author->>'displayName' author_json_name,c.content_author->>'avatarUrl' author_json_avatar,
        c.community_name,c.platform_details->>'flair' flair,c.card_layout,c.intent_tag,c.hashtags,c.has_media,c.primary_media_url,c.external_domain,
        c.metric_score,c.metric_comments,c.metric_views,c.metric_likes,c.metric_reposts,c.upvote_ratio,c.discussion_ratio,
@@ -376,7 +388,7 @@ export async function loadTopCommentsForPosts(
   pool: Pool | PoolClient,
   actor: Actor,
   posts: ReadonlyArray<{ id: string; platformId: string; kind: string; externalId: string }>,
-  maxPerPost = 2,
+  maxPerPost = 1,
   visibility?: BatchMembership,
 ): Promise<Map<string, TopCommentPreview[]>> {
   const result = new Map<string, TopCommentPreview[]>();
@@ -433,7 +445,9 @@ export async function loadTopCommentsForPosts(
            PARTITION BY m.post_id
            ORDER BY m.engagement_score DESC, m.sort_score DESC, m.comment_id
          ) AS rn
-       FROM matched m
+       FROM matched m JOIN content detail ON detail.id=m.comment_id
+       WHERE length(trim(detail.body_text))>=12 AND lower(trim(detail.body_text)) NOT IN ('[removed]','[deleted]')
+         AND COALESCE(detail.author_handle,detail.content_author->>'handle','') !~* '(automoderator|bot$)'
      )
      SELECT
        r.post_id,

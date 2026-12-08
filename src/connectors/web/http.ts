@@ -1,8 +1,10 @@
 import { Resolver } from "node:dns/promises";
 import { request } from "node:https";
 import { BlockList, isIP } from "node:net";
-import { promisify } from "node:util";
-import { gunzip } from "node:zlib";
+import { pipeline } from "node:stream/promises";
+import { Transform, Writable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
+import { createGunzip } from "node:zlib";
 import { ContentProviderError } from "../shared/content-provider.interface";
 
 const reserved = new BlockList();
@@ -16,7 +18,7 @@ globalV6.addSubnet("2000::", 3, "ipv6");
 for (const [network, prefix] of [["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["3fff::", 20]] as const)
   reserved.addSubnet(network, prefix, "ipv6");
 
-const decodeGzip = promisify(gunzip);
+type ReadPolicy = { maxBytes?: number; allowRedirect?: (url: URL) => boolean; onText?: (chunk:string)=>void };
 const maxResponseBytes = 2 * 1024 * 1024;
 const trackingParams = new Set([
   "fbclid", "gclid", "igshid", "mc_cid", "mc_eid", "ref", "ref_src", "spm", "ved", "si",
@@ -27,6 +29,7 @@ export type ReadPage = (
   signal?: AbortSignal,
   headers?: Record<string, string>,
   timeoutMs?: number,
+  policy?: ReadPolicy,
 ) => Promise<{ body: string; status: number; etag?: string; modified?: string; url?: string }>;
 
 export function isPublicIp(ip: string): boolean {
@@ -36,11 +39,11 @@ export function isPublicIp(ip: string): boolean {
   return false;
 }
 
-export function httpsUrl(raw: string, base?: string): URL | null {
+function publicUrl(raw: string, base?: string, article = false): URL | null {
   try {
     const url = new URL(raw, base);
     if (
-      url.protocol !== "https:" || url.username || url.password || url.port ||
+      (url.protocol !== "https:" && !(article && url.protocol === "http:")) || url.username || url.password || url.port ||
       !url.hostname.includes(".") || isIP(url.hostname)
     ) return null;
     url.hash = "";
@@ -50,8 +53,10 @@ export function httpsUrl(raw: string, base?: string): URL | null {
   }
 }
 
+export function httpsUrl(raw: string, base?: string) { return publicUrl(raw, base); }
+
 export function canonicalizeUrl(raw: string, base?: string, stripTracking = true): URL | null {
-  const url = httpsUrl(raw, base);
+  const url = publicUrl(raw, base, true);
   if (!url) return null;
   if (stripTracking) {
     for (const key of [...url.searchParams.keys()]) {
@@ -68,7 +73,7 @@ export async function read(
   parent?: AbortSignal,
   headers?: Record<string, string>,
   timeoutMs = 10000,
-  policy: { maxBytes?: number; allowRedirect?: (url: URL) => boolean } = {},
+  policy: ReadPolicy = {},
 ) {
   const clamped = Math.min(15000, Math.max(3000, Number.isFinite(timeoutMs) ? timeoutMs : 10000));
   const timer = AbortSignal.timeout(clamped);
@@ -87,7 +92,7 @@ export async function read(
       if (!addresses.every(isPublicIp)) {
         throw new ContentProviderError("Web source address is not public", false);
       }
-      const response = await requestPage(url, addresses[0], signal, headers, policy.maxBytes ?? maxResponseBytes);
+      const response = await requestPage(url, addresses[0], signal, headers, policy);
       if (!response.location) return { ...response, url: url.href };
       const next = httpsUrl(response.location, url.href);
       if (!next || hop === 3 || policy.allowRedirect?.(next) === false)
@@ -104,7 +109,7 @@ export async function read(
   }
 }
 
-function requestPage(url: URL, ip: string, signal: AbortSignal, headers: Record<string, string> | undefined, maxBytes: number) {
+function requestPage(url: URL, ip: string, signal: AbortSignal, headers: Record<string, string> | undefined, policy: ReadPolicy) {
   const family = isIP(ip);
   return new Promise<{ body: string; status: number; etag?: string; modified?: string; location?: string }>(
     (resolve, reject) => {
@@ -135,22 +140,28 @@ function requestPage(url: URL, ip: string, signal: AbortSignal, headers: Record<
               `Web source returned HTTP ${status}`, status === 429 || status >= 500, delay, status,
             );
           }
-          const chunks: Buffer[] = [];
-          let bytes = 0;
-          for await (const chunk of response) {
-            bytes += chunk.length;
-            if (bytes > maxBytes) throw new ContentProviderError("Web source response exceeds its size limit", false);
-            chunks.push(chunk);
-          }
-          const body = Buffer.concat(chunks, bytes);
-          const decoded = status === 200 && response.headers["content-encoding"] === "gzip"
-            ? await decodeGzip(body, { maxOutputLength: maxBytes }).catch(() => {
-              throw new ContentProviderError("Invalid or oversized gzip response", false);
-            })
-            : body;
+          const wireLimit=policy.maxBytes ?? maxResponseBytes;
+          const decodedLimit=policy.onText ? 16*1024*1024 : wireLimit;
+          let received=0, decoded=0, body="";
+          const meter=new Transform({transform(chunk:Buffer,_encoding,done){
+            received+=chunk.length;
+            done(received>wireLimit ? new ContentProviderError("Web source transfer exceeds size limit",false) : null,chunk);
+          }});
+          const decoder=new StringDecoder("utf8");
+          const emit=(s:string)=>{if(policy.onText)policy.onText(s);else body+=s;};
+          const sink=new Writable({write(chunk:Buffer,_encoding,done){
+            decoded+=chunk.length;
+            try {
+              if(decoded>decodedLimit)throw new ContentProviderError("Web source decoded response exceeds size limit",false);
+              emit(decoder.write(chunk));done();
+            }catch(error){done(error as Error);}
+          }});
+          const streams=status===200 && response.headers["content-encoding"]==="gzip" ? [meter,createGunzip()] : [meter];
+          await pipeline([response,...streams,sink],{signal});
+          emit(decoder.end());
           signal.throwIfAborted();
           resolve({
-            body: decoded.toString("utf8"), status,
+            body, status,
             etag: response.headers.etag, modified: response.headers["last-modified"],
           });
         } catch (error) {

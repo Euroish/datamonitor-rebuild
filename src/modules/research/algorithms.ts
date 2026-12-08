@@ -3,7 +3,7 @@ import type {
   L3TopicItem,
   L3TopicSummary,
 } from "../../../packages/contracts/src/research";
-import { cleanTextForAnalysis, tokenizeClauses } from "../../shared/text/analysis";
+import { analysisExcerpt, tokenizeClauses } from "../../shared/text/analysis";
 import { runSparseNmf, NMF_METHOD_VERSION } from "../../platform/nmf";
 import { scoreBilingualSentiment, SENTIMENT_ALGO_VERSION } from "../../shared/text/sentiment";
 
@@ -111,7 +111,7 @@ export async function runSentimentAnalysisTask(
       label: "positive" as const,
       score: x.score,
       title: x.doc.title,
-      excerpt: cleanTextForAnalysis(x.doc.text).slice(0, 180),
+      excerpt: analysisExcerpt(x.doc.text, 180),
       platform: x.doc.platform,
     })),
     ...negCandidates.slice(0, 4).map((x) => ({
@@ -119,7 +119,7 @@ export async function runSentimentAnalysisTask(
       label: "negative" as const,
       score: x.score,
       title: x.doc.title,
-      excerpt: cleanTextForAnalysis(x.doc.text).slice(0, 180),
+      excerpt: analysisExcerpt(x.doc.text, 180),
       platform: x.doc.platform,
     })),
   ];
@@ -351,7 +351,7 @@ export async function runTopicDiscoveryTask(
         return {
           contentId: d.id,
           title: d.title,
-          excerpt: cleanTextForAnalysis(d.text).slice(0, 160),
+          excerpt: analysisExcerpt(d.text, 160),
           platform: d.platform,
         };
       }),

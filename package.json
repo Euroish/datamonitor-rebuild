@@ -42,6 +42,7 @@
     "piscina": "^5.4.0",
     "rss-parser": "^3.13.0",
     "sanitize-html": "^2.18.2",
+    "sax": "^1.6.1",
     "sentiment": "^5.0.2",
     "wink-porter2-stemmer": "^2.0.0"
   },
@@ -51,6 +52,7 @@
     "@types/pg": "^8.15.2",
     "@types/pg-query-stream": "^1.0.3",
     "@types/sanitize-html": "^2.16.2",
+    "@types/sax": "^1.2.7",
     "@types/sentiment": "^5.0.4",
     "dependency-cruiser": "^17.4.3",
     "eslint": "^9.39.5",

@@ -30,6 +30,8 @@ import {
 import {
   computeUnifiedHeat,
   formatFeedCard,
+  editorialPrefix,
+  diversifyFeedCards,
   mixFeedStream,
   type AffinityRecord,
   type UserFeedProfile,
@@ -166,6 +168,7 @@ export async function readFeedStream(
   type SavedPick = { id: string; channel: 'affinity'|'hot'|'explore'|'rising'; unifiedHeat: number; heatVelocity: 'surging'|'rising'|'steady' };
   let round: { id: string; seed: string; as_of: Date; picks: SavedPick[]; rank_version: string };
   let offset = 0;
+  const editorial=query.channelScope==='info' && mode==='foryou' && !query.topic && !query.readerPolicy;
   const candidateInput = { lookbackHours: hours, limit: 480, topic: query.topic, platform: query.platform,
     channelScope: query.channelScope, language: query.language, readerPolicy: query.readerPolicy ?? (query.channelScope==='info'&&mode!=='following'?'primary':undefined),
     includeNews: query.includeNews ?? (query.channelScope === 'info' || state.includeNewsLane),
@@ -183,19 +186,20 @@ export async function readFeedStream(
   } else {
     const seed = query.seed ?? randomUUID(), asOf = new Date();
     const [candidates, baselines] = await Promise.all([
-      queryFeedCandidates(pool, actor, { ...candidateInput, asOf, seed, excludeContentIds: [...excludeIds] }),
+      queryFeedCandidates(pool, actor, { ...candidateInput, editorial, asOf, seed, excludeContentIds: [...excludeIds] }),
       loadPlatformEngagementBaselines(pool, actor, publicVisibility),
     ]);
     const seen = new Set(state.seenIds.slice(0, 400));
     const ranked = mixFeedStream(candidates, baselines, state.profile, { mode, limit: candidates.length, seed, nowMs: asOf.getTime() }).picks;
     ranked.sort((a,b) => Number(seen.has(a.row.id))-Number(seen.has(b.row.id)));
-    round = { id: randomUUID(), seed, as_of: asOf, rank_version: 'feed-layered-v3',
-      picks: ranked.map(p => ({ id:p.row.id, channel:p.channel, unifiedHeat:p.unifiedHeat, heatVelocity:p.heatVelocity })) };
+    const final = editorial ? editorialPrefix(ranked) : {picks:diversifyFeedCards(ranked,ranked.length), reasons:[]};
+    round = { id: randomUUID(), seed, as_of: asOf, rank_version: 'feed-editorial-v1',
+      picks: final.picks.map(p => ({ ...(final.reasons.length ? {quotaRelaxation:final.reasons} : {}), id:p.row.id, channel:p.channel, unifiedHeat:p.unifiedHeat, heatVelocity:p.heatVelocity })) };
     await pool.query(`INSERT INTO feed_user_round(id,user_id,scope_hash,seed,as_of,rank_version,picks)
       VALUES($1,$2,$3,$4,$5,$6,$7)`, [round.id,actor.userId,scopeHash,seed,asOf,round.rank_version,JSON.stringify(round.picks)]);
   }
   const selected = round.picks.slice(offset, offset+limit);
-  const hydrated = selected.length ? await queryFeedCandidates(pool,actor,{...candidateInput,asOf:round.as_of,seed:round.seed,contentIds:selected.map(p=>p.id)}) : [];
+  const hydrated = selected.length ? await queryFeedCandidates(pool,actor,{...candidateInput,editorial:editorial && round.rank_version==='feed-editorial-v1',asOf:round.as_of,seed:round.seed,contentIds:selected.map(p=>p.id)}) : [];
   const byId = new Map(hydrated.map(row=>[row.id,row]));
   const picks = selected.filter(p=>byId.has(p.id)).map(p=>({...p,row:byId.get(p.id)!}));
   const channelMix: Record<string,number> = {};
@@ -206,7 +210,7 @@ export async function readFeedStream(
       pool,
       actor,
       pickedRows.map((r) => ({ id: r.id, platformId: r.platformId, kind: r.kind, externalId: r.externalId })),
-      2,
+      1,
       publicVisibility,
     ),
     loadViewerBookmarkState(pool, actor, pickedRows.map((r) => r.id)),
@@ -276,7 +280,7 @@ export async function readFeedHotBoard(
       pool,
       actor,
       slice.map((s) => ({ id: s.row.id, platformId: s.row.platformId, kind: s.row.kind, externalId: s.row.externalId })),
-      2,
+      1,
       publicVisibility,
     ),
     loadViewerBookmarkState(pool, actor, slice.map((s) => s.row.id)),

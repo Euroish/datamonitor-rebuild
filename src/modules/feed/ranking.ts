@@ -145,6 +145,7 @@ function plackettLuceSample<T>(
 function canPlaceCard(
   selected: readonly { row: FeedCandidateRow }[],
   row: FeedCandidateRow,
+  alternatePlatforms: boolean,
 ): boolean {
   const author = row.author?.handle ?? null;
   const topic = row.communityName ?? row.sourceGroup ?? row.platform;
@@ -159,7 +160,7 @@ function canPlaceCard(
   }
   if (topicCount >= 2) return false;
   const win3 = selected.slice(-3);
-  if (win3.length === 3 && win3.every((c) => c.row.platform === row.platform)) return false;
+  if (alternatePlatforms && win3.length === 3 && win3.every((c) => c.row.platform === row.platform)) return false;
   return true;
 }
 
@@ -167,10 +168,11 @@ export function diversifyFeedCards<T extends { row: FeedCandidateRow }>(
   ordered: readonly T[],
   limit: number,
 ): T[] {
+  const alternate = new Set(ordered.map(item=>item.row.platform)).size>1;
   const remaining = [...ordered];
   const selected: T[] = [];
   while (remaining.length && selected.length < limit) {
-    const idx = remaining.findIndex((item) => canPlaceCard(selected, item.row));
+    const idx = remaining.findIndex((item) => canPlaceCard(selected, item.row, alternate));
     // A single-platform or single-topic feed may make the full set of
     // constraints impossible. Still avoid adjacent repeats when possible.
     const otherSource = idx < 0
@@ -183,13 +185,47 @@ export function diversifyFeedCards<T extends { row: FeedCandidateRow }>(
   return selected;
 }
 
+// Prefix quotas apply only to the unfiltered information round. Preserve the
+// score/exposure order among equally eligible candidates.
+export function editorialPrefix<T extends {row:FeedCandidateRow}>(ordered:readonly T[]) {
+  const rest=[...ordered], prefix:T[]=[], reasons=new Set<string>();
+  const domains=new Map<string,number>(), publishers=new Map<string,number>();
+  let media=0, games=0;
+  const publisher=(r:FeedCandidateRow)=>r.publisher ?? (r.url && hostFromUrl(r.url)) ?? r.sourceId;
+  while(rest.length && prefix.length<20){
+    let index=-1;
+    for(let level=0;level<=2 && index<0;level++){
+      let best=-1;
+      for(let i=0;i<rest.length;i++){
+        const r=rest[i].row, d=domains.get(r.sourceGroup ?? '') ?? 0;
+        if(level<2 && (publishers.get(publisher(r)) ?? 0)>=(prefix.length<10?1:2))continue;
+        if(level<1 && (d>=4 || (r.gaming && games>=2) || (r.readerPolicy==='media' && media>=2)))continue;
+        const priority=domains.size-Number(domains.has(''))<6 && !!r.sourceGroup && d===0 ? 1 : 0;
+        if(priority>best){index=i;best=priority;if(priority===1)break;}
+      }
+      if(index>=0 && level>0)reasons.add(level===1?'domain_supply':'publisher_supply');
+    }
+    const item=rest.splice(index,1)[0], r=item.row;
+    prefix.push(item);
+    const domain = r.sourceGroup ?? '';
+    domains.set(domain,(domains.get(domain) ?? 0)+1);
+    publishers.set(publisher(r),(publishers.get(publisher(r)) ?? 0)+1);
+    media+=Number(r.readerPolicy==='media');games+=Number(!!r.gaming);
+  }
+  return {picks:[...prefix,...rest], reasons:[...reasons]};
+}
+
+const typeWeight:Record<string,number>={deep_essay:30,indie_blog:28,curated_digest:27,visual_story:23,community_thread:22,news_brief:14};
+
 function reasonLabel(channel: PoolChannel, row: FeedCandidateRow): string {
   const community = row.communityName ? `r/${row.communityName}` : row.sourceGroup ?? row.sourceLabel;
+  if(row.platform==='web') return [row.sourceLabel,row.sourceGroup,row.completeness==='full'?'含全文':null,
+    row.corroborationCount>1?`${row.corroborationCount} 个来源收录`:null].filter(Boolean).join(' · ');
   const comments = row.metricComments ?? 0;
-  if (channel === "hot") return comments >= 10 ? `高热讨论 · ${community} (${comments} 条讨论)` : `全网高热度 · ${community}`;
-  if (channel === "rising") return `近小时迅速升温 · ${community}`;
-  if (channel === "explore") return `破茧高质探索 · ${community}`;
-  return `兴趣与高价值综合 · ${community}`;
+  if (channel === "hot") return comments >= 10 ? `高热讨论 · ${community} (${comments} 条讨论)` : `${row.sourceLabel} · ${community}`;
+  if (row.metricScore !== null) return `${community} · 得分 ${row.metricScore}`;
+  if (channel === "explore") return `探索 · ${row.sourceLabel}`;
+  return `${row.sourceLabel} · ${community}`;
 }
 
 function allocatePoolQuotas(mode: FeedModeValue, profile: UserFeedProfile, limit: number): Array<[PoolChannel, number]> {
@@ -223,6 +259,13 @@ export function mixFeedStream(
   const nowMs = options.nowMs ?? Date.now();
   const scored: ScoredCandidate[] = candidates.map((row) => {
     const heat = computeUnifiedHeat(row, baselines, nowMs);
+    if(row.platform==='web'){
+      const weight=typeWeight[row.readerType ?? 'news_brief'] ?? 8;
+      const bonus=weight/Math.log2(2+Math.max(0,(row.dailyFrequency ?? 1)-1))+
+        (row.completeness==='full'?6:row.completeness==='title_only'?-6:0)-
+        (/sponsored|advertorial|nightly|release candidate|广告|推广/i.test(row.title ?? '')?18:0);
+      heat.qualityScore+=bonus;heat.unifiedHeat=clamp(heat.unifiedHeat+bonus,0,100);
+    }
     const aff = lookupAffinityAndUcb(row, profile);
     return { row, ...heat, affinityScore: aff.affinityScore, ucbBonus: aff.ucbBonus };
   });

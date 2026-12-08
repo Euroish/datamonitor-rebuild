@@ -378,11 +378,11 @@ async function commitCollectedPage(
   );
   const interval = computeNextScheduleInterval(job, finishingSource.schedule, page, counts.added);
   const advanceCursor = scheduled && job.operation !== "hydrate" &&
-    (page.exhausted || (job.provider === "feed" && page.items.length > 0));
+    !runFailure && page.exhausted;
   const updateSchedule = scheduled && !nextPage && finishingSource.schedule.enabled && finishingSource.state === "active";
   await client.query(
     `UPDATE collection_source SET last_checked_at=now(),coverage='partial',
-      last_success_at=CASE WHEN $4 OR $13::text IS NOT NULL THEN last_success_at ELSE now() END,
+      last_success_at=CASE WHEN $13::text IS NOT NULL THEN last_success_at ELSE now() END,
       incremental_to=CASE WHEN $3 THEN GREATEST(incremental_to,$2) ELSE incremental_to END,
       next_due_at=CASE WHEN $5 THEN now()+make_interval(secs => $6) ELSE next_due_at END,
       schedule=CASE WHEN $5 THEN schedule||jsonb_build_object('intervalSeconds',$6::int) ELSE schedule END,

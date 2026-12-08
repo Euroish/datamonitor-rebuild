@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { load } from "cheerio";
 import Parser from "rss-parser";
+import { feedXml } from "./feed-xml";
 import type { JsonValue } from "../../../packages/contracts/src/common";
 import { SourceTarget } from "../../../packages/contracts/src/collection";
 import type { webBoards } from "../../../packages/contracts/src/web-boards";
@@ -272,7 +273,7 @@ function article(input: {
 }
 
 type ListConfig = NonNullable<Extract<SourceTarget, { type: "feed" }>["list"]>;
-type Entry = { link?: string; title?: string; summary?: string; textCompleteness?: 'summary'|'full'; publishedAt?: string; author?: string; thumbnail?: string; image?: ExtractedWebImage };
+type Entry = { guid?: string; link?: string; title?: string; summary?: string; textCompleteness?: 'summary'|'full'; publishedAt?: string; author?: string; thumbnail?: string; image?: ExtractedWebImage };
 
 function jsonDocument(body: string): unknown {
   try { return JSON.parse(body); }
@@ -409,11 +410,12 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
           (prior.truncated === true &&
             (prior.limit === undefined || limit <= Number(prior.limit)) &&
             (prior.from === undefined || from >= Number(prior.from)));
-        if (!input.preview && coveredToOk && coveredFromOk) {
+        if (!input.preview && !(input.scheduledDiscovery && prior.truncated) && coveredToOk && coveredFromOk) {
           if (etag) headers["If-None-Match"] = etag;
           if (modified) headers["If-Modified-Since"] = modified;
         }
-        const response = await readPage(url, input.signal, headers, timeoutMs);
+        const xml = target.list ? undefined : feedXml();
+        const response = await readPage(url, input.signal, headers, timeoutMs, xml ? {onText:xml.write} : undefined);
         if (response.status === 304) {
           const nextEtag = response.etag ?? etag ?? null;
           const nextModified = response.modified ?? modified ?? null;
@@ -421,11 +423,11 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
             ...base,
             items: [],
             notModified: true,
-            exhausted: true,
-            truncated: false,
+            exhausted: !prior.truncated,
+            truncated: prior.truncated === true,
             httpEtag: nextEtag,
             httpLastModified: nextModified,
-            nextCheckpoint: { ...prior, etag: nextEtag, modified: nextModified },
+            nextCheckpoint: { ...prior, checkedAt:fetchedAt, etag: nextEtag, modified: nextModified },
           };
         }
         const baseUrl = response.url ?? url.href;
@@ -434,19 +436,18 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
         if (target.list) {
           ({ entries, discoveredFeeds } = listEntries(response.body, target.list, baseUrl, input.preview));
         } else {
-          const feed = await parser.parseString(response.body).catch(() => {
-            throw new ContentProviderError("Expected a valid RSS or Atom feed", false);
-          });
+          const feed = xml!;
+          if (response.body) feed.write(response.body);
+          feed.end();
           const nowMs = Date.parse(fetchedAt);
           entries = feed.items.map((entry) => {
-            const description = entry.mediaGroup?.["media:description"]?.[0];
             const image = extractFeedImage(entry, baseUrl);
             return {
-              link: entry.link,
+              link: entry.link, guid: entry.guid,
               title: entry.title,
               publishedAt: parseFeedPublishedAt(entry, nowMs),
-              author: entry.creator ?? entry.author,
-              summary: entry.contentEncoded ?? entry.content ?? entry.summary ?? (typeof description === "string" ? description : description?._),
+              author: entry.creator,
+              summary: entry.contentEncoded ?? entry.content ?? entry.summary,
               textCompleteness: entry.contentEncoded ? 'full' : 'summary',
               image,
               thumbnail: image?.url,
@@ -455,28 +456,37 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
         }
         let coveredTo: number | null = null;
         const items: CollectedContent[] = [];
-        let truncated = false;
+        let truncated = xml?.truncated ?? false;
+        let invalidLink=0, invalidTitle=0, excluded=0, outside=0, duplicates=0, overflow=0;
+        const guids: Record<string,string> = {};
+        const committedLinks = new Set<string>(input.scheduledDiscovery && Array.isArray(prior.links)
+          ? prior.links.filter((key):key is string=>typeof key==='string') : []);
         const seen = new Set<string>();
         let valid = false;
         const ordered = entries.map((entry) => ({ entry, timestamp: Date.parse(entry.publishedAt ?? "") }));
+        const dated=ordered.map(item=>item.timestamp).filter(Number.isFinite);
+        const oldest=dated.length ? Math.min(...dated) : null;
+        const newest=dated.length ? Math.max(...dated) : null;
         const sortTime = (time: number) => Number.isFinite(time) ? time : -Infinity;
         ordered.sort((a, b) => sortTime(b.timestamp) - sortTime(a.timestamp));
         for (const { entry, timestamp } of ordered) {
           const link = entry.link?.trim() ? canonicalizeUrl(entry.link, baseUrl, stripTracking) : null;
           const title = clean(entry.title ?? "");
-          if (!link || link.href.length > 1000 || !title || seen.has(link.href)) continue;
+          if (!link || link.href.length > 1000) { invalidLink++; continue; }
+          if (!title) { invalidTitle++; continue; }
+          if (seen.has(link.href)) { duplicates++; continue; }
           valid = true;
-          if (isExcludedTitle(title)) continue;
-          if (timestamp < from) continue;
+          if (isExcludedTitle(title)) { excluded++; continue; }
+          if (timestamp < from) { outside++; continue; }
           if (timestamp >= to) {
+            outside++;
             coveredTo = Math.min(coveredTo ?? timestamp, timestamp);
             continue;
           }
-          if (items.length === limit) {
-            truncated = true;
-            break;
-          }
           seen.add(link.href);
+          if(committedLinks.has(link.href)){duplicates++;continue;}
+          if (items.length === limit) { truncated = true; overflow++; continue; }
+          if (entry.guid) guids[link.href]=entry.guid.slice(0,1000).replace(/[\uD800-\uDBFF]$/, '');
           items.push(article({
             provider, sourceId: input.source.id, fetchedAt, url: link, title,
             publishedAt: Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null,
@@ -485,7 +495,7 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
           }));
         }
         if (target.list && entries.length && !valid)
-          throw new ContentProviderError("No list entries have both a title and a valid HTTPS link", false);
+          throw new ContentProviderError("No list entries have both a title and a valid article link", false);
         const nextEtag = response.etag ?? null;
         const nextModified = response.modified ?? null;
         return {
@@ -496,7 +506,14 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
           httpEtag: nextEtag,
           httpLastModified: nextModified,
           discoveredFeeds,
+          warning: truncated ? "Feed snapshot exceeds page or parser limit" :
+            oldest!==null && oldest>from ? "Requested start precedes oldest dated entry in upstream snapshot" : null,
+          diagnostics: { rawScanned:xml?.count ?? entries.length, parsedValid:entries.length-invalidLink-invalidTitle,
+            inWindowMatched:items.length+overflow, filteredOutOfWindow:outside, duplicatesSkipped:duplicates,
+            overflowCount:overflow, timeWindowMode:'post_filter' },
           nextCheckpoint: {
+            guids, invalidLink, invalidTitle, excluded, outside, oldest, newest, checkedAt:fetchedAt,
+            ...(input.scheduledDiscovery ? {links:[...committedLinks,...items.map(item=>item.externalId)].slice(-1000)} : {}),
             etag: nextEtag,
             modified: nextModified,
             coveredFrom: truncated ? null : from,

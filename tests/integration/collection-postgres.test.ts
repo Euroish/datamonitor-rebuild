@@ -593,7 +593,8 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
       const { rows: [truncated] } = await db.pool.query(`SELECT job.exhausted,cs.schedule->>'intervalSeconds' AS interval
         FROM source_collection_job job JOIN collection_source cs ON cs.id=job.collection_source_id
         WHERE job.collection_source_id=$1 ORDER BY job.created_at DESC LIMIT 1`, [id]);
-      assert.deepEqual(truncated, { exhausted: false, interval: "7200" });
+      // The overlap contains one committed link and one new link; only the new link consumes the slot.
+      assert.deepEqual(truncated, { exhausted: true, interval: "7200" });
     } finally {
       overflowingFeed = false;
     }

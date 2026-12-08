@@ -1,5 +1,11 @@
 # 当前状态
 
+**2026-12-08 · RS1 已发布。** API 与 Worker 使用 `siftline-production:rs1-e1212a0`，迁移 099 已应用。Web 保持 RF1。下列 098 及旧镜像记录为发布历史。
+
+- 来源：29 个主阅读源和 7 个媒体源通过免费 GET 与解析后恢复。changhai.org 排除微博和 Threads 标题后也已恢复。theinitium.com 和附录 A.4 的 26 个来源保持归档。端点及原文样本见[迁移 099](../src/storage/schema/099_reader_editorial_sources.sql)。
+- 发现：Cloudflare Changelog 扫描 1,588 条，解析上限 1,000 条；阮一峰 Feed 的 3 条 HTTP 原文链接全部通过。10 次有界免费 Feed 补采全部完成，新增 43 条。生产自动采集及付费配置保持原值。
+- 信息流：生产匿名 `channelScope=info&seed=rs1-accept&limit=20` 首屏覆盖 8 个领域，前 10 条来自 10 家出版方，游戏 2 条、媒体 1 条。签名游标续页 20 条，与首屏重复 0 条。轮次版本 `feed-editorial-v1`。
+
 **生产代码为 7f5bf1b，迁移 098。七模块已支持确认补采批次的样本归因，生产实测见第 12 节。上一轮 S10C 候选为 4295e01。5k/10k 七模块分析与并行信息流通过生产复测，原空模块范围已发布三类结果。上一轮大批采集受套餐限制，已派发任务因本地页准备超时而保留 reading 回执，见第 11 节。** 唯一实施计划为 [专业后端 V3](plans/backend-consolidation-v3.md)。
 
 S01–S09 首次发布快照（2026-12-07 09:09 UTC）：API/Worker 均为 healthy，主库已应用 96 条迁移，最新 096_translation_tasks.sql。MTran 自托管并发为 8；Worker 的 SOURCE_NETWORK_ENABLED=false，继续关闭真实采集派发。后台预计算回填已启动。内容与来源数量沿用下表标注的历史快照。

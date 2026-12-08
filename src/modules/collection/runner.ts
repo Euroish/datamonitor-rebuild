@@ -179,10 +179,10 @@ export async function fetchProviderPage(
   }
   if (externalIds && !provider.refreshIds) fail(422, "Provider does not support ID refresh");
   const checkpoint =
-    job.provider === "feed"
+    job.provider === "feed" && job.purpose === "scheduled"
       ? ((
           await pool.query(
-            "SELECT checkpoint FROM source_collection_job WHERE collection_source_id=$1 AND provider='feed' AND status='succeeded' ORDER BY created_at DESC LIMIT 1",
+            "SELECT checkpoint FROM source_collection_job WHERE collection_source_id=$1 AND provider='feed' AND purpose='scheduled' AND status='succeeded' ORDER BY finished_at DESC LIMIT 1",
             [source.id],
           )
         ).rows[0]?.checkpoint ?? null)
@@ -198,8 +198,7 @@ export async function fetchProviderPage(
         checkpoint,
         deferDataset: providerUsesDeferredDataset(job.provider, providers),
         singleRun: job.provider === "kaix" && (job.purpose !== "collect" || job.max_pages === 1),
-        httpEtag: source.http_etag ?? null,
-        httpLastModified: source.http_last_modified ?? null,
+        scheduledDiscovery: job.provider === "feed" && job.purpose === "scheduled",
         signal,
         includeComments: job.request_json.includeComments,
         commentSort: job.operation === "hydrate" ? "top" : undefined,

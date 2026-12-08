@@ -33,7 +33,7 @@ test("following filters before truncation; previews deduplicate references and f
       }));
       if (prefix === "target") for (const [externalId, score] of [["dup", 100], ["tiea", 50], ["tieb", 50], ["private", 10000]] as const) {
         items.push(batchItem(source.id, { kind: "comment", externalId: `t1_${externalId}`, title: null,
-          text: externalId, publishedAt: now, fetchedAt: now,
+          text: `Discussion of ${externalId}`, publishedAt: now, fetchedAt: now,
           references: [{ relation: "thread_root", kind: "post", externalId: "t3_target0" },
             { relation: "reply_to", kind: "post", externalId: "t3_target0" }],
           observation: { sourceId: source.id, provider: "kaix", sourceObservedAt: now, fetchedAt: now,
@@ -55,7 +55,7 @@ test("following filters before truncation; previews deduplicate references and f
   const previews = await loadTopCommentsForPosts(db.pool, scoped, targets, 2, visibility);
   const post = candidates.find(row => row.externalId === "t3_target0")!;
   const tie = (await db.pool.query<{ body_text: string }>("SELECT body_text FROM content WHERE external_id IN ('t1_tiea','t1_tieb') ORDER BY id LIMIT 1")).rows[0].body_text;
-  assert.deepEqual(previews.get(post.id)?.map(comment => comment.text), ["dup", tie]);
+  assert.deepEqual(previews.get(post.id)?.map(comment => comment.text), ["Discussion of dup", tie]);
   assert.equal(previews.size, 1, "posts without comments have no preview");
   assert.deepEqual(await loadTopCommentsForPosts(db.pool, { ...scoped, allowedSourceIds: [unfollowed.id] }, targets, 2, visibility), new Map());
 });
@@ -103,7 +103,7 @@ test("feed baselines, comment previews and warm stories honor source scope and m
   const guest = await hot();
   const scoped = await hot(scopedHeaders);
   assert.deepEqual(scoped.topCommentsPreview.map((c: { text: string }) => c.text), ["Comment from source 0"]);
-  assert.deepEqual(guest.topCommentsPreview.map((c: { text: string }) => c.text).sort(), ["Comment from source 0", "Comment from source 1"]);
+  assert.deepEqual(guest.topCommentsPreview.map((c: { text: string }) => c.text).sort(), ["Comment from source 0"]);
   assert.ok(scoped.discussion.unifiedHeat > guest.discussion.unifiedHeat, "restricted baseline must not use other sources");
   const event = await app.inject({ method: "POST", url: "/v1/feed/events", headers,
     payload: { events: [{ contentId: guest.id, eventType: "bookmark" }] } });

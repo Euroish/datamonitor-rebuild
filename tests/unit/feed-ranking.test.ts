@@ -5,6 +5,28 @@ import type { ContentPlatform } from "../../packages/contracts/src/common";
 import type { FeedCandidateRow, PlatformEngagementBaseline } from "../../src/modules/feed/queries";
 import { computeUnifiedHeat, mixFeedStream } from "../../src/modules/feed/index";
 
+import { editorialPrefix } from "../../src/modules/feed/ranking";
+import { analysisExcerpt } from "../../src/shared/text/analysis";
+
+test("precomputed topic excerpt preserves the emoji boundary from the failed snapshot", () => {
+  const body="You've got it right. It's all about the overall diet, not about a single food. Not sure why so many people are obsessed with fighting about a particular food. 😂";
+  assert.match(JSON.stringify(body.slice(0,160)), /\\ud83d/i);
+  assert.equal(analysisExcerpt(body,160),body.slice(0,-2));
+});
+
+test("editorial prefix caps publishers, domains, gaming and media before fixed pagination",()=>{
+  const rows=Array.from({length:64},(_,i)=>({row:candidate(i,{sourceGroup:"d"+(i%8),publisher:"p"+(i%16),gaming:i%5===0,readerPolicy:i%7===0?"media":"primary"})}));
+  const {picks,reasons}=editorialPrefix(rows);
+  const first=picks.slice(0,20).map(p=>p.row);
+  assert.deepEqual(reasons,[]);
+  assert.equal(new Set(first.slice(0,10).map(r=>r.publisher)).size,10);
+  assert.ok(new Set(first.map(r=>r.sourceGroup)).size>=6);
+  assert.ok(first.every(r=>first.filter(s=>s.sourceGroup===r.sourceGroup).length<=4 && first.filter(s=>s.publisher===r.publisher).length<=2));
+  assert.ok(first.filter(r=>r.gaming).length<=2 && first.filter(r=>r.readerPolicy==='media').length<=2);
+  assert.equal(new Set(picks.map(p=>p.row.id)).size,64);
+  assert.ok(editorialPrefix(rows.map(({row})=>({row:{...row,sourceGroup:"one"}}))).reasons.includes("domain_supply"));
+});
+
 const nowMs = Date.parse("2026-11-22T12:00:00.000Z");
 
 function candidate(i: number, overrides: Partial<FeedCandidateRow> = {}): FeedCandidateRow {

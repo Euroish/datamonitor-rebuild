@@ -157,6 +157,10 @@ const BOILERPLATE_STRIP_PATTERNS: readonly RegExp[] = [
   /阅读原文|查看详情|点击关注|转发抽奖|立即订阅/gu,
 ];
 
+export function analysisExcerpt(raw:string, limit:number):string {
+  return cleanTextForAnalysis(raw).slice(0,limit).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 export function cleanTextForAnalysis(raw: string | null | undefined, stripBoilerplate = false): string {
   if (!raw) return "";
   let text = stripHtmlToPlainText(raw)

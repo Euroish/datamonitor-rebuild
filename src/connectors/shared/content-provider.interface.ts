@@ -105,6 +105,7 @@ export interface CollectContentPageRequest {
   };
   signal?: AbortSignal;
   preview?: boolean;
+  scheduledDiscovery?: boolean;
   /** Yield after recording a terminal receipt so dataset reads use separate admission. */
   deferDataset?: boolean;
   /** Preserve the input of jobs admitted as single runs, including already-paid runs. */
