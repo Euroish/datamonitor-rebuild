@@ -1,5 +1,13 @@
 # 当前状态
 
+**2026-12-08 · RS2 免费灰度、RS3 阅读 API 已发布。** API 与单 Worker 使用 `siftline-production:rs23-44bb1ba`，PG16 已应用 101 条迁移。此次只切换后端。RF2 独立发布 Web。
+
+- 12:23 UTC 首批 6 个 RSS、6 个 Bluesky 来源自动入队。12 个任务成功，提交 12 页，新增 52 条；按主阅读用途和 canonical 去重计 48 条（Web 4、Bluesky 44）。自动付费派发 0 次。白名单之外的定时采集与自动评论水合保持关闭。
+- Worker 分开扫描与消费。控制连接续租；提交事务重验 token。公共预计算主动刷新 baseline 和 30 个重点社区，另刷新启用的 monitor。新购须有按账户和计价单位配置的单次费用上界及日预算；生产尚未配置付费报价。已购 Run 保留续读。核账管理员可用原 reconcile 入口按 dispatch ID、单位、金额和凭据编号结算。
+- 生产浏览器按 30 天窗口在资讯、社媒各读取 160 个不同 ID，串台 0 条。五种透镜均有内容。切透镜复用原游标返回 409。八个公开专题均返回出处。七日跨源故事排除了同出版方跨平台自转及同一原文链接；《Rayman Legends Retold》可分别打开 Eurogamer 原文与 IGN 视频。Readability 0.6 的 Rust Blog 只读试验提取 7,787 字符；常规采集继续保留来源摘要和原链接。
+- Reddit `top/day` 原生连接器已部署，预算默认关闭。生产探读 technology/science 返回 404、books 返回 429；记录供给缺口，保留 baseline30 口径。五组 X 最终查询预览为 197、219、189、226、268 个 UTF-8 字节，付费派发 0 次。Bluesky 先运行六个已核验账号；扩至 50–80 个以免费灰度观察结果为准。
+- 12 月 9 日、11 日 12:24 UTC 已安排 24h、72h 只读统计。报告使用[灰度统计 SQL](../scripts/reading-canary-report.sql)；观察日从 12 月 8 日 12:23:31 UTC 起算。日增目标、慢请求续租 p95 和社媒覆盖按实际观察单列。
+
 **2026-12-08 · RS1 已发布。** API 与 Worker 使用 `siftline-production:rs1-e1212a0`，迁移 099 已应用。Web 保持 RF1。下列 098 及旧镜像记录为发布历史。
 
 - 来源：29 个主阅读源和 7 个媒体源通过免费 GET 与解析后恢复。changhai.org 排除微博和 Threads 标题后也已恢复。theinitium.com 和附录 A.4 的 26 个来源保持归档。端点及原文样本见[迁移 099](../src/storage/schema/099_reader_editorial_sources.sql)。

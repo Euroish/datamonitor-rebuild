@@ -1,6 +1,6 @@
 # RSource&Show：Openfield 来源、采集与展示开发计划
 
-**状态：规划。** RS1–RS4 与 [RFrontend](./rfrontend.md) 的 RF2–RF4 并行。RS5 为可选的多平台接入阶段。各切片独立验收。生产版本以[状态页](../status.md)为准。
+**状态：RS1 已发布，RS2 免费灰度与 RS3 阅读 API 已发布；RS2 长窗运营验收进行中，RS4 待实施。** RS1–RS4 与 [RFrontend](./rfrontend.md) 的 RF2–RF4 并行。RS5 为可选的多平台接入阶段。各切片独立验收。生产版本以[状态页](../status.md)为准。
 
 本文采用 STE100 受控中文写法。“必须”表示验收要求。“建议”表示可调整的初值。“记录”指已有数据；“目标”指拟交付能力。技术边界见[产品约束](../../PRODUCT.md)、[后端 V3](./backend-consolidation-v3.md)和[核心不变量](../invariants.md)。
 
