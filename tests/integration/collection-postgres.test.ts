@@ -560,7 +560,7 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
       UPDATE source_provider_budget SET enabled=true,daily_requests=4,monthly_requests=4,daily_resources=100,monthly_resources=100
       WHERE provider='feed'`);
     const runUntil = async (runs: number) => {
-      const worker = startWorker(db.pool, [feed]);
+      const worker = startWorker(db.pool, [feed], undefined, {automaticCollectionEnabled:true, automaticSourceIds:[id]});
       try {
         for (let attempt = 0; attempt < 50; attempt++) {
           const { rows: [result] } = await db.pool.query(`
@@ -916,6 +916,12 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
       assert.equal(row.automatic_collection_blocked, expected === "unknown");
       assert.equal(await tick(), false);
       assert.equal(starts.length - before, 1);
+      if (label === 'Billing 402') {
+        const budgets=await db.pool.query("SELECT enabled FROM source_provider_budget WHERE provider IN ('kaix','red_crawler')");
+        assert.deepEqual(budgets.rows.map(r=>r.enabled),[false,false]);
+        // Operator confirms billing was restored before the next independent scenario.
+        await db.pool.query("UPDATE source_provider_budget SET enabled=true WHERE provider IN ('kaix','red_crawler')");
+      }
       if (expected === "unknown") {
         const resolved = await app.inject({ method: "POST", url: `/v1/source-jobs/${id}/reconcile`,
           headers, payload: { confirmedRemoteTerminal: true } });

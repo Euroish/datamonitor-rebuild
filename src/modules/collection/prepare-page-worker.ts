@@ -3,9 +3,10 @@ import { AppError } from "../../shared/errors";
 import { prepareContentBatch } from "../content/index";
 import { prepareRawChunk } from "./raw-archive";
 
-export type PreparePageJob = { items: CollectedPage["items"]; acceptedItems: CollectedPage["items"]; rawCapture: CollectedPage["rawCapture"] };
+export type PreparePageJob = { acceptedItems: CollectedPage["items"]; rawCapture: CollectedPage["rawCapture"] };
 type PreparedContentBatch = ReturnType<typeof prepareContentBatch>;
 export type PreparedPage = {
+  cpuMs: number;
   batches: PreparedContentBatch[];
   raw: Awaited<ReturnType<typeof prepareRawChunk>> | null;
 };
@@ -34,11 +35,11 @@ function prepareContentBatches(items: CollectedPage["items"]): PreparedContentBa
 }
 
 export async function prepareCollectedPage(job: PreparePageJob): Promise<PreparedPage> {
-  const all = prepareContentBatches(job.items);
+  const at=performance.now();
   return {
-    batches: job.acceptedItems.length === job.items.length ? all
-      : job.acceptedItems.length ? prepareContentBatches(job.acceptedItems) : [],
+    batches: job.acceptedItems.length ? prepareContentBatches(job.acceptedItems) : [],
     raw: job.rawCapture ? await prepareRawChunk(job.rawCapture) : null,
+    cpuMs:Math.round(performance.now()-at),
   };
 }
 

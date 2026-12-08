@@ -45,13 +45,15 @@ export async function main() {
     started.push(() => research.stop());
     const precomputed=startPrecomputedWorker(pool,(db,actor,scope,key,signal)=>buildPrecomputedAnalysis(db,actor,scope,key,cpu,signal),onError);
     started.push(()=>precomputed.stop());
-    const automaticCollectionEnabled = process.env.SOURCE_AUTOMATIC_COLLECTION_ENABLED !== "false";
-    const monitors = startMonitorRefreshWorker(pool, providers, onError, automaticCollectionEnabled);
+    const automaticCollectionEnabled = process.env.SOURCE_AUTOMATIC_COLLECTION_ENABLED === "true";
+    const automaticSourceIds = (process.env.SOURCE_AUTOMATIC_SOURCE_IDS ?? "").split(",").map(id => id.trim()).filter(Boolean);
+    // Current automatic comment hydration uses paid Reddit providers.
+    const monitors = startMonitorRefreshWorker(pool, providers, onError, false);
     started.push(() => monitors.stop());
     const collection = startWorker(pool, providers, onError, {
       cpuExecutor: cpu,
       controlPool: control,
-      automaticCollectionEnabled,
+      automaticCollectionEnabled, automaticSourceIds,
       refreshCredentials: () => vault.reload(),
       onProjectBatchCommitted: attachBatchToProjectInTx,
       authorizeScheduledSourceDispatch,

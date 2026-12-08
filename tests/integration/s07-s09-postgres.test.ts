@@ -15,14 +15,14 @@ import { transaction } from '../../src/storage/db';
 import { batchItem } from '../helpers/content-batch-fixtures';
 import { testDatabase } from '../helpers/database';
 
-async function fixture(role:'owner'|'viewer'='owner'){
+async function fixture(role:'owner'|'viewer'='owner', visibility:'private'|'shared'='private'){
   const db=await testDatabase(),userId=randomUUID(),sourceId=randomUUID();
   await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'s079@test.local',$2,'active')",[userId,role]);
   const session=await createSession(db.pool,userId,'browser',[],null,1);
   const actor:Actor={userId,sessionId:session.id,email:'s079@test.local',role,clientKind:'browser',scopes:[],allowedSourceIds:null};
   const platformId=(await db.pool.query("SELECT id FROM source WHERE code='reddit'")).rows[0].id as string;
   await db.pool.query(`INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,state,feed_lane,created_at,updated_at)
-    VALUES($1,$2,'kaix','stored community','{"type":"community","community":"technology"}','post','push','active','monitor_only',now(),now())`,[sourceId,platformId]);
+    VALUES($1,$2,'kaix','stored community','{"type":"community","community":"technology"}','post','push','active',$3,now(),now())`,[sourceId,platformId,visibility==='shared'?'discussion':'monitor_only']);
   const at=new Date(Date.now()-86400000).toISOString();
   const items=Array.from({length:24},(_,i)=>batchItem(sourceId,{externalId:`t3_s079${i}`,title:`${i%2?'Battery charger excellent':'Database pricing broken'} ${i}`,
     text:i%2?'Battery is excellent. I love the battery and charger.':'Database pricing is terrible. Looking for a tool to replace this expensive database.',language:'en',publishedAt:at,fetchedAt:at,
@@ -31,14 +31,14 @@ async function fixture(role:'owner'|'viewer'='owner'){
   const metadata={id:sourceId,platformId,platform:'reddit' as const,provider:'kaix',contentKinds:['post'] as const};
   await transaction(db.pool,async client=>{
     const result=await commitContentBatch(client,metadata,prepareContentBatch(items),at);
-    await createSnapshotBatch(client,{sourceId,userId,contentIds:result.contentIds,label:'s079 private',visibility:'private'});
+    await createSnapshotBatch(client,{sourceId,userId,contentIds:result.contentIds,label:'s079 fixture',visibility});
   });
   return {...db,actor,sourceId,items,metadata};
 }
 
 test('S10A shared membership stales only the affected snapshot; privacy changes close it',async t=>{
   const db=await fixture();t.after(db.close);await seedPrecomputedScopes(db.pool);
-  const {rows}=await db.pool.query<{key:string;subject:string}>("SELECT key,subject FROM intel_precompute_scope WHERE audience_id=$1 AND kind='community' AND subject IN ('technology','movies')",[db.actor.userId]);
+  const {rows}=await db.pool.query<{key:string;subject:string}>("SELECT key,subject FROM intel_precompute_scope WHERE audience_id IS NULL AND kind='community' AND subject IN ('technology','movies')");
   assert.equal(rows.length,2);for(const row of rows)await refreshPrecomputedScope(db.pool,row.key);
   const state=async(name:string)=>((await readPrecomputedOverview(db.pool,db.actor,'community',name,7)).freshness as {state:string}).state;
   const {rows:[item]}=await db.pool.query('SELECT content_id FROM collection_batch_item LIMIT 1');
@@ -73,8 +73,8 @@ test('S10B staff reads owner monitor counts and both evidence paths; restricted 
 });
 
 test('S10C viewer can read community analysis and evidence across a light refresh; privacy changes discard old modules',async t=>{
-  const db=await fixture('viewer');t.after(db.close);await seedPrecomputedScopes(db.pool);
-  const {rows:[scope]}=await db.pool.query("SELECT key FROM intel_precompute_scope WHERE audience_id=$1 AND kind='community' AND subject='technology'",[db.actor.userId]);
+  const db=await fixture('viewer','shared');t.after(db.close);await seedPrecomputedScopes(db.pool);
+  const {rows:[scope]}=await db.pool.query("SELECT key FROM intel_precompute_scope WHERE audience_id IS NULL AND kind='community' AND subject='technology'");
   const cpu=createCpuExecutor();t.after(()=>cpu.stop());
   await refreshPrecomputedScope(db.pool,scope.key,(pool,actor,scope,key)=>buildPrecomputedAnalysis(pool,actor,scope,key,cpu));
   type Ref=Parameters<typeof readPrecomputedEvidence>[2];
@@ -91,9 +91,9 @@ test('S10C viewer can read community analysis and evidence across a light refres
 });
 
 test('S07 fixed windows, exact union/authors/p90, persisted modules/evidence, old/new dirty keys and bind-only monitoring',async t=>{
-  const db=await fixture();t.after(db.close);
+  const db=await fixture('owner','shared');t.after(db.close);
   await seedPrecomputedScopes(db.pool);
-  const {rows:[scope]}=await db.pool.query<{key:string}>("SELECT key FROM intel_precompute_scope WHERE audience_id=$1 AND kind='baseline30'",[db.actor.userId]);
+  const {rows:[scope]}=await db.pool.query<{key:string}>("SELECT key FROM intel_precompute_scope WHERE audience_id IS NULL AND kind='baseline30'");
   const cpu=createCpuExecutor();t.after(()=>cpu.stop());
   await refreshPrecomputedScope(db.pool,scope.key,(pool,actor,scope,key)=>buildPrecomputedAnalysis(pool,actor,scope,key,cpu));
   const result=await readPrecomputedOverview(db.pool,db.actor,'baseline30','baseline30',90) as {summary:{total:number;authors:number;p90:number;evidenceRef:{snapshotId:string;resultId:string;moduleId:string;nodeId:string}};modules:Array<{evidenceRefs:Array<{snapshotId:string;resultId:string;moduleId:string;nodeId:string}>}>;scopeCoverage:{missingBuckets:number}};
@@ -117,7 +117,8 @@ test('S07 fixed windows, exact union/authors/p90, persisted modules/evidence, ol
   assert.equal((await db.pool.query("SELECT count(*) n FROM intel_rollup_bucket WHERE scope_id=$1",[scope.key])).rows[0].n,before.rows[0].n);
   await assert.rejects(readPrecomputedEvidence(db.pool,db.actor,reference),/input changed|access was revoked/i);
   const guest={...db.actor,userId:'00000000-0000-0000-0000-000000000000',role:'viewer' as const};
-  assert.equal((await readCommunityDirectory(db.pool,guest,{})).items.length,0);
+  assert.equal((await readCommunityDirectory(db.pool,guest,{})).items.length,1);
+  assert.equal((await db.pool.query('SELECT 1 FROM intel_precompute_scope WHERE audience_id IS NOT NULL')).rowCount,0);
 });
 
 test('S08 authorized monitor-only recall, stable cursor pages, changed round, tamper rejection and actual sparse hot window',async t=>{

@@ -153,6 +153,8 @@ test("visible story evidence selects the best tier, deduplicates owners and roll
   assert.equal(event.representative.tier, "T1");
   assert.equal(event.relatedCount, 2);
   assert.equal(event.sourceCount, 2);
+  assert.equal(event.independentCount,2);
+  assert.equal(event.independentEvidence?.length,2);
   assert.deepEqual(event.tierBreakdown, { T1: 1, T1_5: 1, T2: 1 });
   assert.deepEqual(event.sparkline48h, [0, 0, 0, 0, 0, 0, 3 * 0.5 ** (3 / 24), 0.5 ** (2 / 24)]);
   assert.ok(Math.abs(event.heat48h - (3 * 0.5 ** (9 / 24) + 0.5 ** (2 / 24))) < 1e-8);
@@ -164,6 +166,7 @@ test("visible story evidence selects the best tier, deduplicates owners and roll
   assert.equal(restricted.items[0].representative.tier, "T2");
   const restrictedOrbit = restricted.items.find(item => item.representative.title === "Acme 发布 Orbit 2");
   assert.equal(restrictedOrbit?.sourceCount, 1);
+  assert.deepEqual(restrictedOrbit?.independentEvidence?.map(x=>x.sourceId),[media]);
   assert.ok(restricted.items.every(item => !item.relatedCount));
   assert.ok(restricted.items.every(item => item.tierBreakdown.T1 === 0 && item.tierBreakdown.T1_5 === 0));
   assert.deepEqual(restrictedOrbit?.sparkline48h, [0, 0, 0, 0, 0, 0, 0, 0.5 ** (2 / 24)]);

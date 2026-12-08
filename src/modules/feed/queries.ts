@@ -22,6 +22,7 @@ export interface FeedCandidateRow {
   sourceTier: "T1" | "T1_5" | "T2";
   sourceGroup: string | null;
   sourceLane: string;
+  readingMinutes?: number;
   publisher?: string;
   readerType?: string;
   gaming?: boolean;
@@ -140,6 +141,7 @@ function mapCandidateRow(row: import("pg").QueryResultRow): FeedCandidateRow {
     firstFetchedAt: row.first_seen_at.toISOString(),
     sourceId: row.collection_source_id,
     sourceLabel: row.source_label,
+    readingMinutes:row.reading_minutes ?? undefined,
     publisher: row.reader_publisher ?? undefined, readerType:row.reader_type ?? undefined,
     gaming:row.gaming, dailyFrequency:Number(row.posts14 ?? 0)/14, completeness:row.completeness,
     sourceTier: row.source_tier,
@@ -171,6 +173,7 @@ export async function queryFeedCandidates(
     seed?: string;
     contentIds?: string[];
     readerPolicy?: string;
+    lens?: 'longread'|'cross-domain'|'discussion'|'chinese'|'visual';
     editorial?: boolean;
     topic?: string;
     platform?: ContentPlatform;
@@ -218,6 +221,10 @@ export async function queryFeedCandidates(
     ? ` AND (EXISTS (SELECT 1 FROM user_source_subscription sub WHERE sub.user_id = $${values.push(input.followingUserId)} AND sub.collection_source_id = cs.id)
         OR EXISTS (SELECT 1 FROM feed_user_preference pref WHERE pref.user_id = $${values.length} AND cs.source_group = ANY(pref.followed_topics)))`
     : "";
+  const minutes = "CASE WHEN s.code='web' AND c.body_text IS NOT NULL AND char_length(c.body_text)>0 THEN ceil(char_length(c.body_text)/(CASE WHEN c.language LIKE 'zh%' THEN 400.0 ELSE 1200.0 END))::int END";
+  const lens = input.lens==='longread' ? ` AND (${minutes})>=5` : input.lens==='chinese' ? " AND c.language LIKE 'zh%'" :
+    input.lens==='visual' ? " AND (cs.reader_type='visual_story' OR EXISTS(SELECT 1 FROM jsonb_array_elements(c.content_media) m WHERE m->>'type' IN ('image','video')))" :
+    input.lens==='discussion' ? " AND c.metric_comments>=5" : "";
   const scopeSql = input.channelScope === "info"
     ? " AND s.code = 'web'"
     : input.channelScope === "social"
@@ -253,7 +260,7 @@ export async function queryFeedCandidates(
          AND ($7::text[] = '{}' OR NOT EXISTS (SELECT 1 FROM UNNEST($7::text[]) AS pat WHERE LOWER(COALESCE(c.title, '') || ' ' || COALESCE(c.clean_excerpt, '')) LIKE pat ESCAPE '\\'))
          AND ($8::text IS NULL OR cs.source_group = $8)
          AND ($9::text IS NULL OR s.code = $9)
-         AND ($10::text IS NULL OR c.language = $10)${scopeSql}${followingSql}${visSql}
+         AND ($10::text IS NULL OR c.language = $10)${scopeSql}${lens}${followingSql}${visSql}
        ORDER BY c.id, (CASE cs.tier WHEN 'T1' THEN 3 WHEN 'T1_5' THEN 2 ELSE 1 END) DESC, cs.id
      ), releases AS (
        SELECT *,count(*) FILTER (WHERE COALESCE(created_at_source,first_seen_at)>=$12::timestamptz-interval '14 days')
@@ -271,7 +278,7 @@ export async function queryFeedCandidates(
      ), picked AS (
        SELECT * FROM shortlist ORDER BY ${input.editorial ? "(domain_rank<=8) DESC," : ""}layer_rank,age_layer,id LIMIT $11
      )
-     SELECT v.*,s.code platform,c.kind,c.external_id,c.title,c.clean_excerpt,c.url,c.permalink,c.language,
+     SELECT v.*,${minutes} reading_minutes,s.code platform,c.kind,c.external_id,c.title,c.clean_excerpt,c.url,c.permalink,c.language,
        c.platform_details->>'textCompleteness' completeness,c.content_media,c.author_handle,c.content_author->>'handle' author_fallback,
        c.content_author->>'displayName' author_json_name,c.content_author->>'avatarUrl' author_json_avatar,
        c.community_name,c.platform_details->>'flair' flair,c.card_layout,c.intent_tag,c.hashtags,c.has_media,c.primary_media_url,c.external_domain,
@@ -298,7 +305,7 @@ export async function queryFeedCandidates(
     candidate: candidates[index],
   })).sort((a, b) => a.publishedAt - b.publishedAt || a.id.localeCompare(b.id));
   for (const group of groupStories(stories)) {
-    const distinctSources = new Set(group.map(({ candidate }) => candidate.sourceId)).size;
+    const distinctSources = new Set(group.map(({ candidate }) => candidate.publisher ?? candidate.sourceId)).size;
     for (const { candidate } of group) candidate.corroborationCount = distinctSources;
   }
   return candidates;

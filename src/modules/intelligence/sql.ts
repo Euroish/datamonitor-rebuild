@@ -639,7 +639,7 @@ async function isMonitorOwnerEntitled(
 
 export async function authorizeScheduledSourceDispatch(
   client: PoolClient,
-  info: { sourceId: string; provider: string; resources: number; jobId?: string },
+  info: { sourceId: string; provider: string; resources: number; jobId?: string; editorial?: boolean },
 ): Promise<{ admitted: boolean; deferReason?: string; deferUntilIso?: string }> {
   const { rows: monitors } = await client.query<{
     id: string;
@@ -658,7 +658,10 @@ export async function authorizeScheduledSourceDispatch(
      ORDER BY m.id FOR UPDATE OF m, ms`,
     [info.sourceId],
   );
-  if (!monitors.length) return { admitted: false, deferReason: "needs_owner" };
+  if (!monitors.length) {
+    if (info.editorial && !(await client.query('SELECT 1 FROM intel_monitor_source WHERE collection_source_id=$1 LIMIT 1',[info.sourceId])).rowCount) return {admitted:true};
+    return { admitted: false, deferReason: "needs_owner" };
+  }
 
   const pausedIds: string[] = [];
   const deferredIds: string[] = [];

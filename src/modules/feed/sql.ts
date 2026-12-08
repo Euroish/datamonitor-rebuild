@@ -164,12 +164,12 @@ export async function readFeedStream(
   const hours = query.window === '90d' ? 2160 : query.window === '30d' ? 720 : 168;
   const scopeHash = createHash('sha256').update(JSON.stringify([actor.userId, actor.role, actor.allowedSourceIds,
     mode, query.topic, query.platform, query.channelScope, query.language, query.includeNews ?? state.includeNewsLane,
-    query.window ?? '7d', query.readerPolicy, state.mutedSources, state.mutedAuthors, state.mutedKeywords, state.profile.followedTopics, state.profile.subscribedSourceIds])).digest('hex');
+    query.window ?? '7d', query.readerPolicy, state.mutedSources, state.mutedAuthors, state.mutedKeywords, state.profile.followedTopics, state.profile.subscribedSourceIds,...(query.lens?[query.lens]:[])])).digest('hex');
   type SavedPick = { id: string; channel: 'affinity'|'hot'|'explore'|'rising'; unifiedHeat: number; heatVelocity: 'surging'|'rising'|'steady' };
   let round: { id: string; seed: string; as_of: Date; picks: SavedPick[]; rank_version: string };
   let offset = 0;
   const editorial=query.channelScope==='info' && mode==='foryou' && !query.topic && !query.readerPolicy;
-  const candidateInput = { lookbackHours: hours, limit: 480, topic: query.topic, platform: query.platform,
+  const candidateInput = { lens:query.lens, lookbackHours: hours, limit: 480, topic: query.topic, platform: query.platform,
     channelScope: query.channelScope, language: query.language, readerPolicy: query.readerPolicy ?? (query.channelScope==='info'&&mode!=='following'?'primary':undefined),
     includeNews: query.includeNews ?? (query.channelScope === 'info' || state.includeNewsLane),
     followingUserId: mode === 'following' ? actor.userId : undefined,
@@ -193,6 +193,14 @@ export async function readFeedStream(
     const ranked = mixFeedStream(candidates, baselines, state.profile, { mode, limit: candidates.length, seed, nowMs: asOf.getTime() }).picks;
     ranked.sort((a,b) => Number(seen.has(a.row.id))-Number(seen.has(b.row.id)));
     const final = editorial ? editorialPrefix(ranked) : {picks:diversifyFeedCards(ranked,ranked.length), reasons:[]};
+    if(query.lens==='cross-domain'){
+      // Give each visible domain one turn before returning to its second story.
+      const turns=new Map<string,number>();
+      final.picks=final.picks.map(p=>{
+        const domain=p.row.sourceGroup??'unclassified',turn=turns.get(domain)??0;
+        turns.set(domain,turn+1);return {p,turn};
+      }).sort((a,b)=>a.turn-b.turn).map(v=>v.p);
+    }
     round = { id: randomUUID(), seed, as_of: asOf, rank_version: 'feed-editorial-v1',
       picks: final.picks.map(p => ({ ...(final.reasons.length ? {quotaRelaxation:final.reasons} : {}), id:p.row.id, channel:p.channel, unifiedHeat:p.unifiedHeat, heatVelocity:p.heatVelocity })) };
     await pool.query(`INSERT INTO feed_user_round(id,user_id,scope_hash,seed,as_of,rank_version,picks)

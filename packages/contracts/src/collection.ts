@@ -125,7 +125,7 @@ export const SourceInput = Type.Object(
   {
     platform: Platform,
     primaryProvider: Type.Union([
-      Type.Literal("kaix"), Type.Literal("red_crawler"), Type.Literal("bluesky_appview"),
+      Type.Literal("kaix"), Type.Literal("red_crawler"), Type.Literal("bluesky_appview"), Type.Literal("reddit_rss"),
       Type.Literal("twitterapis"), Type.Literal("scrapebadger"), Type.Literal("newsnow"),
       Type.Literal("feed"), Type.Literal("external_ingest"),
     ]),

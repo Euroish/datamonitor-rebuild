@@ -74,9 +74,10 @@ export function afterFirstCommit(pool: Pool, hook: () => Promise<unknown>, onQue
 export async function testDatabase(schemaDir?: string) {
   const template = schemaDir === undefined ? process.env.TEST_SOURCE_DATABASE_TEMPLATE : undefined;
   const db = await createTestDatabase(template);
-  if (template) return db;
   try {
-    await runMigrations({ pool: db.pool, schemaDir });
+    if(!template)await runMigrations({ pool: db.pool, schemaDir });
+    if(!schemaDir)await db.pool.query(`INSERT INTO source_billing_account VALUES('apify','USD',10000),('twitterapis','credits',10000),('scrapebadger','credits',10000);
+      INSERT INTO source_billing_price VALUES ('kaix','apify',1,0),('red_crawler','apify',1,0),('twitterapis','twitterapis',1,0),('scrapebadger','scrapebadger',1,0)`);
     return db;
   } catch (error) {
     await db.close();

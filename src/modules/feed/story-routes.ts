@@ -4,7 +4,7 @@ import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
-import { StoryFeed, StoryInsights, StoryInsightsPending, StoryInsightsQuery, StoryQuery } from "../../../packages/contracts/src/content-stories";
+import { ReadingTopics, StoryFeed, StoryInsights, StoryInsightsPending, StoryInsightsQuery, StoryQuery } from "../../../packages/contracts/src/content-stories";
 import { CpuExecutorBusyError, type CpuExecutor } from "../../platform/cpu-executor";
 import { fail } from "../../shared/errors";
 import type { ContentVisibilityResolver } from "../content/index";
@@ -43,7 +43,7 @@ export async function storyRoutes(
     let cache: (StoryWindowCache & { slot: number; now: number }) | undefined;
     if (actor.allowedSourceIds === null && !query.sourceId) {
       const key = JSON.stringify([query.view, query.date, query.sourceGroup, query.platform,
-        query.channelScope, query.tier, query.language, query.includeTrends]);
+        query.channelScope, query.tier, query.language, query.includeTrends, (query as Static<typeof StoryQuery>).crossSource, actor.userId, actor.role]);
       cache = windows.get(key);
       if (!cache || cache.slot !== slot) cache = { slot, now: current };
       now = cache.now;
@@ -119,6 +119,17 @@ export async function storyRoutes(
   };
 
   const publicReadAuth = { auth: { access: "public_read" as const, machineScope: "read" as const } };
+  api.get("/v1/content/stories/topics", {
+    config:publicReadAuth, schema:{response:{200:ReadingTopics}},
+  }, async request=>{
+    const {window}=await loadWindow(request.actor!,{view:"latest",channelScope:"info"});
+    const topics:Record<string,string>={"ai-frontier":"人工智能","dev-craft":"软件开发","humanities-essays":"人文随笔","tech-society":"技术与社会","life-craft":"生活实践","design-visual":"视觉设计","science-wonder":"科学发现","culture-pulse":"文化观察"};
+    return {items:Object.entries(topics).flatMap(([domain,label])=>{
+      const story=window.latest.find(s=>s.representative.url && window.metaByStoryKey.get(s.storyKey)?.sourceGroup===domain);
+      return story?[{domain,label,evidence:story.representative}]:[];
+    })};
+  });
+
   api.get("/v1/content/stories/insights", {
     config: publicReadAuth,
     schema: { querystring: StoryInsightsQuery, response: { 200: StoryInsights, 202: StoryInsightsPending } },

@@ -12,7 +12,7 @@ import type { PreparePageJob, PreparePageReply, PreparedPage } from "./prepare-p
 import { persistRawChunk } from "./raw-archive";
 import { recordCommittedBatch, type BatchCommittedHook } from "./batches";
 import { lockSource } from "./sql";
-import { jobLeaseSeconds } from "./runner";
+
 
 const workerActor = { allowedSourceIds: null } as Actor;
 
@@ -27,6 +27,7 @@ function computeNextScheduleInterval(
   if (page.warning || job.provider === "newsnow") return cadence;
   if (!page.exhausted) return job.provider === "feed" ? cadence : Math.max(120, Math.floor(previous / 2));
   if (page.notModified || job.records_inserted + addedCount === 0) {
+    if (job.provider === "feed" || job.provider === "bluesky_appview") return Math.min(Math.max(cadence, 86400), Math.ceil(previous * 1.5));
     return Math.min(Math.max(cadence, 14400), Math.ceil(previous * 1.25));
   }
   return cadence;
@@ -212,16 +213,23 @@ async function commitCollectedPage(
   raw: PreparedPage["raw"],
   elapsedMs: number,
   providers: readonly ContentProvider[],
-  onBatchCommitted?: BatchCommittedHook,
+  onBatchCommitted: BatchCommittedHook|undefined,
+  times:{connected:number;locked:number},commitLease:{locked:boolean},
 ) {
+  times.connected=performance.now();
   const finishingSource = await lockSource(client, workerActor, source.id, false);
   const current = (
     await client.query(
-      "SELECT * FROM source_collection_job WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>NOW() FOR UPDATE",
+      "SELECT * FROM source_collection_job WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp() FOR UPDATE",
       [job.id, token],
     )
   ).rows[0];
   if (!current) fail(409, "Collection lease lost");
+  times.locked=performance.now();commitLease.locked=true;
+
+  if(current.provider_state.dispatchId && page.creditsUsed!==undefined){
+    await client.query("UPDATE source_purchase_receipt SET actual=$2,settlement_reference='provider-page-credits' WHERE dispatch_id=$1 AND unit='credits' AND actual IS NULL",[current.provider_state.dispatchId,page.creditsUsed]);
+  }
 
   // Recheck the exact prepared membership after taking the source/job locks.
   const targetLimit = typeof job.request_json?.limit === "number" ? job.request_json.limit : job.page_size * job.max_pages;
@@ -389,7 +397,7 @@ async function commitCollectedPage(
       http_etag=COALESCE($7::text,http_etag),
       http_last_modified=COALESCE($8::text,http_last_modified),
       health=COALESCE(health,'{}'::jsonb)||jsonb_build_object(
-        'consecutiveFailures',CASE WHEN $13::text IS NULL THEN 0 ELSE COALESCE((health->>'consecutiveFailures')::int,0)+1 END,
+        'formatFailures',0,'consecutiveFailures',CASE WHEN $13::text IS NULL THEN 0 ELSE COALESCE((health->>'consecutiveFailures')::int,0)+1 END,
         'lastError',$13::text,'lastStatus',CASE WHEN $13::text IS NULL THEN 'succeeded' ELSE 'failed' END,
         'lastDurationMs',$9::double precision,'lastTruncated',$10::boolean,'lastNotModified',$4::boolean,
         'lastFetchedCount',$11::int,'lastInsertedCount',$12::int,
@@ -411,39 +419,31 @@ async function commitCollectedPage(
 export async function prepareAndCommitPage(
   pool: Pool, job: QueryResultRow, source: QueryResultRow, provider: ContentProvider, token: string,
   page: CollectedPage, elapsedMs: number, providers: readonly ContentProvider[],
-  signal?: AbortSignal, executorOverride?: CpuExecutor, onBatchCommitted?: BatchCommittedHook,
+  signal?: AbortSignal, executorOverride?: CpuExecutor, onBatchCommitted?: BatchCommittedHook, commitLease={locked:false},
 ) {
     const executor = executorOverride ?? createCpuExecutor();
-    const leaseController = new AbortController();
-    let renewal: Promise<void> | undefined;
-    const renew = () => pool.query(
-      `UPDATE source_collection_job SET lease_until=clock_timestamp()+make_interval(secs=>$3)
-       WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp() RETURNING id`,
-      [job.id, token, jobLeaseSeconds],
-    ).then((result) => { if (!result.rowCount) leaseController.abort(); });
-    await renew();
-    if (leaseController.signal.aborted) fail(409, "Collection lease lost");
-    const heartbeat = setInterval(() => {
-      if (!renewal) renewal = renew().catch(() => {}).finally(() => { renewal = undefined; });
-    }, 15_000);
-    heartbeat.unref();
+    const leaseSignal = signal ?? new AbortController().signal;
     let dirty: boolean | undefined;
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
         const acceptedItems = capsPrimaryItems(job, providers) ? (await selectCappedItems(pool, job, source, page)).acceptedItems : page.items;
-        const prepared = await preparePage(executor, { items: page.items, acceptedItems, rawCapture: page.rawCapture }, leaseController.signal);
-        if (leaseController.signal.aborted) fail(409, "Collection lease lost");
+        const prepareAt = performance.now();
+        const prepared = await preparePage(executor, { acceptedItems, rawCapture: page.rawCapture }, leaseSignal);
+        if (leaseSignal.aborted) fail(409, "Collection lease lost");
         try {
+          const preparedAt = performance.now(),times={connected:0,locked:0};
           dirty = await transaction(pool, (client) => commitCollectedPage(client, job, source, provider, token, page,
-            prepared.batches, acceptedItems, prepared.raw, elapsedMs, providers, onBatchCommitted));
+            prepared.batches, acceptedItems, prepared.raw, elapsedMs, providers, onBatchCommitted,times,commitLease), leaseSignal);
+          console.info(JSON.stringify({event:'collection_page_commit',jobId:job.id, networkMs:elapsedMs,
+            prepareMs:prepared.cpuMs, cpuQueueAndTransferMs:Math.max(0,Math.round(preparedAt-prepareAt)-prepared.cpuMs),
+            connectionAndBeginMs:Math.round(times.connected-preparedAt),lockWaitMs:Math.round(times.locked-times.connected),lockedCommitMs:Math.round(performance.now()-times.locked)}));
           break;
         } catch (error) {
+          commitLease.locked=false;
           if (!(error instanceof CollectionSelectionChanged) || attempt === 2 || signal?.aborted) throw error;
         }
       }
     } finally {
-      clearInterval(heartbeat);
-      await renewal;
       if (!executorOverride) await executor.stop();
     }
 

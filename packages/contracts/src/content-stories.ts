@@ -19,6 +19,7 @@ export const StoryQuery = Type.Object({
   language: Type.Optional(Type.String({ pattern: SourceLocalePattern })),
   includeTrends: Type.Optional(Type.Boolean()),
   diverse: Type.Optional(Type.Boolean()),
+  crossSource: Type.Optional(Type.Boolean()),
   // Temporary drilldown filters triggered from Channel Insights interactions (do not alter base insights)
   term: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
   topicId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
@@ -58,7 +59,11 @@ const Evidence = Type.Object({
   discoveredAt: DateTime,
 });
 
+export const ReadingTopics = Type.Object({items:Type.Array(Type.Object({domain:Type.String(), label:Type.String(), evidence:Evidence}))});
+
 const Story = Type.Object({
+  independentCount: Type.Optional(Type.Integer()),
+  independentEvidence: Type.Optional(Type.Array(Evidence)),
   storyKey: Type.String(),
   representative: Evidence,
   excerpt: nullableText,

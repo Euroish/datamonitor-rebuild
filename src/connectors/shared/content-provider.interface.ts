@@ -151,3 +151,5 @@ export class ContentProviderError extends Error {
     super(message);
   }
 }
+
+export class FeedFormatError extends ContentProviderError {}

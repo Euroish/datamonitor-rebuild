@@ -25,16 +25,11 @@ const resolve=async(_db:Pool|PoolClient,actor:Actor)=>({visibility:contentVisibi
 async function aclRevision(db:Pool|PoolClient){return String((await db.query('SELECT revision FROM intel_precompute_acl')).rows[0].revision);}
 
 export async function seedPrecomputedScopes(pool:Pool){
-  const {rows:users}=await pool.query<{id:string}>("SELECT id FROM app_user WHERE status='active' ORDER BY id");
-  const {rows:communities}=await pool.query<{name:string}>("SELECT DISTINCT lower(community_name) name FROM content WHERE community_name IS NOT NULL ORDER BY name");
-  const names=[...new Set([...BASELINE30,...communities.map(r=>r.name)])].sort();
   const scopes:Array<{audience:string|null;kind:string;subject:string;scope:Scope;priority:number;deep:boolean}>=[];
-  for(const audience of [null,...users.map(u=>u.id)]){
-    scopes.push({audience,kind:'baseline30',subject:'baseline30',scope:{universe:'baseline30',communities:BASELINE30,platforms:['reddit'],window:{preset:'90d'},timeBasis:'published_at_or_first_seen'},priority:1,deep:true});
-    for(const name of names)scopes.push({audience,kind:'community',subject:name,scope:{universe:'authorized',communities:[name],platforms:['reddit'],window:{preset:'90d'},timeBasis:'published_at_or_first_seen'},priority:BASELINE30.includes(name)?2:3,deep:BASELINE30.includes(name)});
-  }
+  scopes.push({audience:null,kind:'baseline30',subject:'baseline30',scope:{universe:'baseline30',communities:BASELINE30,platforms:['reddit'],window:{preset:'90d'},timeBasis:'published_at_or_first_seen'},priority:1,deep:true});
+  for(const name of BASELINE30)scopes.push({audience:null,kind:'community',subject:name,scope:{universe:'authorized',communities:[name],platforms:['reddit'],window:{preset:'90d'},timeBasis:'published_at_or_first_seen'},priority:2,deep:true});
   const {rows:monitors}=await pool.query<{id:string;owner_user_id:string;source_ids:string[];communities:string[]|null;enabled:boolean}>(`SELECT m.id,m.owner_user_id,m.enabled,CASE WHEN m.config->>'bindingMode'='bind_existing' THEN m.config->'subreddits' END communities,COALESCE(array_agg(ms.collection_source_id ORDER BY ms.collection_source_id) FILTER(WHERE ms.collection_source_id IS NOT NULL),'{}') source_ids
-    FROM intel_monitor m LEFT JOIN intel_monitor_source ms ON ms.monitor_id=m.id WHERE m.enabled OR m.config->>'bindingMode'='bind_existing' GROUP BY m.id`);
+    FROM intel_monitor m LEFT JOIN intel_monitor_source ms ON ms.monitor_id=m.id WHERE m.enabled GROUP BY m.id`);
   for(const m of monitors)scopes.push({audience:m.owner_user_id,kind:'monitor',subject:m.id,scope:{universe:'authorized',monitorIds:[m.id],sourceIds:m.source_ids,...(m.communities?{communities:m.communities}:{}),window:{preset:'90d'},timeBasis:'published_at_or_first_seen'},priority:0,deep:m.enabled});
   // Fixed-size seed batches bound startup writes; the queue itself is the resume cursor.
   for(let offset=0;offset<scopes.length;offset+=500){const rows=scopes.slice(offset,offset+500).map(s=>({...s,key:scopeKey(s.audience,s.kind,s.subject)}));
@@ -161,14 +156,16 @@ export async function nextPrecomputedScope(pool:Pool,turn:'light'|'analysis'|'ta
         OR light_refreshed_at IS NULL
         OR light_refreshed_at<now()-CASE WHEN priority<3 THEN interval '5 minutes' ELSE interval '24 hours' END) needs_light,
       (deep AND (analysis_refreshed_at IS NULL OR analysis_refreshed_at<now()-interval '15 minutes')) needs_analysis
-    FROM intel_precompute_scope s WHERE retry_at IS NULL OR retry_at<now()
+    FROM intel_precompute_scope s WHERE (retry_at IS NULL OR retry_at<now()) AND (
+      (s.audience_id IS NULL AND (s.kind='baseline30' OR (s.kind='community' AND s.subject=ANY($2::text[])))) OR
+      (s.kind='monitor' AND EXISTS (SELECT 1 FROM intel_monitor m WHERE m.id::text=s.subject AND m.owner_user_id=s.audience_id AND m.enabled)))
   ) SELECT *,needs_analysis AND light_refreshed_at IS NOT NULL AND ($1='analysis' OR NOT needs_light) AS run_analysis
     FROM eligible WHERE needs_light OR needs_analysis
     ORDER BY CASE WHEN $1='analysis' AND needs_analysis AND light_refreshed_at IS NOT NULL THEN 0
       WHEN $1='tail' AND priority=3 AND needs_light THEN 0
       WHEN priority<3 AND needs_light THEN 1 WHEN needs_light THEN 2 ELSE 3 END,
       CASE WHEN $1='analysis' AND needs_analysis THEN analysis_refreshed_at END NULLS FIRST,
-      priority,light_refreshed_at NULLS FIRST,key LIMIT 1`,[turn]);
+      priority,light_refreshed_at NULLS FIRST,key LIMIT 1`,[turn,BASELINE30]);
   return row;
 }
 
@@ -190,7 +187,7 @@ export function startPrecomputedWorker(pool:Pool,buildAnalysis:PrecomputedAnalys
 export async function readPrecomputedOverview(pool:Pool,actor:Actor,kind:'community'|'baseline30'|'monitor',subject:string,days:number){
   if(![7,30,90].includes(days))fail(422,'Precomputed windows are 7, 30 or 90 days');
   if(actor.allowedSourceIds!==null)return {schemaVersion:'analytics-v3',scopeCoverage:{state:'restricted',counts:null,reasonCode:'custom_source_scope'},freshness:{state:'not_ready',generatedAt:null},modules:[]};
-  const audience=kind==='monitor'?await authorizedMonitorOwner(pool,actor,subject):actor.userId===GUEST?null:actor.userId,key=scopeKey(audience,kind,subject);
+  const audience=kind==='monitor'?await authorizedMonitorOwner(pool,actor,subject):null,key=scopeKey(audience,kind,subject);
   const {rows:[snapshot]}=await pool.query<{response_json:Record<string,unknown>;revision:string;current_revision:string;safe_revision:boolean;acl_revision:string;current_acl:string}>(`SELECT i.response_json,i.revision,s.revision current_revision,i.revision>=s.minimum_read_revision safe_revision,i.acl_revision,a.revision current_acl
     FROM intel_insight_snapshot i JOIN intel_precompute_scope s ON s.key=i.scope_key CROSS JOIN intel_precompute_acl a WHERE i.scope_key=$1 AND i.window_days=$2`,[key,days]);
   if(!snapshot||String(snapshot.acl_revision)!==String(snapshot.current_acl)||!snapshot.safe_revision)return {schemaVersion:'analytics-v3',scopeKey:key,scopeCoverage:{state:'not_ready',counts:null,reasonCode:snapshot?'input_changed':'backfill_pending'},freshness:{state:'not_ready',generatedAt:null},modules:[]};

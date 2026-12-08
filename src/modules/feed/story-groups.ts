@@ -3,7 +3,7 @@ import { normalizePublicSearchText } from "../content/index";
 
 export type StoryTitle = { id: string; title: string; url: string | null; links: string[] };
 
-function linkKey(raw: string) {
+export function linkKey(raw: string) {
   try {
     const url = new URL(raw);
     if (!["https:", "http:"].includes(url.protocol) || url.pathname === "/") return null;

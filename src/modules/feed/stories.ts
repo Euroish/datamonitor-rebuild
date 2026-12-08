@@ -8,7 +8,7 @@ import { fail } from "../../shared/errors";
 import { cleanTextForAnalysis, stemEnglishToken, tokenizeText } from "../../shared/text/analysis";
 import { detectLanguage } from "../../shared/text/language";
 import { compileContentFilter, contentSourceTables, type ContentVisibilityResolver } from "../content/index";
-import { groupStories, type StoryTitle } from "./story-groups";
+import { groupStories, linkKey, type StoryTitle } from "./story-groups";
 
 const hour = 3_600_000;
 const MAX_STORED_STORIES = 600;
@@ -19,7 +19,7 @@ type Row = {
   id: string; platform: StoryEvidence["platform"]; title: string; url: string | null;
   excerpt: string | null; author: ContentAuthor | null; language: string | null; links: string[];
   thumbnail: string | null; published_at: Date | null; event_at: Date; first_fetched_at: Date;
-  source_id: string; label: string; source_group: string; tier: StoryEvidence["tier"]; participant: string; comparable: boolean;
+  source_id: string; label: string; source_group: string; tier: StoryEvidence["tier"]; publisher: string | null; participant: string; comparable: boolean;
 };
 export interface StoryInsightMeta {
   storyKey: string;
@@ -312,7 +312,7 @@ export async function readStoryWindow(
       ARRAY(SELECT m->>'url' FROM jsonb_array_elements(c.content_media) m WHERE m->>'type'='link' LIMIT 3) AS links,
       (SELECT m->>'url' FROM jsonb_array_elements(c.content_media) m WHERE m->>'type'='image' LIMIT 1) AS thumbnail,
       c.created_at_source AS published_at,COALESCE(c.created_at_source,d.first_fetched_at) AS event_at,d.first_fetched_at,
-      cs.id AS source_id,cs.label,COALESCE(cs.source_group, '') AS source_group,cs.tier,
+      cs.id AS source_id,cs.label,COALESCE(cs.reader_publisher,CASE WHEN p.code='bluesky' THEN lower(c.content_author->>'handle') END) publisher,COALESCE(cs.source_group, '') AS source_group,cs.tier,
       COALESCE('owner:'||cs.owner_entity_id,
         CASE
           WHEN p.code='web' AND c.platform_details->>'publisher' IN ('www.youtube.com','youtube.com') AND cs.target->>'url' IS NOT NULL
@@ -385,8 +385,20 @@ export async function readStoryWindow(
         .filter(row => row.event_at.getTime() >= activeFrom && row.event_at.getTime() < to)
         .map(row => row.participant)),
     ).size;
+    const publishers = new Set<string>(), urls = new Set<string>(), independentEvidence: StoryEvidence[] = [];
+    for (const entry of active) {
+      const row = entry.discoveries.find(r=>r.source_id===entry.evidence.sourceId)!;
+      if (!row.url || row.event_at.getTime()<from) continue;
+      const key = row.publisher?.toLowerCase() ?? row.participant;
+      const article = linkKey(row.url) ?? row.url;
+      if (publishers.has(key) || urls.has(article)) continue;
+      publishers.add(key); urls.add(article);
+      if(independentEvidence.length<8) independentEvidence.push(entry.evidence);
+    }
+    if(query.crossSource && publishers.size<2)return [];
     const story: StoryFeed["items"][number] = {
       storyKey: group[0].id, representative: representative.evidence, excerpt: representative.excerpt,
+      independentCount:publishers.size, independentEvidence,
       related: related.slice(0, 6).map(item => item.evidence), relatedCount: related.length,
       ...storyMicrocharts(active, to, activeFrom),
       sourceCount: activeSources, heat48h: current.heat, change6h: change, trend, badges: badge ? [badge] : [], updatedAt,

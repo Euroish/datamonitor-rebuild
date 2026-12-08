@@ -1,5 +1,5 @@
 import sax from 'sax';
-import { ContentProviderError } from '../shared/content-provider.interface';
+import { FeedFormatError } from '../shared/content-provider.interface';
 
 type Attrs = { $: Record<string,string> };
 type XmlItem = {
@@ -18,7 +18,7 @@ export function feedXml() {
   const path:string[]=[];
   let entryDepth=0, start=0, count=0, root='', value='', field='', fieldDepth=0;
   let item:XmlItem | undefined;
-  const bad=(message:string):never=>{ throw new ContentProviderError(message,false); };
+  const bad=(message:string):never=>{ throw new FeedFormatError(message,false); };
   parser.onerror=()=>bad('Expected a valid RSS or Atom feed');
   parser.onopentag=node=>{
     const name=node.name.toLowerCase(), parent=path.at(-1);

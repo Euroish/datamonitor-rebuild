@@ -36,6 +36,9 @@ export const FeedCard = Type.Object({
   platform: Platform,
   channelScope: Type.Optional(ChannelScope),
   readerPolicy: Type.Optional(Type.String()),
+  readingMinutes: Type.Optional(Type.Integer({minimum:1})),
+  publisher: Type.Optional(Type.String()),
+  sourceType: Type.Optional(Type.String()),
   cardLayout: CardLayout,
   headline: Type.String(),
   tldr: NullableText,
@@ -97,6 +100,7 @@ export const FeedCard = Type.Object({
 });
 
 export const FeedStreamQuery = Type.Object({
+  lens: Type.Optional(Type.Union([Type.Literal('longread'),Type.Literal('cross-domain'),Type.Literal('discussion'),Type.Literal('chinese'),Type.Literal('visual')])),
   mode: Type.Optional(FeedMode),
   topic: Type.Optional(Type.String({ pattern: SourceGroupPattern })),
   platform: Type.Optional(Platform),

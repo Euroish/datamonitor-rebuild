@@ -121,6 +121,10 @@ export async function jobRoutes(
       ) {
         fail(403, "You can only inspect your own collection jobs");
       }
+      if(request.actor!.clientKind==='browser' && request.actor!.role!=='viewer'){
+        const {rows:purchases}=await pool.query('SELECT dispatch_id,provider,day,unit,estimated,reserved,actual,settlement_reference FROM source_purchase_receipt WHERE job_id=$1 ORDER BY day,dispatch_id',[job.id]);
+        return {job,purchases};
+      }
       return { job };
     },
   );
@@ -134,6 +138,7 @@ export async function jobRoutes(
           Type.Object({ runId: Type.String({ pattern: "^[A-Za-z0-9]{1,64}$" }), verifiedRunBelongsToJob: Type.Literal(true) }, { additionalProperties: false }),
           Type.Object({ confirmedRemoteTerminal: Type.Literal(true) }, { additionalProperties: false }),
           Type.Object({ confirmedRemoteRunAbsent: Type.Literal(true) }, { additionalProperties: false }),
+          Type.Object({dispatchId:Type.String({format:"uuid"}),unit:Type.Union([Type.Literal("USD"),Type.Literal("credits")]),actual:Type.Number({minimum:0,maximum:1000000000}),invoiceReference:Type.String({minLength:1,maxLength:160})},{additionalProperties:false}),
         ]),
       },
     },
@@ -145,6 +150,14 @@ export async function jobRoutes(
         const { rows: [job] } = await client.query(
           "SELECT *,lease_until>now() AS leased FROM source_collection_job WHERE id=$1 FOR UPDATE", [request.params.id],
         );
+        if ("invoiceReference" in request.body) {
+          const b=request.body;
+          if(job.leased)fail(409,"Dispatch is still running");
+          const receipt=await client.query("UPDATE source_purchase_receipt SET actual=$4,settlement_reference=$5 WHERE job_id=$1 AND dispatch_id=$2 AND unit=$3 AND actual IS NULL RETURNING dispatch_id",[job.id,b.dispatchId,b.unit,b.actual,b.invoiceReference]);
+          if(!receipt.rowCount)fail(409,"No unsettled purchase matching this job, dispatch and billing unit");
+          await audit(client,request.actor!,"collection.settle_invoice",job.id);
+          return {jobId:job.id,recoveryQueued:false};
+        }
         const unknownStart = job && ["starting", "unknown"].includes(job.provider_state.phase) &&
           !job.provider_state.runId && !job.provider_run_id;
         const terminalKnownRun = job && "confirmedRemoteTerminal" in request.body &&
@@ -164,6 +177,7 @@ export async function jobRoutes(
           await audit(client, request.actor!, "collection.reconcile_run", job.id);
         } else {
           const absent = "confirmedRemoteRunAbsent" in request.body;
+          if(absent&&job.provider_state.dispatchId)await client.query("UPDATE source_purchase_receipt SET actual=0,settlement_reference='admin-confirmed-no-run' WHERE job_id=$1 AND dispatch_id=$2 AND actual IS NULL",[job.id,job.provider_state.dispatchId]);
           await client.query(
             `UPDATE source_collection_job SET status=CASE WHEN status='cancelled' THEN 'cancelled' ELSE 'failed' END,
               provider_state=provider_state||jsonb_build_object('phase','resolved','resolution',$2::text,'resolvedAt',now()),

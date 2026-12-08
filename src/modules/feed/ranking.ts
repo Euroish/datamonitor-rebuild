@@ -328,7 +328,7 @@ export function formatFeedCard(
     id: row.id,
     platform: row.platform,
     channelScope: row.platform === 'web' ? 'info' : 'social',
-    readerPolicy: row.readerPolicy,
+    readerPolicy: row.readerPolicy, readingMinutes:row.readingMinutes, publisher:row.publisher, sourceType:row.readerType,
     cardLayout: row.cardLayout,
     headline: row.title ?? row.cleanExcerpt?.slice(0, 110) ?? `${row.sourceLabel} Discussion`,
     tldr: row.cleanExcerpt,

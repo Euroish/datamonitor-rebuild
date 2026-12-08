@@ -1,9 +1,9 @@
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { JsonValue } from "../../../packages/contracts/src/common";
-import { ContentProviderError, type ContentProvider } from "../../connectors/shared/content-provider.interface";
+import { ContentProviderError, FeedFormatError, type ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { fail } from "../../shared/errors";
-import { isApifyProvider, providerUsesDeferredDataset } from "./provider-registry";
+import { listConnectorsByCredentialVendor, providerCredentialVendor, isApifyProvider, providerUsesDeferredDataset } from "./provider-registry";
 import { lockSource, sourceFromRow } from "./sql";
 
 const workerActor = { allowedSourceIds: null } as Actor;
@@ -39,6 +39,7 @@ function findFallbackProvider(
     ({ capability }) =>
       capability.enabled &&
       capability.provider === failedSource.fallback_provider &&
+      !providerCredentialVendor(capability.provider, providers) &&
       capability.platform === failedSource.platform,
   );
 }
@@ -59,7 +60,7 @@ export function classifyJobFailure(
   const rejected = httpStatus === 402
     ? confirmedCapacity || providerError?.startOutcome?.outcomeUnknown === false
     : httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408;
-  const uncharged = rejected || (job.provider === "scrapebadger" && (httpStatus ?? 0) >= 500);
+  const uncharged = rejected;
   const paidStart = (provider?.capability.automaticRequestReplay === false || isApifyProvider(job.provider, providers)) &&
     phase === "starting" && !hasRunId;
   const unknown = phase === "unknown" || (paidStart && !uncharged);
@@ -107,11 +108,21 @@ export async function handleJobError(
     );
     return;
   }
+  const vendor = providerCredentialVendor(job.provider, providers);
+  if (vendor && error instanceof ContentProviderError && error.httpStatus === 402 &&
+      !error.startOutcome?.confirmedPreStartRejection && (vendor !== "apify" || error.startOutcome?.outcomeUnknown === false)) {
+    await client.query("UPDATE source_provider_budget SET enabled=false WHERE provider=ANY($1::text[])", [listConnectorsByCredentialVendor(vendor, providers)]);
+  }
+  if(state.dispatchId && error instanceof ContentProviderError && phase==='starting' && !hasRunId &&
+      (error.startOutcome?.confirmedPreStartRejection || error.startOutcome?.outcomeUnknown===false)){
+    await client.query("UPDATE source_purchase_receipt SET actual=0,settlement_reference='confirmed-prestart-rejection' WHERE dispatch_id=$1 AND actual IS NULL",[state.dispatchId]);
+  }
   const plan = classifyJobFailure(providers, { ...job, provider_state: state }, failedSource, provider, phase, hasRunId, error);
   if (plan.retryStart || plan.retryRead) {
     const retryAfter = plan.retryRejectedCapacity
       ? Math.min(175, 25 * 2 ** (job.page_request_attempts - 1)) + Math.random() * 5
       : error instanceof ContentProviderError ? error.retryAfterSeconds : 30;
+    const freeBackoff = !vendor ? Math.min(3600, 15 * 2 ** Math.min(job.page_request_attempts, 7)) * (0.5 + Math.random()/2) : 0;
     const retryState = plan.retryRead
       ? { ...state, readRetries: Number(state.readRetries ?? 0) + 1 }
       : { ...(Array.isArray(state.completedRuns) && state.completedRuns.length ? { completedRuns: state.completedRuns } : {}),
@@ -119,7 +130,7 @@ export async function handleJobError(
     await client.query(
       `UPDATE source_collection_job SET status='retrying',provider_state=$4,next_run_at=now()+make_interval(secs => $3),
         lease_token=NULL,lease_until=NULL,request_duration_ms=request_duration_ms+$5 WHERE id=$1 AND lease_token=$2`,
-      [job.id, token, retryAfter, retryState, elapsedMs],
+      [job.id, token, Math.ceil(Math.max(retryAfter,freeBackoff)), retryState, elapsedMs],
     );
     return;
   }
@@ -143,13 +154,15 @@ export async function handleJobError(
   );
   await client.query(
     `UPDATE collection_source SET
+      state=CASE WHEN $5 AND COALESCE((health->>'formatFailures')::int,0)>=2 THEN 'paused' ELSE state END,
       automatic_collection_blocked=CASE WHEN $4 THEN TRUE ELSE automatic_collection_blocked END,
       health=COALESCE(health,'{}'::jsonb)||jsonb_build_object(
+        'formatFailures',CASE WHEN $5 THEN COALESCE((health->>'formatFailures')::int,0)+1 ELSE 0 END,
         'consecutiveFailures',COALESCE((health->>'consecutiveFailures')::int,0)+1,
         'lastError',$2::text,'lastStatus','failed','lastDurationMs',$3::double precision,
         'totalRuns',COALESCE((health->>'totalRuns')::int,0)+1
       ) WHERE id=$1`,
-    [source.id, errorMessage, elapsedMs, plan.unknown],
+    [source.id, errorMessage, elapsedMs, plan.unknown, job.provider==='feed' && error instanceof FeedFormatError],
   );
 }
 

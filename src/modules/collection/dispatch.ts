@@ -15,10 +15,11 @@ import { tryReserveHydrationPost } from "./hydrate";
 import { getUserRoleStatus } from "../access/index";
 import { isViewerJobStillAuthorized, recordUserExecutedRequest, requestedCommentLimit } from "./policy";
 import {
-  isApifyProvider,
+  isApifyProvider, providerCredentialVendor,
   listApifyProviderNames,
   listBudgetedSocialProviders,
 } from "./provider-registry";
+import { quotePurchase, recordPurchase } from "./purchase-budget";
 import { scheduleDueSourcesOnce } from "./schedule";
 import { type BatchCommittedHook } from "./batches";
 import { lockSource } from "./sql";
@@ -103,6 +104,7 @@ async function claimNextJob(
   hostCooldown?: Map<string, number>,
   providers?: readonly ContentProvider[],
   automaticCollectionEnabled = true,
+  sourceIds?: readonly string[],
 ) {
   const apifyProviderList = listApifyProviderNames(providers);
   const kaixMaxConcurrent = providerMaxConcurrentRuns("kaix", providers) ?? 6;
@@ -114,7 +116,7 @@ async function claimNextJob(
           SELECT DISTINCT ON (j.collection_source_id) j.collection_source_id,j.id,j.status,j.purpose,j.provider,j.provider_state,
             j.next_run_at,j.lease_until,j.created_at
           FROM source_collection_job j WHERE j.status IN ('queued','retrying','running')
-            AND ($4::boolean OR (j.purpose<>'scheduled' AND NOT (j.request_json ? 'autoMonitorId')))
+            AND (($4::boolean AND ($5::uuid[] IS NULL OR (j.collection_source_id=ANY($5) AND j.provider IN ('feed','bluesky_appview','reddit_rss')))) OR (j.purpose<>'scheduled' AND NOT (j.request_json ? 'autoMonitorId')))
           ORDER BY j.collection_source_id,
             (j.status='running' AND j.lease_until>NOW()) DESC,
             (j.status='running' OR j.provider_state->>'runId' IS NOT NULL
@@ -145,7 +147,7 @@ async function claimNextJob(
             ))
           )
         ORDER BY ${dispatchOrder("head")},head.created_at,cs.id FOR UPDATE OF cs SKIP LOCKED LIMIT 1`,
-        [cooledHosts, kaixMaxConcurrent, apifyProviderList, automaticCollectionEnabled],
+        [cooledHosts, kaixMaxConcurrent, apifyProviderList, automaticCollectionEnabled, sourceIds ?? null],
       )
     ).rows[0];
     if (!candidate) return null;
@@ -292,12 +294,24 @@ async function admitJobDispatch(
       [job.id, token, job.provider, resources],
     );
     if (deferred.rowCount) return false;
+    const vendor=providerCredentialVendor(job.provider,providers);
+    if((vendor==='twitterapis'||vendor==='scrapebadger') && (await client.query(
+      "SELECT 1 FROM source_collection_job WHERE id<>$1 AND provider IN ('twitterapis','scrapebadger') AND status='running' AND lease_until>now() AND provider_state->>'phase'='starting' LIMIT 1",[job.id])).rowCount){
+      await client.query("UPDATE source_collection_job SET status='queued',next_run_at=now()+interval '2 seconds',lease_token=NULL,lease_until=NULL,attempts=attempts-1 WHERE id=$1 AND lease_token=$2",[job.id,token]);return false;
+    }
+    const quote=vendor?await quotePurchase(client,job.provider,vendor,resources):null;
+    if(vendor&&!quote){
+      await client.query("UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,lease_until=NULL,error='Paid start requires an approved tariff and available account spend' WHERE id=$1 AND lease_token=$2",[job.id,token]);
+      return false;
+    }
     // This hook debits monitor/viewer usage and advances due times. Run it only
     // after system/provider budgets admit dispatch, in the same transaction.
     let monitorAuthorized = Boolean(job.provider_state?.monitorAuthorized);
     if (job.purpose === "scheduled" && !monitorAuthorized && hooks.authorizeScheduledSourceDispatch) {
       const auth = await hooks.authorizeScheduledSourceDispatch(client, {
         sourceId: source.id,
+        editorial: hooks.automaticSourceIds?.includes(source.id) && !currentSource.user_managed && !currentSource.monitor_managed && currentSource.usage_domain==='feed' && currentSource.feed_lane!=='monitor_only' &&
+          ((job.provider==='feed' && currentSource.platform==='web' && currentSource.target.type==='feed' && !currentSource.target.list) || (job.provider==='bluesky_appview' && currentSource.platform==='bluesky') || (job.provider==='reddit_rss' && currentSource.platform==='reddit' && currentSource.target.type==='community')),
         jobId: job.id,
         provider: job.provider,
         resources,
@@ -323,12 +337,14 @@ async function admitJobDispatch(
       monitorAuthorized = true;
     }
     const completedRuns = Array.isArray(job.provider_state?.completedRuns) ? job.provider_state.completedRuns : [];
-    const startingState = { phase: "starting", ...(isApifyProvider(job.provider, providers) ? { dispatchId: randomUUID() } : {}),
+    const dispatchId=quote?randomUUID():undefined;
+    if(quote&&dispatchId)await recordPurchase(client,dispatchId,job.id,job.provider,quote);
+    const startingState = { phase: "starting", ...(dispatchId ? { dispatchId } : {}),
       ...(monitorAuthorized ? { monitorAuthorized } : {}), ...(completedRuns.length ? { completedRuns } : {}) };
     const updated = await client.query(
       `UPDATE source_collection_job SET provider_state=$4,error=NULL,
         request_count=request_count+1,page_request_attempts=page_request_attempts+1,lease_until=NOW()+make_interval(secs=>$3)
-       WHERE id=$1 AND lease_token=$2 AND status='running' RETURNING id`,
+       WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp() RETURNING id`,
       [job.id, token, jobLeaseSeconds, startingState],
     );
     if (!updated.rowCount) fail(409, "Collection lease lost");
@@ -347,6 +363,8 @@ async function admitJobDispatch(
 
 export type WorkerHooks = {
   automaticCollectionEnabled?: boolean;
+  automaticSourceIds?: readonly string[];
+  onLeaseError?: (error: unknown) => void;
   controlPool?: Pool;
   refreshCredentials?: () => Promise<void>;
   // Runs in the content transaction: a failed project attachment rolls back the page.
@@ -354,7 +372,7 @@ export type WorkerHooks = {
   // Runs in the admission transaction for scheduled jobs before charging upstream.
   authorizeScheduledSourceDispatch?: (
     client: PoolClient,
-    info: { sourceId: string; provider: string; resources: number; jobId?: string },
+    info: { sourceId: string; provider: string; resources: number; jobId?: string; editorial?: boolean },
   ) => Promise<{ admitted: boolean; deferReason?: string; deferUntilIso?: string }>;
   // Runs after commit: failures must never replay an already charged collection.
   onSourceContentCommitted?: (sourceId: string, result: { changed: boolean; hydration: boolean }) => void | Promise<void>;
@@ -369,9 +387,10 @@ export async function workOnce(
   hooks: WorkerHooks = {},
 ) {
   if (signal?.aborted) return false;
-  const claim = await claimNextJob(pool, pruneCooldownHosts(hostCooldown), hostCooldown, providers, hooks.automaticCollectionEnabled);
+  const claim = await claimNextJob(pool, pruneCooldownHosts(hostCooldown), hostCooldown, providers, hooks.automaticCollectionEnabled, hooks.automaticSourceIds);
   if (!claim) return false;
   const { source, job, token } = claim;
+  if(job.purpose==='scheduled')console.info(JSON.stringify({event:'collection_claim',jobId:job.id,queueMs:Date.now()-job.created_at.getTime(),scheduledFor:job.request_json.scheduledFor}));
   const provider = providers.find((item) => item.capability.provider === job.provider && item.capability.platform === source.platform);
   const saveState = async (state: JsonValue) =>
     transaction(pool, async (client) => {
@@ -386,6 +405,28 @@ export async function workOnce(
       if (!updated.rowCount) fail(409, "Collection lease lost");
       job.provider_state = nextState;
     });
+  const lease = new AbortController(), commitLease = {locked:false};
+  const execution = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
+  let renewal: Promise<void> | undefined;
+  let validUntil = Date.now() + jobLeaseSeconds * 1000;
+  const heartbeat = setInterval(() => {
+    if (renewal || commitLease.locked) return;
+    const started = Date.now();
+    renewal = (hooks.controlPool ?? pool).query(
+      "UPDATE source_collection_job SET lease_until=clock_timestamp()+make_interval(secs=>$3) WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp() RETURNING id",
+      [job.id, token, jobLeaseSeconds],
+    ).then(result => {
+      if (!result.rowCount) throw new Error("Collection lease lost");
+      console.info(JSON.stringify({event:'collection_lease_renew',jobId:job.id,elapsedMs:Date.now()-started,remainingMs:validUntil-Date.now()}));
+      validUntil = started + jobLeaseSeconds * 1000;
+    }).catch(error => {
+      // The content transaction owns the job row after its token fence.
+      if(commitLease.locked)return;
+      lease.abort();
+      hooks.onLeaseError?.({jobId:job.id, remainingMs:validUntil-Date.now(), error});
+    }).finally(() => { renewal = undefined; });
+  }, 15000);
+  heartbeat.unref();
   let elapsedMs = 0;
   const feedHost = job.provider === "feed" ? new URL(source.target.url).hostname : null;
   try {
@@ -397,12 +438,13 @@ export async function workOnce(
       job.provider_state = startingState;
       job.page_request_attempts++;
     }
+    execution.throwIfAborted();
     const reqStart = performance.now();
     if (feedHost && hostCooldown) hostCooldown.set(feedHost, Date.now() + hostCooldownMs);
     let page: CollectedPage;
     const dispatchId = phase !== "running" && phase !== "reading" ? job.provider_state.dispatchId : undefined;
     try {
-      page = await fetchProviderPage(pool, job, source, provider, saveState, providers, signal);
+      page = await fetchProviderPage(pool, job, source, provider, saveState, providers, execution);
     } finally {
       if (dispatchId) {
         await pool.query(
@@ -422,7 +464,7 @@ export async function workOnce(
       return true;
     }
     const dirty = await prepareAndCommitPage(pool, job, source, provider, token, page, elapsedMs, providers,
-      signal, hooks.cpuExecutor, hooks.onProjectBatchCommitted);
+      execution, hooks.cpuExecutor, hooks.onProjectBatchCommitted,commitLease);
     const onSourceContentCommitted = hooks.onSourceContentCommitted;
     if (onSourceContentCommitted && (dirty || source.target.type === "community")) {
       await Promise.resolve().then(() => onSourceContentCommitted(source.id, {
@@ -434,6 +476,9 @@ export async function workOnce(
     }
   } catch (error) {
     await transaction(pool, (client) => handleJobError(client, providers, job, source, provider, token, error, elapsedMs, signal));
+  } finally {
+    clearInterval(heartbeat);
+    await renewal;
   }
   return true;
 }
@@ -458,12 +503,14 @@ async function computeIdleWaitMs(pool: Pool): Promise<number> {
 export function startWorker(pool: Pool, providers: ContentProvider[], onError?: (error: unknown) => void, hooks: WorkerHooks = {}) {
   const controller = new AbortController();
   const executor = hooks.cpuExecutor ?? createCpuExecutor();
-  const workerHooks = { ...hooks, cpuExecutor: executor };
+  const workerHooks = { automaticCollectionEnabled:false, ...hooks, onLeaseError: onError, cpuExecutor: executor };
   const startedAt = new Date();
   const hostCooldown = new Map<string, number>();
   const concurrency = Math.min(12, Math.max(1, Number(process.env.WORKER_CONCURRENCY ?? 3) || 3));
   const waiters = new Set<() => void>();
+  let generation = 0;
   const wakeAll = () => {
+    generation++;
     for (const resolve of [...waiters]) {
       waiters.delete(resolve);
       resolve();
@@ -510,30 +557,35 @@ export function startWorker(pool: Pool, providers: ContentProvider[], onError?: 
     }
   };
 
-  const run = async (leader: boolean) => {
-    let scanAt = 0;
+  const scan = async () => {
     while (!controller.signal.aborted) {
-      await hooks.refreshCredentials?.();
-      if (leader && hooks.automaticCollectionEnabled !== false && Date.now() >= scanAt) {
-        scanAt = Date.now() + 5000;
-        const scheduled = await scheduleDueSourcesOnce(pool, providers).catch((error) => {
-          onError?.(error);
-          return { enqueuedCount: 0 };
-        });
-        if (scheduled.enqueuedCount > 0) wakeAll();
+      if (hooks.automaticCollectionEnabled === true) {
+        const result = await scheduleDueSourcesOnce(pool, providers, hooks.automaticSourceIds).catch(onError ?? console.error);
+        if (result?.enqueuedCount) wakeAll();
       }
-      const worked = await workOnce(pool, providers, controller.signal, hostCooldown, workerHooks).catch((error) => {
+      await sleep(5000, undefined, {signal: controller.signal}).catch(() => {});
+    }
+  };
+  let nextRefresh = 0, refresh: Promise<void> | undefined;
+  const run = async () => {
+    while (!controller.signal.aborted) {
+      const beforeClaim = generation;
+      if (Date.now() >= nextRefresh && hooks.refreshCredentials) {
+        nextRefresh = Infinity;
+        refresh = hooks.refreshCredentials().finally(() => { nextRefresh = Date.now()+15000; });
+      }
+      const worked = await Promise.resolve(refresh).then(() => workOnce(pool, providers, controller.signal, hostCooldown, workerHooks)).catch(error => {
         onError?.(error);
         return false;
       });
       if (!worked) {
-        const waitMs = leader ? await computeIdleWaitMs(pool).catch(() => maxIdleWaitMs) : maxIdleWaitMs;
-        await waitForWake(waitMs);
+        const delay = await computeIdleWaitMs(pool).catch(() => maxIdleWaitMs);
+        if (generation === beforeClaim) await waitForWake(delay);
       }
     }
   };
 
-  const active = Promise.all([reportLiveness(), run(true), ...Array.from({ length: concurrency - 1 }, () => run(false))]);
+  const active = Promise.all([reportLiveness(), scan(), ...Array.from({ length: concurrency }, run)]);
   return {
     stop: async () => {
       controller.abort();
