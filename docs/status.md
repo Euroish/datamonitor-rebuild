@@ -43,6 +43,20 @@
 
 三类成功任务的 `coverage` 均为 `partial`。[提交逻辑](../src/modules/collection/commit.ts)写入该值，具体原因在 `result_summary.stopReason`。评论缺口、任务取样方式和供给停更必须分别展示。上次运维交接含 12 月 17 日的单轮安排，执行状态以作业和费用台账为准；历史批复仅适用于原批次。
 
+## 社区概览的供给和展示缺口
+
+同日按全库 `lower(community_name)` 与 `kind` 汇总。按发布时间取近 30 天。这里只检查库存，不推算平台活跃度。
+
+| 社区 | 近 30 天帖子 / 评论 | 最近收录内容的最晚发布日期 |
+|---|---:|---|
+| r/LocalLLaMA | 159 / 0 | 12-06 |
+| r/ClaudeCode | 65 / 3,071 | 11-26 |
+| r/vibecoding | 1 / 0 | 12-05 |
+
+三个社区在近 7 天均无新发布记录。优先展示覆盖条和最后有效区间。对比前先求共同覆盖日。这个案例用于验证断供时的产品表现。
+
+[社区路由](../src/modules/intelligence/routes.ts)将匿名访问、带 `window` 的快照和带 `days` 的授权即时详情分开。[即时详情](../src/modules/intelligence/analytics.ts)返回摘要、趋势、标签、发帖热力、头部作者和热帖。Web 的 `CommunityView.tsx` 将即时详情声明为只有 `trend` 的 `Stored`，按日相加帖子与评论，再单独请求帖子。首版可直接利用其余五组字段，并拆开发帖与回复曲线。
+
 ## 页面与数据的断点
 
 | 路径 | 匿名实测或源码事实 | 用户后果 |
