@@ -195,14 +195,14 @@ function safeUrl(value: string | null) {
   } catch { return null; }
 }
 
-export async function readOpenCommunities(pool: Pool, input: { community?: string; search?: string; after?: string; limit?: number; days?: number }) {
+export async function readOpenCommunities(pool: Pool, input: { community?: string; search?: string; after?: string; limit?: number; days?: number; range?: Window }) {
   const to = new Date().toISOString();
-  const window = { from: input.community ? new Date(Date.parse(to)-(input.days ?? 30)*DAY).toISOString() : '1970-01-01T00:00:00.000Z', to };
+  const window = input.range ?? { from: input.community ? new Date(Date.parse(to)-(input.days ?? 30)*DAY).toISOString() : '1970-01-01T00:00:00.000Z', to };
   const [row] = await queryTopics(pool, { slug: null, after: null, topicLimit: 1000, window,
     filters: { query: null, community: input.community ?? null }, cursor: null, pageSize: 30, details: true, communityView: true });
   if (input.community) {
     if (!row?.sample_size) fail(404, 'Published community sample not found');
-    return { subreddit: input.community, window, public: true, buckets: row.buckets,
+    return { subreddit: input.community, window: {...window,timeBasis:'published_at_or_first_seen'}, public: true, buckets: row.buckets,
       evidence: row.evidence.slice(0,30).map(item => ({ id: item.id, title: safeText(item.title,500), excerpt: safeText(item.excerpt,220), url: safeUrl(item.url), community: item.community, eventAt: item.eventAt })) };
   }
   const names = (row?.communities ?? []).flatMap(c => c.community ? [c.community.toLowerCase()] : [])

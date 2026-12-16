@@ -159,6 +159,9 @@ export const Content = strictMerge([
 
 export const ContentFilter = Type.Object(
   {
+    availableOnly: Type.Optional(Type.Boolean()),
+    utcDays: Type.Optional(Type.String({ pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}(,[0-9]{4}-[0-9]{2}-[0-9]{2}){0,90}$" })),
+    flair: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
     sourceId: Type.Optional(Id),
     sourceIds: Type.Optional(Type.Array(Id, { maxItems: 100 })),
     batchIds: Type.Optional(Type.Array(Id, { maxItems: 100 })),

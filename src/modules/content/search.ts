@@ -144,6 +144,8 @@ function applyScopeFilter(
   if (filter.platforms !== undefined) where.push(`p.code=ANY(${bind(filter.platforms)}::text[])`);
   if (filter.kind) where.push(`c.kind=${bind(filter.kind)}`);
   if (filter.kinds !== undefined) where.push(`c.kind=ANY(${bind(filter.kinds)}::text[])`);
+  if (filter.availableOnly) where.push("c.availability='available'");
+  if (filter.flair) where.push(`c.platform_details->>'flair'=${bind(filter.flair)}`);
   if (filter.community) where.push(`c.community_name=${bind(normalizeCommunityName(filter.community))}`);
   if (filter.communities !== undefined) {
     where.push(`c.community_name=ANY(${bind(filter.communities.map(normalizeCommunityName))}::text[])`);
@@ -157,6 +159,7 @@ function applyScopeFilter(
   const tsCol = filter.timeBasis === "collected" ? firstSeen
     : filter.timeBasis === "published_at_or_first_seen" ? `COALESCE(c.created_at_source,${firstSeen})` : "c.created_at_source";
   if (filter.from) where.push(`${tsCol}>=${bind(filter.from)}::timestamptz`);
+  if (filter.utcDays) where.push(`to_char(${tsCol} AT TIME ZONE 'UTC','YYYY-MM-DD')=ANY(${bind(filter.utcDays.split(","))}::text[])`);
   if (filter.to) where.push(`${tsCol}<${bind(filter.to)}::timestamptz`);
   if (filter.from && filter.to && Date.parse(filter.from) >= Date.parse(filter.to)) {
     fail(422, "from must precede to");

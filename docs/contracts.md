@@ -116,11 +116,16 @@
 
 | 请求 | 返回与用途 |
 |---|---|
+| `from` + `to`（Web 概览） | UTC 半开窗，最多 90 天，与 days/window/monitorId 互斥。匿名仍走公开投影；授权用户走[同一快照](../src/modules/intelligence/community-report.ts)，空窗也返回六组数据、紧邻等长前窗数量和实际边界 |
 | 匿名访问 | [公开投影](../src/modules/intelligence/open-topics.ts)按发布范围返回日桶和最多 30 条白名单证据 |
 | 登录后传 `window` | [预计算读取](../src/modules/intelligence/precomputed.ts)的社区分支返回 `scopeCoverage.state=not_ready`、`reasonCode=public_snapshot_audience`。该码表示快照适用主体不同。与 `monitorId` 同传返回 422 |
 | 登录后传 `days` 且省略 `window` | [即时详情](../src/modules/intelligence/analytics.ts)默认近 14 天。返回下列六组字段。无可见样本时返回 404 |
 
-[聚合实现](../src/modules/intelligence/queries.ts)决定下列字段的显示名称。
+绝对窗口以 `published_at_or_first_seen` 按可见发现回退，返回 `fallbackCount`。仅计可用的 Reddit 帖与评论。非空 UTC 日算部分观测，空白日期标为未观测。平台报数只加总有指标的帖子，样本数见 `reportedPosts`，全部缺失返回 null。发帖者与回复者分别按 handle 去重。标签排除未标注，前 12 项带逐日计数；同行按共同有帖日比较，缺榜标明未入榜。下钻 `GET /content` 复用窗口、timeBasis、community、kind 和 `availableOnly=true`，可传精确 `flair` 和逗号分隔的 `utcDays`。
+
+登录用户打开最近窗口时并行 POST `/intelligence/communities/:subreddit/refresh`，携带 Idempotency-Key 和同一 from/to。只认领授权的活跃 reddit_rss 社区来源，单次 top/day 至多 100 帖，走私有批次、原有预算与 Worker。返回 accepted、jobId 与来源 nextDueAt 或 no_native_source；后者可单独预览采购，付费须另行确认。已有来源的周期调度独立于关注。
+
+以下为 `days` 路径的[聚合实现](../src/modules/intelligence/queries.ts)。
 
 | 字段 | 当前计算口径 |
 |---|---|

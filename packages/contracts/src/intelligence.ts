@@ -234,6 +234,8 @@ export const CommunityParams = Type.Object({
 }, { additionalProperties: false });
 
 export const CommunityDeepDiveQuery = Type.Object({
+  from: Type.Optional(DateTime),
+  to: Type.Optional(DateTime),
   window: Type.Optional(Type.Union([Type.Literal('7d'),Type.Literal('30d'),Type.Literal('90d')])),
   days: Type.Optional(Type.Integer({ minimum: 1, maximum: 90 })),
   monitorId: Type.Optional(Id),

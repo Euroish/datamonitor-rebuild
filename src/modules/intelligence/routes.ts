@@ -1,3 +1,4 @@
+import { communityReport } from './community-report';
 import { readPrecomputedOverview, readCommunityDirectory, communityCollectionStates, bindExistingCommunity } from './precomputed';
 import { BASELINE30 } from '../../shared/analytics-scope';
 import { fail } from '../../shared/errors';
@@ -109,6 +110,15 @@ export async function intelligenceRoutes(
   api.get("/v1/intelligence/communities/:subreddit",
     { config: {auth:{access:'public_read',machineScope:'read'}}, schema: { params: CommunityParams, querystring: CommunityDeepDiveQuery } },
     (request) => {
+      const {from,to,window,days,monitorId}=request.query;
+      if(from || to){
+        if(!from || !to || window || days || monitorId || Date.parse(to)<=Date.parse(from) || Date.parse(to)-Date.parse(from)>90*86400000)
+          fail(422,'Use from and to alone for a community window of up to 90 days');
+        const community=request.params.subreddit.replace(/^r\//i,'').toLowerCase();
+        const range={from:new Date(from).toISOString(),to:new Date(to).toISOString()};
+        return request.actor!.userId==='00000000-0000-0000-0000-000000000000'
+          ? readOpenCommunities(pool,{community,range}) : communityReport(pool,request.actor!,community,range);
+      }
       if(request.actor!.userId==='00000000-0000-0000-0000-000000000000') return readOpenCommunities(pool,{community:request.params.subreddit.replace(/^r\//i,'').toLowerCase(),days:request.query.window?Number(request.query.window.slice(0,-1)):request.query.days});
       if(request.query.window){if(request.query.monitorId)fail(422,'Use analytics/query for a community/monitor intersection');
         return readPrecomputedOverview(pool,request.actor!,'community',request.params.subreddit.replace(/^r\//i,'').toLowerCase(),Number(request.query.window.slice(0,-1)));}
