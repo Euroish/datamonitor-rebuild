@@ -105,10 +105,31 @@
 - keyword 显式 redditKeywordScope=subreddits 才按词×社区编译，最多 20 个查询；未设置保持原范围。发现来源统计可多词命中，返回样本归属。
 - overview/posts 支持 days 或成对 from/to，最长 90 天。概览默认 14 天，帖子默认 30 天。Rollup 当前仅约 30/14 天，读时可能补算边界或扫描全窗。
 - KPI 当前 posts 为帖子数、comments 为平台 metric_comments 累计、totalEngagement 为带权热度。已查询前窗但 previous 固定 null，coverage.previousWindowCoverage 固定 unknown。`deltaPct` 算式为比率，消费者需乘 100。
-- 社区目录按名称分页列出全部授权存量社区，支持 search/after/limit。每项提供 collectionState 与预计算 overview。GET /explore/overview 读取 baseline30；community/monitor overview 使用 window=7d/30d/90d 读取持久快照。
+- `GET /explore/overview` 读取 baseline30。社区目录支持 search/after/limit。登录后默认按直接采集的社区目标及其可见发现记录列目录。`view=historical` 单列历史提及。匿名目录走公开投影。
 - Worker 维护 180 天日桶、14 天 6h 桶与固定窗快照。内容、discovery 和 ACL 变动持久失效；前后日期分别标脏。回填分批恢复。读请求返回 not_ready/backfill_pending 或 input_changed；GET 保持只读。
 - 固定窗 total/authors/p90/facets/前窗计数覆盖完整授权 Scope。7 天曲线用 6h，30/90 天用日桶。summary、趋势与分面附 evidenceRef；统计证据分页覆盖完整 Scope，输入变更返回 409。主题、情绪与痛点按 500 条分层输入预计算，返回独立覆盖、方法、证据与 analysisFreshness。
 - 自动社区补评论使用已有 P80 与受限 Top 评论。补采活动去重、未决费用锁、已知 Run 续读保持生效；纯读不水合。手动回填保留定时扫描游标。
+
+### 社区详情：按实际请求分开读取
+
+[路由分流](../src/modules/intelligence/routes.ts)先判断访问主体，再判断参数。以下为 `GET /v1/intelligence/communities/:subreddit` 的现有行为。
+
+| 请求 | 返回与用途 |
+|---|---|
+| 匿名访问 | [公开投影](../src/modules/intelligence/open-topics.ts)按发布范围返回日桶和最多 30 条白名单证据 |
+| 登录后传 `window` | [预计算读取](../src/modules/intelligence/precomputed.ts)的社区分支返回 `scopeCoverage.state=not_ready`、`reasonCode=public_snapshot_audience`。该码表示快照适用主体不同。与 `monitorId` 同传返回 422 |
+| 登录后传 `days` 且省略 `window` | [即时详情](../src/modules/intelligence/analytics.ts)默认近 14 天。返回下列六组字段。无可见样本时返回 404 |
+
+[聚合实现](../src/modules/intelligence/queries.ts)决定下列字段的显示名称。
+
+| 字段 | 当前计算口径 |
+|---|---|
+| `summary.subscribers` | 窗口内帖子携带的最大订阅人数。标为「样本记录的成员峰值」。当前成员数与增长需另取带时点的社区观测 |
+| `summary.uniqueAuthors` | 帖子中非空作者 handle 去重。标为「可识别发帖者」。回复者单列 |
+| `summary.avgComments`、`totalComments` | 帖子自带的原生评论指标，查询中缺值按零聚合。使用时说明这一处理 |
+| `trend.postCount`、`commentCount`、`sumComments` | 桶内非评论内容行数、评论内容行数、非评论内容携带的评论计数之和。后两项分别回答「收录了多少条评论」与「这些帖子报了多少条评论」 |
+| `flairs`、`postingHeatmap` | 前 12 个帖子标签。热力按 UTC 星期与小时统计帖数和平均互动。时间取发布时刻，缺失时用首次发现时刻 |
+| `topAuthors`、`topPosts` | 按互动排序取最多 15 名作者，按热度取最多 30 条帖子。仅用于展示代表内容 |
 
 ## 5. 研究、证据与导出
 

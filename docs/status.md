@@ -63,7 +63,7 @@
 
 三个社区在近 7 天均无新发布记录。优先展示覆盖条和最后有效区间。对比前先求共同覆盖日。这个案例用于验证断供时的产品表现。
 
-[社区路由](../src/modules/intelligence/routes.ts)将匿名访问、带 `window` 的快照和带 `days` 的授权即时详情分开。[即时详情](../src/modules/intelligence/analytics.ts)返回摘要、趋势、标签、发帖热力、头部作者和热帖。Web 的 `CommunityView.tsx` 将即时详情声明为只有 `trend` 的 `Stored`，按日相加帖子与评论，再单独请求帖子。首版可直接利用其余五组字段，并拆开发帖与回复曲线。
+[社区路由](../src/modules/intelligence/routes.ts)将匿名访问、带 `window` 的快照和带 `days` 的授权即时详情分开。[即时详情](../src/modules/intelligence/analytics.ts)返回摘要、趋势、标签、发帖热力、头部作者和热帖。Web 的 `CommunityView.tsx` 将即时详情声明为只有 `trend` 的 `Stored`，按日相加帖子与评论，再单独请求帖子。登录后请求固定窗口会命中 `public_snapshot_audience`，随后 Web 再发起即时详情。图中合计了帖子和评论，点击日期后的列表却传 `kind=post`。字段与适用主体见[社区详情契约](contracts.md)。
 
 ## 页面与数据的断点
 
