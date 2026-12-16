@@ -170,12 +170,26 @@ export function parseMonitorPrompt(
   };
 }
 
+export function monitorBlocker(text: string) {
+  if(text.includes("approved purchase batch"))return "付费渠道需要单独批准采集批次。";
+  if(text.includes("approved tariff"))return "付费渠道尚未设置价格和预算。";
+  if(text.includes("manual-only"))return "当前渠道仅支持手动采集。";
+  if(text.includes("Automatic collection worker"))return "自动采集服务暂停或离线。";
+  if(text.includes("automatic collection allowlist"))return "来源未加入自动采集范围。";
+  if(text.includes("unresolved paid"))return "上次采集费用待核对。";
+  if(text.includes("daily monitor budget"))return "每日额度不足，可提高额度或延长间隔。";
+  if(text.includes("budget"))return "渠道额度不足或正在等待重置。";
+  if(text.includes("disabled")||text.includes("unavailable"))return "采集渠道暂不可用。";
+  return text;
+}
+
 export function buildMonitorCreateBody(
   intent: ParsedMonitorIntent,
   options: {
     name?: string;
+    automatic?: boolean;
     scheduleIntervalHours: number;
-    dailyItemBudget: number;
+    dailyItemBudget?: number | null;
     sort: "new" | "top" | "hot";
     minLikes?: number;
     minComments?: number;
@@ -203,8 +217,8 @@ export function buildMonitorCreateBody(
     name: (options.name?.trim() || intent.suggestedName).slice(0, 120),
     config,
     scheduleIntervalHours: options.scheduleIntervalHours,
-    dailyItemBudget: options.dailyItemBudget,
-    enabled: true,
+    dailyItemBudget: options.dailyItemBudget ?? null,
+    enabled: options.automatic ?? false,
   };
 }
 

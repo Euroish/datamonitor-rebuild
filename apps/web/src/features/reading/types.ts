@@ -154,7 +154,7 @@ export function mapLiveCardToReadingItem(
   const effectiveTranslation = overrideTranslation ?? card.translation ?? null;
   const timeInfo = formatShortTime(card.publishedAt, card.fetchedAt);
   const isInfoLane =
-    card.platform === "web" || card.source.lane === "news" || card.source.lane === "release";
+    card.platform === "web";
 
   const base: ReadingItem = {
     id: card.id,
@@ -236,13 +236,15 @@ export function mapContentDetailToReadingItem(
   const latestObs = content.observations[content.observations.length - 1]?.metrics ?? {};
   const score =
     (typeof latestObs["reddit.score"] === "number" ? latestObs["reddit.score"] : null) ??
-    (typeof latestObs["x.likes"] === "number" ? latestObs["x.likes"] : null);
+    (typeof latestObs["x.likes"] === "number" ? latestObs["x.likes"] : null) ??
+    (typeof latestObs["bluesky.likes"] === "number" ? latestObs["bluesky.likes"] : null);
   const commentsCount =
     (typeof latestObs["reddit.num_comments"] === "number" ? latestObs["reddit.num_comments"] : null) ??
-    (typeof latestObs["x.replies"] === "number" ? latestObs["x.replies"] : null);
+    (typeof latestObs["x.replies"] === "number" ? latestObs["x.replies"] : null) ??
+    (typeof latestObs["bluesky.replies"] === "number" ? latestObs["bluesky.replies"] : null) ?? fallback?.reportedComments ?? null;
 
   const mappedComments: ReadingComment[] =
-    threadNodes && threadNodes.length > 0
+    threadNodes
       ? threadNodes.map((node) => {
           const obs = node.item.observations[node.item.observations.length - 1]?.metrics ?? {};
           const nodeScore = obs["reddit.score"] ?? obs["x.likes"] ?? null;

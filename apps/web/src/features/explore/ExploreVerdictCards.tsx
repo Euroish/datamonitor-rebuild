@@ -9,11 +9,10 @@ import {
   Sparkles,
   TrendingUp,
 } from "lucide-react";
-import { useMemo } from "react";
+import { useState } from "react";
 import type { DeepDiscoverySummary, TextReference } from "@/api/contracts";
 import { Badge } from "@/ui/Badge";
-import { EChartView } from "@/viz/EChartView";
-import { buildChartOption } from "@/viz/registry";
+import {EditorialBars} from "@/viz/EditorialCharts";
 import { formatPlatformName } from "./exploreModel";
 
 interface ExploreVerdictCardsProps {
@@ -51,16 +50,7 @@ export function ExploreVerdictCards({
 }: ExploreVerdictCardsProps) {
   const { exploration, drift, termTrends, caveats } = summary;
 
-  const trendOption = useMemo(
-    () =>
-      termTrends.series.length > 0 && termTrends.buckets.length > 1
-        ? buildChartOption("term-trends-line", {
-            termTrends,
-            termGlosses: preferChinese ? glosses : undefined,
-          })
-        : null,
-    [termTrends, preferChinese, glosses],
-  );
+  const [term,setTerm]=useState('');const series=termTrends.series.find(s=>s.term===term)??termTrends.series[0];
 
   const totalPlatformCount = exploration.confidence.platforms.reduce((acc, p) => acc + p.count, 0);
 
@@ -143,15 +133,7 @@ export function ExploreVerdictCards({
         ) : null}
 
         {/* ECharts Multi-term trend */}
-        {trendOption ? (
-          <div className="mt-5">
-            <EChartView
-              option={trendOption}
-              height={220}
-              ariaLabel="高频关键词分桶趋势折线图"
-            />
-          </div>
-        ) : null}
+        {series && <div className="mt-5"><label className="text-sm">关键词 <select value={series.term} onChange={e=>setTerm(e.target.value)}>{termTrends.series.map(s=><option key={s.term}>{s.term}</option>)}</select></label><EditorialBars title={series.term+' · 分时出现次数'} items={series.points.map(p=>({key:p.bucket,label:p.bucket.slice(0,10),value:p.count}))} unit="次"/></div>}
 
         {/* Rising & Falling term pills — clickable for next-hop curiosity exploration */}
         {drift.rising.length > 0 || drift.falling.length > 0 ? (
@@ -206,7 +188,7 @@ export function ExploreVerdictCards({
             <span>共鸣与争议原声</span>
           </h2>
           <p className="mt-1 text-[12.5px] text-[var(--color-ink-muted)]">
-            展示高共鸣与高争议/负向表达原声（不自动贴反方立场标签），点击任意引文查看完整上下文
+            选一句引文，看看原帖和前后的讨论。
           </p>
 
           {exploration.voices.length === 0 ? (
@@ -378,7 +360,7 @@ export function ExploreVerdictCards({
             <span>样本可信度与口径提醒</span>
           </h2>
           <span className="text-[11.5px] text-[var(--color-ink-muted)]">
-            样本份额不代表全网总体 · 仅限当前授权存量
+            占比按本次分析的样本计算
           </span>
         </div>
 
@@ -414,19 +396,7 @@ export function ExploreVerdictCards({
         {/* Platform distribution bar */}
         {totalPlatformCount > 0 ? (
           <div className="mt-4">
-            <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--color-inset)]">
-              {exploration.confidence.platforms.map((p, idx) => {
-                const colors = ["#2557D6", "#C85A32", "#0F766E", "#6D4AFF"];
-                const pct = (p.count / totalPlatformCount) * 100;
-                return (
-                  <div
-                    key={p.platform}
-                    style={{ width: `${pct}%`, backgroundColor: colors[idx % colors.length] }}
-                    title={`${formatPlatformName(p.platform)}: ${p.count} (${pct.toFixed(1)}%)`}
-                  />
-                );
-              })}
-            </div>
+            <EditorialBars title="各平台收录量" items={exploration.confidence.platforms.map(p=>({key:p.platform,label:formatPlatformName(p.platform),value:p.count}))}/>
             <div className="mt-1.5 flex flex-wrap gap-3 text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
               {exploration.confidence.platforms.map((p) => (
                 <span key={p.platform}>

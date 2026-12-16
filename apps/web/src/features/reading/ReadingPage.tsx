@@ -50,11 +50,23 @@ export function ReadingPage() {
       : "foryou";
   const isSavedFilter = modeParam === "saved";
 
-  const [lane, setLane] = useState<LaneFilter>("all");
+  const laneParam = searchParams.get("lane");
+  const lane: LaneFilter = laneParam === "info" || laneParam === "social" || laneParam === "media" || laneParam === "all" ? laneParam : isSavedFilter ? "all" : mode === 'hot' ? 'social' : "info";
+  const setLane = (value: LaneFilter) => {
+    const next = new URLSearchParams(searchParams);
+    next.set("lane", value);
+    next.delete("item");
+    setSearchParams(next);
+    setMobileReaderOpen(false);
+  };
   const [selectedId, setSelectedId] = useState<string>(deepLinkItemId ?? "p-1");
-  const [userInteractedItemId, setUserInteractedItemId] = useState<string | null>(
-    isRealContentUuid(deepLinkItemId) ? deepLinkItemId : null,
-  );
+  const [desktopReader, setDesktopReader] = useState(() => window.matchMedia('(min-width: 1024px)').matches);
+  useEffect(() => {
+    const media = window.matchMedia('(min-width: 1024px)');
+    const change = () => setDesktopReader(media.matches);
+    media.addEventListener('change', change);
+    return () => media.removeEventListener('change', change);
+  }, []);
   const [mobileReaderOpen, setMobileReaderOpen] = useState(Boolean(deepLinkItemId));
   const [usefulIds, setUsefulIds] = useState<Record<string, boolean>>({});
   const [manualDetailTranslateId, setManualDetailTranslateId] = useState<string | null>(null);
@@ -68,16 +80,13 @@ export function ReadingPage() {
   useEffect(() => {
     if (deepLinkItemId) {
       setSelectedId(deepLinkItemId);
-      if (isRealContentUuid(deepLinkItemId)) {
-        setUserInteractedItemId(deepLinkItemId);
-      }
       if (window.innerWidth < 1024) {
         setMobileReaderOpen(true);
       }
     }
   }, [deepLinkItemId]);
 
-  const channelScope = mode === "hot" ? "social" : lane === "info" || lane === "social" ? lane : "all";
+  const channelScope = lane === "info" || lane === "social" ? lane : "all";
   const streamOptions = feedStreamQueryOptions(mode, authGeneration, channelScope);
   const streamQuery = useInfiniteQuery({ ...streamOptions, enabled: !isSavedFilter && (mode !== "following" || isAuthenticated) });
   const savedQuery = useQuery(savedAnnotationsOptions(authGeneration, isSavedFilter && isAuthenticated));
@@ -160,15 +169,10 @@ export function ReadingPage() {
     deepLinkItemId && !articles.some((item) => item.id === deepLinkItemId),
   );
 
-  // On-demand detail & thread fetch ONLY when user clicks a live item or opens a ?item=<uuid> deep link
-  const detailTargetId =
-    isStandaloneDeepLink && isRealContentUuid(deepLinkItemId)
-      ? deepLinkItemId
-      : userInteractedItemId &&
-          listSelectedArticle?.id === userInteractedItemId &&
-          isRealContentUuid(userInteractedItemId)
-        ? userInteractedItemId
-        : null;
+  // Automatic and manual selection use the same detail record whenever the reader is visible.
+  const currentItemId = isStandaloneDeepLink ? deepLinkItemId : listSelectedArticle?.id;
+  const detailTargetId = (desktopReader || mobileReaderOpen) && isRealContentUuid(currentItemId)
+    ? currentItemId! : null;
 
   const detailQuery = useQuery(
     contentDetailQueryOptions(detailTargetId, authGeneration, Boolean(detailTargetId)),
@@ -284,14 +288,13 @@ export function ReadingPage() {
     (id: string) => {
       setSelectedId(id);
       if (isRealContentUuid(id)) {
-        setUserInteractedItemId(id);
         if (isAuthenticated) {
           void recordFeedEvent("open", id, authGeneration).catch(() => undefined);
         }
       }
-      if (deepLinkItemId) {
+      if (isRealContentUuid(id) && deepLinkItemId !== id) {
         const nextParams = new URLSearchParams(searchParams);
-        nextParams.delete("item");
+        nextParams.set("item", id);
         setSearchParams(nextParams, { replace: true });
       }
       if (window.innerWidth < 1024) {
@@ -362,7 +365,7 @@ export function ReadingPage() {
     : mode === "following"
       ? "我的订阅"
       : mode === "hot"
-        ? "热门讨论"
+        ? lane === "info" ? "热门文章" : lane === "social" ? "热门讨论" : "热门内容"
         : mode === "explore"
           ? "探索发现"
           : "今日阅读";
@@ -373,7 +376,7 @@ export function ReadingPage() {
     streamQuery.isError && streamQuery.error instanceof Error
       ? streamQuery.error.message
       : streamQuery.isError
-        ? "无法连接后端内容流接口"
+        ? "暂时无法加载阅读列表"
         : null;
 
   return (
@@ -385,6 +388,7 @@ export function ReadingPage() {
       <div className="h-full min-h-0 w-full shrink-0 border-r border-[var(--color-border-subtle)] lg:w-[410px] xl:w-[445px]">
         <FeedListPane
           viewTitle={viewTitle}
+          effectiveWindow={isSavedFilter ? undefined : streamQuery.data?.pages[0]?.window}
           items={filteredArticles}
           activeId={activeArticle?.id ?? null}
           lane={lane}
@@ -402,9 +406,7 @@ export function ReadingPage() {
           hasMore={!isDemoPreview && Boolean(streamQuery.hasNextPage) && !isSavedFilter}
           loadingMore={streamQuery.isFetchingNextPage}
           onLoadMore={handleLoadMore}
-          endMessage={isSavedFilter ? null : liveCards.length >= 120
-            ? "本轮推荐已展示 120 条，可刷新获取下一轮。"
-            : liveCards.length && !streamQuery.hasNextPage ? "当前推荐范围暂无更多内容。" : null}
+          endMessage={!isSavedFilter && liveCards.length && !streamQuery.hasNextPage ? "当前推荐范围暂无更多内容。" : null}
           onRefresh={() => {
             if (isSavedFilter) void savedQuery.refetch();
             else void queryClient.resetQueries({ queryKey: streamOptions.queryKey, exact: true });
@@ -422,6 +424,8 @@ export function ReadingPage() {
         {activeArticle ? (
           <ReaderPane
             article={activeArticle}
+            detailError={detailQuery.isError ? detailQuery.error.message : null}
+            onRetryDetail={() => void detailQuery.refetch()}
             isBookmarked={favorite.favorite}
             savingBookmark={favorite.pending}
             translationMessage={detailTranslations.errorMessage}
@@ -441,7 +445,6 @@ export function ReadingPage() {
               if (!isRealContentUuid(activeArticle.id)) return;
               if (!isAuthenticated) { openAuthPrompt("登录后生成译文"); return; }
               detailTranslations.retry();
-              setUserInteractedItemId(activeArticle.id);
               setManualDetailTranslateId(activeArticle.id);
               if (!preferChinese) toggleMode();
             }}
@@ -462,7 +465,7 @@ export function ReadingPage() {
           <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-[13.5px] text-[var(--color-ink-muted)]">
             <p>
               {liveCards.length === 0 && !streamQuery.isLoading && !streamQuery.isError
-                ? "当前阅读流暂无可展示内容。"
+                ? "这里还没有可读的内容。"
                 : "从左侧列表选择任意文章或帖子开始阅读"}
             </p>
             {liveCards.length === 0 && !streamQuery.isLoading && !streamQuery.isError ? (
@@ -471,7 +474,7 @@ export function ReadingPage() {
                 onClick={() => setShowSampleReading(true)}
                 className="cursor-pointer rounded-full bg-[var(--color-inset)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--color-ink)] transition-colors hover:bg-[var(--color-surface-hover)]"
               >
-                体验示例阅读内容
+                看看阅读示例
               </button>
             ) : null}
           </div>
@@ -480,7 +483,7 @@ export function ReadingPage() {
 
       {/* Mobile Reader Drawer */}
       <Drawer
-        open={mobileReaderOpen && activeArticle !== null}
+        open={!desktopReader && mobileReaderOpen && activeArticle !== null}
         onOpenChange={(next) => {
           setMobileReaderOpen(next);
           if (!next && isStandaloneDeepLink) {
@@ -494,6 +497,8 @@ export function ReadingPage() {
           <ReaderPane
             article={activeArticle}
             compact
+            detailError={detailQuery.isError ? detailQuery.error.message : null}
+            onRetryDetail={() => void detailQuery.refetch()}
             isBookmarked={favorite.favorite}
             savingBookmark={favorite.pending}
             translationMessage={detailTranslations.errorMessage}
@@ -513,7 +518,6 @@ export function ReadingPage() {
               if (!isRealContentUuid(activeArticle.id)) return;
               if (!isAuthenticated) { openAuthPrompt("登录后生成译文"); return; }
               detailTranslations.retry();
-              setUserInteractedItemId(activeArticle.id);
               setManualDetailTranslateId(activeArticle.id);
               if (!preferChinese) toggleMode();
             }}

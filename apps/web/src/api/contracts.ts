@@ -42,7 +42,6 @@ import type {
   MonitorConfigValue,
   MonitorCreateBody,
   MonitorKindValue,
-  MonitorOverview,
   MonitorPlanPreview,
 } from "@contracts/intelligence";
 import type {
@@ -52,18 +51,8 @@ import type {
   OpenTopicSavedQueryValue,
 } from "@contracts/open-topics";
 import type {
-  AdhocDiscoveryPreviewInput,
-  AdhocResearchScopeRequest,
-  CreateAdhocResearchTaskRequest,
-  CreateMonitorResearchTaskRequest,
   L3SentimentSummary,
-  L3TopicItem,
   L3TopicSummary,
-  MonitorDiscoveryPreviewInput,
-  MonitorMentionMatrixRequest,
-  MonitorMentionMatrixResponse,
-  MonitorResearchDiscoveryRequest,
-  MonitorResearchDiscoveryResponse,
   ResearchEvidenceExportQuery,
   ResearchTaskEvidenceQuery,
   ResearchTaskResultRecord,
@@ -79,8 +68,6 @@ import type {
 } from "@contracts/research-findings";
 
 export type ResearchTranslationsDto = Static<typeof ResearchTranslations>;
-export type AdhocDiscoveryPreviewRequest = Static<typeof AdhocDiscoveryPreviewInput>;
-export type MonitorDiscoveryPreviewRequest = Static<typeof MonitorDiscoveryPreviewInput>;
 export type ResearchTaskEvidenceQueryValue = Static<typeof ResearchTaskEvidenceQuery>;
 export type ResearchEvidenceExportFormat = NonNullable<
   Static<typeof ResearchEvidenceExportQuery>["format"]
@@ -88,26 +75,18 @@ export type ResearchEvidenceExportFormat = NonNullable<
 
 export type {
   Actor,
-  AdhocResearchScopeRequest,
   CollectionSourcePreview,
   ContentTranslationDto,
   ContentTranslationVariantValue,
-  CreateAdhocResearchTaskRequest,
-  CreateMonitorResearchTaskRequest,
   DeepDiscoverySummary,
   FeedCardDto,
   FeedEventTypeValue,
   FeedModeValue,
   IntelMonitorDto,
   L3SentimentSummary,
-  L3TopicItem,
   L3TopicSummary,
   MonitorConfigValue,
   MonitorKindValue,
-  MonitorMentionMatrixRequest,
-  MonitorMentionMatrixResponse,
-  MonitorResearchDiscoveryRequest,
-  MonitorResearchDiscoveryResponse,
   NeedBucket,
   NeedFinding,
   OpenTopicQueryValue,
@@ -140,7 +119,6 @@ export type UserRssSubscriptionPatchRequest = Static<typeof UserRssSubscriptionP
 export type UserRssSubscriptionQuotaDto = Static<typeof UserRssSubscriptionQuota>;
 export type MonitorCreateRequest = Static<typeof MonitorCreateBody>;
 export type MonitorPlanPreviewDto = Static<typeof MonitorPlanPreview>;
-export type MonitorOverviewDto = Static<typeof MonitorOverview>;
 
 /** Exact response payload of GET /v1/content/:id */
 export interface ContentDetailResponse {
@@ -166,47 +144,6 @@ export interface ContentThreadResponse {
 }
 
 /** Exact item shape of GET /v1/intelligence/monitors/:id/posts (src/modules/intelligence/analytics.ts) */
-export interface MonitorPostItem {
-  id: string;
-  platform: string;
-  kind: string;
-  externalId: string;
-  title: string | null;
-  cleanExcerpt: string | null;
-  url: string | null;
-  publishedAt: string | null;
-  authorHandle: string | null;
-  authorDisplayName: string | null;
-  authorAvatarUrl: string | null;
-  authorVerified: boolean;
-  authorFollowers: number | null;
-  communityName: string | null;
-  flair: string | null;
-  externalDomain: string | null;
-  intentTag: string | null;
-  hashtags: string[];
-  hasMedia: boolean;
-  primaryMediaUrl: string | null;
-  metricScore: number | null;
-  metricComments: number | null;
-  metricViews: number | null;
-  metricLikes: number | null;
-  metricReposts: number | null;
-  metricBookmarks: number | null;
-  upvoteRatio: number | null;
-  engagementScore: number;
-  discussionRatio: number;
-  velocityScore: number;
-  engagementRate: number | null;
-}
-
-export interface MonitorPostsResponse {
-  totalCount: number;
-  nextOffset: number | null;
-  items: MonitorPostItem[];
-}
-
-/** Exact response payload of DELETE /v1/sources/subscriptions/:id */
 export interface UserRssUnsubscribeResponse {
   deleted: true;
   sourcePaused: boolean;
@@ -215,7 +152,8 @@ export interface UserRssUnsubscribeResponse {
 
 /** Exact response payload of POST /v1/research/collection-plans/preview (src/modules/collection/plans.ts) */
 export interface ResearchPlanPreviewResponse {
-  resolutionStatus: "matched_source" | "blocked" | "needs_admin_source" | "on_demand_ready";
+  resolutionStatus: "matched_source" | "blocked" | "needs_admin_source" | "on_demand_available";
+  purchase?: ({unit: string; maximum: string} & ({approval:"once";sourceRevision:number}|{approval?:undefined})) | null;
   executable: boolean;
   matchedSource: {
     id: string;
@@ -227,7 +165,7 @@ export interface ResearchPlanPreviewResponse {
   } | null;
   resolvedTarget: {
     platform: string | null;
-    type: "community" | "account" | "search";
+    type: SourceTarget["type"];
     value: string;
   } | null;
   coverage: {
@@ -272,29 +210,6 @@ export interface ResearchPlanCollectResponse {
 }
 
 /** Exact response payload of POST /v1/{research|intelligence/monitors/:id/research}/discovery/preview */
-export interface DeepDiscoveryPreviewResponse {
-  totalScopedCount: number;
-  availableTextCount: number;
-  latestStoredAt: string | null;
-  reusableTask: ResearchTaskStatusRecord | null;
-  methodVersion: string;
-  freshness: {
-    staleAfterHours: number;
-    needsCollection: boolean;
-  };
-  collection: {
-    previewPath: string;
-    collectPath: string;
-    requiresConfirmation: boolean;
-    automaticCollection: boolean;
-  };
-  analysis: {
-    taskType: "discovery";
-    coldStart: "submit_async_task";
-  };
-}
-
-/** Exact response payload of GET /v1/{research|intelligence/monitors/:id/research}/tasks */
 export interface ResearchTaskListResponse {
   dataVersion: string;
   tasks: ResearchTaskStatusRecord[];

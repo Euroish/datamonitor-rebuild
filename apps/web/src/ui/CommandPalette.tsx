@@ -36,7 +36,7 @@ interface CommandPaletteProps {
 
 /**
  * Global `⌘K` / `Ctrl+K` Command Palette powered by `cmdk` + Base UI Dialog.
- * Clicking any search result opens it cleanly inside Reading (`/?item=<id>`) with a clear back link.
+ * Clicking any search result opens it cleanly inside Reading (`/read?item=<id>`) with a clear back link.
  */
 export function CommandPalette({
   open,
@@ -86,7 +86,7 @@ export function CommandPalette({
             aria-label="快捷搜索与跳转"
             className="w-full max-w-[560px] overflow-hidden rounded-[var(--radius-sheet)] bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-float)] ring-1 ring-[var(--color-border-strong)] transition-all duration-150 ease-[var(--sift-ease-out)] outline-none data-[ending-style]:scale-[0.98] data-[ending-style]:opacity-0 data-[starting-style]:scale-[0.98] data-[starting-style]:opacity-0"
           >
-            <Command label="SIFTLINE 快捷面板" shouldFilter={debouncedQuery.length < 2}>
+            <Command label="Openfield 快捷面板" shouldFilter={debouncedQuery.length < 2}>
               <div className="flex items-center gap-2.5 border-b border-[var(--color-border-subtle)] px-4">
                 <Search className="size-4 shrink-0 text-[var(--color-ink-muted)]" />
                 <Command.Input
@@ -122,7 +122,7 @@ export function CommandPalette({
                           value={`${displayTitle} ${item.title ?? ""} ${item.id}`}
                           onSelect={() => {
                             onOpenChange(false);
-                            void navigate(`/?item=${encodeURIComponent(item.id)}`);
+                            void navigate(`/read?item=${encodeURIComponent(item.id)}`);
                           }}
                           className="flex cursor-pointer items-center justify-between gap-3 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                         >
@@ -161,12 +161,12 @@ export function CommandPalette({
                     </Command.Item>
                   ) : null}
                   <Command.Item
-                    value="好奇心探索 需求痛点 深度发现 explore"
+                    value="探索讨论 需求 常见问题 explore"
                     onSelect={() => runAndClose(() => navigate("/explore"))}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <Compass className="size-4 text-[var(--color-accent)]" />
-                    <span>好奇心探索与痛点发现（零门槛深度分析）</span>
+                    <span>探索讨论</span>
                   </Command.Item>
                   <Command.Item
                     value="公开话题 7天趋势 免登录"
@@ -178,7 +178,7 @@ export function CommandPalette({
                   </Command.Item>
                   <Command.Item
                     value="全部推荐 今日阅读 首页"
-                    onSelect={() => runAndClose(() => navigate("/"))}
+                    onSelect={() => runAndClose(() => navigate("/read"))}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <Sparkles className="size-4 text-[var(--color-ink-secondary)]" />
@@ -186,7 +186,7 @@ export function CommandPalette({
                   </Command.Item>
                   <Command.Item
                     value="我的订阅 关注动态"
-                    onSelect={() => runAndClose(() => navigate("/?mode=following"))}
+                    onSelect={() => runAndClose(() => navigate("/read?mode=following"))}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <Inbox className="size-4 text-[var(--color-ink-secondary)]" />
@@ -194,7 +194,7 @@ export function CommandPalette({
                   </Command.Item>
                   <Command.Item
                     value="全网热门"
-                    onSelect={() => runAndClose(() => navigate("/?mode=hot"))}
+                    onSelect={() => runAndClose(() => navigate("/read?mode=hot"))}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <Flame className="size-4 text-[var(--color-accent)]" />
@@ -202,7 +202,7 @@ export function CommandPalette({
                   </Command.Item>
                   <Command.Item
                     value="稍后读 收藏"
-                    onSelect={() => runAndClose(() => navigate("/?mode=saved"))}
+                    onSelect={() => runAndClose(() => navigate("/read?mode=saved"))}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <Bookmark className="size-4 text-[var(--color-ink-secondary)]" />
@@ -230,13 +230,17 @@ export function CommandPalette({
                     <Rss className="size-4 text-[var(--color-accent)]" />
                     <span>添加订阅（RSS / 博客 / OPML）</span>
                   </Command.Item>
+                  <Command.Item value="数据采集 补抓历史帖子 来源" onSelect={()=>runAndClose(()=>navigate("/explore?view=collect",{state:{term:rawQuery.trim()}}))}
+                    className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] outline-none data-[selected=true]:bg-[var(--color-inset)]">
+                    <Rss className="size-4 text-[var(--color-accent)]"/>采集数据
+                  </Command.Item>
                   <Command.Item
-                    value="新建监测 关键词 补抓历史帖子"
+                    value="新建监测 关键词"
                     onSelect={() => runAndClose(onOpenMonitorWizard)}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <Radar className="size-4 text-[var(--color-accent)]" />
-                    <span>新建监测或补抓历史帖子</span>
+                    <span>新建监测</span>
                   </Command.Item>
                   <Command.Item
                     value="使用引导 帮助 下一步"

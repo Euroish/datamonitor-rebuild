@@ -34,6 +34,13 @@ describe("api/client protocol invariants", () => {
     }
   });
 
+  it("preserves the API error envelope when a policy update is rejected", async () => {
+    await expect(apiRequest("/quotas/plans/free", {
+      method: "PUT",
+      fetchImpl: async () => Response.json({error:{code:"http_422",message:"Unknown provider: removed",requestId:"req-policy"}},{status:422}),
+    })).rejects.toMatchObject({status:422,code:"http_422",message:"Unknown provider: removed",requestId:"req-policy"});
+  });
+
   it("classifies 409 conflict and 429 rate-limit into typed ApiError", async () => {
     const fake409: typeof fetch = async () =>
       new Response(JSON.stringify({ code: "revision_conflict", message: "配置已被其他会话更新" }), {

@@ -29,12 +29,10 @@ import {
   useTranslationPreference,
 } from "@/features/translation/useContentTranslations";
 import { Badge } from "@/ui/Badge";
-import { BarList } from "@/ui/BarList";
+import { EditorialBars } from "@/viz/EditorialCharts";
 import { Button } from "@/ui/Button";
 import { SkeletonBlock } from "@/ui/Skeleton";
 import { StateNotice } from "@/ui/StateNotice";
-import { EChartView } from "@/viz/EChartView";
-import { buildChartOption } from "@/viz/registry";
 import { DEMO_OPEN_TOPICS, DEMO_OPEN_TOPIC_LIST, filterDemoOpenTopic } from "./demoTopics";
 
 function formatDayShort(day: string): string {
@@ -95,9 +93,7 @@ export default function OpenTopicsPage() {
       ? DEMO_OPEN_TOPIC_LIST.topics
       : [];
   const activeSlug =
-    routeSlug && topicSummaries.some((t) => t.slug === routeSlug)
-      ? routeSlug
-      : (topicSummaries[0]?.slug ?? null);
+    routeSlug ?? topicSummaries[0]?.slug ?? null;
 
   const dayRange = useMemo(() => {
     if (!activeDay) return { from: undefined, to: undefined };
@@ -230,25 +226,13 @@ export default function OpenTopicsPage() {
         },
         authGeneration,
       );
-      toast.success("已保存到你的工作区查询");
+      toast.success("已保存查询条件");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "保存查询失败");
     } finally {
       setSaving(false);
     }
   };
-
-  const dailyChartOption = useMemo(() => {
-    if (!topicDetail) return null;
-    return buildChartOption("topic-daily-bar", {
-      buckets: topicDetail.buckets.map((b) => ({
-        day: b.day,
-        label: formatDayShort(b.day),
-        count: b.count,
-      })),
-      focusedDay: activeDay,
-    });
-  }, [topicDetail, activeDay]);
 
   const communityRows = useMemo(() => {
     if (!topicDetail) return [];
@@ -266,6 +250,7 @@ export default function OpenTopicsPage() {
 
   const hasActiveFilters = Boolean(activeCommunity || activeDay || activeQuery);
   const showCommunities = communityRows.length > 0;
+  if (routeSlug && listQuery.isSuccess && !topicSummaries.some(t => t.slug === routeSlug)) return <div className="p-8"><h1>话题未公开或已下架</h1><Link className="underline" to="/topics">返回公开话题</Link></div>;
 
   return (
     <div
@@ -276,7 +261,7 @@ export default function OpenTopicsPage() {
         {/* Clear breadcrumb back to Reading + action controls */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link
-            to="/"
+            to="/read"
             className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--color-ink-muted)] transition-colors hover:text-[var(--color-ink)]"
           >
             <ArrowLeft className="size-3.5" />
@@ -327,7 +312,7 @@ export default function OpenTopicsPage() {
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-accent-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--color-accent)]">
               <Compass className="size-3" />
-              免登录公开浏览
+              公开可读
             </span>
             {isDemoMode ? (
               <>
@@ -345,7 +330,7 @@ export default function OpenTopicsPage() {
               <Badge variant="caution">采集已暂停 · 仍可查已收录帖子</Badge>
             ) : null}
             <span className="text-[13px] text-[var(--color-ink-secondary)]">
-              点柱状图某一天或右侧社区，下方直接筛选原帖；点帖子即可在站内看正文与评论
+              选择日期或社区可筛选帖子，打开帖子可读原文和评论。
             </span>
           </div>
         </header>
@@ -354,19 +339,19 @@ export default function OpenTopicsPage() {
         {!listQuery.isLoading && !hasLiveTopics && !sampleTopicsMode ? (
           <StateNotice
             kind={listQuery.isError ? "error" : "empty"}
-            title={listQuery.isError ? "公开话题加载失败" : "当前尚未上架公开话题"}
+            title={listQuery.isError ? "公开话题加载失败" : "还没有公开话题"}
             description={
               listQuery.isError
                 ? (listQuery.error instanceof Error ? listQuery.error.message : "请稍后重试。")
-                : "你可以直接前往「好奇心探索」输入任意感兴趣的问题秒查存量，也可以先体验示例话题了解界面。"
+                : "可以先看一个示例，或到「探索」搜索你关心的话题。"
             }
             action={
               <div className="flex flex-wrap items-center gap-2">
                 <Button size="sm" variant="primary" onClick={() => void navigate("/explore")}>
-                  去好奇心探索
+                  去探索
                 </Button>
                 <Button size="sm" variant="secondary" onClick={() => setSampleTopicsMode(true)}>
-                  体验示例话题
+                  查看示例话题
                 </Button>
                 {listQuery.isError ? (
                   <Button size="sm" variant="ghost" onClick={() => void listQuery.refetch()}>
@@ -459,7 +444,7 @@ export default function OpenTopicsPage() {
                 </span>
               </div>
               <span className="text-[11.5px] text-[var(--color-ink-muted)]">
-                仅统计已收录公开帖子，不代表全网总量
+                统计范围：已收录的公开帖子
               </span>
             </div>
 
@@ -497,19 +482,7 @@ export default function OpenTopicsPage() {
                   ) : null}
                 </div>
 
-                {dailyChartOption ? (
-                  <EChartView
-                    option={dailyChartOption}
-                    height={224}
-                    ariaLabel="近 7 天每日帖子数柱状图"
-                    onPointClick={(point) => {
-                      const clickedBucket = topicDetail.buckets[point.dataIndex];
-                      if (point.dataIndex >= 0 && clickedBucket) {
-                        handleToggleDay(clickedBucket.day);
-                      }
-                    }}
-                  />
-                ) : null}
+                <EditorialBars title="近 7 天每日帖子数柱状图" unit="篇帖子" items={topicDetail.buckets.map(b=>({key:b.day,label:formatDayShort(b.day),value:b.count}))} selected={activeDay} onSelect={handleToggleDay}/>
               </div>
 
               {showCommunities ? (
@@ -527,12 +500,7 @@ export default function OpenTopicsPage() {
                       <Badge variant="neutral">前 8 个</Badge>
                     ) : null}
                   </div>
-                  <BarList
-                    items={communityRows}
-                    accentColor="amber"
-                    focusedKey={activeCommunity}
-                    onSelect={(key) => handleToggleCommunity(key)}
-                  />
+                  <EditorialBars title="各社区收录帖子数" items={communityRows} selected={activeCommunity} onSelect={handleToggleCommunity} unit="篇帖子"/>
                 </div>
               ) : null}
             </div>

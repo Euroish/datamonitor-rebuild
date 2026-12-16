@@ -11,8 +11,7 @@ import { useMemo } from "react";
 import type { DeepDiscoverySummary, NeedBucket, NeedFinding } from "@/api/contracts";
 import { Badge } from "@/ui/Badge";
 import { Button } from "@/ui/Button";
-import { EChartView } from "@/viz/EChartView";
-import { buildChartOption } from "@/viz/registry";
+import {EditorialBars} from "@/viz/EditorialCharts";
 import { formatPlatformName, getNeedBucketMeta, NEED_BUCKET_META } from "./exploreModel";
 
 interface ExplorePainPointsViewProps {
@@ -130,23 +129,6 @@ export function ExplorePainPointsView({
   const currentBucketData =
     orderedBuckets.find((b) => b.bucket === selectedBucket) ?? orderedBuckets[0]!;
 
-  const bucketChartOption = useMemo(
-    () =>
-      buildChartOption("need-buckets-bar", {
-        buckets: orderedBuckets.map((b) => ({
-          bucket: b.bucket,
-          label: b.shortLabel,
-          contentCount: b.contentCount,
-          uniqueAuthorCount: b.uniqueAuthorCount,
-          colorHex: b.colorHex,
-        })),
-        activeBucket: selectedBucket,
-      }),
-    [orderedBuckets, selectedBucket],
-  );
-
-  const reversedForChartClick = useMemo(() => [...orderedBuckets].reverse(), [orderedBuckets]);
-
   return (
     <div data-slot="explore-pain-points" className="space-y-6">
       {/* Top Split: 5-Bucket Interactive Chart + Bucket Selector */}
@@ -155,10 +137,10 @@ export function ExplorePainPointsView({
           <div>
             <h2 className="flex items-center gap-2 text-[17px] font-semibold tracking-tight text-[var(--color-ink)]">
               <Flame className="size-4 text-[var(--color-accent)]" />
-              <span>五大商业需求与痛点分桶</span>
+              <span>大家提到的需求和问题</span>
             </h2>
             <p className="mt-1 text-[13px] text-[var(--color-ink-secondary)]">
-              从真实讨论与评论上下文中零幻觉提取，已按相似模板去重（去重后{" "}
+              按重复出现的问题分组。选择一组查看原句。（去重后{" "}
               <strong className="font-semibold text-[var(--color-ink)] tabular-nums">
                 {needs.deduplicatedMatchedCount.toLocaleString("zh-CN")}
               </strong>{" "}
@@ -179,15 +161,7 @@ export function ExplorePainPointsView({
         {/* Chart + Bucket pills */}
         <div className="mt-5 grid gap-5 lg:grid-cols-12">
           <div className="lg:col-span-7">
-            <EChartView
-              option={bucketChartOption}
-              height={224}
-              ariaLabel="五大商业需求痛点分桶柱状图"
-              onPointClick={(evt) => {
-                const hit = reversedForChartClick[evt.dataIndex];
-                if (hit) onSelectBucket(hit.bucket);
-              }}
-            />
+            <EditorialBars title="各类需求与问题的数量" items={orderedBuckets.map(b=>({key:b.bucket,label:b.shortLabel,value:b.contentCount}))} selected={selectedBucket} onSelect={key=>onSelectBucket(orderedBuckets.find(b=>b.bucket===key)!.bucket)}/>
           </div>
 
           <div className="flex flex-col justify-center gap-2 lg:col-span-5">
@@ -253,7 +227,7 @@ export function ExplorePainPointsView({
             size="sm"
             onClick={() => onOpenEvidenceDrawer(currentBucketData.bucket)}
           >
-            <span>打开完整证据抽屉</span>
+            <span>查看这组原文</span>
             <ChevronRight className="size-3.5" />
           </Button>
         </div>
@@ -296,7 +270,7 @@ export function ExplorePainPointsView({
             ))
           ) : (
             <div className="rounded-[var(--radius-tile)] bg-[var(--color-inset)] p-4 text-[13px] text-[var(--color-ink-muted)]">
-              该分桶在摘要快照中暂未附带样例摘录，点击右上角「打开完整证据抽屉」按桶分页加载全部原文。
+              这里暂无摘录。选择「查看这组原文」可浏览此组内容。
             </div>
           )}
         </div>
@@ -310,7 +284,7 @@ export function ExplorePainPointsView({
             <span>行为需求雷达（高争议 / 高收藏 / 快速升温）</span>
           </h3>
           <p className="mt-1 text-[12.5px] text-[var(--color-ink-muted)]">
-            基于多时点观测增量、收藏比与互动争议度识别正在发酵的高价值讨论，点击直接阅读原帖
+            按互动变化、收藏比例和争议程度筛选，选择一条可读原帖。
           </p>
 
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

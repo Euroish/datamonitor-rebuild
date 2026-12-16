@@ -1,28 +1,85 @@
-# SIFTLINE Web Design System (`DESIGN.md`)
+# Openfield Web 设计规范 · RFrontend
 
-> Single source of truth for visual craft, tokens, interaction architecture, and engineering guardrails in `apps/web`.
+**RF1 首页修订（已上线）：** 以阅读、探索和监测的交互预览作为入口，独立研究案例放在指南。首页、文档、账户与工作区沿用同一套标识、字体、色彩和控件。
 
-## 1. Aesthetic & Product Direction (Warm Editorial Paper × Curiosity-Driven Intelligence)
+**目标：让读者从一个可回答的问题走到可核验的原文，再带着自己的条件自由探索。** 本文定义 RFrontend 拟实施的 Openfield 视觉系统、七模块图表语法、四层动效编排、响应式多透镜布局与出版级文案规则。跨端工作包、SEO/Caddy 混合交付与原 S11 F–I 验收由 `main:docs/plans/rfrontend.md` 维护；源码迁移与清退见 [MAP](MAP.md)。
 
-- **Warm Architectural Shell (`#F2EFEA`) → Floating Editorial Paper (`#FDFCFA`, `16px` radius):** Crisp contrast (>14.5:1 warm ink `#1C1917`), generous whitespace, and clear single focal hierarchy per screen.
-- **4-Mode Top Navigation:** `阅读` (`/`) | `探索` (`/explore`) | `话题` (`/topics`) | `监测` (`/monitors`) with spring `layoutId` indicator, collapsible Context Navigator (`[`), and global `⌘K` Command Palette (`cmdk`).
-- **Low-Friction Reading & Global Translation:** Floating active feed tiles with warm persimmon (`#C85A32`) focus dot, borderless warm-paper TL;DR lead (`#F4F1EA`), GPU scroll progress hairline, click-to-zoom `ImageLightbox`, synced global `中文 / 原文` toggle across Reading, Threads, Topics, Explore, and Monitors, and `J/K/B/O` shortcuts.
-- **Curiosity Exploration & Pain-Point Studio (`/explore` & `/monitors`):** One-hop entry from Reading/Topics or direct prompt input → instant stock preview (`discovery/preview`) → live async R6.1 `DeepDiscoverySummary` dual-perspective verdict (**好奇心探索四块结论** ↔ **五大商业需求痛点与行为雷达**) → linked right-hand Vaul Evidence Focus drawer (`[主帖 + 父评 + 回复]` + Chinese translation + next-hop exploration).
+---
 
-## 2. Tokens & Surface Hierarchy (`src/styles/tokens.css`)
+## 1. 三种表面与模式分级
 
-- **Shell:** `#F2EFEA` | **Alabaster Canvas:** `#F8F6F2` | **Reading Paper:** `#FDFCFA` | **Elevated Tile:** `#FFFFFF` | **Borderless Inset:** `#F4F1EA`
-- **Ink:** `#1C1917` (primary) / `#2E2A27` (reading body) / `#57534E` (secondary, >=6.8:1) / `#78716C` (muted, >=4.6:1) / `#A8A29E` (subtle)
-- **Actions & Signals:** Primary `#201E1C`, Editorial Persimmon `#C85A32`, Cobalt `#2557D6`, Iris `#6D4AFF`, Pine `#0F766E`
-- **Craft Floor Rules:** Zero uppercase eyebrow kickers; zero nested bordered cards; zero one-sided accent stripe bars on rounded boxes; `tabular-nums` on all metrics; themed selection/caret/scrollbars.
+按场景释放不同的视觉与交互张力，避免把公开首页做成后台表格，也避免把分析台做成空洞海报：
 
-## 3. Motion & Feedback Rules (`src/ui/MotionShell.tsx`)
+| 表面与模式 | 第一眼与视觉张力 | 主动作 | 布局与灵活动态 |
+|---|---|---|---|
+| **公开问题图册**（Persuade + Experience） | 暖纸双页与非对称 Bento 构图；大号中文衬线问题标题、带日期与单位的交互时间带、一句有出处的公开原话 | 阅读示例研究 / 切换“四问题探索条” | 构建期输出完整静态 HTML；增强层提供滚动/点击联动的 SVG 日期→引文牵引线与 30 社区覆盖脉冲；无 JS 保留编号脚注链接 |
+| **边注阅读器**（Read） | 安静纸面 `#FDFCFA`、32–40 汉字舒朗行宽；顶部分流「资讯 / 讨论 / 热点故事（Stories）」与独立排序 | 连贯读下一篇、划词探索或查看此社区 30 天 | 桌面可拖拽双栏（列表 + 正文 + 页边注）；手机一页一文；原位分段译文与评论树就地展开，返回严守段落锚点 |
+| **对照制图台**（Operate） | 高密度出版级分析表面；粘顶 Omnibox + Scope 条、有效分母、当前绝对窗口与七模块画布 | 点任意日期/主题/痛点/矩阵格核对原文，或一键加入对比 | 可拖拽三栏（Scope/模块 | 主画布 | 证据检视器）；支持 **Focus / 联动 Grid / 叙事 Report** 三视图自由切换；手机用 Vaul 吸附抽屉并常驻返回节点 |
+| **目录、监测与研究资产**（Operate） | 1,601+ 社区全景目录、作者档案、研究项目与监测任务清晰分区；存量关注与付费采集彻底分离 | 绑定存量关注、复用配方、查看配额或按预览确认补采 | 虚拟滚动处理千级社区列表；费用与未决回执仅在显式预览、账户配额或管理员对账中呈现 |
 
-- Wrapped in `<LazyMotion features={domAnimation} strict><MotionConfig reducedMotion="user">`.
-- Shared physical springs (`SPRING_SNAPPY`, `SPRING_GENTLE`, 150–250ms) conveying state transitions; tactile toast feedback via `sonner`; warm stone `Skeleton` loaders instead of centered spinners.
+---
 
-## 4. Engineering Guardrails (Contract Truth & Zero Bloat, Never Choking Visual Craft)
+## 2. 视觉 Token、字体排印与数据色阶
 
-- **Zero Dead Code & Exact Contract Truth:** `tsc --noEmit` (0 errors) + `knip` (0 unused files/exports/deps) + `vitest` + exact backend DTOs (`import type` from `@contracts/*`).
-- **Visualization Freedom:** Modern visualization and interaction libraries (`echarts`, `motion`, `@base-ui/react`, `@tanstack/react-table`, `vaul`, `cmdk`, `sonner`) are freely usable wherever they serve clarity and exploration; build chunk telemetry is informational rather than a visual-choking cap.
-- **Runtime & Data Honesty:** `HeavyQueryGate <= 2`, `AbortSignal` on filter switches, `authGeneration` cache wipe, `202` `Retry-After` polling paused when `document.hidden`, and zero silent demo fallbacks pretending to be live data (opt-in explicit sample mode only).
+延续 `src/styles/tokens.css` 的 **Warm Editorial Paper** 浅色出版美学（RFrontend V1 专注打磨浅色纸墨质感，不做半成品暗色模式）：
+
+- **表面与墨色层级**：架构底 `#F2EFEA`、画布 `#F8F6F2`、正文纸 `#FDFCFA`、浮层 `#FFFFFF`；主墨 `#1C1917`、正文墨 `#2E2A27`、次级 `#57534E`、弱字 `#78716C`；使用温润发丝线 `rgba(28,25,23,0.065)` 替代机械粗边框。
+- **信号与系列色**：柿色 `#C85A32` 专责当前选区与异动焦点；钴蓝 `#2557D6` 配虚线负责对照/前窗基线；正向青 `#0F766E`、主题紫 `#6D4AFF`、警示琥珀 `#C26D1C`；涨跌与情绪必须同时附文字/符号，不单靠颜色传递信息。
+- **热力与缺测视觉语义**：
+  - 热力图采用色盲友好的暖柿顺序色带（`#F5EDE6` → `#E6A98A` → `#C85A32` → `#9A3412`）；
+  - **`null`（缺测/不可比）** 用斜线底纹 + 虚线边框 + `—`，**精确零 `0`** 用极浅纸底 + 数字 `0`，**未结束时间桶** 用透明斜线填充（Canvas/SVG hatch），三者肉眼即辨。
+- **字体排印**：
+  - 公开页显示标题采用构建期裁剪的 **Source Han Serif SC / Noto Serif SC WOFF2 子集**，防止 Windows 退化为锯齿宋体；
+  - 正文与工作台使用 `"Inter Variable"` + 系统中文无衬线；全部表格、KPI、图例与坐标轴启用 `font-variant-numeric: tabular-nums`，单位写入列头或题注。
+
+---
+
+## 3. 全站数据图表
+
+数据图表只通过 `src/viz/EditorialCharts.tsx` 提供的两种组件展示。首页产品预览、话题、社区、探索、报告和监测共用同一规则。
+
+- **EditorialBars**：沿用话题页的竖向柱状图。用于分类比较和分时计数。选择柱或数据点标签筛选原帖，或打开对应证据。比较结果按计量单位拆开。
+- **EditorialTrend**：沿用监测页的三个指标框与单条折线。点击指标切换数值、单位与曲线，可切换同值表；缺测保留断点。
+- 图表按需加载。引用按稳定节点键传递，保留语料的授权范围、时间窗及样本分母。任务进度和配额指示属于操作状态。
+
+---
+
+## 4. 灵活动态布局与四层动效编排
+
+### 4.1 四档响应式与可调分栏
+
+- `< 640px`（手机）：单列推进；图/表一键切换；证据使用 Vaul 吸附抽屉（`snapPoints={[0.45, 0.92]}`），顶栏固定“返回 12 月 7 日”等源节点锚点。
+- `640–1024px`（平板）：侧栏收为抽屉；主图下方常驻两行证据预览条，点击展开全文。
+- `1024–1440px`（标准桌面）：64px 左侧 Dock + 主分析画布 + 按需滑入右侧证据栏。
+- `>= 1440px`（宽屏）：基于 `react-resizable-panels` 的可拖拽三栏（Scope/模块 | 主画布 | 常驻证据与检视栏），支持键盘调宽、双击复位与断点持久化。
+
+### 4.2 四层动效系统与 `domMax` 修复
+
+工作区 SPA 的 `MotionShell` 将 `<LazyMotion>` 从 `domAnimation` 升级为**异步加载 `domMax`** + `LayoutGroup`，修复现有 `dock-active-pill`、`kpi-tab-underline`、`active-feed-tile` 三处 `layoutId` 缺失布局引擎的问题；公开静态首页保持轻量按需增强：
+
+1. **L1 微触感（80–140ms CSS）**：按压回弹 `.tactile-press`、芯片悬停、焦点环、行选中。
+2. **L2 共享元素 FLIP（Motion `domMax`，`SPRING_SNAPPY` `420/34`）**：Dock 胶囊、Tab 下划线、Omnibox 意图芯片增删重排、Focus/Grid/Report 切换。
+3. **L3 证据牵引与抽屉（200–280ms `EASE_EDITORIAL`）**：公开图册 SVG 贝塞尔日期→引文牵引线、桌面右侧证据栏平滑让位、移动端 Vaul 物理手势抽屉。
+4. **L4 异步渐进揭示（180ms `AnimatePresence`）**：七模块异步运行进度条与单模块就绪即呈现（`partial` 先看先得，不因慢模块阻塞快模块）。
+
+**静止红线**：阅读正文、验证码输入、已展开原句在后台刷新时绝对静止；切换不同统计总体直接换图更新标题，不做虚假连贯变形或数字滚动；`prefers-reduced-motion: reduce` 同步关闭 CSS、Motion、SVG 与 ECharts 动画。
+
+### 4.3 引导式输入与 Omnibox 交互
+
+- Base UI Combobox 驱动“社区 / 作者 / 关键词 / 研究配方”分组候选；输入栏下方实时渲染可逐一删改的**意图芯片**与人话复述条（“在哪看 · 找什么 · 看多久 · 跑哪几项”）。
+- 支持一键展开**可视化布尔积木**（包含全部 AND / 任一 OR / 排除 NOT / 精确短语 / 标题或正文），与文本表达式双向同步。
+- 键入仅查目录或更新本地草稿；点击预览调用 `POST /analytics/query`（`execution: "instant"`）显示精确总体与约束预检（对比 200 万上限、全量 10k 边界、5 并发上限、`409 feature_pending`）；`cmdk` 专注跨工作区跳转与命令。
+
+---
+
+## 5. 正式文案、出版透明与空/错态规则
+
+- **品牌与口吻**：全站统一使用 **Openfield**（页面标题 `主题 · Openfield`）；标题写问题，按钮写对象与动作，状态写事实。彻底清除 `零 LLM / 零幻觉 / 秒看 / 秒查 / R6 / R7 / SIFTLINE / TODO / U+FFFD` 等提示词或阶段泄露（保留用户原文原貌）。
+- **图注与口径**：图旁常驻「范围 · 绝对年月日 · 单位」；总体、入样数、补采命中与平台原生评论数分栏呈现；上游覆盖未知如实标明“全网覆盖率未知”。
+- **典型状态文案**：
+  - 空结果：“这个范围内没有匹配内容。移除关键词 / 扩大时间范围”
+  - 准备中：“统计正在准备。查看已收录内容”
+  - 部分成功：“3 项分析已完成，1 项失败。查看已就绪结果 / 重试失败项”
+  - 翻译进度：“已译 3/5 段（未完成段继续显示原文）”
+  - 撤权/退出：立即从界面与内存缓存清空私有图表与原文引文。
+- **验收**：每个视觉切片须对正文、空态、错态、toast、按钮、`aria-label` 与分享元数据同路径排查，并附多视口（390px 手机 + 1440px 桌面，含中文长标题与缺测态）截屏自检。

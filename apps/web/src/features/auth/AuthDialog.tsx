@@ -41,10 +41,11 @@ export function AuthDialog() {
     e.preventDefault();
     setSubmitting(true);
     setErrorText(null);
+    const fields = new FormData(e.currentTarget as HTMLFormElement);
     try {
       const res = await apiRequest<LoginChallengeResponse>("/auth/login", {
         method: "POST",
-        body: { email: email.trim(), password, remember: true },
+        body: { email: String(fields.get("email")).trim(), password: fields.get("password"), remember: true },
       });
       if (res.status === 202 && res.data.challenge) {
         setMfaChallenge(res.data.challenge);
@@ -55,7 +56,7 @@ export function AuthDialog() {
       resetForm();
       toast.success("已登录当前会话");
     } catch (err) {
-      setErrorText(err instanceof ApiError ? err.message : "登录失败，请检查邮箱或密码");
+      setErrorText(err instanceof ApiError ? err.status === 401 ? "邮箱或密码有误，请重新输入或找回密码。" : err.status === 429 ? `尝试次数过多，请${err.retryAfterMs ? Math.ceil(err.retryAfterMs / 1000) + " 秒" : "稍"}后再试。` : err.message : "登录请求未完成，请检查网络后重试。");
     } finally {
       setSubmitting(false);
     }
@@ -67,7 +68,7 @@ export function AuthDialog() {
     setSubmitting(true);
     setErrorText(null);
     try {
-      await apiRequest("/auth/login/mfa", {
+      await apiRequest("/auth/mfa/complete", {
         method: "POST",
         body: { challenge: mfaChallenge, code: mfaCode.trim() },
       });
@@ -85,7 +86,7 @@ export function AuthDialog() {
     <EditorialDialog
       open={authPrompt.open}
       onOpenChange={handleClose}
-      title={registering ? "创建 SIFTLINE 账号" : mfaChallenge ? "输入二次验证码" : "登录 SIFTLINE"}
+      title={registering ? "创建 Openfield 账号" : mfaChallenge ? "输入二次验证码" : "登录 Openfield"}
       description={
         registering ? "验证邮箱后创建账号，完成后请另行登录。" : authPrompt.reason ??
         "公开浏览无需登录；登录后可同步个人收藏、自定义 RSS 订阅与长期监测。"
@@ -144,7 +145,8 @@ export function AuthDialog() {
             </span>
             <input
               type="email"
-              autoComplete="email"
+              name="email"
+              autoComplete="username"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -159,6 +161,7 @@ export function AuthDialog() {
             </span>
             <input
               type="password"
+              name="password"
               autoComplete="current-password"
               required
               value={password}
@@ -169,6 +172,7 @@ export function AuthDialog() {
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
             <div>
+              {session?.turnstileSiteKey && <a className="mr-2 text-xs underline" href="/account/reset">找回密码</a>}
               {session?.turnstileSiteKey ? (
                 <Button
                   variant="ghost"

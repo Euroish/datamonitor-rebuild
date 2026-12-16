@@ -72,7 +72,7 @@ export function ExploreEvidenceDrawer({
       description={
         meta
           ? `${meta.description} · 共 ${total.toLocaleString("zh-CN")} 条可追溯原文`
-          : "按需求分桶分页追溯真实原文与父评论上下文"
+          : "查看这组原文及其回复的评论"
       }
       size="wide"
     >
@@ -101,7 +101,7 @@ export function ExploreEvidenceDrawer({
         ) : evidenceQuery.isError ? (
           <StateNotice
             kind="error"
-            title="加载分桶证据失败"
+            title="这组原文加载失败"
             description={
               evidenceQuery.error instanceof Error
                 ? evidenceQuery.error.message
@@ -116,8 +116,8 @@ export function ExploreEvidenceDrawer({
         ) : items.length === 0 ? (
           <StateNotice
             kind="empty"
-            title="当前分桶暂无匹配原文"
-            description="尝试关闭去重过滤，或切换其他商业痛点分桶。"
+            title="这组还没有匹配的原文"
+            description="可以关闭去重，或换一组看看。"
           />
         ) : (
           <div className="space-y-3">

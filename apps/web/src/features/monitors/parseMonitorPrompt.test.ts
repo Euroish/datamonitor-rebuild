@@ -35,6 +35,10 @@ describe("parseMonitorPrompt", () => {
       dailyItemBudget: 500,
       sort: "new",
     });
+    expect(body.enabled).toBe(false);
+    expect(body.dailyItemBudget).toBe(500);
+    expect(buildMonitorCreateBody(parsed!, {automatic:true,scheduleIntervalHours:24,sort:"new"}).dailyItemBudget).toBeNull();
+    expect(buildMonitorCreateBody(parsed!, {automatic:true,scheduleIntervalHours:24,dailyItemBudget:500,sort:"new"}).enabled).toBe(true);
     expect(body.config.scheduleMode).toBe("per_source");
     expect(body.config.sort).toBe("new");
     expect(body.config.keywords).toEqual(["vLLM", "SGLang"]);

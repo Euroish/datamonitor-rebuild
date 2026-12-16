@@ -1,0 +1,130 @@
+import type { CollectionSource } from "@contracts/collection";
+import type {
+  ResearchPlanPreviewRequest as Plan,
+  ResearchPlanPreviewResponse as Preview,
+} from "@/api/contracts";
+
+export function canStartFree(
+  plan: Pick<
+    Preview,
+    "executable" | "purchase" | "matchedSource" | "resolutionStatus"
+  >,
+  request: Plan,
+) {
+  if (!plan.executable || plan.purchase !== null) return false;
+  const match = plan.matchedSource;
+  if (match)
+    return (
+      (request.sourceId
+        ? match.id === request.sourceId
+        : match.platform === request.platform) &&
+      ["feed", "bluesky_appview"].includes(match.provider)
+    );
+  return (
+    plan.resolutionStatus === "on_demand_available" &&
+    request.platform === "bluesky"
+  );
+}
+
+export type Batch = {
+  id: string;
+  sourceId: string;
+  label: string;
+  canManage: boolean;
+  sourceLabel: string;
+  platform: string;
+  jobStatus: string | null;
+  from: string | null;
+  to: string | null;
+  createdAt: string;
+  itemCount: number;
+  visibility: "shared" | "private";
+};
+export type Job = {
+  id: string;
+  platform: string;
+  sourceLabel: string;
+  provider: string;
+  status: string;
+  phase: string | null;
+  purpose: string;
+  createdAt: string;
+  error: string | null;
+  batchId: string | null;
+  requestCount: number;
+  pagesCommitted: number;
+  rawScanned: number | null;
+  recordsProcessed: number;
+  recordsInserted: number;
+  recordsUpdated: number;
+  stopReason: string | null;
+};
+export const pending = (status: string) =>
+  ["queued", "running", "retrying"].includes(status);
+export const platform: Record<string, string> = {
+  web: "文章",
+  bluesky: "Bluesky",
+  reddit: "Reddit",
+  x: "X",
+};
+export const dateLabel = (s: string) =>
+  new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(s));
+export function address({ target }: CollectionSource) {
+  switch (target.type) {
+    case "feed":
+      return new URL(target.url).hostname;
+    case "account":
+      return "@" + target.account;
+    case "search":
+      return target.query;
+    case "community":
+      return ["r/" + target.community, target.query]
+        .filter(Boolean)
+        .join(" · ");
+    case "post":
+      return target.postId;
+  }
+}
+
+export function batchTitle(batch: Batch) {
+  return batch.label.replace(/ · \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/, "");
+}
+const day = 86_400_000;
+export function analysisWindows(from: number, to: number) {
+  const span = Math.max(1, Math.ceil((to - from) / (90 * day)));
+  return Array.from({ length: span }, (_, i) => ({
+    from: new Date(Math.max(from, to - (i + 1) * 90 * day)).toISOString(),
+    to: new Date(to - i * 90 * day).toISOString(),
+  }));
+}
+export function batchAnalysis(batches: Batch[], withStock: boolean) {
+  const first = batches[0]!;
+  const to = Math.max(...batches.map((b) => Date.parse(b.to ?? b.createdAt)));
+  const from = Math.min(
+    ...batches.map((b) =>
+      b.from ? Date.parse(b.from) : Date.parse(b.createdAt) - 90 * day,
+    ),
+  );
+  const windows = analysisWindows(from, to);
+  return {
+    sourceLabel:
+      batches.length === 1
+        ? batchTitle(first)
+        : `所选 ${batches.length} 个批次`,
+    supplementBatchId: withStock ? first.id : undefined,
+    windows,
+    scope: {
+      universe: "authorized",
+      timeBasis: "published_at_or_first_seen",
+      filters: {},
+      sourceIds: withStock ? [first.sourceId] : undefined,
+      batchIds: withStock ? undefined : batches.map((b) => b.id),
+    },
+  };
+}

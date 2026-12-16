@@ -13,12 +13,13 @@ import {
 } from "lucide-react";
 import * as m from "motion/react-m";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { toast } from "sonner";
 import type { ContentTranslationDto } from "@/api/contracts";
 import { Badge } from "@/ui/Badge";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { ContentBodyTranslation } from "@/features/translation/ContentBodyTranslation";
+import { ReadingNote } from "./ReadingNote";
 import { Button } from "@/ui/Button";
 import { ImageLightbox } from "@/ui/ImageLightbox";
 import { EASE_EDITORIAL } from "@/ui/MotionShell";
@@ -36,6 +37,8 @@ interface ReaderPaneProps {
   onToggleBookmark: () => void;
   onToggleUseful: () => void;
   isDetailLoading?: boolean;
+  detailError?: string | null;
+  onRetryDetail?: () => void;
   isThreadLoading?: boolean;
   isTranslating?: boolean;
   isSubmittingTranslation?: boolean;
@@ -67,6 +70,8 @@ export function ReaderPane({
   onToggleBookmark,
   onToggleUseful,
   isDetailLoading = false,
+  detailError,
+  onRetryDetail,
   isThreadLoading = false,
   isTranslating = false,
   isSubmittingTranslation = false,
@@ -93,13 +98,14 @@ export function ReaderPane({
     setLightboxSrc(null);
     setReadProgress(0);
     if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = 0;
+      scrollContainerRef.current.scrollTop = Number(sessionStorage.getItem(`read-offset:${article.id}`) ?? 0);
     }
   }, [article.id]);
 
   const handleScroll = () => {
     const el = scrollContainerRef.current;
     if (!el) return;
+    if (el.clientHeight) sessionStorage.setItem(`read-offset:${article.id}`, String(el.scrollTop));
     const maxScroll = el.scrollHeight - el.clientHeight;
     if (maxScroll <= 0) {
       setReadProgress(0);
@@ -177,7 +183,7 @@ export function ReaderPane({
               {article.sourceLabel}
             </span>
             {article.community ? (
-              <span className="truncate text-[var(--color-ink-muted)]">/ {article.community}</span>
+              <Link className="truncate text-[var(--color-ink-muted)] hover:underline" to={"/communities/"+encodeURIComponent(article.community.replace(/^r\//i,""))}>/ {article.community}</Link>
             ) : null}
             <Badge variant="neutral">{article.completeness}</Badge>
           </div>
@@ -362,7 +368,7 @@ export function ReaderPane({
                   {authorInitial || "S"}
                 </span>
                 <span className="font-medium text-[var(--color-ink-secondary)]">
-                  {article.authorHandle}
+                  {["reddit","x"].includes(article.platform) && article.authorHandle ? <Link className="hover:underline" to={`/authors/${article.platform}/${encodeURIComponent(article.authorHandle.replace(/^(?:@|u\/)/i,""))}`}>{article.authorHandle}</Link> : article.authorHandle}
                 </span>
               </span>
               <span aria-hidden="true" className="opacity-45">
@@ -478,6 +484,9 @@ export function ReaderPane({
             <ContentBodyTranslation key={article.id} contentId={article.id} enabled />
           ) : null}
 
+          {article.isLiveRecord && isAuthenticated && <ReadingNote key={article.id} id={article.id}/>}
+          {detailError && <p role="alert" className="text-sm text-[var(--color-danger)]">正文读取失败：{detailError} <Button size="sm" onClick={onRetryDetail}>重新读取</Button></p>}
+          {article.completeness === 'RSS 摘要' && <p className="text-sm text-[var(--color-ink-muted)]">摘要 · <a className="underline" href={article.url} target="_blank" rel="noreferrer">前往原站阅读全文</a></p>}
           {/* Full Cleaned Body Text */}
           <div className="space-y-4 text-[15.5px] leading-[1.85] text-[var(--color-ink-body)]">
             {isDetailLoading && article.body.length <= 1 ? (

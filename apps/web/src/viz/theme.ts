@@ -49,6 +49,7 @@ export function hexToRgba(hex: string, alpha: number): string {
 
 export function buildSoftTooltip(theme: VizTheme = VIZ_THEME) {
   return {
+    confine: true,
     backgroundColor: theme.tooltipBg,
     borderColor: theme.tooltipBorder,
     borderWidth: 1,

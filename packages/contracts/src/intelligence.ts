@@ -37,7 +37,7 @@ export const MonitorCreateBody = Type.Object({
   name: Type.String({ minLength: 1, maxLength: 120 }),
   config: MonitorConfig,
   scheduleIntervalHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 168 })),
-  dailyItemBudget: Type.Optional(Type.Integer({ minimum: 20, maximum: 20000 })),
+  dailyItemBudget: Type.Optional(Type.Union([Type.Integer({ minimum: 20, maximum: 1000000 }), Type.Null()])),
   enabled: Type.Optional(Type.Boolean()),
   projectId: Type.Optional(Id),
 }, { additionalProperties: false });
@@ -47,7 +47,7 @@ const FilterMode = Type.Union([Type.Literal("native"), Type.Literal("post_filter
 export const MonitorPlanPreview = Type.Object({
   config: MonitorConfig,
   scheduleIntervalHours: Type.Integer(),
-  dailyItemBudget: Type.Integer(),
+  dailyItemBudget: Type.Union([Type.Integer(), Type.Null()]),
   sources: Type.Array(Type.Object({
     role: Type.Union([Type.Literal("primary"), Type.Literal("competitor"), Type.Literal("bundle_member")]),
     targetLabel: Type.String(), platform: SocialPlatform, provider: Type.String(), target: Target,
@@ -67,7 +67,7 @@ export const MonitorPatchBody = Type.Object({
   name: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
   config: Type.Optional(MonitorConfig),
   scheduleIntervalHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 168 })),
-  dailyItemBudget: Type.Optional(Type.Integer({ minimum: 20, maximum: 20000 })),
+  dailyItemBudget: Type.Optional(Type.Union([Type.Integer({ minimum: 20, maximum: 1000000 }), Type.Null()])),
   enabled: Type.Optional(Type.Boolean()),
   projectId: Type.Optional(Type.Union([Id, Type.Null()])),
 }, { additionalProperties: false });
@@ -78,7 +78,7 @@ export const IntelMonitor = Type.Object({
   name: Type.String(),
   config: MonitorConfig,
   scheduleIntervalHours: Type.Integer(),
-  dailyItemBudget: Type.Integer(),
+  dailyItemBudget: Type.Union([Type.Integer(), Type.Null()]),
   enabled: Type.Boolean(),
   projectId: Type.Optional(Type.Union([Id, Type.Null()])),
   pausedReason: Type.Optional(Type.Union([Type.String(), Type.Null()])),
@@ -101,11 +101,12 @@ export const MonitorCollectBody = Type.Object({
 
 export const MonitorEstimate = Type.Object({
   sourceCount: Type.Integer(), estimatedRequests: Type.Integer(), estimatedMaxItems: Type.Integer(),
-  estimatedSystemResources: Type.Integer(), monitorDailyBudget: Type.Integer(), monitorResourcesToday: Type.Integer(),
-  remainingMonitorDailyBudget: Type.Integer(), systemDailyCeiling: Type.Integer(), systemResourcesToday: Type.Integer(),
-  remainingSystemDailyBudget: Type.Integer(), exceedsMonitorBudget: Type.Boolean(), exceedsSystemCeiling: Type.Boolean(),
+  estimatedSystemResources: Type.Integer(), monitorDailyBudget: Type.Union([Type.Integer(),Type.Null()]), monitorResourcesToday: Type.Integer(),
+  remainingMonitorDailyBudget: Type.Union([Type.Integer(),Type.Null()]), systemDailyCeiling: Type.Union([Type.Integer(),Type.Null()]), systemResourcesToday: Type.Integer(),
+  remainingSystemDailyBudget: Type.Union([Type.Integer(),Type.Null()]), exceedsMonitorBudget: Type.Boolean(), exceedsSystemCeiling: Type.Boolean(),
   sources: Type.Array(Type.Object({ sourceId: Id, platform: Type.String(), provider: Type.String(), target: Target,
-    requests: Type.Integer(), personalResources: Type.Integer(), systemResources: Type.Integer(), blockers: Type.Array(Type.String()) })),
+    requests: Type.Integer(), personalResources: Type.Integer(), systemResources: Type.Integer(), blockers: Type.Array(Type.String()),
+    automaticEligible: Type.Boolean(), automaticBlockers: Type.Array(Type.String()) })),
   providers: Type.Array(Type.Object({ provider: Type.String(), enabled: Type.Boolean(), dailyRequests: Type.Integer(),
     dailyResources: Type.Integer(), requestsToday: Type.Integer(), resourcesToday: Type.Integer() })),
 });

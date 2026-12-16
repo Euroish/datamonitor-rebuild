@@ -63,10 +63,10 @@ export const CURIOSITY_STARTERS: ReadonlyArray<{
   query: string;
   hint: string;
 }> = [
-  { label: "AI 编程工具收费争议", query: "cursor pricing", hint: "定价摩擦与替代品" },
-  { label: "本地部署大模型痛点", query: "ollama local llm", hint: "流程卡点与硬件选型" },
-  { label: "笔记软件迁移潮", query: "obsidian notion alternative", hint: "想换掉与数据锁定" },
-  { label: "开源工作流自动化", query: "n8n zapier", hint: "求推荐与成本对比" },
+  { label: "酸面包怎么做？", query: "sourdough", hint: "看看配方和烘焙心得" },
+  { label: "坐火车旅行", query: "train travel", hint: "找路线和乘车经验" },
+  { label: "下一本读什么？", query: "book recommendation", hint: "看看读者推荐" },
+  { label: "选笔记工具", query: "Obsidian", hint: "比较用法和替代选择" },
 ];
 
 /**

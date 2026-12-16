@@ -1,10 +1,8 @@
-import { BarChart, HeatmapChart, LineChart } from "echarts/charts";
+import { BarChart, LineChart } from "echarts/charts";
 import {
   GridComponent,
-  LegendComponent,
   MarkAreaComponent,
   TooltipComponent,
-  VisualMapComponent,
 } from "echarts/components";
 import * as echarts from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
@@ -14,17 +12,15 @@ import type { EChartsCoreOption } from "echarts/core";
 echarts.use([
   LineChart,
   BarChart,
-  HeatmapChart,
   GridComponent,
-  LegendComponent,
   TooltipComponent,
   MarkAreaComponent,
-  VisualMapComponent,
   CanvasRenderer,
 ]);
 
 interface EChartClickEvent {
   dataIndex: number;
+  nodeId?: string;
   name: string;
   seriesName?: string;
 }
@@ -42,7 +38,12 @@ interface EChartViewProps {
  * - Strictly calls chart.dispose() on unmount to prevent Canvas memory leaks.
  * - Zero network requests on hover; reads only already-loaded projection data.
  */
-export function EChartView({ option, height = 272, ariaLabel, onPointClick }: EChartViewProps) {
+export function EChartView({
+  option,
+  height = 272,
+  ariaLabel,
+  onPointClick,
+}: EChartViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
   const clickHandlerRef = useRef(onPointClick);
@@ -55,10 +56,16 @@ export function EChartView({ option, height = 272, ariaLabel, onPointClick }: EC
     const chart = echarts.init(el, undefined, { renderer: "canvas" });
     chartRef.current = chart;
 
-    const handleClick = (params: { dataIndex?: number; name?: string; seriesName?: string }) => {
+    const handleClick = (params: {
+      data?: unknown;
+      dataIndex?: number;
+      name?: string;
+      seriesName?: string;
+    }) => {
       if (typeof params.dataIndex === "number") {
         clickHandlerRef.current?.({
           dataIndex: params.dataIndex,
+          nodeId: (params.data as { nodeId?: string } | null)?.nodeId,
           name: params.name ?? "",
           seriesName: params.seriesName,
         });
@@ -80,7 +87,15 @@ export function EChartView({ option, height = 272, ariaLabel, onPointClick }: EC
   }, []);
 
   useEffect(() => {
-    chartRef.current?.setOption(option, { notMerge: true, lazyUpdate: true });
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const draw = () =>
+      chartRef.current?.setOption(
+        motion.matches ? { ...option, animation: false } : option,
+        { notMerge: true, lazyUpdate: true },
+      );
+    draw();
+    motion.addEventListener("change", draw);
+    return () => motion.removeEventListener("change", draw);
   }, [option]);
 
   return (
@@ -90,7 +105,7 @@ export function EChartView({ option, height = 272, ariaLabel, onPointClick }: EC
       aria-label={ariaLabel}
       data-slot="echart-canvas"
       style={{ height }}
-      className="w-full cursor-pointer select-none"
+      className="w-full min-w-0 select-none"
     />
   );
 }

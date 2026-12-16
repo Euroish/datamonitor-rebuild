@@ -2,8 +2,7 @@ import { ArrowUpRight, Layers, MessageSquare, Sparkles } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { L3SentimentSummary, L3TopicSummary } from "@/api/contracts";
 import { Badge } from "@/ui/Badge";
-import { EChartView } from "@/viz/EChartView";
-import { buildChartOption } from "@/viz/registry";
+import {EditorialBars,EditorialTrend,type TrendMetric} from "@/viz/EditorialCharts";
 import { formatPlatformName } from "./exploreModel";
 
 const SENTIMENT_META = {
@@ -21,11 +20,6 @@ export function SentimentSummaryPanel({
   onOpenContent: (contentId: string, fallbackTitle?: string) => void;
 }) {
   const [filterPolarity, setFilterPolarity] = useState<"all" | "positive" | "neutral" | "negative">("all");
-
-  const trendOption = useMemo(
-    () => buildChartOption("sentiment-trend", { trend: summary.trend }),
-    [summary.trend],
-  );
 
   const visibleExemplars = useMemo(() => {
     if (filterPolarity === "all") return summary.exemplars;
@@ -90,7 +84,7 @@ export function SentimentSummaryPanel({
 
         {summary.trend.length > 0 ? (
           <div className="mt-5">
-            <EChartView option={trendOption} height={260} ariaLabel="情绪极性时间走势图" />
+            <EditorialTrend title="情绪时间走势" metrics={(['positive','neutral','negative'] as const).map(k=>({label:SENTIMENT_META[k].label,total:summary.counts.find(s=>s.label===k)?.count??0,unit:'条',points:summary.trend.map(t=>({bucketAt:t.bucket,label:t.bucket.slice(0,10),value:t[k]}))})) as [TrendMetric,TrendMetric,TrendMetric]}/>
           </div>
         ) : null}
       </section>
@@ -120,11 +114,6 @@ export function SentimentSummaryPanel({
                       <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
                         正 {posPct.toFixed(0)}% · 中 {neuPct.toFixed(0)}% · 负 {negPct.toFixed(0)}% ({row.total})
                       </span>
-                    </div>
-                    <div className="flex h-2 w-full overflow-hidden rounded-full bg-[var(--color-inset)]">
-                      <div style={{ width: `${posPct}%` }} className="bg-[#2E7D5B]" />
-                      <div style={{ width: `${neuPct}%` }} className="bg-[#A8A29E]" />
-                      <div style={{ width: `${negPct}%` }} className="bg-[#C85A32]" />
                     </div>
                   </div>
                 );
@@ -226,17 +215,6 @@ export function TopicSummaryPanel({
     [summary.topics, selectedIndex],
   );
 
-  const chartOption = useMemo(
-    () =>
-      buildChartOption("topic-clusters-bar", {
-        topics: summary.topics,
-        activeTopicIndex: activeTopic?.topicIndex ?? null,
-      }),
-    [summary.topics, activeTopic?.topicIndex],
-  );
-
-  const reversedTopics = useMemo(() => [...summary.topics].reverse(), [summary.topics]);
-
   return (
     <div data-slot="explore-topic-panel" className="space-y-5">
       <section className="rounded-[var(--radius-sheet)] bg-[var(--color-paper)] p-5 shadow-[var(--shadow-sheet)] sm:p-6">
@@ -260,15 +238,7 @@ export function TopicSummaryPanel({
             <p className="mb-2 text-[12px] text-[var(--color-ink-muted)]">
               点任意主题柱条，右侧展开该主题的核心词权重与代表原帖
             </p>
-            <EChartView
-              option={chartOption}
-              height={Math.max(240, summary.topics.length * 42 + 44)}
-              ariaLabel="主题聚类占比图"
-              onPointClick={(ev) => {
-                const hit = reversedTopics[ev.dataIndex];
-                if (hit) setSelectedIndex(hit.topicIndex);
-              }}
-            />
+            <EditorialBars title="各主题覆盖条数" items={summary.topics.map(t=>({key:String(t.topicIndex),label:t.label,value:t.docCount}))} selected={String(activeTopic?.topicIndex)} onSelect={k=>setSelectedIndex(Number(k))}/>
           </div>
 
           <div className="rounded-[var(--radius-tile)] bg-[var(--color-inset)]/45 p-4 xl:col-span-6">

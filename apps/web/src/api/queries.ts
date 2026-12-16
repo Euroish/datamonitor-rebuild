@@ -12,13 +12,7 @@ import type {
   FeedStreamResponseDto,
   IntelMonitorDto,
   MonitorCreateRequest,
-  MonitorMentionMatrixRequest,
-  MonitorMentionMatrixResponse,
-  MonitorOverviewDto,
   MonitorPlanPreviewDto,
-  MonitorPostsResponse,
-  MonitorResearchDiscoveryRequest,
-  MonitorResearchDiscoveryResponse,
   MonitorsListResponse,
   OpenTopicListResponseDto,
   OpenTopicQueryValue,
@@ -41,20 +35,22 @@ import type {
 /** One bounded recommendation round, owned entirely by the query cache. */
 export function feedStreamQueryOptions(mode: FeedModeValue, authGeneration: number, channelScope = "all") {
   return infiniteQueryOptions({
-    queryKey: ["feed", "stream", mode, channelScope, authGeneration] as const,
-    initialPageParam: [] as string[],
-    queryFn: async ({ signal, pageParam }): Promise<FeedStreamResponseDto> => {
-      const params = new URLSearchParams({ mode, channelScope,
-        limit: String(pageParam.length ? Math.min(16, 120 - pageParam.length) : 20),
-        includeNews: String(mode !== "hot"),
-      });
-      if (pageParam.length) params.set("excludeIds", pageParam.join(","));
-      return (await apiRequest<FeedStreamResponseDto>(`/feed/stream?${params}`, { signal, authGeneration })).data;
+    queryKey: ["feed", "stream", "core-v2", mode, channelScope, authGeneration] as const,
+    initialPageParam: null as string | number | null,
+    queryFn: async ({ signal, pageParam }) => {
+      const params = new URLSearchParams({ channelScope, limit: "40" });
+      if (mode === "hot") {
+        if (channelScope === "social") params.set("lens", "discussion");
+        params.set("window", "7d");
+      }
+      params.set("mode", mode);
+      params.set("includeNews", String(channelScope !== "social"));
+      if (pageParam !== null) params.set("cursor", String(pageParam));
+      type Round = FeedStreamResponseDto & { meta: { nextCursor?: string | null; effectiveWindow?: string } };
+      const { data } = await apiRequest<Round>(`/feed/stream?${params}`, { signal, authGeneration });
+      return { items: data.items, window: data.meta.effectiveWindow, next: data.meta.nextCursor ?? null };
     },
-    getNextPageParam: (last, pages, previous) => {
-      const ids = [...new Set(pages.flatMap(page => page.items.map(item => item.id)))];
-      return last.items.length && ids.length < 120 && ids.length > previous.length ? ids : undefined;
-    },
+    getNextPageParam: last => last.next ?? undefined,
     staleTime: 60_000,
     retry: false,
   });
@@ -231,88 +227,6 @@ export function monitorsListQueryOptions(authGeneration: number, enabled: boolea
   });
 }
 
-/** Live monitor overview (KPIs, timeline, SoV, cooccurringTerms, topAuthors, communities). */
-export function monitorOverviewQueryOptions(
-  monitorId: string | null,
-  days: number,
-  authGeneration: number,
-  enabled: boolean,
-) {
-  return queryOptions({
-    queryKey: ["intelligence", "monitor-overview", monitorId, days, authGeneration] as const,
-    queryFn: async ({ signal }): Promise<MonitorOverviewDto> => {
-      const params = new URLSearchParams({ days: String(days), bucket: "1d" });
-      const res = await apiRequest<MonitorOverviewDto>(
-        `/intelligence/monitors/${monitorId}/overview?${params.toString()}`,
-        {
-          signal,
-          authGeneration,
-        },
-      );
-      return res.data;
-    },
-    enabled: enabled && Boolean(monitorId),
-    staleTime: 45_000,
-    retry: false,
-  });
-}
-
-/** Live monitor posts sharing exact window.from / window.to with overview chart. */
-export function monitorPostsQueryOptions(
-  monitorId: string | null,
-  filters: {
-    from?: string;
-    to?: string;
-    platform?: string;
-    community?: string;
-    author?: string;
-    domain?: string;
-    sort?: "heat" | "score" | "comments" | "views" | "newest";
-    limit?: number;
-  },
-  authGeneration: number,
-  enabled: boolean,
-) {
-  return queryOptions({
-    queryKey: [
-      "intelligence",
-      "monitor-posts",
-      monitorId,
-      filters.from ?? "",
-      filters.to ?? "",
-      filters.platform ?? "",
-      filters.community ?? "",
-      filters.author ?? "",
-      filters.domain ?? "",
-      filters.sort ?? "heat",
-      filters.limit ?? 30,
-      authGeneration,
-    ] as const,
-    queryFn: async ({ signal }): Promise<MonitorPostsResponse> => {
-      const params = new URLSearchParams();
-      if (filters.from) params.set("from", filters.from);
-      if (filters.to) params.set("to", filters.to);
-      if (filters.platform) params.set("platform", filters.platform);
-      if (filters.community) params.set("community", filters.community);
-      if (filters.author) params.set("author", filters.author);
-      if (filters.domain) params.set("domain", filters.domain);
-      if (filters.sort) params.set("sort", filters.sort);
-      params.set("limit", String(filters.limit ?? 30));
-      const res = await apiRequest<MonitorPostsResponse>(
-        `/intelligence/monitors/${monitorId}/posts?${params.toString()}`,
-        {
-          signal,
-          authGeneration,
-        },
-      );
-      return res.data;
-    },
-    enabled: enabled && Boolean(monitorId),
-    staleTime: 45_000,
-    retry: false,
-  });
-}
-
 export function contentSearchQueryOptions(query: string, authGeneration: number) {
   const trimmed = query.trim();
   return queryOptions({
@@ -416,13 +330,13 @@ export async function createMonitor(
   idempotencyKey: string,
   authGeneration: number,
 ): Promise<IntelMonitorDto> {
-  const res = await apiRequest<IntelMonitorDto>("/intelligence/monitors", {
+  const res = await apiRequest<{ monitor: IntelMonitorDto }>("/intelligence/monitors", {
     method: "POST",
     body,
     idempotencyKey,
     authGeneration,
   });
-  return res.data;
+  return res.data.monitor;
 }
 
 export async function previewResearchCollectionPlan(
@@ -453,46 +367,6 @@ export async function collectResearchPlan(
       method: "POST",
       body,
       idempotencyKey,
-      authGeneration,
-    },
-  );
-  return res.data;
-}
-
-/** Heavy R6 Discovery query (gated by HeavyQueryGate <= 2). */
-export async function runMonitorDiscovery(
-  monitorId: string,
-  body: MonitorResearchDiscoveryRequest,
-  authGeneration: number,
-  signal?: AbortSignal,
-): Promise<MonitorResearchDiscoveryResponse> {
-  const res = await apiRequest<MonitorResearchDiscoveryResponse>(
-    `/intelligence/monitors/${monitorId}/research/discovery`,
-    {
-      method: "POST",
-      body,
-      heavy: true,
-      signal,
-      authGeneration,
-    },
-  );
-  return res.data;
-}
-
-/** Heavy R6 Monitor Mention Matrix (7161345): directly runs on a monitor without project setup. */
-export async function runMonitorMentionMatrix(
-  monitorId: string,
-  body: MonitorMentionMatrixRequest,
-  authGeneration: number,
-  signal?: AbortSignal,
-): Promise<MonitorMentionMatrixResponse> {
-  const res = await apiRequest<MonitorMentionMatrixResponse>(
-    `/intelligence/monitors/${monitorId}/research/mention-matrix`,
-    {
-      method: "POST",
-      body,
-      heavy: true,
-      signal,
       authGeneration,
     },
   );

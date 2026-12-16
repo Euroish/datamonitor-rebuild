@@ -1,14 +1,23 @@
 import type { EChartsCoreOption } from "echarts/core";
-import { VIZ_THEME, buildSoftTooltip, hexToRgba, type VizTheme } from "../theme";
+import {
+  VIZ_THEME,
+  buildSoftTooltip,
+  hexToRgba,
+  type VizTheme,
+} from "../theme";
 
-export interface TopicDailyBucket {
+interface TopicDailyBucket {
   day: string;
   label: string;
   count: number;
+  unit?: string;
+  axisLabel?: string;
+  canSelect?: boolean;
 }
 
-export interface TopicDailyBarChartInput {
+interface TopicDailyBarChartInput {
   buckets: readonly TopicDailyBucket[];
+  seriesName?: string;
   focusedDay?: string | null;
   accentHex?: string;
 }
@@ -25,18 +34,19 @@ export function buildTopicDailyBarOption(
   const maxVal = Math.max(...input.buckets.map((b) => b.count), 1);
 
   return {
-    animation: true,
+    animation: !input.focusedDay && input.buckets.length < 100,
     animationDuration: 280,
     animationEasing: "cubicOut",
     grid: {
       top: 28,
       right: 12,
-      bottom: 26,
+      bottom: 8,
       left: 10,
       containLabel: true,
     },
     tooltip: {
       ...buildSoftTooltip(theme),
+      renderMode: "richText",
       trigger: "axis",
       axisPointer: {
         type: "shadow",
@@ -48,16 +58,18 @@ export function buildTopicDailyBarOption(
         const idx = typeof first?.dataIndex === "number" ? first.dataIndex : -1;
         const bucket = idx >= 0 ? input.buckets[idx] : undefined;
         if (!bucket) return "";
-        return `<div style="min-width:136px;">
-          <div style="color:${theme.inkSecondary};font-size:12px;margin-bottom:4px;">${bucket.day}</div>
-          <div style="font-size:15px;font-weight:700;color:${theme.ink};font-variant-numeric:tabular-nums;">${bucket.count.toLocaleString("zh-CN")} 篇帖子</div>
-          <div style="margin-top:6px;padding-top:5px;border-top:1px solid rgba(28,25,23,0.07);color:${theme.inkMuted};font-size:11px;">点一下只看当天帖子</div>
-        </div>`;
+        return (
+          bucket.label +
+          "\n" +
+          bucket.count.toLocaleString("zh-CN") +
+          " " +
+          (bucket.unit ?? "篇帖子")
+        );
       },
     },
     xAxis: {
       type: "category",
-      data: input.buckets.map((b) => b.label),
+      data: input.buckets.map((b) => b.axisLabel ?? b.label),
       axisLine: { lineStyle: { color: theme.gridLine } },
       axisTick: { show: false },
       axisLabel: {
@@ -65,11 +77,15 @@ export function buildTopicDailyBarOption(
         fontFamily: theme.fontFamily,
         fontSize: 12,
         margin: 10,
+        hideOverlap: true,
+        width: 80,
+        overflow: "truncate",
       },
     },
     yAxis: {
       type: "value",
       splitNumber: 3,
+      minInterval: 1,
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {
@@ -86,31 +102,41 @@ export function buildTopicDailyBarOption(
     },
     series: [
       {
-        name: "每日帖子数",
+        name: input.seriesName ?? "每日帖子数",
         type: "bar",
-        barMaxWidth: 42,
+        barMaxWidth: 44,
+        labelLayout: { hideOverlap: true },
         data: input.buckets.map((bucket) => {
           const isFocused = input.focusedDay === bucket.day;
           const isPeak = bucket.count === maxVal && bucket.count > 0;
           let fill: string;
           if (input.focusedDay) {
-            fill = isFocused ? accent : hexToRgba("#78716C", 0.22);
+            fill = isFocused ? accent : hexToRgba(theme.inkMuted, 0.38);
           } else {
             fill = isPeak ? accent : hexToRgba(theme.ink, 0.78);
           }
           return {
+            nodeId: bucket.canSelect === false ? undefined : bucket.day,
+            cursor: bucket.canSelect === false ? "default" : "pointer",
             value: bucket.count,
             itemStyle: {
               color: fill,
-              borderRadius: [8, 8, 2, 2],
+              borderRadius: [5, 5, 1, 1],
               borderColor: isFocused ? theme.ink : "transparent",
               borderWidth: isFocused ? 1.5 : 0,
             },
             label: {
-              show: true,
+              show:
+                input.buckets.length <= 10 ||
+                isFocused ||
+                (!input.focusedDay && isPeak),
+              formatter: () => bucket.count.toLocaleString("zh-CN"),
               position: "top" as const,
               distance: 6,
-              color: isFocused || (isPeak && !input.focusedDay) ? accent : theme.inkSecondary,
+              color:
+                isFocused || (isPeak && !input.focusedDay)
+                  ? accent
+                  : theme.inkSecondary,
               fontFamily: theme.fontFamily,
               fontWeight: isFocused || isPeak ? 700 : 500,
               fontSize: 12,

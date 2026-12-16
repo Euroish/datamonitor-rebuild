@@ -26,9 +26,11 @@ declare global {
 
 export function Turnstile({
   siteKey,
+  action = "register",
   onProof,
 }: {
   siteKey: string;
+  action?: "register" | "reset" | "verify";
   onProof: (token: string) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
@@ -46,7 +48,7 @@ export function Turnstile({
       setStatus("ready");
       widget = window.turnstile.render(container.current, {
         sitekey: siteKey,
-        action: "register",
+        action,
         theme: "light",
         size: "flexible",
         callback: (token) => {
@@ -92,7 +94,7 @@ export function Turnstile({
       script.remove();
       if (widget) window.turnstile?.remove(widget);
     };
-  }, [siteKey, onProof, attempt]);
+  }, [siteKey, onProof, attempt, action]);
 
   return (
     <div data-slot="registration-verification" className="space-y-2">

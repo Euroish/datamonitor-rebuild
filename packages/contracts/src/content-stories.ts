@@ -59,6 +59,8 @@ const Evidence = Type.Object({
 });
 
 const Story = Type.Object({
+  independentCount: Type.Optional(Type.Integer()),
+  independentEvidence: Type.Optional(Type.Array(Evidence)),
   storyKey: Type.String(),
   representative: Evidence,
   excerpt: nullableText,

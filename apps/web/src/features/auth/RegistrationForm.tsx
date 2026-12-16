@@ -119,7 +119,7 @@ export function RegistrationForm({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Badge variant={publicRegistration ? "positive" : "accent"}>
-          {publicRegistration ? "开放邮箱注册" : "邀请码注册模式"}
+          {publicRegistration ? "邮箱注册" : "邀请码注册"}
         </Badge>
         <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
           {challengeId ? "第 2 / 2 步 · 验证邮箱并设置密码" : "第 1 / 2 步 · 获取 6 位邮箱验证码"}
@@ -140,7 +140,7 @@ export function RegistrationForm({
           >
             <Mail className="mt-0.5 size-4 shrink-0 text-[var(--color-accent)]" />
             <span className="break-words">
-              如果此邮箱允许注册，验证码已发送至{" "}
+              请求已受理，请检查收件箱与垃圾邮件：{" "}
               <strong className="text-[var(--color-ink)]">{email.trim()}</strong>。15 分钟内有效，最多允许 5 次错误尝试。
             </span>
           </div>
@@ -229,6 +229,8 @@ export function RegistrationForm({
               placeholder="name@example.com"
             />
           </label>
+          <details open={publicRegistration ? undefined : true}>
+            <summary>{publicRegistration ? "有邀请码？（选填）" : "邀请码注册"}</summary>
           <label className={labelClass}>
             <span>{publicRegistration ? "邀请码（选填）" : "邀请码（必填）"}</span>
             <input
@@ -243,6 +245,7 @@ export function RegistrationForm({
               placeholder={publicRegistration ? "如有邀请码可填写" : "请输入有效邀请码"}
             />
           </label>
+          </details>
           <Turnstile key={proofGeneration} siteKey={siteKey} onProof={setProof} />
           <div className="flex items-center justify-end gap-2 pt-1">
             <Button variant="ghost" size="sm" disabled={submitting} onClick={onBack}>

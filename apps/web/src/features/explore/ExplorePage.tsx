@@ -5,9 +5,7 @@ import {
   Download,
   FileJson,
   FileText,
-  Flame,
   Languages,
-  Layers,
   Loader2,
   Play,
   Radar,
@@ -15,16 +13,13 @@ import {
   Search,
   Sparkles,
   Square,
-  TrendingUp,
   Zap,
 } from "lucide-react";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router";
 import { toast } from "sonner";
-import { ApiError } from "@/api/client";
+import { ApiError, apiRequest } from "@/api/client";
 import type {
-  AdhocResearchScopeRequest,
-  DeepDiscoveryPreviewResponse,
   DeepDiscoverySummary,
   L3SentimentSummary,
   L3TopicSummary,
@@ -36,14 +31,11 @@ import { monitorsListQueryOptions } from "@/api/queries";
 import {
   cancelResearchTask,
   downloadResearchEvidenceExport,
-  previewAdhocDiscovery,
-  previewMonitorDiscovery,
   researchTaskResultQueryOptions,
   researchTasksBasePath,
   researchTasksListQueryOptions,
   researchTaskStatusQueryOptions,
   retryResearchTask,
-  submitResearchTask,
   type ResearchTaskScopeTarget,
 } from "@/api/researchApi";
 import { useAuthSession } from "@/app/AuthSessionProvider";
@@ -61,17 +53,20 @@ import { CURIOSITY_STARTERS, SAMPLE_DISCOVERY_SUMMARY } from "./exploreModel";
 import { ExplorePainPointsView } from "./ExplorePainPointsView";
 import { ExploreVerdictCards } from "./ExploreVerdictCards";
 
-const LazyMonitorWizardDrawer = lazy(() => import("@/features/monitors/MonitorWizardDrawer"));
+
 
 type ExplorePerspective = "curiosity" | "pain_points";
-type WindowOption = "7d" | "30d" | "all";
-type PlatformOption = "all" | "reddit" | "x" | "web";
-
-function buildWindowFrom(windowOpt: WindowOption): string | undefined {
-  if (windowOpt === "all") return undefined;
-  const days = windowOpt === "7d" ? 7 : 30;
-  return new Date(Date.now() - days * 86_400_000).toISOString();
+type FacetFilters = Partial<Record<"kind"|"language"|"domain"|"community"|"platform",string>>;
+type Clause = {op:"and"|"or"|"not";value:string};
+type Expression = {op:"term";value:string}|{op:"and"|"or";args:Expression[]}|{op:"not";arg:Expression};
+function composeTerms(first:string,clauses:Clause[]):Expression|undefined {
+  let result:Expression|undefined=first?{op:"term",value:first}:undefined;
+  for(const {op,value} of clauses){const term:Expression={op:"term",value};const rhs:Expression=op==="not"?{op:"not",arg:term}:term;
+    result=result?{op:op==="or"?"or":"and",args:[result,rhs]}:rhs;}
+  return result;
 }
+type WindowOption = "7d" | "30d" | "90d";
+type PlatformOption = "all" | "reddit" | "x" | "web" | "bluesky";
 
 function isDeepDiscoverySummary(summary: unknown): summary is DeepDiscoverySummary {
   return Boolean(
@@ -106,6 +101,9 @@ function taskTypeLabel(taskType: ResearchTaskTypeValue): string {
   return "探索";
 }
 
+import { ReportComposer, ReportHistory } from "./ReportComposer";
+import { Pulse } from "@/features/reading/ReadingLibrary";
+
 export default function ExplorePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
@@ -118,27 +116,30 @@ export default function ExplorePage() {
 
   const [queryInput, setQueryInput] = useState(initialQ);
   const [communityFilter, setCommunityFilter] = useState(initialCommunity);
+  const [facets,setFacets]=useState<FacetFilters>({});
+  const [clauses,setClauses]=useState<Clause[]>([]);
+  const [clauseOp,setClauseOp]=useState<Clause["op"]>("and");
+  const [clauseText,setClauseText]=useState("");
   const [windowOpt, setWindowOpt] = useState<WindowOption>("30d");
   const [platformOpt, setPlatformOpt] = useState<PlatformOption>("all");
-  const [painSignalOnly, setPainSignalOnly] = useState(false);
-  const [launchTaskType, setLaunchTaskType] = useState<ResearchTaskTypeValue>("discovery");
+  const [composeOpen, setComposeOpen] = useState(false);
 
   const [perspective, setPerspective] = useState<ExplorePerspective>("curiosity");
   const [activeBucket, setActiveBucket] = useState<NeedBucket | null>(null);
   const [drawerBucket, setDrawerBucket] = useState<NeedBucket | null>(null);
   const [readerSeed, setReaderSeed] = useState<PostReaderDrawerSeed | null>(null);
-  const [collectWizardOpen, setCollectWizardOpen] = useState(false);
+
   const [sampleMode, setSampleMode] = useState(false);
 
   const [previewState, setPreviewState] = useState<{
     loading: boolean;
-    data: DeepDiscoveryPreviewResponse | null;
+    data: { scopeCoverage: {totalScopedCount:number}; window:{from:string;to:string}; data:Record<string,{items:{value:string|null;count:number}[]}> } | null;
     error: string | null;
   }>({ loading: false, data: null, error: null });
 
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<ResearchEvidenceExportFormat | null>(null);
+  const previewSignature = useRef('');
   const previewAbortRef = useRef<AbortController | null>(null);
 
   const scopeTarget: ResearchTaskScopeTarget = useMemo(
@@ -155,20 +156,14 @@ export default function ExplorePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
-  const buildScope = useCallback(
-    (overrideQuery?: string, overrideCommunity?: string): AdhocResearchScopeRequest => {
-      const q = (overrideQuery ?? queryInput).trim();
-      const comm = (overrideCommunity ?? communityFilter).trim();
-      return {
-        ...(q && scopeTarget.kind === "adhoc" ? { query: q } : {}),
-        ...(comm ? { communities: [comm] } : {}),
-        ...(platformOpt !== "all" ? { platforms: [platformOpt] } : {}),
-        ...(windowOpt !== "all" ? { from: buildWindowFrom(windowOpt) } : {}),
-        ...(painSignalOnly ? { signal: "pain" as const } : {}),
-      };
-    },
-    [queryInput, communityFilter, platformOpt, windowOpt, painSignalOnly, scopeTarget.kind],
-  );
+  const buildScope = useCallback((q = queryInput, community = communityFilter, filters = facets, fixedWindow?: {from:string;to:string}) => ({
+    universe: "authorized", timeBasis: "published_at_or_first_seen", window: fixedWindow ?? {preset: windowOpt},
+    monitorIds: monitorIdParam ? [monitorIdParam] : undefined,
+    communities: (filters.community || community.trim()) ? [(filters.community || community.trim()).replace(/^r\//i,"")] : undefined,
+    platforms: filters.platform ? [filters.platform] : platformOpt === "all" ? undefined : [platformOpt],
+    query: composeTerms(q.trim(),clauses), filters: { kinds: filters.kind ? [filters.kind] : undefined,
+      languages: filters.language ? [filters.language] : undefined, domains: filters.domain ? [filters.domain] : undefined },
+  }), [queryInput,communityFilter,facets,windowOpt,monitorIdParam,platformOpt,clauses]);
 
   const monitorsQuery = useQuery(monitorsListQueryOptions(authGeneration, isAuthenticated));
   const liveMonitors = monitorsQuery.data?.monitors ?? [];
@@ -244,10 +239,11 @@ export default function ExplorePage() {
     enabled: preferChinese && Boolean(translationTarget),
   });
 
+  useEffect(()=>()=>previewAbortRef.current?.abort(),[authGeneration]);
   const runPreview = useCallback(
-    async (overrideQuery?: string, overrideCommunity?: string) => {
+    async (overrideQuery?: string, overrideCommunity?: string, filters = facets, fixedWindow?: {from:string;to:string}) => {
       if (!isAuthenticated) {
-        openAuthPrompt("登录后即可免费检索存量内容并发起深度分析");
+        openAuthPrompt("登录后可检索和分析已收录的内容");
         return;
       }
       previewAbortRef.current?.abort();
@@ -257,29 +253,19 @@ export default function ExplorePage() {
       setPreviewState({ loading: true, data: null, error: null });
 
       try {
-        const scope = buildScope(overrideQuery, overrideCommunity);
-        const data =
-          scopeTarget.kind === "monitor"
-            ? await previewMonitorDiscovery(
-                scopeTarget.monitorId,
-                { scope },
-                authGeneration,
-                controller.signal,
-              )
-            : await previewAdhocDiscovery({ scope }, authGeneration, controller.signal);
-
+        const scope = buildScope(overrideQuery, overrideCommunity, filters, fixedWindow);
+        const {data} = await apiRequest<NonNullable<typeof previewState.data>>("/analytics/query", {method:"POST", authGeneration, signal:controller.signal, heavy:true,
+          body:{execution:"instant",scope,dimensions:["platform","community","kind","language","author","domain"],limit:8}});
         if (controller.signal.aborted) return;
+        previewSignature.current = JSON.stringify(buildScope(overrideQuery,overrideCommunity,filters));
         setPreviewState({ loading: false, data, error: null });
-        if (data.reusableTask && data.reusableTask.status === "succeeded") {
-          setActiveTaskId(data.reusableTask.id);
-        }
       } catch (err) {
         if (controller.signal.aborted) return;
-        const msg = err instanceof ApiError ? err.message : "存量范围预估失败，请稍后重试";
+        const msg = err instanceof ApiError ? err.message : "暂时无法预览这个范围，请稍后重试";
         setPreviewState({ loading: false, data: null, error: msg });
       }
     },
-    [isAuthenticated, openAuthPrompt, buildScope, scopeTarget, authGeneration],
+    [isAuthenticated, openAuthPrompt, buildScope, scopeTarget, authGeneration, facets, clauses, queryInput],
   );
 
   // Trigger preview automatically when arriving with a deep-linked ?q=... and already signed in
@@ -290,41 +276,11 @@ export default function ExplorePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialQ, initialCommunity, isAuthenticated]);
 
-  const handleLaunchDiscovery = async (overrideType?: ResearchTaskTypeValue) => {
-    const taskType = overrideType ?? launchTaskType;
-    if (!isAuthenticated) {
-      openAuthPrompt("登录后即可发起零 LLM 深度分析任务");
-      return;
-    }
-    setSubmitting(true);
-    setSampleMode(false);
-    try {
-      const scope = buildScope();
-      const idempotencyKey = `explore-${taskType}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-      const res = await submitResearchTask(
-        scopeTarget,
-        {
-          taskType,
-          scope,
-          ...(taskType === "topic_modeling" ? { config: { numTopics: 6 } } : {}),
-        },
-        idempotencyKey,
-        authGeneration,
-      );
-      setActiveTaskId(res.task.id);
-      void queryClient.invalidateQueries({ queryKey: ["research", "tasks"] });
-      toast.success(
-        taskType === "sentiment"
-          ? "已提交情绪极性趋势任务，完成后将自动呈现"
-          : taskType === "topic_modeling"
-            ? "已提交主题聚类图谱任务，完成后将自动呈现"
-            : "已提交深度发现任务，结果生成后将自动呈现",
-      );
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : "提交分析任务失败，请重试");
-    } finally {
-      setSubmitting(false);
-    }
+  const draftScope = buildScope();
+  const matchingPreview = previewSignature.current === JSON.stringify(draftScope) ? previewState.data : null;
+  const openComposer = () => {
+    if (isAuthenticated) setComposeOpen(true);
+    else openAuthPrompt("登录后选择分析模块并生成报告");
   };
 
   const handleSelectScopeMonitor = (nextMonitorId: string | null) => {
@@ -344,13 +300,13 @@ export default function ExplorePage() {
     if (nextCommunity) nextParams.set("community", nextCommunity);
     if (monitorIdParam) nextParams.set("monitorId", monitorIdParam);
     setSearchParams(nextParams, { replace: false });
-    void runPreview(nextQuery, nextCommunity ?? "");
+    if (nextQuery === initialQ && (nextCommunity ?? "") === initialCommunity) void runPreview(nextQuery, nextCommunity ?? "");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const handleOpenContent = (contentId: string, fallbackTitle?: string) => {
     if (contentId.startsWith("sample-")) {
-      toast.info("当前为示例报告引文；切回真实探索后即可阅读完整原帖与讨论树");
+      toast.info("这是示例摘录。在自己的分析中可以打开原帖和评论。");
       return;
     }
     setReaderSeed({
@@ -384,11 +340,11 @@ export default function ExplorePage() {
 
   const handleExportEvidence = async (format: ResearchEvidenceExportFormat) => {
     if (sampleMode || !activeTaskId) {
-      toast.info("示例报告不支持导出，请运行真实探索后下载证据包");
+      toast.info("运行自己的分析后，可以下载结果与原文。");
       return;
     }
     if (!isAuthenticated) {
-      openAuthPrompt("登录后即可下载 Markdown / JSON 需求证据包");
+      openAuthPrompt("登录后可以下载分析结果与原文");
       return;
     }
     setExportingFormat(format);
@@ -399,7 +355,7 @@ export default function ExplorePage() {
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.status === 403) {
-          toast.error("当前账号暂无证据包导出权限，请联系管理员开启");
+          toast.error("暂时无法导出证据包，可以在报告中查看原文。");
         } else if (err.status === 409) {
           toast.error("导出期间证据条数有更新，请直接点击重试导出");
         } else if (err.status === 410) {
@@ -426,7 +382,7 @@ export default function ExplorePage() {
       className="h-full overflow-y-auto bg-[var(--color-canvas)] px-4 py-6 sm:px-6 lg:px-8"
     >
       <div className="mx-auto max-w-[1160px] space-y-6 pb-16">
-        {/* Hero Search & Scope Composer */}
+
         <section
           data-slot="explore-hero"
           className="rounded-[var(--radius-sheet)] bg-[var(--color-paper)] p-5 shadow-[var(--shadow-sheet)] sm:p-7"
@@ -435,13 +391,14 @@ export default function ExplorePage() {
             <div>
               <h1 className="flex items-center gap-2 text-[22px] font-semibold tracking-tight text-[var(--color-ink)] sm:text-[25px]">
                 <Compass className="size-5 text-[var(--color-accent)]" />
-                <span>{monitorIdParam ? "监测范围深度探索" : "好奇心探索与痛点发现"}</span>
+                <span>{monitorIdParam ? "探索监测范围内的讨论" : "探索讨论"}</span>
               </h1>
               <p className="mt-1.5 max-w-[66ch] text-[13.5px] leading-[1.6] text-[var(--color-ink-secondary)]">
-                输入任意好奇的话题、产品、社区或疑问，秒查授权存量并一键生成四块探索结论、五大商业痛点、情绪趋势或主题聚类图谱——全程可追溯原帖上下文。
+                在已收录的内容里查找关键词，或直接选择分析范围。
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" render={<Link to="/explore?view=collect" state={{term:queryInput.trim() || (communityFilter ? "r/"+communityFilter.replace(/^r\//i,""):""),platform:platformOpt==="all"?"":platformOpt,days:parseInt(windowOpt)}}/>}>查找来源与采集</Button>
               <Button variant="ghost" size="sm" onClick={toggleMode}>
                 <Languages className="size-3.5" />
                 <span>{preferChinese ? "中文对照" : "原文模式"}</span>
@@ -449,11 +406,11 @@ export default function ExplorePage() {
               {!sampleMode ? (
                 <Button variant="secondary" size="sm" onClick={() => setSampleMode(true)}>
                   <Sparkles className="size-3.5 text-[var(--color-accent)]" />
-                  <span>体验示例报告</span>
+                  <span>查看示例报告</span>
                 </Button>
               ) : (
                 <Button variant="primary" size="sm" onClick={() => setSampleMode(false)}>
-                  <span>返回真实探索</span>
+                  <span>退出示例</span>
                 </Button>
               )}
             </div>
@@ -468,7 +425,7 @@ export default function ExplorePage() {
               if (communityFilter.trim()) nextParams.set("community", communityFilter.trim());
               if (monitorIdParam) nextParams.set("monitorId", monitorIdParam);
               setSearchParams(nextParams, { replace: true });
-              void runPreview();
+              if (!queryInput.trim() || (queryInput.trim() === initialQ && communityFilter.trim() === initialCommunity)) void runPreview();
             }}
             className="mt-5 flex flex-col gap-2.5 sm:flex-row"
           >
@@ -478,26 +435,30 @@ export default function ExplorePage() {
                 type="text"
                 value={queryInput}
                 onChange={(e) => setQueryInput(e.target.value)}
-                placeholder="例如：cursor pricing、ollama 显存报错、notion 替代品、r/LocalLLaMA…"
+                maxLength={200}
+                placeholder="例如：sourdough、二手相机、r/books"
                 className="h-11 w-full rounded-[var(--radius-tile)] bg-[var(--color-inset)] pr-3.5 pl-10 text-[14px] text-[var(--color-ink)] outline-none ring-1 ring-transparent transition-all placeholder:text-[var(--color-ink-muted)] focus:bg-[var(--color-surface)] focus:ring-[var(--color-border-strong)]"
               />
             </div>
             <Button type="submit" variant="primary" size="default" disabled={previewState.loading}>
               <Zap className="size-4" />
-              <span>{previewState.loading ? "检索存量…" : "预览范围"}</span>
+              <span>{previewState.loading ? "正在查找…" : "预览范围"}</span>
             </Button>
             <Button
               type="button"
               variant="secondary"
               size="default"
-              disabled={submitting}
-              onClick={() => void handleLaunchDiscovery()}
+              onClick={openComposer}
             >
               <Play className="size-3.5" />
-              <span>{submitting ? "提交中…" : "直接深度分析"}</span>
+              <span>选择分析模块</span>
             </Button>
           </form>
 
+          <details className="mt-3"><summary className="cursor-pointer text-xs text-[var(--color-ink-secondary)]">组合关键词</summary><form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={e=>{e.preventDefault();if(clauseText.trim()&&clauses.length<12){setClauses([...clauses,{op:clauseOp,value:clauseText.trim()}]);setClauseText("")}}}>
+            <select aria-label="关键词关系" value={clauseOp} onChange={e=>setClauseOp(e.target.value as Clause["op"])}><option value="and">并且</option><option value="or">或者</option><option value="not">排除</option></select><input maxLength={200} aria-label="附加关键词" className="rounded-lg bg-[var(--color-inset)] px-3 py-1" value={clauseText} onChange={e=>setClauseText(e.target.value)}/><Button size="sm" type="submit" disabled={!clauseText.trim()||clauses.length>=12}>添加条件</Button>
+          </form></details>
+          <div className="mt-2 flex flex-wrap gap-1">{clauses.map((c,i)=><Button key={i} size="sm" onClick={()=>setClauses(clauses.filter((_,j)=>j!==i))}>{{and:"并且",or:"或者",not:"排除"}[c.op]} {c.value} ×</Button>)}{Object.entries(facets).map(([key,value])=><Button key={key} size="sm" onClick={()=>{const next={...facets};delete next[key as keyof FacetFilters];setFacets(next);void runPreview(undefined,undefined,next,previewState.data?.window)}}>{value} ×</Button>)}</div>
           {/* Filter Strip: Platform + Time Window + Pain Signal */}
           <div className="mt-3.5 flex flex-wrap items-center gap-2 text-[12px]">
             <div className="inline-flex rounded-[var(--radius-control)] bg-[var(--color-inset)] p-0.5">
@@ -506,6 +467,7 @@ export default function ExplorePage() {
                   { id: "all", label: "全平台" },
                   { id: "reddit", label: "Reddit" },
                   { id: "x", label: "X" },
+                  { id: "bluesky", label: "Bluesky" },
                   { id: "web", label: "文章" },
                 ] as const
               ).map((p) => (
@@ -529,7 +491,7 @@ export default function ExplorePage() {
                 [
                   { id: "7d", label: "近 7 天" },
                   { id: "30d", label: "近 30 天" },
-                  { id: "all", label: "全部存量" },
+                  { id: "90d", label: "近 90 天" },
                 ] as const
               ).map((w) => (
                 <button
@@ -546,19 +508,6 @@ export default function ExplorePage() {
                 </button>
               ))}
             </div>
-
-            <button
-              type="button"
-              onClick={() => setPainSignalOnly((v) => !v)}
-              className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1 font-medium transition-colors ${
-                painSignalOnly
-                  ? "bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
-                  : "bg-[var(--color-inset)] text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-hover)]"
-              }`}
-            >
-              <Flame className="size-3.5" />
-              <span>聚焦痛点信号</span>
-            </button>
 
             {communityFilter ? (
               <Badge variant="accent">
@@ -590,7 +539,7 @@ export default function ExplorePage() {
                     : "bg-[var(--color-inset)] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink)]"
                 }`}
               >
-                全库自由探索
+                探索全部可见内容
               </button>
               {liveMonitors.slice(0, 6).map((mon) => {
                 const selected = monitorIdParam === mon.id;
@@ -635,7 +584,7 @@ export default function ExplorePage() {
         {previewState.error ? (
           <StateNotice
             kind="error"
-            title="存量范围预估失败"
+            title="暂时无法预览这个范围"
             description={previewState.error}
             action={
               <Button variant="secondary" size="sm" onClick={() => void runPreview()}>
@@ -645,7 +594,7 @@ export default function ExplorePage() {
           />
         ) : null}
 
-        {previewState.data && !sampleMode ? (
+        {matchingPreview && previewState.data && !sampleMode ? (
           <section
             data-slot="explore-preview-strip"
             className="flex flex-wrap items-center justify-between gap-4 rounded-[var(--radius-tile)] bg-[var(--color-surface)] px-5 py-4 shadow-[var(--shadow-tile)]"
@@ -653,84 +602,26 @@ export default function ExplorePage() {
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[14px] font-semibold text-[var(--color-ink)] tabular-nums">
-                  命中存量 {previewState.data.totalScopedCount.toLocaleString("zh-CN")} 条（有效正文{" "}
-                  {previewState.data.availableTextCount.toLocaleString("zh-CN")} 条）
+                  范围内收录 {previewState.data.scopeCoverage.totalScopedCount.toLocaleString()} 条
                 </span>
-                {previewState.data.freshness.needsCollection ? (
-                  <Badge variant="caution">存量较旧或偏少 · 可选按需补采</Badge>
-                ) : (
-                  <Badge variant="positive">存量新鲜 · 零外部费用即可分析</Badge>
-                )}
               </div>
-              <p className="text-[12px] text-[var(--color-ink-muted)]">
-                最近入库：
-                {previewState.data.latestStoredAt
-                  ? new Date(previewState.data.latestStoredAt).toLocaleString("zh-CN")
-                  : "暂无存量记录"}
-                {previewState.data.reusableTask
-                  ? " · 检测到可复用历史分析结果，已直接定位"
-                  : " · 不会自动触发付费采集"}
-              </p>
+              <p className="text-xs text-[var(--color-ink-muted)]">{previewState.data.window.from.slice(0,10)} — {previewState.data.window.to.slice(0,10)} UTC</p>
+              <div className="mt-2 flex flex-wrap gap-2">{Object.entries(previewState.data.data).map(([key,group])=><details key={key}><summary className="cursor-pointer rounded-lg bg-[var(--color-inset)] px-2 py-1 text-xs">{{platform:"平台",community:"社区",kind:"类型",language:"语言",author:"作者",domain:"域名"}[key]}</summary>{group.items.map(i=><p className="text-xs" key={i.value??""}>{i.value!==null&&key!=="author"?<button className="tactile-press py-1 hover:underline" onClick={()=>{const next={...facets,[key]:i.value!};setFacets(next);void runPreview(undefined,undefined,next,previewState.data?.window)}}>{i.value} · {i.count}</button>:<>{i.value??"未标注"} · {i.count}</>}</p>)}</details>)}</div>
             </div>
-
             <div className="flex flex-wrap items-center gap-2">
-              {previewState.data.freshness.needsCollection ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setCollectWizardOpen(true)}
-                >
-                  <span>预览按需补采费用</span>
-                </Button>
+              {previewState.data.scopeCoverage.totalScopedCount === 0 ? (
+                <Button variant="secondary" size="sm" render={<Link to="/explore?view=collect" state={{term:queryInput.trim() || (communityFilter ? "r/"+communityFilter.replace(/^r\//i,""):""),platform:platformOpt==="all"?"":platformOpt,days:parseInt(windowOpt)}}/>}>采集这个目标</Button>
               ) : null}
-              {previewState.data.availableTextCount > 0 ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex rounded-[var(--radius-control)] bg-[var(--color-inset)] p-0.5 text-[12px]">
-                    {(
-                      [
-                        { id: "discovery", label: "深度痛点", icon: <Sparkles className="size-3" /> },
-                        { id: "sentiment", label: "情绪趋势", icon: <TrendingUp className="size-3" /> },
-                        { id: "topic_modeling", label: "主题聚类", icon: <Layers className="size-3" /> },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setLaunchTaskType(opt.id)}
-                        className={`inline-flex cursor-pointer items-center gap-1 rounded-[7px] px-2.5 py-1 font-medium transition-colors ${
-                          launchTaskType === opt.id
-                            ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
-                            : "text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"
-                        }`}
-                      >
-                        {opt.icon}
-                        <span>{opt.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    disabled={submitting}
-                    onClick={() => void handleLaunchDiscovery()}
-                  >
-                    <Play className="size-3.5" />
-                    <span>
-                      {submitting
-                        ? "提交中…"
-                        : launchTaskType === "sentiment"
-                          ? "生成情绪趋势"
-                          : launchTaskType === "topic_modeling"
-                            ? "生成主题聚类"
-                            : "生成深度结论"}
-                    </span>
-                  </Button>
-                </div>
+              {previewState.data.scopeCoverage.totalScopedCount > 0 ? (
+                <Button variant="primary" onClick={openComposer}><Play className="size-3.5"/>选择分析模块</Button>
               ) : null}
             </div>
           </section>
         ) : null}
 
+        {isAuthenticated && <ReportHistory key={authGeneration} />}
+        {!monitorIdParam && <details className="rounded-[var(--radius-sheet)] bg-[var(--color-paper)] p-4"><summary className="cursor-pointer font-medium">30 个社区 · 近七天收录趋势</summary><Pulse path="/explore/overview?window=7d"/></details>}
+        {isAuthenticated && composeOpen && <ReportComposer scope={matchingPreview ? {...draftScope,window:matchingPreview.window} : draftScope} onClose={()=>setComposeOpen(false)} />}
         {/* Recent Durable Tasks Strip */}
         {!sampleMode && isAuthenticated && recentTasks.length > 0 ? (
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
@@ -775,7 +666,7 @@ export default function ExplorePage() {
         {sampleMode ? (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-tile)] bg-[var(--color-accent-soft)] px-4 py-2.5 text-[12.5px] text-[var(--color-accent)]">
             <span className="font-medium">
-              当前正在查看静态示例报告（非实时库数据）— 用于提前体验四块好奇心结论与五大痛点桶交互
+              示例报告 · 使用固定样本
             </span>
             <button
               type="button"
@@ -793,10 +684,10 @@ export default function ExplorePage() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="text-[14px] font-semibold text-[var(--color-ink)]">
-                  正在执行深度分析 · {activeTask.progressStage || activeTask.status}
+                  正在分析 · {activeTask.progressStage || activeTask.status}
                 </div>
                 <p className="mt-0.5 text-[12.5px] text-[var(--color-ink-muted)] tabular-nums">
-                  进度 {activeTask.progressPct}% · 你可自由切换阅读或话题页，任务将在后台持续完成
+                  进度 {activeTask.progressPct}% · 离开此页后，分析仍会继续
                 </p>
               </div>
               <Button variant="ghost" size="sm" onClick={() => void handleCancelTask()}>
@@ -816,7 +707,7 @@ export default function ExplorePage() {
         {!sampleMode && activeTask?.status === "failed" ? (
           <StateNotice
             kind="error"
-            title="深度分析任务执行失败"
+            title="分析失败"
             description={activeTask.errorMessage ?? "任务遇到错误，可重新排队执行。"}
             action={
               <Button variant="secondary" size="sm" onClick={() => void handleRetryTask()}>
@@ -847,10 +738,10 @@ export default function ExplorePage() {
                 onChange={(v) => setPerspective(v)}
                 ariaLabel="切换探索与需求痛点视角"
                 options={[
-                  { value: "curiosity", label: "好奇心探索（4 块结论）" },
+                  { value: "curiosity", label: "讨论概览" },
                   {
                     value: "pain_points",
-                    label: `需求痛点发现（${activeSummary.needs.deduplicatedMatchedCount}）`,
+                    label: `需求与问题（${activeSummary.needs.deduplicatedMatchedCount}）`,
                   },
                 ]}
               />
@@ -870,7 +761,7 @@ export default function ExplorePage() {
                     title="示例报告不支持导出，请运行真实探索后下载"
                   >
                     <Download className="size-3.5" />
-                    <span>导出证据包（需真实任务）</span>
+                    <span>示例仅供浏览</span>
                   </Button>
                 ) : (
                   <div className="flex items-center gap-1.5">
@@ -879,21 +770,21 @@ export default function ExplorePage() {
                       size="sm"
                       disabled={Boolean(exportingFormat) || !activeTaskId || !isTaskReady}
                       onClick={() => void handleExportEvidence("markdown")}
-                      title="下载完整痛点证据包（Markdown，可直接喂给大模型或团队审阅）"
+                      title="下载分析结果与原文（Markdown）"
                     >
                       {exportingFormat === "markdown" ? (
                         <Loader2 className="size-3.5 animate-spin" />
                       ) : (
                         <FileText className="size-3.5" />
                       )}
-                      <span>{exportingFormat === "markdown" ? "导出中…" : "导出 MD"}</span>
+                      <span>{exportingFormat === "markdown" ? "导出中…" : "导出 Markdown"}</span>
                     </Button>
                     <Button
                       variant="ghost"
                       size="sm"
                       disabled={Boolean(exportingFormat) || !activeTaskId || !isTaskReady}
                       onClick={() => void handleExportEvidence("json")}
-                      title="下载结构化证据包（pain-evidence-v1 JSON）"
+                      title="下载分析结果与原文（JSON）"
                     >
                       {exportingFormat === "json" ? (
                         <Loader2 className="size-3.5 animate-spin" />
@@ -944,29 +835,19 @@ export default function ExplorePage() {
             onOpenContent={handleOpenContent}
             onNextHopQuery={(term) => handleNextHopQuery(term)}
           />
-        ) : !isTaskRunning && !taskResultQuery.isLoading ? (
+        ) : !isAuthenticated && !isTaskRunning && !taskResultQuery.isLoading ? (
           <StateNotice
             kind="empty"
-            title={isAuthenticated ? "输入任意好奇的话题，马上开始探索" : "登录后开启你的存量深度探索"}
-            description={
-              isAuthenticated
-                ? "你可以先点上方的「探索灵感」试一试，或输入关键词/社区点击「预览范围」查看现有存量。"
-                : "公开阅读与开放话题免登录可读；深度分析与自定义探索需绑定账号以保护个人范围和预算。"
-            }
+            title="登录后分析讨论"
+            description="可以先浏览公开话题，或登录后选择自己的分析范围。"
             action={
               <div className="flex flex-wrap items-center gap-2">
-                {!isAuthenticated ? (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => openAuthPrompt("登录后即可运行免费存量探索与痛点分析")}
-                  >
-                    登录 / 邮箱注册
-                  </Button>
-                ) : null}
+                <Button variant="primary" size="sm" onClick={() => openAuthPrompt("登录后分析已收录的讨论")}>
+                  登录 / 邮箱注册
+                </Button>
                 <Button variant="secondary" size="sm" onClick={() => setSampleMode(true)}>
                   <Sparkles className="size-3.5 text-[var(--color-accent)]" />
-                  <span>先体验示例报告</span>
+                  <span>先查看示例报告</span>
                 </Button>
               </div>
             }
@@ -993,16 +874,7 @@ export default function ExplorePage() {
         onClose={() => setReaderSeed(null)}
       />
 
-      {/* Optional On-Demand Backfill Collection Drawer (explicit user confirmation) */}
-      <Suspense fallback={null}>
-        {collectWizardOpen ? (
-          <LazyMonitorWizardDrawer
-            open={collectWizardOpen}
-            initialTab="collect"
-            onOpenChange={setCollectWizardOpen}
-          />
-        ) : null}
-      </Suspense>
+
     </div>
   );
 }

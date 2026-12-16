@@ -17,7 +17,7 @@ const editorialFeatures = tableFeatures({
   sortFns,
 });
 
-export type EditorialColumnDef<TData extends RowData> = ColumnDef<
+type EditorialColumnDef<TData extends RowData> = ColumnDef<
   typeof editorialFeatures,
   TData,
   unknown

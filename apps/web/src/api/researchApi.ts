@@ -1,11 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 import { ApiError, apiRequest } from "./client";
 import type {
-  AdhocDiscoveryPreviewRequest,
-  CreateAdhocResearchTaskRequest,
-  CreateMonitorResearchTaskRequest,
-  DeepDiscoveryPreviewResponse,
-  MonitorDiscoveryPreviewRequest,
   ResearchDiscoveryEvidenceResponse,
   ResearchEvidenceExportFormat,
   ResearchTaskEnvelope,
@@ -28,39 +23,6 @@ function researchScopeTargetKey(target: ResearchTaskScopeTarget): string {
   return target.kind === "monitor" ? `monitor:${target.monitorId}` : "adhoc";
 }
 
-/** Lightweight zero-side-effect preview of stock coverage & reusable R6.1 discovery task. */
-export async function previewAdhocDiscovery(
-  body: AdhocDiscoveryPreviewRequest,
-  authGeneration: number,
-  signal?: AbortSignal,
-): Promise<DeepDiscoveryPreviewResponse> {
-  const res = await apiRequest<DeepDiscoveryPreviewResponse>("/research/discovery/preview", {
-    method: "POST",
-    body,
-    signal,
-    authGeneration,
-  });
-  return res.data;
-}
-
-export async function previewMonitorDiscovery(
-  monitorId: string,
-  body: MonitorDiscoveryPreviewRequest,
-  authGeneration: number,
-  signal?: AbortSignal,
-): Promise<DeepDiscoveryPreviewResponse> {
-  const res = await apiRequest<DeepDiscoveryPreviewResponse>(
-    `/intelligence/monitors/${monitorId}/research/discovery/preview`,
-    {
-      method: "POST",
-      body,
-      signal,
-      authGeneration,
-    },
-  );
-  return res.data;
-}
-
 /** List recent durable R6.1 research tasks (adhoc or monitor-scoped). */
 export function researchTasksListQueryOptions(
   target: ResearchTaskScopeTarget,
@@ -81,24 +43,6 @@ export function researchTasksListQueryOptions(
     staleTime: 15_000,
     retry: false,
   });
-}
-
-/** Submit an async R6.1 discovery / sentiment / topic_modeling task (202 Accepted). */
-export async function submitResearchTask(
-  target: ResearchTaskScopeTarget,
-  body: CreateAdhocResearchTaskRequest | CreateMonitorResearchTaskRequest,
-  idempotencyKey: string,
-  authGeneration: number,
-): Promise<ResearchTaskEnvelope> {
-  const basePath = researchTasksBasePath(target);
-  const res = await apiRequest<ResearchTaskEnvelope>(basePath, {
-    method: "POST",
-    body,
-    idempotencyKey,
-    heavy: true,
-    authGeneration,
-  });
-  return res.data;
 }
 
 /** Poll single R6.1 task status; pauses automatically when tab is hidden or task is terminal. */

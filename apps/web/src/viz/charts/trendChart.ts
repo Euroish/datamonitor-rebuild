@@ -1,9 +1,16 @@
 import type { EChartsCoreOption } from "echarts/core";
-import { VIZ_THEME, buildSoftTooltip, hexToRgba, type VizTheme } from "../theme";
+import {
+  VIZ_THEME,
+  buildSoftTooltip,
+  hexToRgba,
+  type VizTheme,
+} from "../theme";
 
 export interface TrendBucketPoint {
   bucketAt: string;
   label: string;
+  isAnomaly?: boolean;
+  canSelect?: boolean;
   /** `null` explicitly represents an uncollected/missing bucket (never coerced to 0). */
   value: number | null;
   /** Optional comparison period baseline value. */
@@ -12,7 +19,7 @@ export interface TrendBucketPoint {
   isPartial?: boolean;
 }
 
-export interface MonitorTrendChartInput {
+interface MonitorTrendChartInput {
   seriesName: string;
   unitLabel?: string;
   accentHex?: string;
@@ -26,9 +33,12 @@ export function buildMonitorTrendOption(
   theme: VizTheme = VIZ_THEME,
 ): EChartsCoreOption {
   const primary = input.accentHex ?? theme.series[0];
-  const compare = "#A8A29E";
+  const compare = theme.series[0];
 
-  const labels = input.points.map((p) => p.label);
+  const labels = input.points.map((p) => {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(p.label)) return p.label;
+    return p.label.slice(5, 10) + p.label.slice(10).replace(" ", "\n");
+  });
   const focusedIndex = input.focusedBucketAt
     ? input.points.findIndex((p) => p.bucketAt === input.focusedBucketAt)
     : -1;
@@ -64,6 +74,18 @@ export function buildMonitorTrendOption(
         },
       };
     }
+    if (point.isAnomaly) {
+      return {
+        value: point.value,
+        symbol: "diamond",
+        symbolSize: isFocused ? 16 : 12,
+        itemStyle: {
+          color: theme.series[3],
+          borderWidth: 2,
+          borderColor: isFocused ? theme.ink : "#FDFCFA",
+        },
+      };
+    }
     if (isFocused) {
       return {
         value: point.value,
@@ -78,7 +100,7 @@ export function buildMonitorTrendOption(
         },
       };
     }
-    if (isPeak) {
+    if (isPeak && peakValue > 0) {
       return {
         value: point.value,
         symbol: "circle",
@@ -90,7 +112,12 @@ export function buildMonitorTrendOption(
         },
         label: {
           show: true,
-          position: "top" as const,
+          position:
+            index === input.points.length - 1
+              ? "insideTopRight"
+              : index === 0
+                ? "insideTopLeft"
+                : "top",
           distance: 7,
           formatter: () => `${point.value?.toLocaleString("zh-CN") ?? ""}`,
           color: primary,
@@ -108,7 +135,7 @@ export function buildMonitorTrendOption(
     return {
       value: point.value,
       symbol: "circle",
-      symbolSize: 0,
+      symbolSize: input.points.length > 45 ? 3 : 6,
     };
   });
 
@@ -116,7 +143,7 @@ export function buildMonitorTrendOption(
     {
       name: input.seriesName,
       type: "line",
-      smooth: 0.24,
+      smooth: false,
       connectNulls: false,
       showSymbol: true,
       symbol: "circle",
@@ -154,7 +181,19 @@ export function buildMonitorTrendOption(
           borderWidth: 2.5,
         },
       },
-      data: mainData,
+      data: mainData.map((p, i) =>
+        p === null
+          ? null
+          : {
+              ...p,
+              nodeId:
+                input.points[i]!.canSelect === false
+                  ? undefined
+                  : input.points[i]!.bucketAt,
+              cursor:
+                input.points[i]!.canSelect === false ? "default" : "pointer",
+            },
+      ),
       markArea:
         focusedIndex >= 0
           ? {
@@ -175,7 +214,7 @@ export function buildMonitorTrendOption(
     series.push({
       name: "上一周期",
       type: "line",
-      smooth: 0.24,
+      smooth: false,
       connectNulls: false,
       showSymbol: false,
       lineStyle: {
@@ -189,18 +228,20 @@ export function buildMonitorTrendOption(
   }
 
   return {
-    animation: !input.reducedMotion && input.points.length <= 120,
-    animationDuration: 320,
+    animation:
+      !input.reducedMotion && focusedIndex < 0 && input.points.length <= 120,
+    animationDuration: 230,
     animationEasing: "cubicOut",
     grid: {
       top: 28,
       right: 18,
-      bottom: 26,
+      bottom: 8,
       left: 12,
       containLabel: true,
     },
     tooltip: {
       ...buildSoftTooltip(theme),
+      renderMode: "richText",
       trigger: "axis",
       axisPointer: {
         type: "line",
@@ -218,45 +259,27 @@ export function buildMonitorTrendOption(
         if (!point) return "";
 
         const unit = input.unitLabel ? ` ${input.unitLabel}` : "";
-        const partialBadge = point.isPartial
-          ? `<span style="margin-left:6px;padding:1px 6px;border-radius:99px;background:rgba(180,83,9,0.1);color:#B45309;font-size:11px;font-weight:500;">统计中</span>`
-          : "";
-        const valueHtml =
-          point.value === null
-            ? `<span style="color:${theme.inkMuted};">当天无记录</span>`
-            : `<strong style="color:${theme.ink};font-size:15px;font-variant-numeric:tabular-nums;">${point.value.toLocaleString("zh-CN")}${unit}</strong>`;
-
-        let compareHtml = "";
-        if (point.previousValue !== undefined && point.previousValue !== null) {
-          let deltaSpan = "";
-          if (point.value !== null && point.previousValue > 0) {
-            const pct = ((point.value - point.previousValue) / point.previousValue) * 100;
-            const sign = pct >= 0 ? "+" : "";
-            const color = pct >= 0 ? "#0F766E" : "#C2410C";
-            deltaSpan = `<span style="margin-left:6px;color:${color};font-weight:600;">${sign}${pct.toFixed(0)}%</span>`;
-          }
-          compareHtml = `<div style="margin-top:4px;color:${theme.inkSecondary};font-size:11.5px;">上一周期：${point.previousValue.toLocaleString("zh-CN")}${unit}${deltaSpan}</div>`;
-        }
-
-        const hintHtml =
-          point.value !== null
-            ? `<div style="margin-top:6px;padding-top:5px;border-top:1px solid rgba(28,25,23,0.07);color:${theme.inkMuted};font-size:11px;">点一下查看当天帖子</div>`
-            : "";
-
-        return `<div style="min-width:144px;">
-          <div style="color:${theme.inkSecondary};margin-bottom:4px;font-size:12px;font-weight:500;">${point.label}${partialBadge}</div>
-          <div style="display:flex;align-items:baseline;gap:6px;">
-            <span style="display:inline-block;width:7px;height:7px;border-radius:99px;background:${primary};"></span>
-            ${valueHtml}
-          </div>
-          ${compareHtml}
-          ${hintHtml}
-        </div>`;
+        return (
+          point.label +
+          "\n" +
+          input.seriesName +
+          "：" +
+          (point.value === null
+            ? "缺测"
+            : point.value.toLocaleString("zh-CN") + unit) +
+          (point.isPartial ? " · 部分时段" : "") +
+          (point.isAnomaly ? " · 异动" : "") +
+          (point.previousValue != null
+            ? "\n上一周期：" +
+              point.previousValue.toLocaleString("zh-CN") +
+              unit
+            : "")
+        );
       },
     },
     xAxis: {
       type: "category",
-      boundaryGap: false,
+      boundaryGap: true,
       data: labels,
       axisLine: { lineStyle: { color: theme.gridLine } },
       axisTick: { show: false },
@@ -265,11 +288,13 @@ export function buildMonitorTrendOption(
         fontFamily: theme.fontFamily,
         fontSize: 11.5,
         margin: 12,
+        hideOverlap: true,
       },
     },
     yAxis: {
       type: "value",
       splitNumber: 4,
+      minInterval: 1,
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {
@@ -277,7 +302,8 @@ export function buildMonitorTrendOption(
         fontFamily: theme.fontFamily,
         fontSize: 11.5,
         formatter(val: number) {
-          if (val >= 1000) return `${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k`;
+          if (val >= 1000)
+            return `${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k`;
           return String(val);
         },
       },

@@ -2,6 +2,7 @@ import {
   Activity,
   BookOpen,
   Compass,
+  Database,
   Flame,
   HelpCircle,
   LogIn,
@@ -16,11 +17,12 @@ import { Component, Suspense, lazy, useEffect, useState, type ErrorInfo, type Re
 import { Link, NavLink, Outlet, useLocation } from "react-router";
 import { toast } from "sonner";
 import { AuthDialog } from "@/features/auth/AuthDialog";
-import type { MonitorWizardTab } from "@/features/monitors/MonitorWizardDrawer";
+
+import { OpenfieldMark } from "@/ui/OpenfieldMark";
 import { Button } from "@/ui/Button";
 import { CommandPalette } from "@/ui/CommandPalette";
 import { Drawer } from "@/ui/Drawer";
-import { FloatingGuide } from "@/ui/FloatingGuide";
+
 import { SPRING_SNAPPY } from "@/ui/MotionShell";
 import { PopoverMenu } from "@/ui/PopoverMenu";
 import { StateNotice } from "@/ui/StateNotice";
@@ -34,7 +36,7 @@ const LazyMonitorWizardDrawer = lazy(
   () => import("@/features/monitors/MonitorWizardDrawer"),
 );
 
-const GUIDE_DISMISSED_KEY = "siftline-guide-dismissed:v2";
+
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -71,26 +73,9 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
   }
 }
 
-function SiftlineMark() {
-  return (
-    <span
-      aria-hidden="true"
-      className="inline-flex size-7 items-center justify-center rounded-[9px] bg-[var(--color-primary)] text-[var(--color-primary-foreground)] shadow-[var(--shadow-xs)]"
-    >
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-        <path
-          d="M2.5 4.25H13.5M4.5 8H11.5M6.75 11.75H9.25"
-          stroke="currentColor"
-          strokeWidth="1.75"
-          strokeLinecap="round"
-        />
-      </svg>
-    </span>
-  );
-}
-
 function useWorkspaceMode(): WorkspaceMode {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  if (pathname === "/explore" && new URLSearchParams(search).get("view") === "collect") return "collect";
   if (pathname.startsWith("/explore")) return "explore";
   if (pathname.startsWith("/topics")) return "topics";
   if (pathname.startsWith("/monitors")) return "monitors";
@@ -99,19 +84,19 @@ function useWorkspaceMode(): WorkspaceMode {
 
 function WorkspaceDock({
   sidebarCollapsed,
-  guideOpen,
+
   onToggleSidebar,
   onOpenCommand,
-  onToggleGuide,
+
 }: {
   sidebarCollapsed: boolean;
-  guideOpen: boolean;
+
   onToggleSidebar: () => void;
   onOpenCommand: () => void;
-  onToggleGuide: () => void;
+
 }) {
   const mode = useWorkspaceMode();
-  const { session, user, status, errorMessage, isAuthenticated, openAuthPrompt, signOut } = useAuthSession();
+  const { user, openAuthPrompt, signOut } = useAuthSession();
 
   const handleSignOut = async () => {
     try {
@@ -129,8 +114,9 @@ function WorkspaceDock({
     icon: typeof BookOpen;
     dot?: boolean;
   }> = [
-    { key: "reading", to: "/", label: "阅读", icon: BookOpen },
-    { key: "explore", to: "/explore", label: "探索", icon: Compass, dot: true },
+    { key: "reading", to: "/read", label: "阅读", icon: BookOpen },
+    { key: "collect", to: "/explore?view=collect", label: "采集", icon: Database },
+    { key: "explore", to: "/explore", label: "探索", icon: Compass },
     { key: "topics", to: "/topics", label: "话题", icon: Flame },
     { key: "monitors", to: "/monitors", label: "监测", icon: Activity },
   ];
@@ -143,11 +129,11 @@ function WorkspaceDock({
     >
       <div className="flex flex-col items-center gap-3.5">
         <Link
-          to="/"
-          aria-label="SIFTLINE 首页"
+          reloadDocument to="/"
+          aria-label="Openfield 首页"
           className="tactile-press flex size-10 items-center justify-center rounded-[12px] transition-opacity hover:opacity-90"
         >
-          <SiftlineMark />
+          <OpenfieldMark />
         </Link>
 
         <nav className="flex flex-col items-center gap-1.5">
@@ -217,20 +203,9 @@ function WorkspaceDock({
           </button>
         ) : null}
 
-        <button
-          type="button"
-          onClick={onToggleGuide}
-          title="查看当前页快速指引"
-          aria-label="使用指引"
-          className={`tactile-press flex size-9 cursor-pointer items-center justify-center rounded-[10px] transition-colors ${
-            guideOpen
-              ? "bg-[var(--color-surface)] text-[var(--color-accent)] shadow-[var(--shadow-tile)]"
-              : "text-[var(--color-ink-muted)] hover:bg-black/[0.045] hover:text-[var(--color-ink)]"
-          }`}
-        >
-          <HelpCircle className="size-[16px]" />
-        </button>
+        <a href="/guides/community-research" aria-label="阅读研究指南" className="p-2"><HelpCircle className="size-4" /></a>
 
+        {!user ? <button type="button" aria-label="登录" title="登录 Openfield" onClick={()=>openAuthPrompt()} className="tactile-press rounded-full bg-[var(--color-paper)] p-2.5 text-[var(--color-accent)]"><LogIn size={16}/></button> : (
         <PopoverMenu
           align="start"
           side="right"
@@ -238,93 +213,50 @@ function WorkspaceDock({
             <button
               type="button"
               aria-label="账号菜单"
-              title={user ? user.email : session?.publicRegistration && session.turnstileSiteKey ? "登录 / 邮箱注册" : "登录（注册暂未开放）"}
+              title="我的账户"
               className="tactile-press flex size-9 cursor-pointer items-center justify-center rounded-full bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-tile)] transition-colors hover:bg-white"
             >
-              {isAuthenticated ? (
-                <User className="size-[15px]" />
-              ) : (
-                <LogIn className="size-[15px] text-[var(--color-accent)]" />
-              )}
+              <User className="size-[15px]" />
             </button>
           }
         >
           <div className="w-56 space-y-2 p-2">
-            {isAuthenticated && user ? (
-              <>
                 <div className="px-2 py-1">
                   <div className="truncate text-[13px] font-semibold text-[var(--color-ink)]">
                     {user.email}
                   </div>
-                  <div className="text-[11.5px] text-[var(--color-ink-muted)]">
-                    角色：{user.role === "admin" ? "管理员" : "普通用户"}
-                  </div>
+                  <Link className="block py-2 text-[13px] hover:underline" to="/account">{user.role === "viewer" ? "账户与额度" : "账户与运维"}</Link>
+                  <Link className="text-[12px] text-[var(--color-ink-secondary)] hover:underline" to="/explore?view=collect&tab=batches">我的采集批次</Link>
                 </div>
                 <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => void handleSignOut()}>
                   退出登录
                 </Button>
-              </>
-            ) : (
-              <>
-                <div className="px-2 py-1 text-[12px] text-[var(--color-ink-secondary)]">
-                  {status === "error"
-                    ? (errorMessage ?? "会话检查失败，仍可浏览公开阅读")
-                    : "匿名浏览模式 · 登录后开启探索、监测与收藏"}
-                </div>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  className="w-full"
-                  onClick={() => openAuthPrompt("登录后可发起深度探索、订阅 RSS 与管理监测")}
-                >
-                  {session?.publicRegistration && session.turnstileSiteKey ? "登录 / 邮箱注册" : "登录（注册暂未开放）"}
-                </Button>
-              </>
-            )}
+
           </div>
         </PopoverMenu>
+        )}
       </div>
     </aside>
   );
 }
 
 /**
- * Unified SIFTLINE Editorial App Shell:
- * - 4 clear modes: 阅读 (/) · 探索 (/explore) · 话题 (/topics) · 监测 (/monitors)
+ * Unified Openfield Editorial App Shell:
+ * - 阅读 · 采集 · 探索 · 话题 · 监测
  * - Global CmdK search, On-Demand AuthDialog, Floating Contextual Guide, Lazy Drawers
  */
 export function AppShell() {
+  const {user,openAuthPrompt} = useAuthSession();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [rssDrawerOpen, setRssDrawerOpen] = useState(false);
-  const [monitorWizard, setMonitorWizard] = useState<{ open: boolean; tab: MonitorWizardTab }>({
-    open: false,
-    tab: "monitor",
-  });
-  const [guideOpen, setGuideOpen] = useState(() => {
-    if (typeof window === "undefined") return false;
-    try {
-      return window.localStorage.getItem(GUIDE_DISMISSED_KEY) !== "1";
-    } catch {
-      return false;
-    }
-  });
-
-  const handleGuideChange = (next: boolean) => {
-    setGuideOpen(next);
-    if (!next && typeof window !== "undefined") {
-      try {
-        window.localStorage.setItem(GUIDE_DISMISSED_KEY, "1");
-      } catch {}
-    }
-  };
-
-  const openMonitorWizard = (tab: MonitorWizardTab = "monitor") =>
-    setMonitorWizard({ open: true, tab });
+  const [monitorWizard,setMonitorWizard]=useState(false);
+  const openMonitorWizard=()=>setMonitorWizard(true);
 
   const mode = useWorkspaceMode();
   const showContextNav = (mode === "reading" || mode === "monitors") && !sidebarCollapsed;
+
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -356,7 +288,7 @@ export function AppShell() {
       className="flex h-dvh w-full flex-col overflow-hidden bg-[var(--color-shell)] lg:flex-row"
     >
       {/* Mobile compact header */}
-      <header className="flex h-12 shrink-0 items-center justify-between bg-[var(--color-shell)] px-3 lg:hidden">
+      <header className="flex h-12 shrink-0 items-center justify-between bg-[var(--color-shell)] px-1 sm:px-3 lg:hidden">
         <div className="flex items-center gap-2">
           <Button
             variant="ghost"
@@ -366,11 +298,11 @@ export function AppShell() {
             icon={<Menu className="size-4" />}
           />
           <Link
-            to="/"
-            className="flex items-center gap-1.5 text-[14px] font-semibold tracking-[-0.02em] text-[var(--color-ink)]"
+            reloadDocument to="/"
+            className="hidden items-center gap-1.5 text-[14px] font-semibold tracking-[-0.02em] text-[var(--color-ink)] min-[410px]:flex"
           >
-            <SiftlineMark />
-            <span className="hidden xs:inline">SIFTLINE</span>
+            <OpenfieldMark />
+            <span className="hidden sm:inline">Openfield</span>
           </Link>
         </div>
 
@@ -387,7 +319,8 @@ export function AppShell() {
             className="flex items-center gap-0.5 rounded-full bg-white/75 p-0.5 shadow-[var(--shadow-xs)]"
           >
             {[
-              { key: "reading", to: "/", label: "阅读" },
+              { key: "reading", to: "/read", label: "阅读" },
+              { key: "collect", to: "/explore?view=collect", label: "采集" },
               { key: "explore", to: "/explore", label: "探索" },
               { key: "topics", to: "/topics", label: "话题" },
               { key: "monitors", to: "/monitors", label: "监测" },
@@ -395,7 +328,7 @@ export function AppShell() {
               <Link
                 key={tab.key}
                 to={tab.to}
-                className={`rounded-full px-2 py-1 text-[11.5px] font-medium transition-colors ${
+                className={`rounded-full px-1.5 py-1.5 text-[12px] sm:px-2 font-medium transition-colors ${
                   mode === tab.key
                     ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
                     : "text-[var(--color-ink-secondary)]"
@@ -405,15 +338,16 @@ export function AppShell() {
               </Link>
             ))}
           </nav>
+          {user ? <Link to="/account" aria-label="我的账户" className="p-2"><User size={16}/></Link> : <Button variant="ghost" size="sm" onClick={()=>openAuthPrompt()}>登录</Button>}
         </div>
       </header>
 
       <WorkspaceDock
         sidebarCollapsed={sidebarCollapsed}
-        guideOpen={guideOpen}
+
         onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
         onOpenCommand={() => setCommandOpen(true)}
-        onToggleGuide={() => handleGuideChange(!guideOpen)}
+
       />
 
       {showContextNav ? (
@@ -454,16 +388,10 @@ export function AppShell() {
         onOpenRssDrawer={() => setRssDrawerOpen(true)}
         onOpenMonitorWizard={openMonitorWizard}
         onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
-        onOpenGuide={() => handleGuideChange(true)}
+        onOpenGuide={() => window.location.assign("/guides/community-research")}
       />
 
-      <FloatingGuide
-        open={guideOpen}
-        onOpenChange={handleGuideChange}
-        onOpenCommand={() => setCommandOpen(true)}
-        onOpenRss={() => setRssDrawerOpen(true)}
-        onOpenMonitorWizard={() => openMonitorWizard("monitor")}
-      />
+
 
       <AuthDialog />
 
@@ -474,13 +402,7 @@ export function AppShell() {
       </Suspense>
 
       <Suspense fallback={null}>
-        {monitorWizard.open ? (
-          <LazyMonitorWizardDrawer
-            open={monitorWizard.open}
-            initialTab={monitorWizard.tab}
-            onOpenChange={(open) => setMonitorWizard((prev) => ({ ...prev, open }))}
-          />
-        ) : null}
+        {monitorWizard && <LazyMonitorWizardDrawer open onOpenChange={setMonitorWizard} />}
       </Suspense>
     </div>
   );

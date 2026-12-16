@@ -13,14 +13,15 @@ import {
 import { Link, useLocation } from "react-router";
 import { monitorsListQueryOptions, rssSubscriptionsQueryOptions } from "@/api/queries";
 import { useAuthSession } from "./AuthSessionProvider";
-import type { MonitorWizardTab } from "@/features/monitors/MonitorWizardDrawer";
 
-export type WorkspaceMode = "reading" | "explore" | "topics" | "monitors";
+
+export type WorkspaceMode = "reading" | "collect" | "explore" | "topics" | "monitors";
 
 const READING_VIEWS = [
-  { key: "foryou", label: "全部推荐", icon: Inbox, to: "/" },
-  { key: "hot", label: "热门讨论", icon: Flame, to: "/?mode=hot" },
-  { key: "following", label: "我的关注", icon: Bookmark, to: "/?mode=following" },
+  { key: "foryou", label: "全部推荐", icon: Inbox, to: "/read" },
+  { key: "hot", label: "热门讨论", icon: Flame, to: "/read?mode=hot&lane=social" },
+  { key: "stories", label: "热点故事", icon: Sparkles, to: "/stories" },
+  { key: "following", label: "我的关注", icon: Bookmark, to: "/read?mode=following" },
 ] as const;
 
 export function AppContextSidebar({
@@ -34,12 +35,12 @@ export function AppContextSidebar({
   showModeTabs?: boolean;
   onNavigate?: () => void;
   onOpenRssDrawer?: () => void;
-  onOpenMonitorWizard?: (tab?: MonitorWizardTab) => void;
+  onOpenMonitorWizard?: () => void;
 }) {
   const location = useLocation();
   const { session, authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
   const params = new URLSearchParams(location.search);
-  const currentMode = params.get("mode") ?? "foryou";
+  const currentMode = location.pathname === "/read" ? params.get("mode") ?? "foryou" : location.pathname.split("/")[1];
   const currentMonitor = params.get("m") ?? "";
   const isMonitors = mode === "monitors";
 
@@ -61,7 +62,7 @@ export function AppContextSidebar({
       <div className="flex h-12 shrink-0 items-center justify-between px-4">
         <div className="flex items-baseline gap-2">
           <span className="text-[14px] font-semibold tracking-[-0.02em] text-[var(--color-ink)]">
-            {isMonitors ? "监测任务" : "SIFTLINE"}
+            {isMonitors ? "监测任务" : "Openfield"}
           </span>
           {!isMonitors ? (
             <span className="text-[11.5px] text-[var(--color-ink-muted)]">阅读</span>
@@ -73,7 +74,7 @@ export function AppContextSidebar({
             type="button"
             onClick={() => {
               onNavigate?.();
-              onOpenMonitorWizard?.("monitor");
+              onOpenMonitorWizard?.();
             }}
             aria-label="新建监测"
             className="tactile-press inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-[var(--color-surface)] px-2.5 text-[11.5px] font-medium text-[var(--color-ink)] shadow-[var(--shadow-tile)] hover:bg-white"
@@ -85,9 +86,10 @@ export function AppContextSidebar({
       </div>
 
       {showModeTabs ? (
-        <div className="grid grid-cols-4 gap-1 px-3 pb-3">
+        <div className="grid grid-cols-5 gap-1 px-3 pb-3">
           {[
-            { key: "reading", to: "/", label: "阅读" },
+            { key: "reading", to: "/read", label: "阅读" },
+            { key: "collect", to: "/explore?view=collect", label: "采集" },
             { key: "explore", to: "/explore", label: "探索" },
             { key: "topics", to: "/topics", label: "话题" },
             { key: "monitors", to: "/monitors", label: "监测" },
@@ -113,7 +115,7 @@ export function AppContextSidebar({
           <div className="space-y-1.5">
             {!isAuthenticated ? (
               <div className="rounded-[var(--radius-tile)] bg-[var(--color-paper)] p-3.5 text-[12.5px] text-[var(--color-ink-secondary)]">
-                <p>登录后可管理你的持续监测任务与自定义抓数计划。</p>
+                <p>登录后可以查看监测，调整采集时间。</p>
                 <button
                   type="button"
                   onClick={() => {
@@ -128,17 +130,17 @@ export function AppContextSidebar({
               </div>
             ) : liveMonitors.length === 0 ? (
               <div className="rounded-[var(--radius-tile)] bg-[var(--color-paper)] p-3.5 text-[12.5px] text-[var(--color-ink-secondary)]">
-                <p>当前还没有运行中的监测器。</p>
+                <p>还没有保存的监测。</p>
                 <button
                   type="button"
                   onClick={() => {
                     onNavigate?.();
-                    onOpenMonitorWizard?.("monitor");
+                    onOpenMonitorWizard?.();
                   }}
                   className="mt-2.5 inline-flex cursor-pointer items-center gap-1 font-medium text-[var(--color-accent)] hover:underline"
                 >
                   <Plus className="size-3.5" />
-                  <span>输入关键词 10 秒创建</span>
+                  <span>新建监测</span>
                 </button>
               </div>
             ) : (
@@ -174,7 +176,7 @@ export function AppContextSidebar({
                     </div>
                     <div className="mt-1 flex items-center justify-between pl-3.5 text-[11.5px] text-[var(--color-ink-muted)]">
                       <span className="truncate">{item.kind}</span>
-                      <span>{isActive ? "运行中" : "已暂停"}</span>
+                      <span>{isActive ? "已配置自动采集" : "手动监测"}</span>
                     </div>
                   </Link>
                 );
@@ -220,12 +222,12 @@ export function AppContextSidebar({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--color-ink)]">
                   <Sparkles className="size-3.5 text-[var(--color-accent)]" />
-                  好奇心深挖与痛点
+                  探索讨论
                 </span>
                 <ArrowRight className="size-3.5 text-[var(--color-ink-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--color-accent)]" />
               </div>
               <p className="mt-1 text-[11.5px] leading-[1.45] text-[var(--color-ink-muted)]">
-                输入任意想了解的话题，秒看四块结论与五大需求痛点。
+                搜一个话题，看看大家经常提到哪些问题。
               </p>
             </Link>
 
@@ -304,7 +306,7 @@ export function AppContextSidebar({
       <div className="shrink-0 px-3.5 py-3">
         {isMonitors ? (
           <Link
-            to="/"
+            to="/read"
             onClick={onNavigate}
             className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--color-ink-muted)] transition-colors hover:text-[var(--color-ink)]"
           >

@@ -251,7 +251,7 @@ export default function RssSubscriptionsDrawer({
             isDemo: false,
             error: {
               kind: "policy",
-              message: "当前账号权限策略未开放自定义 RSS 探测，请联系管理员核对套餐策略。",
+              message: "暂时无法预览这个订阅地址。",
             },
           });
           return;

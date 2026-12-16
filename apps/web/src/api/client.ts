@@ -250,20 +250,21 @@ export async function apiRequest<T>(
     }
 
     if (!response.ok) {
+      const failure = isRecord(parsedBody) && isRecord(parsedBody.error) ? parsedBody.error : parsedBody;
       const code =
-        isRecord(parsedBody) && typeof parsedBody.code === "string"
-          ? parsedBody.code
+        isRecord(failure) && typeof failure.code === "string"
+          ? failure.code
           : `HTTP_${response.status}`;
       const message =
-        isRecord(parsedBody) && typeof parsedBody.message === "string"
-          ? parsedBody.message
+        isRecord(failure) && typeof failure.message === "string"
+          ? failure.message
           : response.statusText || `请求失败（${response.status}）`;
       const retryAfterHeader = response.headers.get("retry-after");
       throw new ApiError({
         status: response.status,
         code,
         message,
-        requestId,
+        requestId: requestId ?? (isRecord(failure) && typeof failure.requestId === "string" ? failure.requestId : null),
         retryAfterMs: retryAfterHeader ? parseRetryAfterMs(retryAfterHeader) : null,
         details: parsedBody,
       });

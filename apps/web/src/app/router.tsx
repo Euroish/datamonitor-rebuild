@@ -1,9 +1,14 @@
 import { Suspense, lazy } from "react";
-import { createBrowserRouter } from "react-router";
+import { createBrowserRouter, useSearchParams } from "react-router";
 import { AppShell } from "./AppShell";
 import { ReadingPage } from "@/features/reading/ReadingPage";
 
 const LazyExplorePage = lazy(() => import("@/features/explore/ExplorePage"));
+const LazyCollectionPage = lazy(() => import("@/features/explore/CollectionPage"));
+function ExploreRoute() {
+  const [params] = useSearchParams();
+  return params.get("view") === "collect" ? <LazyCollectionPage /> : <LazyExplorePage />;
+}
 const LazyOpenTopicsPage = lazy(() => import("@/features/topics/OpenTopicsPage"));
 const LazyMonitorsPage = lazy(() => import("@/features/monitors/MonitorsPage"));
 
@@ -26,24 +31,27 @@ function WorkspaceRouteFallback() {
  * - `/monitors` Continuous Monitors, Trend Analytics & Mention Matrix
  */
 export const router = createBrowserRouter([
+  ...["docs", "docs/:slug", "account", "account/confirm", "account/reset", "account/verify"].map(path => ({ path, lazy: () => import("@/features/publication/PublicationRoute") })),
   {
     path: "/",
     element: <AppShell />,
     children: [
+      ...["stories", "topics", "topics/communities/:subreddit", "communities", "communities/:subreddit", "authors/:platform/:handle"].map(path => ({path, lazy: () => import("@/features/reading/ReadingLibrary")})),
       {
-        index: true,
+        path: "read",
         element: <ReadingPage />,
       },
+      {path:"explore/runs/:id",lazy:()=>import("@/features/explore/ReportPage")},
       {
         path: "explore",
         element: (
           <Suspense fallback={<WorkspaceRouteFallback />}>
-            <LazyExplorePage />
+            <ExploreRoute />
           </Suspense>
         ),
       },
       {
-        path: "topics",
+        path: "topics/published",
         element: (
           <Suspense fallback={<WorkspaceRouteFallback />}>
             <LazyOpenTopicsPage />

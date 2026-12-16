@@ -19,6 +19,7 @@ import type { LaneFilter, ReadingItem } from "./types";
 
 interface FeedListPaneProps {
   viewTitle: string;
+  effectiveWindow?: string;
   items: readonly ReadingItem[];
   activeId: string | null;
   lane: LaneFilter;
@@ -104,6 +105,7 @@ function SafeThumb({ src, imageCount }: { src: string; imageCount: number }) {
  */
 export function FeedListPane({
   viewTitle,
+  effectiveWindow,
   items,
   activeId,
   lane,
@@ -165,7 +167,7 @@ export function FeedListPane({
               {viewTitle}
             </h1>
             {isDemoPreview ? <Badge variant="accent">演示数据</Badge> : null}
-            {viewTitle === "今日阅读" ? <span className="text-[11px] text-[var(--color-ink-muted)]">近 72 小时推荐</span> : null}
+            {effectiveWindow ? <span className="text-[11px] text-[var(--color-ink-muted)]">近 {effectiveWindow}</span> : null}
             {!isLoading && items.length > 0 ? (
               <span className="text-[11.5px] text-[var(--color-ink-muted)] tabular-nums">
                 {items.length} 条
@@ -196,7 +198,7 @@ export function FeedListPane({
 
         <div className="flex items-center justify-between gap-2">
           <CossTabs
-            ariaLabel="内容形态筛选"
+            ariaLabel="筛选内容类型"
             value={lane}
             onChange={onLaneChange}
             options={[
@@ -222,7 +224,7 @@ export function FeedListPane({
         <div className="p-4">
           <StateNotice
             kind="error"
-            title="内容流暂时不可达"
+            title="暂时无法加载内容"
             description={errorMessage}
             action={
               <Button size="sm" variant="primary" onClick={onRefresh}>
@@ -235,7 +237,7 @@ export function FeedListPane({
         <div className="p-4">
           <StateNotice
             kind="empty"
-            title="当前筛选下暂无条目"
+            title="没有符合条件的内容"
             description={
               lane === "media"
                 ? "当前列表里暂时没有带封面的文章，切回「全部」可查看所有内容。"
@@ -276,8 +278,9 @@ export function FeedListPane({
                     type="button"
                     data-slot="folo-feed-item"
                     data-content-id={article.id}
+                    aria-current={isSelected ? "true" : undefined}
                     onClick={() => onSelect(article.id)}
-                    className={`group relative block w-full cursor-pointer rounded-[var(--radius-tile)] px-3.5 py-3 text-left transition-colors ${
+                    className={`group relative block w-full cursor-pointer rounded-[var(--radius-tile)] px-3.5 py-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 active:bg-[var(--color-inset)] motion-safe:active:scale-[0.995] ${
                       isSelected ? "" : "hover:bg-white/70"
                     }`}
                   >
