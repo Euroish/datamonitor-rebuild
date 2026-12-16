@@ -43,6 +43,14 @@
 
 三类成功任务的 `coverage` 均为 `partial`。[提交逻辑](../src/modules/collection/commit.ts)写入该值，具体原因在 `result_summary.stopReason`。评论缺口、任务取样方式和供给停更必须分别展示。上次运维交接含 12 月 17 日的单轮安排，执行状态以作业和费用台账为准；历史批复仅适用于原批次。
 
+## 从浏览与分析到外部取数的断点
+
+[研究预览](../src/modules/research/findings-preview.ts)检查库存数、可用文本数和最近抓取时间。缺少文本或超过 24 小时会提示采集。预览返回 `automaticCollection: false`。Web 的 `ExplorePage.tsx` 调用 `/analytics/query` 预览存量，通过另一个页面进入采集。
+
+现有连接器的能力不同。Web Feed 已使用条件请求。Bluesky AppView 读取账号历史。X 连接器支持账号和搜索。Kaix 返回有界样本。新设计需要补充开放网页检索、链接解析、商品报价和按分支获取会话的能力。渠道实现与目标取数矩阵分开验收。
+
+[分析运行](../src/modules/research/analytics-runs.ts)已有租约、按模块发布和恢复机制。调度器同时容纳两个运行。单个运行按顺序执行模块。目标链路需要分开调度外部检索、首屏与后台深算，避免慢模块阻塞首屏。
+
 ## 社区概览的供给和展示缺口
 
 同日按全库 `lower(community_name)` 与 `kind` 汇总。按发布时间取近 30 天。这里只检查库存，不推算平台活跃度。
