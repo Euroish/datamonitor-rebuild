@@ -1,14 +1,12 @@
 # 生产运行、采集出口与恢复手册
 
-**状态：现行生产运维手册。2026-12-06 基线为唯一部署 `siftline-production`、API 镜像 `rbug-live2`、89 条迁移，Web 已接入代理。后续实时事实统一读 [当前状态](../status.md)。**
-
 本手册定义单套部署拓扑、备份恢复演练、Apify / TwitterAPIs 采集出口、外部模型预算防护与回退步骤。实时运行基线见[当前状态](../status.md)。
 
 ## 1. 单套部署与变更边界
 
-- 生产只维护一套持续部署。当前包含 App、PG16、Caddy 与 MTran，复用既有 relay/gateway 出口。S01–S06 源码已提供 API/Worker 双入口与七模块分析。它们属于同一个 `siftline-production` Compose 项目，按 S10 发布切换。
-- 数据库迁移与容器常规启动分离。常规发布先执行逻辑备份并校验哈希，再验证候选镜像迁移链。S10 本轮按用户明确授权跳过数据库备份，复用已通过的迁移验证。
-- 生产环境保持存量完整，禁止清表与夹具写入。源码回归使用隔离 PG16；S10 按用户授权直接在生产存量执行逐档拟真负载，使用专用账号并记录停止条件。
+- 唯一部署 `siftline-production` 包含 API、Worker、PG16、Caddy 和 MTran，复用独立 relay/gateway 出口。
+- 发布前完成逻辑备份和哈希核验，验证候选镜像迁移链。数据库迁移独立于容器常规启动。仅在临时 PG16 写测试夹具。
+- 验收进程直接读取 `/etc/siftline-production/agent-machine.key` 或 `/etc/siftline-production/agent/operator-credentials.json`。机器凭据按实际绑定与到期时间轮换；浏览器专用操作走登录与 MFA。轮换时先验证新凭据，再撤销旧凭据。
 
 ## 2. 发布前检查与身份安全
 
@@ -21,17 +19,17 @@
 
 2. 核对凭据存储符合红线：所有密钥与浏览器验收凭据仅保存于 `/etc/siftline-production/` 仓外受限路径；禁止进入镜像、仓库、日志或前端构建。
 3. 核对应用启动前 `schema_migration` 数量、最新迁移文件名及未决付费回执指纹；上线后复核 `/readyz`、公网 TLS `/healthz` 返回 `200` 及匿名受保护接口返回 `401`。
-4. 核对 DB 的实际 `SHOW` 值。仓外 runtime 覆盖不能恢复旧 DB command；R6.0 已按 Compose 生效 512MB shared buffers、16MB work mem、1.1 random page cost、1536MB effective cache 与紧凑 autovacuum。
+4. 对照部署配置核对数据库实际的 `shared_buffers`、`work_mem`、`random_page_cost`、`effective_cache_size` 与 autovacuum 设置。
 
 ## 3. 独立部署与恢复演练
 
-1. **常规升级备份（S10 本轮按用户授权跳过）：** 优雅停止旧应用，使用同大版本 `PG_BIN` 执行备份并记录文件字节数与 SHA-256：
+1. **常规升级备份：** 优雅停止旧 Worker 和 API，使用同大版本 `PG_BIN` 执行备份并记录文件字节数与 SHA-256：
 
    ```sh
    npm run db:backup -- --file output/backups/<name>.dump
    ```
 
-2. **常规隔离恢复验业务（S10 本轮跳过）：** 将备份恢复至全新隔离库并关闭外部调度与模型调用：
+2. **常规隔离恢复验业务：** 将备份恢复至全新隔离库并关闭外部调度与模型调用：
 
    ```sh
    npm run db:restore -- --file output/backups/<name>.dump --target info_workbench_restore_check
@@ -47,12 +45,12 @@
 
 ### Apify 出口
 
-当前生产链路：`siftline-production-app-1` → 私有 client 网络 → [Apify Relay](../../deploy/apify-relay.compose.yml) → 独立受限网关 → Apify。
+当前生产链路：Worker 派发 / API 只读 → 私有 client 网络 → [Apify Relay](../../deploy/apify-relay.compose.yml) → 独立受限网关 → Apify。
 
 - 生产使用 `docker-compose.yml` 加[采集出口覆盖配置](../../deploy/collection-production.compose.yml)。
-- S02 切换配置将 Worker 绑定 .3 派发地址，将 API 绑定 .4 只读地址。配套 Relay 使用 APIFY_RELAY_READ_CLIENT，只允许 .4 发起 GET。DB 与 Caddy 保持独立；Relay 保持私网监听。
+- 出口配置将 Worker 绑定 .3 派发地址，将 API 绑定 .4 只读地址。配套 Relay 使用 APIFY_RELAY_READ_CLIENT，只允许 .4 发起 GET。DB 与 Caddy 保持独立；Relay 保持私网监听。
 - 原始 Apify 令牌只留在 Relay 只读主机挂载中。App 内 `APIFY_API_TOKEN` 保持为空；Relay 不可用时排查私网与网关，禁止切回直连。
-- 同一时刻只运行一个付费 Worker。S02 发布先优雅停止旧 App，等待退出并交出 .3。随后升级配套 Relay，执行一次 compiled 迁移至 090，启动新 API 与 Worker。回退先停止新 Worker，再恢复旧 App 的 .3 网络配置；费用回执按原状态保留。
+- 同一时刻只运行一个付费 Worker。升级或回退时，先停旧 Worker 并确认租约、未决任务与派发地址已交接。启动目标版本前核对迁移兼容性及原费用回执。
 
 ### TwitterAPIs 出口
 
@@ -69,7 +67,7 @@
 ## 5. 分析算法、NMT 翻译与离线归档
 
 - AI 行业情报的源码、历史材料与专属数据已移出主线并存于服务器仓外离线归档，不参与构建或运行。
-- V3 分析复用现有分词、NMF、情绪、需求和共现算法。
+- 分析复用现有分词、NMF、情绪、需求和共现算法。
 - 翻译使用自托管 MTran，复用 TextTranslator。MTRAN_MAX_CONCURRENCY 默认 8，可设 1..8，预热最多 1。
 - 任务保存字符用量、provider、方法版本和调用结果。
 - 超时保留失败记录。费用不明的调用使用显式重试。采集的原子预扣和 unknown 对账保持原规则。
@@ -77,11 +75,10 @@
 
 ## 6. 注册启用与待决费用的继承门禁
 
-1. 当前 `AUTH_EMAIL_ENABLED=false`、`PUBLIC_REGISTRATION_ENABLED=false`。在仓外配置 HTTPS、Resend Key、已验证域名/发件地址及 Turnstile Secret/Site Key，凭据由运行进程读取。
+1. 切换注册前核对 `AUTH_EMAIL_ENABLED`、`PUBLIC_REGISTRATION_ENABLED` 与实际会话响应。在仓外配置 HTTPS、Resend Key、已验证域名/发件地址及 Turnstile Secret/Site Key，凭据由运行进程读取。
 2. 先保持公开注册关闭，仅启用邮件，使用指定真实邮箱与邀请验收发码、收码、六位前导零、验证码错误扣减、建号和登录。保留15分钟有效期、5次错误、两发信槽、全站100/邮箱3次滚动日预算及两分钟冷却。
 3. 验收后由运营开启公开注册，仅创建 viewer/free。暂停时关闭公开注册，保留邀请、账号恢复和现有会话；回退前关闭公开注册并使未完成挑战失效。挑战、密码和验证码只存必要的页面/进程内存。
-4. 核心定向集合实际为29个启用社区加受阻的 askhistorians。该社区和旧 X 任务保持原收费状态，新增采集须逐次取得用户授权。旧 X 503任务为 `4bcc44a9-3afd-4881-8986-4212ba2ee995`；真实10,000条供给验收留作有授权的独立任务。
-5. 启动后端统一实施前，记录迁移、unknown/reading 回执指纹、在途Run与费用派发计数；发布后复核。已有Run续读，未决费用按当前 reconcile 契约对账。
+4. 发布前，记录迁移、unknown/reading 回执指纹、在途Run与费用派发计数；发布后复核。已有Run续读，未决费用按当前 reconcile 契约对账。
 
 ## 7. 工程参考
 

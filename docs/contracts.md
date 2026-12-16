@@ -1,12 +1,10 @@
 # 数据与 API 契约
 
-**本文件记录 S01–S09 源码的接口语义。** 生产镜像、产物与数据见 [状态](status.md)。完整路由与 schema 以 [TypeBox](../packages/contracts/src/)、实际注册和 `/v1/openapi.json` 为准。
+**本页记录主线接口语义。** 客户端经同源 `/api/v1` 访问服务端 `/v1`。结构以 [TypeBox](../packages/contracts/src/)、注册路由和 `/v1/openapi.json` 为准。部署见[状态](status.md)。提案见[交付计划](plans/product.md)。
 
-V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可单独调用或组合七类分析模块。完整目标设计见 [专业后端 V3](plans/backend-consolidation-v3.md)。客户端经同源 `/api/v1` 访问服务端 `/v1`。
+## 分析运行与证据
 
-## S04–S06 已实现能力
-
-- 新入口均为 browserOnly。GET /analytics/modules 返回七模块 schema、方法版本与预算。POST /analytics/runs 接收 Scope、modules、coverage、sampling 和可选 inputSnapshotId，要求 Idempotency-Key。
+- 分析运行入口使用 browserOnly。GET /analytics/modules 返回七模块 schema、方法版本与预算。POST /analytics/runs 接收 Scope、modules、coverage、sampling 和可选 inputSnapshotId，要求 Idempotency-Key。
 - GET /analytics/runs、/:id、/:id/results 提供主体列表、逐模块状态与结果。POST /:id/cancel 保留成功模块；POST /:id/retry 选择失败或取消模块，复用冻结输入。状态支持 partial。
 - 模块为 trends、facets、topics、sentiment、pain_points、comparison、evidence。统计覆盖完整 Scope；文本结果标明实际样本。
 - pain_points.clusters 按意图内的词项相似度聚类，返回簇 ID、标签、原始/去重内容数、作者、社区、词项与 MMR 代表句。minClusterSize 约束簇内去重内容数；groupByCommunity 开启后各平台社区分别聚类。expectation/constraint/alternative 为原句 TextReference 或 null。
@@ -15,15 +13,12 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 - POST /analytics/query 支持 execution=async；auto 的派生过滤交给 Worker。instant 在特征缺失时返回 feature_pending。classificationVersion 为 bilingual-clauses-need-v1。
 - 主题使用 scikit-learn 1.7.2。numTopics=2..12、maxVocab=50..1500、phraseLength=1..3；solver 回执包含实际迭代、收敛与请求上界。
 - coverage=all 保持 10k/16MiB/单文档 256KiB。sampled 默认 5k，可选 20..20k。inputSnapshotId 固定 Scope、覆盖和抽样；已有 SQL 结果保留原 asOf，更换 SQL 参数时使用版本相同的存量。
-- Free/Pro 日资源为 5k/10k，单批为 5k/10k。Owner 日额度为 null。账户请求次数继续计量。新 monitor 的 dailyItemBudget=null 表示继承账户额度；存量预算在迁移清单标记 legacyOverride。
-- global/provider 资源业务帽退役。provider 开关、请求预算、并发、速率、费用回执与 unknown 规则继续生效。
-- 本文“当前实现”均指源码。生产部署版本与应用迁移数量单独记录在状态页。
 
-## S01–S03 已实现能力
+## 范围与即时查询
 
 - 研究任务增加 failureCode。发布前锁外重验；状态仅验证到期与范围授权，结果和证据读重验输入。
 - Scope 定义位于 packages/contracts/src/analytics-scope.ts。统一授权全库、baseline30、monitor/project、来源/批次、社区、平台、作者、Boolean 表达式及 UTC 窗口。显式空数组为空选。
-- POST /v1/analytics/query 为 browserOnly 即时读取。接受 Scope、dimensions、metrics=['count']、limit 和 execution=auto/instant。返回 scopeKey、resolvedScope、绝对 window、snapshotAt、版本、精确计数和分面。当前 dimensions 支持 platform/community/kind/language/author/domain。
+- POST /v1/analytics/query 使用 browserOnly。接受 Scope、dimensions、metrics=['count']、limit 和 execution=auto/instant/async。即时结果返回 scopeKey、resolvedScope、绝对 window、snapshotAt、版本、精确计数和分面。当前 dimensions 支持 platform/community/kind/language/author/domain。
 - Scope 预设为 7d/30d/90d；自定义跨度最多 90 天。Boolean 表达式最多 64 叶节点、8 层。
 - 内容检索和分面共用 Boolean、作者、域名、独立原生指标及时间谓词。collected 采用获准 discovery 的首次发现时间。
 - 情绪/意图过滤要求 classificationVersion。即时查询在特征缺失时返回 409 feature_pending；异步运行先补齐特征。
@@ -43,7 +38,7 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 - 浏览器角色为 Owner/Admin/Viewer；planTier 为 Free/Pro。Machine Key 受主体、scope 和来源交集约束。账户、后台、工作区、配额、凭据及 browserOnly 写入限定浏览器。
 - 只读用 `read`，导出用 `export`。浏览器写请求验证同源 JSON。会话可单独或全部撤销；浏览器退出与 Machine Key 撤销独立。
 - MFA 挑战完成后签发会话；敏感写按生效策略检查近期 TOTP。恢复码用于恢复流程。认证规则保持 [核心不变量](invariants.md)。
-- `GET /v1/auth/session` 返回 `publicRead/publicRegistration/turnstileSiteKey?`。生产邮件注册及公开注册当前关闭，启用步骤见 [生产运行手册](plans/production-readiness.md)。
+- `GET /v1/auth/session` 返回 `publicRead/publicRegistration/turnstileSiteKey?`。界面按会话返回值显示入口，启用步骤见 [生产运行手册](plans/production-readiness.md)。
 - 邮箱注册创建 `viewer/free`，验证后单独登录。start 接收 `{email,proof,invite?}`，先校验 Turnstile，再占共享两槽发信容量。忙时 `503` 且未建挑战。可处理时提交挑战并返回 `202 {accepted:true,challengeId}`，Resend 在事务外异步调用，超时 5 秒。
 - 邮箱已占用、邀请无效、关闭公开注册或邮件额度不足返回同格式随机 challengeId。Turnstile 无效 `422`、供应商不可用 `503`、请求限流 `429`；响应保持邮箱枚举隔离。
 - finish 接收 `{challengeId,code,password}`。code 为六位 ASCII 数字，保留前导零；15 分钟有效，最多 5 次错误。扣减提交后返回统一 `422`。正确验证码通过后检查密码并在事务外计算哈希；建号事务重新锁验挑战/邀请，提交账号、验证邮箱、密码、审计、挑战消费和邀请扣减。
@@ -71,7 +66,7 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 - 个人窗口规则作用于新采集请求。授权存量读取按接口窗口执行。新 monitor dailyItemBudget=null，继承账户预算；存量显式预算保留 legacyOverride。Owner 日资源额度为 null；其余主体按生效个人策略受理。
 - global/provider 资源业务帽退役。provider 开关、请求预算、并发、速率和费用回执继续生效。个人日资源跨 provider 汇总并在账户锁内预扣；共享来源任务只扣一个计费主体。
 - 定时、手动、回填、自动水合分别走既有预扣入口；估计资源是有界供给预留，处理、新增、更新、去重、次级评论和真实费用分别记录。`accountingVersion:2` 区分 acceptedPrimary/acceptedSecondary；旧运行恢复中无法还原的分类用 null。
-- 多 monitor 引用一个托管来源使用最短启用周期；无引用停止调度及未启动任务，保留来源/历史。旧 per-monitor 与新 per_source 调度仍并存；V3 将统一。
+- 多 monitor 引用一个托管来源使用最短启用周期；无引用停止调度及未启动任务，保留来源/历史。per-monitor 与 per_source 调度并存。
 - Reddit minCommentScore 独立于帖子的 minLikes/minComments；缺测保持未知，本地过滤后写入。它作用于 Kaix、Red Crawler 及继承的水合，不回删历史。X 不接受该评论门槛。
 - provider 原生单次能力继续有效：Kaix/X 单任务最多 10,000，Red Crawler 搜索/评论各自有界，Web 每任务最多 100 篇；Bluesky 每页最多 100 条、手动任务最多 10,000 条。预览返回实际供给限制和覆盖提示。
 
@@ -95,11 +90,11 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 - `/feed/stream` 当前 mode=foryou/hot/following/explore；channelScope=info/social/all。info 仅 Web，social 为 Reddit/X/Bluesky，和 platform 取交集。
 - Stream 支持 window=72h/7d/30d/90d，默认 72h。SQL 先按时间层选取至多 480 个窄 ID，再水合正文。匿名用户读公共内容；登录用户按当前权限召回，包含获准 monitor_only。
 - 首轮保存 seed/asOf/rankVersion/picks，返回签名 nextCursor。续页绑定用户与查询范围，并重验当前权限。换批可更新 seed 并传 excludeIds，近期 seen 内容降权。
-- readerPolicy=primary/updates/discovery/research_only 独立于 usageDomain/feedLane。info 默认 primary，可显式选择其他策略。updates 的 alpha/beta/rc/nightly 同来源同日合并。Hot 稀疏时逐级扩窗，返回 effectiveWindow。
+- readerPolicy=primary/updates/catalog/links/media 独立于 usageDomain/feedLane。info 默认 primary，可显式选择其他策略。updates 的 alpha/beta/rc/nightly 同来源同日合并。Hot 稀疏时逐级扩窗，返回 effectiveWindow。
 - following 要求登录，SQL 截断前限定 RSS 订阅或显式关注分组，与当前来源和内容权限取交集。无关注返回空。bookmarked 读取 workspace。
 - `/feed/hot` 为独立榜单。Stories 的真实路径是 `/content/stories` 和 `/content/stories/insights`。insights 当前返回内存异步 `202` 与 Retry-After，窗口缓存/分析 Map 随进程失效。普通 Feed 读取有效译文缓存。
 - 公共 legacy canonical 投影排除含 monitor_only 或人工开放话题发现的内容，保护跨来源富化字段。登录原文入口使用账号权限。公开来源名单、订阅和机器来源范围分别生效。
-- `/open/topics` 默认 7 天、目录最多 30；`/:slug` 可同时指定 from/to，最多 90 天。仅显式上架主题可见，目前目录为空。
+- `/open/topics` 默认 7 天、目录最多 30；`/:slug` 可同时指定 from/to，最多 90 天。仅显式上架主题可见。
 - 人工开放话题只返回白名单标题、摘要、链接、社区及帖子日桶；内容须满足全部 discovery/provider 来源许可、有效共享批次及私有批次隔离。字段来源缺失时排除。body、作者、媒体、评论与互动保持受限。
 - 公开标题搜索使用净文本及现有投影，过长/缺投影标题不匹配；含 `<`/`&` 的历史标题只展示净文本。分页固定绝对窗口，每页重验授权。保存的 openTopic 查询仍需重新请求授权主题。
 
@@ -134,14 +129,14 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 - 同步结果以 resultId/fingerprint 保留 1 小时，每主体最多 32 份。证据分页读实际结果索引；只读人工 review 使用已核验的同句对象/属性引用，最多 100 条，判断随请求返回。独立 comparison 模块已接入新 analytics 入口，可与其他模块组合。旧同步 API 经 cpu_job 等待同一 Worker。
 - 原文引用使用字段投影 SHA-256、UTF-16 半开偏移；句子摘录可能截断，引用保持原坐标。父评论/主帖可超出子项查询与时间，继续受来源/批次权限限制。
 - discovery 现有五类需求 cue、Monroe、MMR、漂移、行为、链接为原文计算结果。缺测和未知作者分别返回；增速使用同供应商同指标双时点；链接仅从授权文本抽取。
-- 时间/互动/作者/全文和总体口径分别标明。跨桶作者去重、p90 和词项比例由同范围数据计算。V3 统一指标定义见计划。
+- 时间/互动/作者/全文和总体口径分别标明。跨桶作者去重、p90 和词项比例由同范围数据计算。
 
-### 已进入生产产物的 R6.2 导出
+### 任务导出
 
 - 三主体 `GET …/research/tasks/:taskId/export?format=json|markdown`，默认 JSON。成功且有效 discovery 任务导出全部样本需求记录、桶命中、duplicateOf、同作者和获准上下文。
 - schemaVersion=pain-evidence-v1；只输出白名单原文/分析字段，保留缺测 null。原文证据与摘要完整保留，范围仍为原有有界样本。
 - 同一只读快照重验一次，窄 ID keyset 后每批水合 50，按背压流式输出。SQL 闸门当前并发1、等待3、总22s；请求总25s。断连取消本次读取并释放连接，持久任务独立运行。
-- 机器 export scope 足够，仍检查对象/来源。JSON 末尾 `complete=true`、Markdown 末尾 `<!-- siftline-evidence-export:complete -->` 标识完成。V3 保留导出行为，并支持用户选择的模块结果。
+- 机器 export scope 足够，仍检查对象/来源。JSON 末尾 `complete=true`、Markdown 末尾 `<!-- siftline-evidence-export:complete -->` 标识完成。
 
 ## 6. 持久翻译
 
@@ -154,11 +149,7 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 - API 仅受理和读缓存。Worker 执行持久翻译与预热。MTran 保持常驻服务。
 - 研究结果、原文偏移与英文检索标识继续独立。
 
-## 7. V3 接口与后续目标
-
-V3 保留七类分析模块：`trends`、`facets`、`topics`、`sentiment`、`pain_points`、`comparison`、`evidence`。
-
-用户可单独运行每个模块。用户也可组合多个模块。报告用于汇总与导出所选结果。
+## 7. 分析接口速查
 
 ### Scope
 
@@ -172,13 +163,13 @@ V3 保留七类分析模块：`trends`、`facets`、`topics`、`sentiment`、`pa
 
 ### 接口
 
-下列路径均带 `/v1` 前缀，已在 S01–S09 源码接入。生产切换按 S10 执行。
+下列路径均带 `/v1` 前缀。
 
 | 资源 | 源码行为 |
 |---|---|
 | `GET /analytics/modules` | 返回七模块、参数 schema、方法和预算 |
 | `GET /explore/overview` | 读取 30 社区与 union 的预计算结果 |
-| `GET /intelligence/communities`、`/:subreddit` | 全部授权社区目录与单社区 90 天图表 |
+| `GET /intelligence/communities`、`/:subreddit` | 按权限读取社区目录与详情，预计算结果受可用范围和就绪状态约束 |
 | `POST /intelligence/communities/:subreddit/monitor` | 幂等绑定存量；采集启用单独确认 |
 | monitor overview/posts | 采用同一 Scope、指标和证据协议 |
 | `POST /analytics/query` | 自定义多维精确聚合；200 结果或 202/runId |
@@ -193,10 +184,6 @@ V3 保留七类分析模块：`trends`、`facets`、`topics`、`sentiment`、`pa
 
 POST 分析运行使用 Idempotency-Key。单模块使用一个元素的 modules 数组。多个模块共享 inputSnapshotId。同主体成功结果按输入、模块、参数与方法版本复用。
 
-现有任务、任务项、analysis_result和压缩证据继续承载结果。主题数上限保持12，词表上限保持1500。算法与回执使用相同参数。
-
-总体统计使用完整Scope。文本分析默认分层抽样。coverage=all沿用10k/16MiB边界。
-
 ### 结果与证据
 
 scopeKey标识查询意图。预设时间窗使用稳定标识。inputSnapshotId绑定绝对边界、snapshotAt和输入。
@@ -207,14 +194,6 @@ scopeKey标识查询意图。预设时间窗使用稳定标识。inputSnapshotId
 
 图表节点、词项、主题、情绪与痛点均返回 evidenceRef。证据包含内容 ID、发布时间、字段、projectionSha256 和 UTF-16 偏移。读取继续重验权限和原文版本。
 
-### 兼容与前端解耦
+### 兼容协议
 
-当前 sentiment、topic_modeling、discovery 和 mention-matrix 能力全部继承。新analytics入口使用原生模块DTO。
-
-旧任务列表与结果保持旧协议。旧同步路由保留200与现有错误语义。它们已接同一Worker，并在原HTTP期限内等待。
-
-Web迁移后删除同步等待和旧投影。计算算法始终共用一套。
-
-预计算 GET 保持只读。自定义查询使用明确的即时或异步协议。前端迁移与消费验收见 [RFrontend](plans/rfrontend.md)。
-
-完整数据结构、模块参数与迁移门禁见 [V3 总方案](plans/backend-consolidation-v3.md)。
+旧研究任务列表和结果保留原协议。同步路由在 HTTP 期限内等待 Worker。预计算 GET 保持只读，自定义查询显式选择即时或异步执行。

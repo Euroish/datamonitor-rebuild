@@ -11,7 +11,7 @@
 | `npm run test:postgres` | 全部 PG16 集成回归与历史迁移升级 | 发布前与 CI 自动执行 |
 | `npm run build && npm run smoke:compiled` | 编译产物迁移空库、启动、登录、受保护接口读取与 Linux 优雅关停 | 修改构建、迁移打包或进程生命周期时 |
 
-后端统一方案及后续 Worker 入口见 [V3 计划](plans/backend-consolidation-v3.md)。当前源码已有 API 与 Worker 两个入口。迁移执行一次后分别启动；生产切换先停止旧单进程，再启动新 Worker。
+API 和 Worker 使用同一套迁移。先执行一次迁移，再启动两个入口。进程职责见[架构](architecture.md)。
 
 CI 流水线（[Verify backend](../.github/workflows/verify.yml)）按顺序执行：`npm run check` → `npm run test:postgres` → `npm run build && npm run smoke:compiled`。
 
@@ -56,7 +56,7 @@ docker stop pg16-dev-test
 
 PowerShell 环境变量使用 `$env:TEST_SOURCE_DATABASE_URL = 'postgres://...'`。测试结束后必须停止并清理临时容器。
 
-### S07–S09 定向验证
+### 预计算、阅读和翻译验证
 
 ```sh
 npm run test:postgres -- tests/integration/s07-s09-postgres.test.ts tests/integration/feed-scope-postgres.test.ts tests/integration/rmed-m4-rss-translation-postgres.test.ts
@@ -64,18 +64,18 @@ npm run test:postgres -- tests/integration/s07-s09-postgres.test.ts tests/integr
 
 该组覆盖精确窗口/作者/p90、跨 90 天脏桶间隔、统计与分析证据、只绑定存量、固定 Feed 游标、私有 monitor_only、稀疏 Hot、翻译重启/partial/撤销与 unknown。MTran HTTP 单测注入真实外部边界；测试使用隔离 PG16 与固定译文。
 
-翻译配置使用 TRANSLATOR_PROVIDER=mtranserver、MTRAN_API_URL、MTRAN_API_TOKEN、MTRAN_TIMEOUT_MS 和 TRANSLATION_DAILY_CHAR_LIMIT。令牌仅放仓外环境文件。MTRAN_MAX_CONCURRENCY 默认 8，可设 1..8，Worker 与 HTTP 适配器共用限额；预热最多 1。生产回填、首屏 p95 和混合负载在 S10 验证。
+翻译配置使用 TRANSLATOR_PROVIDER=mtranserver、MTRAN_API_URL、MTRAN_API_TOKEN、MTRAN_TIMEOUT_MS 和 TRANSLATION_DAILY_CHAR_LIMIT。令牌仅放仓外环境文件。MTRAN_MAX_CONCURRENCY 默认 8，可设 1..8，Worker 与 HTTP 适配器共用限额；预热最多 1。
 
 ### 迁移静态检查
 
-`npm run lint:policy` 默认对比当前工作区与 `HEAD`。多提交分支检查设置 `MIGRATION_BASE_SHA=<基线提交>`。截至 2026-12-06 已应用迁移至 `089`，保留全部原路径和校验和；下一条从 `090` 顺延。合并前以迁移目录和台账的实际最大编号为准。
+`npm run lint:policy` 默认对比当前工作区与 `HEAD`。多提交分支检查设置 `MIGRATION_BASE_SHA=<基线提交>`。保留已应用迁移的原路径和校验和。合并前以迁移目录和台账的实际最大编号为准。
 
-### S10 生产拟真验收
+### 混合负载验收
 
-已执行的生产负载与结果见[状态页](status.md)。拟真主流程使用普通用户自己的授权范围；管理员跨所有者读取单列为权限回归。按[V3 Phase 6 与 Phase 7](plans/backend-consolidation-v3.md)先修复再验收。SQL、权限与调度回归使用临时 PG16；生产只读存量做分析对照，不写夹具。最终候选按原负载组合记录业务就绪率、已就绪延迟、队列年龄、实际续租与整机资源。生产发布按运行手册执行；每次真实付费采集单独授权。
+在临时 PG16 使用普通用户的授权范围验证[交付目标](plans/product.md)，管理员权限回归单列。记录就绪率、可读延迟、队列年龄、续租与整机资源。生产仅按运行手册和具体授权操作。
 
 ## 3. 启动与运维入口
 
-- **源码运行：** 参照[环境变量样例](../deploy/env/app.env.example)在仓外准备配置，`DATABASE_URL` 指向独立开发库。先运行 `node --env-file=<配置> --import tsx src/storage/schema/run-migrations.ts`，再运行 `node --env-file=<配置> --import tsx apps/api/src/server.ts`。非生产 HTTP 需显式设 `ALLOW_HTTP_DEV=true`。
+- **源码运行：** 参照[环境变量样例](../deploy/env/app.env.example)在仓外准备配置，`DATABASE_URL` 指向独立开发库。先运行 `node --env-file=<配置> --import tsx src/storage/schema/run-migrations.ts`，再运行 `node --env-file=<配置> --import tsx apps/api/src/server.ts` 和 `node --env-file=<配置> --import tsx apps/worker/src/main.ts`。非生产 HTTP 需显式设 `ALLOW_HTTP_DEV=true`。
 - **容器与编译检查：** `npm run start:api` 与 `npm run start:worker` 分别运行编译产物；`bash scripts/verify-container-build.sh` 验证 Compose 解析与镜像构建。
 - **运维与批量采集：** 备份、恢复、密钥轮换与回退见[生产运行手册](plans/production-readiness.md)。`npm run collect:batch -- <plan.json>` 默认仅预览；真实付费执行前必须核对授权与预算。
