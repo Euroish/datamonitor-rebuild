@@ -12,6 +12,13 @@
 | `/explore/runs/:id` | [ReportPage](src/features/explore/ReportPage.tsx) 恢复任务与导出，`ReportResults` 组织结果与引文，[reportModel](src/features/explore/reportModel.ts) 解释指标，[ReportPlot](src/features/explore/ReportPlot.tsx) 负责图表及明细 |
 | `/monitors` | [MonitorsPage](src/features/monitors/MonitorsPage.tsx)、`MonitorWizardDrawer`、`MonitorTrend` |
 
+## 平台改造切入点（待实施）
+
+- 社区广场：从 `ReadingLibrary` 与 `CommunityView` 进入。社区目录、上架专题和历史提及分开处理。
+- 讨论树：从 `ReadingPage` 的 `threadQuery` 到 `ReaderPane` 的评论切片。优先消费 `capped` 和 `contextMissing`。接入按分支分页后再替换整页展开。
+- X 教程：从原帖详情、回复和引用关系构造作者串。原帖阅读与教程步骤共享定位器。专题使用 `ReportResults` 的证据路径。
+- 采集：`CollectionPage` 先选择追新、历史或评论。把渠道参数放入高级预览。范围交接与存量分析沿用 `ExplorePage`。
+
 ## 跨端联调
 
 按 `src/api/client.ts` → `queries.ts` / 页面请求 → `contracts.ts` 与页面结果类型 → 图表和明细追踪字段。主线 `packages/contracts/src`、实际路由与 OpenAPI 定义服务端行为。两个分支同路径的类型可能处于不同版本。
