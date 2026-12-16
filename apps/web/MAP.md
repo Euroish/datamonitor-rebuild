@@ -12,13 +12,17 @@
 | `/explore/runs/:id` | [ReportPage](src/features/explore/ReportPage.tsx) 恢复任务与导出，`ReportResults` 组织结果与引文，[reportModel](src/features/explore/reportModel.ts) 解释指标，[ReportPlot](src/features/explore/ReportPlot.tsx) 负责图表及明细 |
 | `/monitors` | [MonitorsPage](src/features/monitors/MonitorsPage.tsx)、`MonitorWizardDrawer`、`MonitorTrend` |
 
+## 需求入口与视图编排（待实施）
+
+广场、阅读、社区、分析、对比和跟踪均有直接入口。路由表达对象、范围和视图。跨页保留选择与焦点。实时取数由服务端按对象与动作发起。页面订阅各自需要的区块。高级范围预览、任务管理和冻结报告继续独立可用。
+
 ## 平台改造切入点（待实施）
 
 - 社区情报：`/communities/:subreddit` 优先进入概览。检查 `CommunityView.tsx` 的 `PublicPage`、`Snapshot`、`Stored` 三种结果。当前即时详情只消费趋势。扩展到 `summary`、`flairs`、`postingHeatmap`、`topAuthors` 与 `topPosts`。保留匿名投影边界。社区、窗口、对照组和授权版本进入查询键。
 - 社区广场：从 `ReadingLibrary` 与 `CommunityView` 进入。社区目录、上架专题和历史提及分开处理。
 - 讨论树：从 `ReadingPage` 的 `threadQuery` 到 `ReaderPane` 的评论切片。优先消费 `capped` 和 `contextMissing`。接入按分支分页后再替换整页展开。
 - X 教程：从原帖详情、回复和引用关系构造作者串。原帖阅读与教程步骤共享定位器。专题使用 `ReportResults` 的证据路径。
-- 采集：`CollectionPage` 先选择追新、历史或评论。把渠道参数放入高级预览。范围交接与存量分析沿用 `ExplorePage`。
+- 高级采集：`CollectionPage` 保留人工任务、回执与批次管理。普通研究在结果页就地确认额外费用。`MonitorWizardDrawer` 保留高级配置；一键跟踪直接继承研究条件。
 
 ## 跨端联调
 
