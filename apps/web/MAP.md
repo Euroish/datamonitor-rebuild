@@ -14,6 +14,7 @@
 
 ## 平台改造切入点（待实施）
 
+- 社区情报：`/communities/:subreddit` 优先进入概览。检查 `CommunityView.tsx` 的 `PublicPage`、`Snapshot`、`Stored` 三种结果。当前即时详情只消费趋势。扩展到 `summary`、`flairs`、`postingHeatmap`、`topAuthors` 与 `topPosts`。保留匿名投影边界。社区、窗口、对照组和授权版本进入查询键。
 - 社区广场：从 `ReadingLibrary` 与 `CommunityView` 进入。社区目录、上架专题和历史提及分开处理。
 - 讨论树：从 `ReadingPage` 的 `threadQuery` 到 `ReaderPane` 的评论切片。优先消费 `capped` 和 `contextMissing`。接入按分支分页后再替换整页展开。
 - X 教程：从原帖详情、回复和引用关系构造作者串。原帖阅读与教程步骤共享定位器。专题使用 `ReportResults` 的证据路径。
