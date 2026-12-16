@@ -1,3 +1,4 @@
+import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool, QueryResultRow } from "pg";
@@ -17,7 +18,8 @@ import { transaction } from "../../storage/db";
 import { loadEffectivePolicyForUser, type EffectivePolicy } from "./policy";
 import { collectionDemand } from "./demand";
 import { batchMembership, type RequireWritableProject } from "./batches";
-import { enqueueOnDemandCollection } from "./managed";
+import { purchaseAdmission } from './purchase-budget';
+import { enqueueCollectionForSource, enqueueOnDemandCollection } from "./managed";
 import { sourceSelect } from "./sql";
 import { collectionWorkerDisabled } from "./worker-capabilities";
 import {
@@ -74,27 +76,12 @@ function buildFieldPolicy(
 
 type Restriction = { code: ResearchCollectionRestriction; message: string };
 
-function hasInvalidCredentialError(health: unknown): boolean {
-  if (!health || typeof health !== "object") return false;
-  const err = (health as { lastError?: unknown }).lastError;
-  return typeof err === "string" && /401|403|invalid api key|unauthorized|invalid credential|bad credentials/i.test(err);
-}
-
 function providerDiagnosticBlocker(
   providerName: string,
   provider: ContentProvider | undefined,
   getCredentialState?: CredentialStateResolver,
-  health?: unknown,
 ): Restriction | null {
-  if (provider?.capability.enabled) {
-    if (hasInvalidCredentialError(health)) {
-      return {
-        code: "credential_invalid",
-        message: `Provider ${providerName} credential was rejected upstream; an administrator should test and rotate it in Settings`,
-      };
-    }
-    return null;
-  }
+  if (provider?.capability.enabled) return null;
   const state = getCredentialState?.(providerName);
   if (state === "missing") {
     return {
@@ -143,10 +130,9 @@ async function collectProviderRunBlockers(
   providerName: string,
   provider: ContentProvider | undefined,
   getCredentialState?: CredentialStateResolver,
-  health?: unknown,
 ): Promise<Restriction[]> {
   const blockers: Restriction[] = [];
-  const diag = providerDiagnosticBlocker(providerName, provider, getCredentialState, health);
+  const diag = providerDiagnosticBlocker(providerName, provider, getCredentialState);
   if (diag) blockers.push(diag);
   if (await collectionWorkerDisabled(pool,providerName)) {
     blockers.push({code:"network_disabled",message:`Collection worker has disabled provider ${providerName}`});
@@ -170,7 +156,7 @@ async function collectSourceBlockers(
   getCredentialState?: CredentialStateResolver,
 ): Promise<Restriction[]> {
   const blockers = await collectProviderRunBlockers(
-    pool, isViewer, effective, providerName, provider, getCredentialState, matched.health,
+    pool, isViewer, effective, providerName, provider, getCredentialState,
   );
   if (matched.automatic_collection_blocked) {
     blockers.push({ code: "charge_unresolved", message: "Source is blocked pending review of an unresolved paid request" });
@@ -233,6 +219,13 @@ async function previewMatchedSource(
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
   const { maxPages, requests, systemResources, personalResources } = collectionDemand(providerName, provider, matched.target.type, body);
   const estimate = { requests, systemResources, personalResources };
+  const once = actor.role === "owner" && actor.clientKind === "browser" && providerName === "kaix" &&
+    matched.target.type === "community" && matched.content_kind === "post" && requests === 1 &&
+    !body.projectId && !body.useFallback && !body.includeComments;
+  const purchase = await purchaseAdmission(pool, providerName, systemResources, {
+    starts: requests, sourceId: matched.id, providers, quoteNewBatch: once,
+  });
+  if (purchase.blocker) blockers.push({ code: 'budget_unavailable', message: purchase.blocker });
   const coverageGuidance = computePlanCoverageGuidance({
     provider: providerName,
     fromIso: body.from,
@@ -288,6 +281,8 @@ async function previewMatchedSource(
           : "No stored samples found in this window.",
     },
     reusableBatches,
+    purchase: purchase.quote && { unit: purchase.quote.unit, maximum: purchase.quote.maximum,
+      ...(once ? { approval: "once", sourceRevision: matched.revision } : {}) },
     estimate,
     blockers: blockers.map(item => item.message),
     restrictions: [...new Set(blockers.map(item => item.code))],
@@ -313,7 +308,7 @@ async function previewUnmatchedTarget(
     : undefined;
   const fieldPolicy = buildFieldPolicy(isViewer, effective, providerName, body.targetType);
 
-  if (!body.platform || !body.targetType || !body.targetValue || !provider || !allowOnDemand) {
+  if (body.sourceId || !body.platform || !body.targetType || !body.targetValue || !provider || !allowOnDemand) {
     return {
       resolutionStatus: "needs_admin_source" as const,
       executable: false,
@@ -363,6 +358,8 @@ async function previewUnmatchedTarget(
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
   const { maxPages, requests, systemResources, personalResources } = collectionDemand(providerName!, provider, body.targetType, body);
   const estimate = { requests, systemResources, personalResources };
+  const purchase = await purchaseAdmission(pool, providerName!, systemResources, { starts: requests, providers });
+  if (purchase.blocker) blockers.push({ code: 'budget_unavailable', message: purchase.blocker });
   const coverageGuidance = computePlanCoverageGuidance({
     provider: providerName!,
     fromIso: body.from,
@@ -394,6 +391,7 @@ async function previewUnmatchedTarget(
           : "Target is recognized for on-demand research, but current policy/budget blockers must be resolved first.",
     },
     reusableBatches: [],
+    purchase: purchase.quote && { unit: purchase.quote.unit, maximum: purchase.quote.maximum },
     estimate,
     blockers: blockers.map(item => item.message),
     restrictions: [...new Set(blockers.map(item => item.code))],
@@ -429,15 +427,17 @@ export async function planRoutes(
 
       const { rows: candidateRows } = await pool.query(
         `${sourceSelect}
-         WHERE cs.usage_domain = 'research' AND cs.delivery_mode = 'pull'
+         WHERE cs.delivery_mode = 'pull'
+           AND ($3::uuid IS NULL OR cs.id=$3)
+           AND (cs.usage_domain = 'research' OR ($3::uuid IS NOT NULL AND $4::uuid IS NULL))
            AND ($1::uuid[] IS NULL OR cs.id = ANY($1::uuid[]))
            AND ($2::uuid[] IS NULL OR cs.id = ANY($2::uuid[]))
-         ORDER BY (cs.state='active') DESC, cs.created_at, cs.id`,
-        [actor.allowedSourceIds, isViewer ? effective.allowedSourceIds : null],
+         ORDER BY (cs.state='active') DESC, cs.automatic_collection_blocked, cs.created_at, cs.id`,
+        [actor.allowedSourceIds, isViewer ? effective.allowedSourceIds : null, body.sourceId ?? null, body.projectId ?? null],
       );
       let matched = body.sourceId ? candidateRows.find((r) => r.id === body.sourceId) : undefined;
       let normalizedTarget: string | null = null;
-      if (!matched && body.platform && body.targetType && body.targetValue) {
+      if (!body.sourceId && body.platform && body.targetType && body.targetValue) {
         normalizedTarget = normalizeTargetValue(body.targetType, body.targetValue);
         matched = candidateRows.find(
           (r) =>
@@ -453,6 +453,30 @@ export async function planRoutes(
       return previewMatchedSource(
         pool, actor, providers, effective, body, matched, normalizedTarget, policyBlockers, getCredentialState,
       );
+    },
+  );
+  api.post(
+    "/v1/research/collection-plans/approve-once",
+    {
+      config: { auth: { access: "admin_mfa", browserOnly: true } },
+      schema: { headers: IdempotencyHeaders, body: Type.Object({
+        ...Type.Pick(ResearchPlanPreviewInput, ["from", "to", "limit", "queryHints"]).properties,
+        sourceId: Type.String({ format: "uuid" }),
+        sourceRevision: Type.Integer({ minimum: 1 }),
+        maximumUsd: Type.String({ pattern: "^[0-9]{1,14}[.][0-9]{6}$" }),
+      }, { additionalProperties: false }) },
+    },
+    async (request) => {
+      const actor = request.actor!;
+      if (actor.role !== "owner" || actor.clientKind !== "browser") fail(403, "Owner approval required");
+      const { maximumUsd, sourceRevision, ...body } = request.body;
+      const outcome = await transaction(pool, client => enqueueCollectionForSource(client, actor, providers, {
+        ...body, projectVisibility: "private", requestKey: request.headers["idempotency-key"],
+      }, { maximumUsd, sourceRevision }));
+      if (outcome.created) await notifyChannel(pool, "collection_jobs_ready");
+      return { jobId: outcome.jobId, sourceId: body.sourceId,
+        analysis: { createTaskPath: "/v1/research/tasks", waitsForCollection: true,
+          request: { taskType: "discovery", scope: { collectionJobId: outcome.jobId } } } };
     },
   );
   api.post(

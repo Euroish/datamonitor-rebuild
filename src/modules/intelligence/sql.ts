@@ -16,6 +16,8 @@ import { transaction } from "../../storage/db";
 import { getUserRoleStatus } from "../access/index";
 import { canonical } from "../content/index";
 import {
+  automaticRestriction,
+  readAutomaticCollectionPolicy,
   cancelUnstartedMonitorHydrations,
   checkAndDebitViewerQuota,
   assignScheduledBillingPrincipal,
@@ -27,6 +29,7 @@ import {
   getProviderDailyUsage,
   getGlobalSocialBudget,
   socialResourcesReservedToday,
+  purchaseAdmission,
   reconcileLegacySource,
 } from "../collection/index";
 import {
@@ -213,17 +216,18 @@ export async function previewMonitorPlan(
   if (input.projectId && assertWritableProject) await assertWritableProject(pool, actor, input.projectId);
   if (actor.allowedSourceIds !== null) fail(403, "Your scope restricts monitoring to pre-approved sources");
   const plan = compileMonitorPlan(providers, input.kind, config);
-  const [usage, globalBudget, globalUsed] = await Promise.all([
+  const [usage, globalBudget, globalUsed, worker] = await Promise.all([
     getProviderDailyUsage(pool, [...new Set(plan.specs.map(s => s.sourceInput.primaryProvider))]),
     getGlobalSocialBudget(pool),
     socialResourcesReservedToday(pool),
+    readAutomaticCollectionPolicy(pool),
   ]);
   const blockers: string[] = [];
   const sources = plan.specs.map(({ role, targetLabel, sourceInput }) => {
     const provider = providers.find(p => p.capability.provider === sourceInput.primaryProvider && p.capability.platform === sourceInput.platform);
     if (!provider?.capability.enabled) blockers.push(`Provider ${sourceInput.primaryProvider} is disabled or unavailable`);
     const budget = usage.find(u => u.provider === sourceInput.primaryProvider);
-    if (!budget?.enabled || !budget.dailyRequests || !budget.dailyResources) blockers.push(`Provider ${sourceInput.primaryProvider} budget is unavailable`);
+    if (!budget?.enabled || budget.dailyRequests === 0 || budget.dailyResources === 0) blockers.push(`Provider ${sourceInput.primaryProvider} budget is unavailable`);
     const limit = Math.min(50, provider?.capability.requestResourceUpperBound ?? 100);
     const systemResources = providerResourceReservation({ provider: sourceInput.primaryProvider, targetType: sourceInput.target.type,
       pageSize: limit, requestResourceUpperBound: provider?.capability.requestResourceUpperBound });
@@ -243,14 +247,14 @@ export async function previewMonitorPlan(
       }, scheduled: { pageSize: limit, requests: 1, systemResources, providerReady: false, providerReadyAt: null as string | null } };
   });
   const { rows: readiness } = await pool.query<{
-    ordinal: number; state: string | null; delivery_mode: string | null; automatic_collection_blocked: boolean | null;
+    ordinal: number; id: string | null; state: string | null; delivery_mode: string | null; automatic_collection_blocked: boolean | null;
     ready: boolean; ready_at: Date | null;
-  }>(`SELECT input.ordinal, existing.state, existing.delivery_mode, existing.automatic_collection_blocked,
+  }>(`SELECT input.ordinal, existing.id, existing.state, existing.delivery_mode, existing.automatic_collection_blocked,
       at.value <= NOW() AS ready, CASE WHEN isfinite(at.value) THEN at.value ELSE NULL END AS ready_at
     FROM jsonb_to_recordset($1::jsonb) AS input(ordinal int, platform text, provider text, target jsonb, resources int)
     CROSS JOIN LATERAL (SELECT provider_ready_at(input.provider, input.resources) AS value) at
     LEFT JOIN LATERAL (
-      SELECT cs.state, cs.delivery_mode, cs.automatic_collection_blocked
+      SELECT cs.id, cs.state, cs.delivery_mode, cs.automatic_collection_blocked
       FROM collection_source cs JOIN source s ON s.id=cs.platform_id
       WHERE s.code=input.platform AND cs.primary_provider=input.provider AND cs.content_kind='post' AND cs.target=input.target
       ORDER BY cs.created_at,cs.id LIMIT 1
@@ -258,11 +262,22 @@ export async function previewMonitorPlan(
       target: s.target, resources: s.scheduled.systemResources })))]);
   for (const row of readiness) {
     const source = sources[row.ordinal];
-    source.scheduled.providerReady = row.ready;
+    const issue = automaticRestriction(worker, source.provider, row.id);
+    if (issue) blockers.push(issue.reason);
+    source.scheduled.providerReady = !issue && row.ready && !row.automatic_collection_blocked &&
+      (!row.id || (row.state === "active" && row.delivery_mode === "pull"));
     source.scheduled.providerReadyAt = row.ready_at?.toISOString() ?? null;
     if (row.state && (row.state !== "active" || row.delivery_mode !== "pull")) blockers.push(`Matching ${source.provider} source is unavailable`);
     if (row.automatic_collection_blocked) blockers.push(`Matching ${source.provider} source has an unresolved paid request`);
     if (!row.ready) blockers.push(row.ready_at ? `Provider ${source.provider} is waiting for its budget or rate limit` : `Provider ${source.provider} budget cannot admit this run`);
+  }
+  for (const name of new Set(sources.map(s => s.provider))) {
+    const group = sources.filter(s => s.provider === name);
+    const purchase = await purchaseAdmission(pool, name, group.reduce((n,s) => n+s.scheduled.systemResources,0), { starts: group.length, providers });
+    if (purchase.blocker) {
+      blockers.push(purchase.blocker);
+      for (const source of group) source.scheduled.providerReady = false;
+    }
   }
   const cycles = enabled ? 24 / scheduleIntervalHours : 0;
   const estimatedDaily = { requests: sources.length * cycles,

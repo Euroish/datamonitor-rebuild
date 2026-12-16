@@ -235,12 +235,13 @@ export async function isViewerJobStillAuthorized(db: Pool | PoolClient, job: {
   provider: string;
   collection_source_id: string;
   page_size: number;
-  request_json?: { useFallback?: unknown; limit?: unknown } | null;
+  request_json?: { useFallback?: unknown; limit?: unknown; approval?: unknown } | null;
 }, commentLimit?: number): Promise<boolean> {
   if (!job.requested_by_user_id || job.requested_by_client_kind !== "browser") return true;
   const user = await getUserRoleStatus(db, job.requested_by_user_id);
   if (!user || user.status !== "active") return false;
   if (user.role === "owner") return true;
+  if (job.request_json?.approval) return false;
   const effective = await loadEffectivePolicyForUser(db, job.requested_by_user_id);
   if (!effective.manualCollectEnabled) return false;
   if (job.request_json?.useFallback === true && !effective.allowProviderChoice) return false;
@@ -256,7 +257,10 @@ export async function isViewerJobStillAuthorized(db: Pool | PoolClient, job: {
 export async function policyRoutes(app: FastifyInstance, pool: Pool, providers: ContentProvider[]) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
 
-  api.get("/v1/quotas/summary", { config: { auth: { access: "authenticated" } } }, async (request) => {
+  api.get("/v1/quotas/summary", {
+    config: { auth: { access: "authenticated", browserOnly: true } },
+    schema: { querystring: Type.Object({ mine: Type.Optional(Type.Boolean()) }) },
+  }, async (request) => {
     const actor = request.actor!;
     if (actor.clientKind !== "browser") fail(403, "Browser session required");
     const effective = await loadEffectivePolicyForUser(pool, actor.userId);
@@ -283,6 +287,10 @@ export async function policyRoutes(app: FastifyInstance, pool: Pool, providers: 
     const utcNow = new Date();
     const resetsAtUtc = new Date(Date.UTC(utcNow.getUTCFullYear(), utcNow.getUTCMonth(), utcNow.getUTCDate() + 1)).toISOString();
 
+    if (request.query.mine) return {
+      scope: "personal" as const, bypassPlanLimits: actor.role === "owner", resetsAtUtc,
+      effectivePolicy: effective, myUsage: myTotals,
+    };
     if (actor.role === "viewer") {
       const budgets = await pool.query<{ provider: string; enabled: boolean }>(
         `SELECT provider,enabled AND LEAST(daily_requests,monthly_requests,daily_resources,monthly_resources)>0 AS enabled
@@ -348,9 +356,9 @@ export async function policyRoutes(app: FastifyInstance, pool: Pool, providers: 
     const isOwner = actor.role === "owner";
     return {
       scope: "admin" as const,
-      bypassPlanLimits: true,
+      bypassPlanLimits: isOwner,
       effectiveCapabilities: {
-        bypassPlanLimits: true,
+        bypassPlanLimits: isOwner,
         canManageSources: true,
         canManageBudgets: true,
         canManageUserOverrides: true,

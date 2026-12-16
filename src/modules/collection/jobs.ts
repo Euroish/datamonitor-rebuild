@@ -21,6 +21,7 @@ const RecentJobsQuery = Type.Object(
     sourceId: Type.Optional(Type.String({ format: "uuid" })),
     projectId: Type.Optional(Type.String({ format: "uuid" })),
     jobId: Type.Optional(ParamsId.properties.id),
+    mine: Type.Optional(Type.Boolean()),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
     offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 10000 })),
   },
@@ -34,6 +35,36 @@ export async function jobRoutes(
   providers?: readonly ContentProvider[],
 ) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  api.get("/v1/sources/purchases", { config: { auth: { access: "admin", browserOnly: true } } }, async request => {
+    const actor = request.actor!;
+    if (actor.clientKind !== "browser" || actor.role === "viewer" || actor.allowedSourceIds !== null)
+      fail(403, "Unrestricted administrator browser session required");
+    const { rows: accounts } = await pool.query(
+      `SELECT a.account,a.unit,a.daily_limit AS "dailyLimit",u.settled,u.unsettled,
+          a.daily_limit-u.settled-u.unsettled AS remaining
+       FROM source_billing_account a CROSS JOIN LATERAL (
+         SELECT COALESCE(sum(actual),0) settled,
+                COALESCE(sum(reserved) FILTER (WHERE actual IS NULL),0) unsettled
+         FROM source_purchase_receipt WHERE account=a.account
+           AND (actual IS NULL OR day=(now() AT TIME ZONE 'UTC')::date)
+       ) u ORDER BY a.account`,
+    );
+    const { rows: receipts } = await pool.query(
+      `SELECT r.dispatch_id AS "dispatchId", r.job_id AS "jobId",r.provider,r.account,r.unit,
+          r.day::text AS day,r.reserved,r.actual,r.purchase_batch_id AS "batchId",
+          j.status,j.provider_state->>'phase' AS phase,j.provider_run_id AS "runId",cs.label
+        FROM source_purchase_receipt r
+        LEFT JOIN source_collection_job j ON j.id=r.job_id
+        LEFT JOIN collection_source cs ON cs.id=j.collection_source_id
+        ORDER BY (r.actual IS NULL) DESC,r.day DESC,j.created_at DESC,r.dispatch_id LIMIT 100`,
+    );
+    const { rows: unresolved } = await pool.query(
+      `SELECT j.id AS "jobId",j.provider,cs.label,j.created_at AS "createdAt"
+       FROM source_collection_job j JOIN collection_source cs ON cs.id=j.collection_source_id
+       WHERE j.provider_state->>'phase'='unknown' ORDER BY j.created_at DESC LIMIT 100`,
+    );
+    return { accounts, receipts, unresolved };
+  });
   api.get("/v1/source-jobs/recent", { config: { auth: { access: "authenticated", machineScope: "read" } }, schema: { querystring: RecentJobsQuery } }, async (request) => {
     const actor = request.actor!;
     const limit = request.query.limit ?? 30;
@@ -49,6 +80,8 @@ export async function jobRoutes(
          j.records_processed AS "recordsProcessed", j.records_inserted AS "recordsInserted",
          j.records_updated AS "recordsUpdated", j.request_count AS "requestCount",
          j.request_duration_ms AS "requestDurationMs", j.error,
+         j.result_summary->>'stopReason' AS "stopReason", j.pages_committed AS "pagesCommitted",
+         j.result_summary->'accounting'->'rawScanned' AS "rawScanned",
          j.created_at AS "createdAt", j.finished_at AS "finishedAt",
          j.requested_by_user_id AS "requestedByUserId",
          j.requested_by_client_kind AS "requestedByClientKind",
@@ -70,7 +103,7 @@ export async function jobRoutes(
         actor.allowedSourceIds,
         request.query.status ?? null,
         request.query.sourceId ?? null,
-        isAdmin,
+        isAdmin && !request.query.mine,
         actor.userId,
         limit,
         offset,

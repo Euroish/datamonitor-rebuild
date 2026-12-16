@@ -159,8 +159,8 @@ export function collectionRequestRestriction(
 ): string | undefined {
   if (provider === "kaix" && (input.limit > 10000 || (input.maxCommentsPerPost !== undefined && input.maxCommentsPerPost > 500)))
     return "Kaix supports up to 10000 posts and 500 comments per post per task";
-  if (provider === "bluesky_appview" && (input.limit > 100 || input.includeComments))
-    return "Bluesky supports at most 100 authored posts per request";
+  if (provider === "bluesky_appview" && (input.limit > 10000 || input.includeComments))
+    return "Bluesky supports up to 10000 authored posts per task without comment expansion";
   if ((provider === "twitterapis" || provider === "scrapebadger") && (input.limit > 10000 || input.includeComments))
     return "X collection supports up to 10000 items per task and does not collect comments";
   if (provider === "red_crawler" && (input.limit > (target === "post" ? 50 : 100) || (input.includeComments && target !== "post")))

@@ -30,7 +30,7 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 
 ## 1. 内容、来源与时间
 
-- 内容唯一键为 `(source_id,kind,external_id)`；`content.source_id` 指平台 `source`，采集来源为 `collection_source`。多个来源发现同一内容共享 canonical，分别保留 discovery、observation 和批次归属。
+- 内容唯一键为 `(source_id,kind,external_id)`；`content.source_id` 指平台 `source`，采集来源为 `collection_source`。多个来源发现同一内容共享 canonical，分别保留 discovery、observation 和批次归属。不同 Feed 发现同一文章时，全文优先于摘要，摘要优先于标题或讨论链接占位。低质量发现保留独立来源记录，沿用原文及其发布时间。
 - 来源身份为 `(platform_id,primary_provider,content_kind,target)`，deliveryMode 创建后固定。usageDomain、feedLane 当前分别承担管理域和分发用途。PATCH 省略可选字段保留原值。
 - 内容版本按观测时间、采集时间和证据键比较。同版本异值拒绝，旧版本保持较新证据和删除状态。观测同键重放幂等、异值拒绝。
 - 发布时间、来源观测、采集时间各自保存。`textState` 表达已存文本完整度。RSS 摘要按摘要展示。正文/线程 GET 只读已存授权内容，缺父节点返回 `contextMissing`。
@@ -56,17 +56,24 @@ V3 提供预计算层、即时聚合和模块化深度分析引擎。用户可�
 ### 当前实现
 
 - `/sources/:id/collect` 与 `/ingest` 用 Idempotency-Key，同源同键同体复用，异体 `409`。摄入每批 1..100 条、解压后 ≤1 MiB；受限机器摄入还须绑定来源。
+- 浏览器用户可用 `PATCH /me/batches/:id` 修改本人独立采集成功批次的名称 `label` 和可见性 `visibility`（`private` / `shared`）。`/batches` 返回 `canManage`。`/batches` 与 `/source-jobs/recent` 支持 `mine=true`。采集表单用 `/quotas/summary?mine=true` 读取本人策略、用量和重置时间。
+- `GET /sources` 为已开启调度的拉取来源返回 `automation`。状态区分仅手动、名单外、渠道停用、调度离线、来源暂停、待核对、处理中、逾期和已排期。无在途定时任务且超过到期时间 5 分钟时标记逾期。仅统计保留的定时发现任务：`lastSuccessAt` 为最近成功时间，`lastNonemptyAt` 为最近处理至少一条内容的成功时间。手动任务只更新来源级成功时间。
+- `/source-jobs/recent` 返回 `pagesCommitted`、`rawScanned` 与 `stopReason`。`/batches` 返回关联任务的 `jobStatus`、`from`、`to`。
 - 七模块支持“存量 + 本次补采”。先用同一目标和时间窗预览；用户确认后由采集入口执行，待 job 成功，从 `GET /v1/batches?jobId=…` 取获准批次 ID。在 `POST /v1/analytics/runs` 的顶层传 `supplementBatchId` 并保持原 Scope；`scope.batchIds` 仅用于主动缩小分析总体。分析本身仅使用已提交数据，执行和重试均无爬取副作用。
 - `scopeCoverage.totalScopedCount` 是快照中去重的授权总体；`supplement.matchedCount` 是该总体与补采批次的交集，`otherStoredCount` 是其余记录，`supplement.selectedCount` 是进入文本样本的补采记录数。重复发现的内容计入交集一次。`upstreamCoverage=unknown` 标明未测得全网覆盖率。省略批次时依据为 `authorized_stored`；输入快照固定批次及计数。空范围表示授权存量没有命中。
-- 独立研究采集先 POST `/research/collection-plans/preview` 读存量、字段、费用和阻塞，再由用户确认 POST `…/collect`。预览 matchedSource.id 在确认时作为 sourceId。projectId 可省略，此时创建发起人的私有批次。派发重验权限与预算。
+- 独立研究采集先 POST `/research/collection-plans/preview` 读存量、字段、费用和阻塞，再由用户确认 POST `…/collect`。预览返回 `estimate.requests`、`estimate.personalResources` 与收费报价 `purchase.{unit,maximum}`。确认时使用 `matchedSource.id` 作为 `sourceId`。独立任务可指定获授权的 pull 来源；项目任务仅支持研究来源。projectId 可省略，此时创建发起人的私有批次。派发重验权限与预算。
+- Owner 浏览器预览已匹配的 Kaix 社区帖子时，单次无评论、无备用渠道、无项目的计划可返回 `purchase.approval=once`、`sourceRevision` 及 USD 费用上限。用户确认后，按 admin_mfa 策略 POST `/research/collection-plans/approve-once`，提交 sourceId、sourceRevision、from、to、limit、可选 queryHints、六位小数的 maximumUsd 字符串及 Idempotency-Key。事务创建与任务同 ID 的一次性采购批次。任务结果默认私有。派发时重查 Owner 身份、来源版本、费率与账户及批次预算。
+- 无来源范围限制的浏览器管理员可用 `GET /sources/purchases` 查看内部费用账户、待结算优先的 100 条回执与最近 100 条 unknown 任务。可用金额为每日上限减 UTC 今日已结算金额和全部未结算预留。按供应商凭证登记实付金额沿用 `POST /source-jobs/:id/reconcile`。
 - Free 日资源 5,000、单批 5,000、每帖评论 50、项目 10、采集窗口 90 天、启用监测 2、最短周期 24 小时。Pro 对应 10,000/10,000/200/50/180 天/10/6 小时。日请求继续计量，套餐请求业务额度为 null；实际策略和个人覆盖由 quotas summary 返回。
+- 监测自动预览、监测估算和来源目录共用 Worker 准入判断，核对心跳、渠道开关和自动来源名单。手动创建提交 `enabled=false`，关联已有来源，保留目标。后续可从监测页发起采集。
+- `GET /quotas/summary` 的 `bypassPlanLimits` 仅对 Owner 返回 true。浏览器管理员可按 revision 修改渠道预算，Owner 可按 revision 修改套餐。渠道预算与付费采购授权分开管理。
 - quotaOverride 仅存例外字段。整份覆盖为 null 恢复继承；dailyRequests/dailyResources 内的 null 表示个人不限量，0 表示零额度。套餐修改使用 revision。
 - 个人窗口规则作用于新采集请求。授权存量读取按接口窗口执行。新 monitor dailyItemBudget=null，继承账户预算；存量显式预算保留 legacyOverride。Owner 日资源额度为 null；其余主体按生效个人策略受理。
 - global/provider 资源业务帽退役。provider 开关、请求预算、并发、速率和费用回执继续生效。个人日资源跨 provider 汇总并在账户锁内预扣；共享来源任务只扣一个计费主体。
 - 定时、手动、回填、自动水合分别走既有预扣入口；估计资源是有界供给预留，处理、新增、更新、去重、次级评论和真实费用分别记录。`accountingVersion:2` 区分 acceptedPrimary/acceptedSecondary；旧运行恢复中无法还原的分类用 null。
 - 多 monitor 引用一个托管来源使用最短启用周期；无引用停止调度及未启动任务，保留来源/历史。旧 per-monitor 与新 per_source 调度仍并存；V3 将统一。
 - Reddit minCommentScore 独立于帖子的 minLikes/minComments；缺测保持未知，本地过滤后写入。它作用于 Kaix、Red Crawler 及继承的水合，不回删历史。X 不接受该评论门槛。
-- provider 原生单次能力继续有效：Kaix/X 单任务最多 10,000，Red Crawler 搜索/评论各自有界，Web/Bluesky 单次最多 100。预览返回实际供给限制和覆盖提示。
+- provider 原生单次能力继续有效：Kaix/X 单任务最多 10,000，Red Crawler 搜索/评论各自有界，Web 每任务最多 100 篇；Bluesky 每页最多 100 条、手动任务最多 10,000 条。预览返回实际供给限制和覆盖提示。
 
 ### 长期费用与 raw 规则
 
@@ -208,6 +215,6 @@ scopeKey标识查询意图。预设时间窗使用稳定标识。inputSnapshotId
 
 Web迁移后删除同步等待和旧投影。计算算法始终共用一套。
 
-预计算 GET 保持只读。自定义查询使用明确的即时或异步协议。前端由用户在后端验收后决定页面和交互。
+预计算 GET 保持只读。自定义查询使用明确的即时或异步协议。前端迁移与消费验收见 [RFrontend](plans/rfrontend.md)。
 
 完整数据结构、模块参数与迁移门禁见 [V3 总方案](plans/backend-consolidation-v3.md)。

@@ -12,7 +12,8 @@ import { buildPrecomputedAnalysis, validateResearchTranslationReference, createA
 import { createTranslatorFromEnv } from '../../../src/platform/text-translator';
 
 export async function main() {
-  const pool = createPool(undefined, 2, "data");
+  // One heavy query may overlap page commits and the worker's short dispatch transactions.
+  const pool = createPool(undefined, 4, "data");
   const control = createPool(undefined, 1, "control");
   const cpu = createCpuExecutor();
   const started: Array<() => Promise<void>> = [];

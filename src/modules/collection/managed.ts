@@ -13,6 +13,7 @@ import {
   queryHintsRestriction,
   validateSource,
 } from "./config";
+import { purchaseAdmission } from "./purchase-budget";
 import { collectionDemand } from "./demand";
 import { admitViewerCollection, loadEffectivePolicyForUser, viewerCollectionDemand } from "./policy";
 import { audit, insertSource, lockSource, sourceFromRow } from "./sql";
@@ -117,44 +118,64 @@ export async function enqueueCollectionForSource(
     projectVisibility?: "private" | "shared";
     rejectCreate?: { statusCode: number; message: string };
   },
+  approval?: { maximumUsd: string; sourceRevision: number },
 ): Promise<{ jobId: string; created: boolean; personalResources: number }> {
   const { sourceId, requestKey, requestHash, rejectCreate, projectVisibility, ...body } = input;
   const source = await lockSource(client, actor, sourceId);
+  const requested = approval ? { ...body, approval } : body;
+  const purchaseBatch = actor.clientKind === "machine" && actor.sessionId
+    ? (await client.query<{ id: string; provider: string }>("SELECT id,provider FROM source_purchase_batch WHERE id=$1", [actor.sessionId])).rows[0]
+    : undefined;
   const previous = (
     await client.query(
-      "SELECT id,request_json,payload_hash,requested_by_user_id,requested_by_client_kind FROM source_collection_job WHERE collection_source_id=$1 AND request_key=$2 AND purpose='collect' AND operation='radar'",
+      "SELECT id,request_json,payload_hash,requested_by_user_id,requested_by_client_kind,purchase_batch_id FROM source_collection_job WHERE collection_source_id=$1 AND request_key=$2 AND purpose='collect' AND operation='radar'",
       [source.id, requestKey],
     )
   ).rows[0];
   if (previous) {
     if (previous.requested_by_client_kind !== actor.clientKind ||
         previous.requested_by_user_id !== (actor.userId ?? null) ||
+        previous.purchase_batch_id !== (approval ? previous.id : purchaseBatch?.id ?? null) ||
         (requestHash
           ? previous.payload_hash !== requestHash
-          : canonical(omitProjectVisibility(previous.request_json)) !== canonical(body))) {
+          : canonical(omitProjectVisibility(previous.request_json)) !== canonical(requested))) {
       fail(409, "Idempotency key already used with different request");
     }
     return { jobId: previous.id, created: false, personalResources: 0 };
   }
   if (rejectCreate) fail(rejectCreate.statusCode, rejectCreate.message);
+  if (body.projectId && source.usage_domain !== "research") fail(422, "Projects require a research source");
   const providerName = collectionProvider(source, body, providers);
+  if (purchaseBatch && providerName !== purchaseBatch.provider) fail(409, "Provider does not match the machine key's purchase batch");
   if ((body.projectId || projectVisibility) && await isCollectionBudgetDisabled(client, providerName))
     fail(409, "System channel budget is disabled or zero");
-  const { pageSize, maxPages, personalResources } = collectionDemand(providerName,
+  const { pageSize, maxPages, personalResources, systemResources } = collectionDemand(providerName,
     providers.find(p => p.capability.provider === providerName && p.capability.platform === source.platform), source.target.type, body);
   await admitViewerCollection(client, actor, {
     sourceId: source.id, from: body.from, to: body.to, useFallback: body.useFallback,
     ...viewerCollectionDemand(providerName, source.target.type, body.limit, body),
   });
-  const storedRequest = projectVisibility ? { ...body, projectVisibility } : body;
+  const storedRequest = projectVisibility ? { ...requested, projectVisibility } : requested;
   const id = randomUUID();
+  if (approval) {
+    if (actor.role !== "owner" || actor.clientKind !== "browser") fail(403, "Owner approval required");
+    if (providerName !== "kaix" || source.target.type !== "community" || source.content_kind !== "post" ||
+        maxPages !== 1 || body.includeComments || body.useFallback || body.projectId || source.revision !== approval.sourceRevision)
+      fail(409, "Community or collection scope changed; preview again");
+    const { quote, blocker } = await purchaseAdmission(client, providerName, systemResources,
+      { sourceId, providers, quoteNewBatch: true, lock: true });
+    if (!quote || quote.maximum !== approval.maximumUsd) fail(409, blocker ?? "Price changed; preview again");
+    // One browser approval belongs to exactly one job. Dispatch rechecks both spending limits.
+    await client.query("INSERT INTO source_purchase_batch(id,provider,limit_usd) VALUES($1,$2,$3)", [id, providerName, quote.maximum]);
+    await audit(client, actor, "collection.approve_once", id);
+  }
   await client.query(
     `INSERT INTO source_collection_job(
        id,collection_source_id,status,purpose,operation,provider,from_at,to_at,
-       page_size,max_pages,next_run_at,created_at,request_key,request_json,requested_by_user_id,requested_by_client_kind,payload_hash
+       page_size,max_pages,next_run_at,created_at,request_key,request_json,requested_by_user_id,requested_by_client_kind,payload_hash,purchase_batch_id
      )
-     VALUES($1,$2,'queued','collect','radar',$3,$4,$5,$6,$7,NOW(),NOW(),$8,$9,$10,$11,$12)`,
-    [id, source.id, providerName, body.from, body.to, pageSize, maxPages, requestKey, storedRequest, actor.userId, actor.clientKind, requestHash ?? null],
+     VALUES($1,$2,'queued','collect','radar',$3,$4,$5,$6,$7,NOW(),NOW(),$8,$9,$10,$11,$12,$13)`,
+    [id, source.id, providerName, body.from, body.to, pageSize, maxPages, requestKey, storedRequest, actor.userId, actor.clientKind, requestHash ?? null, approval ? id : purchaseBatch?.id ?? null],
   );
   return { jobId: id, created: true, personalResources };
 }

@@ -14,7 +14,7 @@ Web → Caddy → API → PG16 ← Worker
 ```
 
 - `apps/api/src/server.ts` 创建 API pool=6。翻译与预热统一由 Worker 执行。
-- `apps/worker/src/main.ts` 创建 data pool=2、control pool=1，启动持久研究、采集、monitor 与清理。
+- `apps/worker/src/main.ts` 创建 data pool=4、control pool=1，启动持久研究、采集、monitor 与清理。
 - Worker 的 Piscina 保留 CpuExecutor 外观；两个独立单线程 lane 处理 fast/long 计算。API 的旧同步分析通过持久 cpu_job 等待 Worker。
 - 研究认领与续租使用 control pool。研究、预计算与旧 monitor rollup 共用重型 SQL 闸门，并发为 1。
 - SQL 期限按 API 3s、data 20s、control 1s 设置。control 锁等待为 250ms。
@@ -109,15 +109,15 @@ Caddy → API：鉴权、参数、即时小查询、预计算读取、任务提�
             │
            PG16
             │
-Worker：control pool 1 + data pool 2 + 现有 3 条 LISTEN
-  ├─ collection IO 3
+Worker：control pool 1 + data pool 4 + 现有 3 条 LISTEN
+  ├─ collection IO 默认 3，生产 6
   ├─ translation IO：MTran 默认 8，预热≤1
   ├─ fast CPU 1：采集准备
   ├─ long CPU 1：分析模块与特征
   └─ Rollup / 清理：低优先级分批
 ```
 
-重 SQL 并发为1。另一data连接处理短提交。control连接处理认领、续租与取消。
+重 SQL 并发为1。其余 data 连接处理采集提交与短事务。control连接处理认领、续租与取消。
 
 Node CPU线程采用Piscina薄适配器，保留CpuExecutor.run/stop。fast与long各一个线程，保留资源和受理上界。
 
@@ -153,4 +153,4 @@ Free/Pro/Owner 采集日额度分别为 5,000/10,000/null。所有采集入口�
 6. 预计算首屏 p95≤2s，Feed/内容 p95≤3s，混合请求 p95≤8s。
 7. 混合负载维持零 5xx 与有界 RSS。
 
-具体文件、迁移、回退和阶段门禁见 [V3 总方案](plans/backend-consolidation-v3.md)。前端由用户在后端验收后主导重构。
+具体文件、迁移、回退和阶段门禁见 [V3 总方案](plans/backend-consolidation-v3.md)。前端消费路径见 [RFrontend](plans/rfrontend.md)。

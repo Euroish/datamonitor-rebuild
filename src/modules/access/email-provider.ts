@@ -40,12 +40,12 @@ export function accountEmailProvider(env: NodeJS.ProcessEnv, origin: string, req
         const link = new URL("/account/confirm", url.origin);
         link.hash = new URLSearchParams({ purpose, token }).toString();
         const subjects = {
-          register: "Create your SIFTLINE account / 创建 SIFTLINE 账户",
-          verify: "Verify your SIFTLINE email / 验证 SIFTLINE 邮箱",
-          reset: "Reset your SIFTLINE password / 重置 SIFTLINE 密码",
+          register: "Create your Openfield account / 创建 Openfield 账户",
+          verify: "Verify your Openfield email / 验证 Openfield 邮箱",
+          reset: "Reset your Openfield password / 重置 Openfield 密码",
         };
         const text = purpose === "register"
-          ? `Your SIFTLINE verification code / SIFTLINE 注册验证码：${token}\n\nValid for 15 minutes. Ignore this message if you did not request it.\n验证码 15 分钟内有效。如非本人操作，请忽略此邮件。`
+          ? `Your Openfield verification code / Openfield 注册验证码：${token}\n\nValid for 15 minutes. Ignore this message if you did not request it.\n验证码 15 分钟内有效。如非本人操作，请忽略此邮件。`
           : `${link.href}\n\nThis link expires in 15 minutes. Ignore this message if you did not request it.\n链接 15 分钟内有效。如非本人操作，请忽略此邮件。`;
         const response = await request("https://api.resend.com/emails", {
           method: "POST",

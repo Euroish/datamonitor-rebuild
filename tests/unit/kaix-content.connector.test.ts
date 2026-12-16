@@ -95,6 +95,14 @@ const post = (id: string, overrides: Partial<typeof root> & { score?: number; nu
   ({ ...root, id, fullName: `t3_${id}`, score: 10, numComments: 0, ...overrides });
 const bounds = { from: "2026-08-18T12:00:00.000Z", to: now };
 
+test("Kaix forwards the reserved USD charge on start only", async () => {
+  const f = fixture([receipt("SUCCEEDED"), [root]]);
+  await f.connector.collectPage({ ...bounds, source: sourceFixture(), limit: 5, checkpoint: null,
+    execution: { ...f.execution(), state: { phase: "starting", maxTotalChargeUsd: "1.250000" } } });
+  assert.equal(f.requests[0].url.searchParams.get("maxTotalChargeUsd"), "1.250000");
+  assert.equal(f.requests[1].url.searchParams.has("maxTotalChargeUsd"), false);
+});
+
 test("comment score filtering is independent of post thresholds, including staged hydration", async () => {
   const replies = [
     { ...comment, id: "low", fullName: "t1_low", score: 9 },

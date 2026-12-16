@@ -254,6 +254,7 @@ export class BlueskyAppViewContentConnector implements ContentProvider {
       );
     const fetchedAt = this.now(),
       items = new Map<string, CollectedContent>();
+    let parsedValid = 0, filteredOutOfWindow = 0;
     for (const value of body.feed) {
       const entry = object(value),
         post = object(entry?.post),
@@ -270,18 +271,26 @@ export class BlueskyAppViewContentConnector implements ContentProvider {
           false,
         );
       const item = this.normalize(post, request.source.id, fetchedAt);
+      parsedValid++;
       if (
         !item.publishedAt ||
         (Date.parse(item.publishedAt) >= from &&
           Date.parse(item.publishedAt) < to)
       )
         items.set(item.externalId, item);
+      else filteredOutOfWindow++;
     }
     const unknownDates = [...items.values()].some(
       (item) => item.publishedAt === null,
     );
     return {
       items: [...items.values()],
+      diagnostics: {
+        rawScanned: body.feed.length, parsedValid, filteredOutOfWindow,
+        inWindowMatched: parsedValid - filteredOutOfWindow,
+        duplicatesSkipped: parsedValid - filteredOutOfWindow - items.size,
+        overflowCount: 0, timeWindowMode: "post_filter",
+      },
       nextCheckpoint: body.cursor
         ? ({ version: 1, scope, cursor: body.cursor } as JsonValue)
         : null,

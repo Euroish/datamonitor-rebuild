@@ -16,6 +16,29 @@ const env = { SOURCE_NETWORK_ENABLED: "true" };
 const source = (target: CollectionSource["target"], contentKind: CollectionSource["contentKind"]) =>
   ({ id: "00000000-0000-4000-8000-000000000001", target, contentKind }) as CollectionSource;
 
+test("large feed descriptions preserve a bounded lead, the next entry and image version changes", async () => {
+  const url = "https://fixture.example/feed";
+  let size = 320;
+  const feed = webSource("feed", env, async () => ({status:200,body:
+    `<rss xmlns:media="http://search.yahoo.com/mrss/"><channel>
+       <item><title>Advisory</title><description>Lead ${"x".repeat(1100000)}</description>
+       <link>https://fixture.example/first</link><pubDate>Sun, 15 Nov 2026 13:00:00 GMT</pubDate></item>
+       <item><title>Video</title><link>https://fixture.example/video</link>
+       <media:thumbnail url="https://fixture.example/p.jpg" width="${size}"/></item>
+     </channel></rss>` }));
+  const input = { ...request, source:source({type:"feed", url},"article") };
+  const first = await feed.collectPage(input);
+  assert.equal(first.items.length,2);
+  assert.match(first.items[0].text!, /^Lead /);
+  assert.ok(first.items[0].text!.length < 65536);
+  const details = first.items[0].platformDetails;
+  assert.equal(details.platform, "web");
+  assert.equal(details.textCompleteness, "summary");
+  size = 640;
+  const second = await feed.collectPage(input);
+  assert.notEqual(first.items[1].observation.evidenceKey,second.items[1].observation.evidenceKey);
+});
+
 test("feed revalidates a moving window and reloads a truncated snapshot", async () => {
   const url = "https://fixture.example/feed";
   const xml = `<rss version="2.0"><channel><title>Fixture</title><link>${url}</link><description>Test</description>

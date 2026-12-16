@@ -22,7 +22,7 @@ import {
   getIntelligenceOpsSummary,
   reconcileAdminMonitor,
 } from "./admin-ops";
-import { listOpenTopics, readOpenTopic } from "./open-topics";
+import { listOpenTopics, readOpenTopic, readOpenCommunities } from "./open-topics";
 import {
   createMonitor, deleteMonitor, estimateMonitorRun, listLegacyMonitorSources, listMonitors,
   loadMonitor, previewMonitorPlan, reconcileLegacyMonitorSource, triggerMonitorCollect, updateMonitor, type AssertWritableProjectFn,
@@ -102,11 +102,14 @@ export async function intelligenceRoutes(
     { config: readAuth, schema: { params: AuthorProfileParams, querystring: AuthorProfileQuery } },
     (request) => getTrackedAuthorProfile(pool, request.actor!, request.params.platform, request.params.handle, request.query));
   api.get("/v1/intelligence/communities",
-    { config: readAuth, schema: { querystring: CommunityListQuery } },
-    (request) => readCommunityDirectory(pool,request.actor!,{...request.query,days:Number((request.query.window??'30d').slice(0,-1))}));
+    { config: {auth:{access:'public_read',machineScope:'read'}}, schema: { querystring: CommunityListQuery } },
+    (request) => request.actor!.userId==='00000000-0000-0000-0000-000000000000'
+      ? readOpenCommunities(pool,request.query)
+      : readCommunityDirectory(pool,request.actor!,{...request.query,days:Number((request.query.window??'30d').slice(0,-1))}));
   api.get("/v1/intelligence/communities/:subreddit",
-    { config: readAuth, schema: { params: CommunityParams, querystring: CommunityDeepDiveQuery } },
+    { config: {auth:{access:'public_read',machineScope:'read'}}, schema: { params: CommunityParams, querystring: CommunityDeepDiveQuery } },
     (request) => {
+      if(request.actor!.userId==='00000000-0000-0000-0000-000000000000') return readOpenCommunities(pool,{community:request.params.subreddit.replace(/^r\//i,'').toLowerCase(),days:request.query.window?Number(request.query.window.slice(0,-1)):request.query.days});
       if(request.query.window){if(request.query.monitorId)fail(422,'Use analytics/query for a community/monitor intersection');
         return readPrecomputedOverview(pool,request.actor!,'community',request.params.subreddit.replace(/^r\//i,'').toLowerCase(),Number(request.query.window.slice(0,-1)));}
       return getCommunityDeepDive(pool, request.actor!, request.params.subreddit, request.query);

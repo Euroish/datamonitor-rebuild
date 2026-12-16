@@ -68,7 +68,9 @@ export class ApifyClient {
         actor, build, input, options.sourceRevision,
       ) });
       const url = new URL(start ? `https://api.apify.com/v2/acts/${actor}/runs` : `https://api.apify.com/v2/actor-runs/${oldId}`);
-      if (start) url.search = new URLSearchParams({ ...(build ? { build } : {}), waitForFinish: "0", restartOnError: "false" }).toString();
+      if (start) url.search = new URLSearchParams({ ...(build ? { build } : {}),
+        ...(actor === "kaix~reddit-scraper" && typeof saved?.maxTotalChargeUsd === "string" ? { maxTotalChargeUsd: saved.maxTotalChargeUsd } : {}),
+        waitForFinish: "0", restartOnError: "false" }).toString();
       const response = await this.json(url, start ? { method: "POST", body: JSON.stringify(input) } : {},
         signal, start ? 65_000 : 20_000, start);
       const envelope = response && typeof response === "object" && !Array.isArray(response) ? response as Record<string, unknown> : null;

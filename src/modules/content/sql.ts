@@ -50,6 +50,14 @@ const promotedReplacementColumns = [
 ];
 const preservedColumns = ["url", "permalink", "language", "created_at_source"];
 // Multiple discovery channels can carry the same version of an article.
+// Link aggregators timestamp the discussion, not the publication. Keep the
+// richer article intact; discovery and observation still use the incoming feed.
+const articleQuality = (row: "content" | "EXCLUDED") => `CASE
+  WHEN ${row}.body_text IS NULL OR left(${row}.body_text, 256) ~* '^(comments[[:space:]]*$|article url: https?://[^ ]+ comments url: )' THEN 0
+  WHEN ${row}.platform_details->>'textCompleteness'='full' THEN 2 ELSE 1 END`;
+const weakerDiscovery = `content.kind='article' AND content.availability='available' AND EXCLUDED.availability='available'
+  AND content.platform_details->>'feedUrl' IS DISTINCT FROM EXCLUDED.platform_details->>'feedUrl'
+  AND (${articleQuality("EXCLUDED")}) < (${articleQuality("content")})`;
 const sameVersionConflict = `EXCLUDED.content_evidence_key=content.content_evidence_key
   AND EXCLUDED.content_observed_at IS NOT DISTINCT FROM content.content_observed_at
   AND (EXCLUDED.availability<>content.availability
@@ -258,7 +266,7 @@ export async function commitContentBatch(
     FROM input
     ORDER BY (v->>'kind') COLLATE "C",(v->>'externalId') COLLATE "C"
     ON CONFLICT(source_id,kind,external_id) DO UPDATE SET ${assignments}
-    WHERE NOT (${sameVersionConflict}) AND ((${changed})
+    WHERE NOT (${sameVersionConflict}) AND NOT (${weakerDiscovery}) AND ((${changed})
       OR EXCLUDED.first_seen_at<content.first_seen_at OR EXCLUDED.last_seen_at>content.last_seen_at+interval '6 hours')
     RETURNING content.*,(xmax=0) AS inserted
     ) SELECT w.id,w.kind,w.external_id,w.title,w.body_text,w.inserted,
@@ -344,7 +352,9 @@ export function contentFromRow(
     ...(row.context_missing === undefined ? {} : { contextMissing: row.context_missing }),
     media: row.content_media,
     platformDetails: row.platform_details,
-    textState: !hasText ? "missing" : row.platform_details?.textCompleteness === "summary" ? "summary" : "full",
+    textState: !hasText ? "missing" : row.platform === 'web'
+      ? row.platform_details?.textCompleteness === 'full' ? 'full' : 'summary'
+      : 'full',
     observations: row.observations ?? [],
   };
 }

@@ -2,7 +2,11 @@ import sax from 'sax';
 import { FeedFormatError } from '../shared/content-provider.interface';
 
 type Attrs = { $: Record<string,string> };
+const entryLimit = 2 * 1024 * 1024;
+const bodyLimit = 512 * 1024;
+const leadLimit = 32 * 1024;
 type XmlItem = {
+  shortened?: boolean;
   title?:string; link?:string; guid?:string; creator?:string; content?:string; contentEncoded?:string;
   summary?:string; published?:string; updated?:string; pubDate?:string; dcDate?:string;
   mediaThumbnail:Attrs[]; mediaContent:Attrs[]; enclosure?:Record<string,string>;
@@ -40,13 +44,22 @@ export function feedXml() {
       }
     }
   };
-  parser.ontext=parser.oncdata=t=>{if(field)value+=t;};
+  parser.ontext=parser.oncdata=t=>{
+    if (!field || !item) return;
+    if (['content','content:encoded','description','summary','media:description'].includes(field) &&
+        (item.shortened || value.length + t.length > bodyLimit)) {
+      // Preserve the lead and keep parsing metadata and following entries.
+      item.shortened = true;
+      if (value.length < leadLimit) value += t.slice(0,leadLimit-value.length);
+      value = value.slice(0,leadLimit).replace(/[\uD800-\uDBFF]$/, '');
+    } else value += t;
+  };
   parser.onclosetag=()=>{
     if(item && path.length===fieldDepth){const v=value.trim();if(v){if(field==='link')item.link=v;else item[fields[field]]=v;}field='';fieldDepth=0;value='';}
-    if(entryDepth===path.length){if(parser.position-start>1024*1024)bad('Feed entry exceeds size limit');if(item)items.push(item);item=undefined;entryDepth=0;}
+    if(entryDepth===path.length){if(parser.position-start>entryLimit)bad('Feed entry exceeds size limit');if(item)items.push(item);item=undefined;entryDepth=0;}
     path.pop();
   };
   return {items,get truncated(){return count>items.length;},get count(){return count;},write(chunk:string){
-    for(let i=0;i<chunk.length;i+=8192){parser.write(chunk.slice(i,i+8192));if(entryDepth && parser.position-start>1024*1024)bad('Feed entry exceeds size limit');}
+    for(let i=0;i<chunk.length;i+=8192){parser.write(chunk.slice(i,i+8192));if(entryDepth && parser.position-start>entryLimit)bad('Feed entry exceeds size limit');}
   },end(){parser.close();if(!root)bad('Expected a valid RSS or Atom feed');}};
 }

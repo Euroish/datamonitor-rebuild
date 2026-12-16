@@ -249,6 +249,21 @@ test("on-demand collection preserves project and batch visibility through publis
   assert.equal(collectRes.statusCode, 200, collectRes.body);
   const { jobId, sourceId: onDemandSourceId } = collectRes.json<{ jobId: string; sourceId: string }>();
   assert.ok(jobId && onDemandSourceId);
+  const unauthorizedPurchase = await app.inject({
+    method: "POST", url: "/v1/research/collection-plans/approve-once",
+    headers: { ...viewerAHeaders, "idempotency-key": randomUUID() },
+    payload: { sourceId: onDemandSourceId, sourceRevision: 1, maximumUsd: "1.250000", from: fromIso, to: toIso, limit: 10 },
+  });
+  assert.equal(unauthorizedPurchase.statusCode, 403);
+  assert.equal((await app.inject({ url: "/v1/sources/purchases", headers: viewerAHeaders })).statusCode, 403);
+
+  // A past upstream failure remains diagnostic history, not a permanent collection lock.
+  await db.pool.query(`UPDATE collection_source SET health='{"lastError":"HTTP 403"}' WHERE id=$1`, [onDemandSourceId]);
+  const recovered = await app.inject({ method: "POST", url: "/v1/research/collection-plans/preview", headers: viewerAHeaders,
+    payload: { sourceId: onDemandSourceId, from: fromIso, to: toIso, limit: 10 } });
+  assert.equal(recovered.statusCode, 200, recovered.body);
+  assert.equal(recovered.json().matchedSource?.id, onDemandSourceId);
+  assert.equal(recovered.json().executable, true, recovered.body);
 
   // Worker runs the job, merges queryHints onto in-memory target, attaches private batch to projA1
   assert.equal(await workOnce(db.pool, [kaixActive], undefined, undefined, { onProjectBatchCommitted: attachBatchToProjectInTx }), true);
@@ -263,6 +278,9 @@ test("on-demand collection preserves project and batch visibility through publis
   assert.equal(batchesA1.length, 1, JSON.stringify({ jobRow, batchesA1 }));
   assert.equal(batchesA1[0].visibility, "private");
   const batchId = batchesA1[0].batchId;
+  const projectChange = await app.inject({ method: "PATCH", headers: viewerAHeaders,
+    url: "/v1/me/batches/" + batchId, payload: { visibility: "shared" } });
+  assert.equal(projectChange.statusCode, 404, projectChange.body);
 
   // 3. Full Project Export (T06 B07): CSV and JSON on projA1
   const exportCsv = await app.inject({
@@ -446,6 +464,23 @@ test("on-demand collection preserves project and batch visibility through publis
     assert.equal((await read("/v1/content")).json().items.length, 1);
     assert.equal((await read(facets)).json().count, 1);
     assert.equal((await read("/v1/content", viewerAHeaders)).json().items.length, 0);
+    assert.equal((await read(facets, viewerAHeaders)).json().count, 0);
+
+    const mine = await app.inject({ headers, url: "/v1/quotas/summary?mine=true" });
+    assert.equal(mine.json().effectivePolicy.maxBatchLimit, 10);
+    assert.equal(mine.json().myUsage.resourcesReserved, 10);
+    const myBatch = async () => (await app.inject({ method: "GET", headers,
+      url: "/v1/batches?mine=true&jobId=" + first.json().jobId })).json().batches[0];
+    const own = await myBatch();
+    assert.equal(own.canManage, true);
+    const change = (actorHeaders: typeof headers, patch: object) => app.inject({ method: "PATCH", headers: actorHeaders,
+      url: "/v1/me/batches/" + own.id, payload: patch });
+    const published = await change(headers, { label: "My keyword study", visibility: "shared" });
+    assert.equal(published.statusCode, 200, published.body);
+    assert.equal((await myBatch()).label, "My keyword study");
+    assert.equal((await read(facets, viewerAHeaders)).json().count, 1);
+    assert.equal((await change(viewerAHeaders, { visibility: "private" })).statusCode, 404);
+    assert.equal((await change(headers, { visibility: "private" })).statusCode, 200);
     assert.equal((await read(facets, viewerAHeaders)).json().count, 0);
   });
 

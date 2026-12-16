@@ -57,6 +57,8 @@ export {
 export { pruneCollectionJobs, readCollectionWorkerHealth, startWorker } from "./dispatch";
 
 export { batchMembership, contentVisibility, createSnapshotBatch, loadAuthorizedBatches, lockCollectionSources, tryLockCollectionSource } from "./batches";
+export { purchaseAdmission } from './purchase-budget';
+export { automaticRestriction, readAutomaticCollectionPolicy } from './worker-capabilities';
 export { assignScheduledBillingPrincipal, assertBrowserExportAllowed, checkAndDebitViewerQuota, loadEffectivePolicyForUser } from "./policy";
 export {
   listUserRssSubscriptions,

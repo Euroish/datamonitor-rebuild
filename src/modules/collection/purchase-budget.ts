@@ -1,19 +1,52 @@
-import type { PoolClient } from 'pg';
-import type { ProviderCredentialVendor } from '../../connectors/shared/content-provider.interface';
+import type { Pool, PoolClient } from 'pg';
+import { providerCredentialVendor } from './provider-registry';
+import type { ContentProvider } from '../../connectors/shared/content-provider.interface';
 
-// The account lock serializes both actors using the same installed credential.
-// Read utilization in a second statement so a waiter sees its predecessor's commit.
-export async function quotePurchase(db:PoolClient,provider:string,account:ProviderCredentialVendor,resources:number){
-  const {rows:[price]}=await db.query<{unit:string;maximum:string;daily_limit:string}>(`SELECT a.unit,a.daily_limit,(p.fixed_upper+p.resource_upper*$3::int) maximum
+type Quote = { account: string; unit: string; maximum: string; batchId?: string; actorChargeMaximum?: string };
+export async function purchaseAdmission(db: Pool | PoolClient, provider: string, resources: number, options: {
+  starts?: number; quoteNewBatch?: boolean; lock?: boolean; sourceId?: string; jobId?: string; batchId?: string | null; providers?: readonly ContentProvider[];
+} = {}): Promise<{ quote: Quote | null; blocker: string | null }> {
+  const account = providerCredentialVendor(provider, options.providers);
+  if (!account) return { quote: null, blocker: options.batchId ? 'Purchase batch requires a billable provider' : null };
+  if (options.sourceId && (await db.query(`SELECT 1 FROM source_collection_job
+    WHERE collection_source_id=$1 AND ($2::uuid IS NULL OR id<>$2)
+      AND provider_state->>'phase' IN ('starting','unknown') LIMIT 1`, [options.sourceId, options.jobId ?? null])).rowCount) {
+    return { quote: null, blocker: 'Source has an unresolved paid request; reconcile the original receipt' };
+  }
+  // Preview uses the same price and spend calculation without taking locks or reserving spend.
+  // Dispatch locks the account before reading utilization in a second statement.
+  const { rows: [price] } = await db.query<{ unit: string; maximum: string; daily_limit: string; actor_charge_maximum: string | null; batch_only: boolean }>(`SELECT a.unit,a.daily_limit,p.batch_only,
+    (p.fixed_upper*$4::int+p.resource_upper*$3::int) maximum,
+    NULLIF((p.fixed_upper-p.platform_overhead_upper)*$4::int+p.resource_upper*$3::int,0) actor_charge_maximum
     FROM source_billing_price p JOIN source_billing_account a USING(account)
-    WHERE p.provider=$1 AND a.account=$2 FOR UPDATE OF a FOR SHARE OF p`,[provider,account,resources]);
-  if(!price)return null;
-  const {rows:[budget]}=await db.query<{available:boolean}>(`SELECT COALESCE(sum(COALESCE(actual,reserved)),0)+$2::numeric <= $3::numeric available
-    FROM source_purchase_receipt WHERE account=$1 AND (actual IS NULL OR day=(now() AT TIME ZONE 'UTC')::date)`,[account,price.maximum,price.daily_limit]);
-  return budget.available?{account,unit:price.unit,maximum:price.maximum}:null;
+    WHERE p.provider=$1 AND a.account=$2${options.lock ? ' FOR UPDATE OF a FOR SHARE OF p' : ''}`,
+  [provider, account, resources, options.starts ?? 1]);
+  if (!price) return { quote: null, blocker: `Provider ${provider} requires an approved tariff and account spend budget` };
+  if (price.batch_only && !options.batchId && !options.quoteNewBatch) return { quote: null, blocker: `Provider ${provider} requires an approved purchase batch` };
+  const { rows: [budget] } = await db.query<{ available: boolean }>(`SELECT COALESCE(sum(COALESCE(actual,reserved)),0)+$2::numeric <= $3::numeric available
+    FROM source_purchase_receipt WHERE account=$1 AND (actual IS NULL OR day=(now() AT TIME ZONE 'UTC')::date)`, [account, price.maximum, price.daily_limit]);
+  if (!budget.available) return { quote: null, blocker: `Provider ${provider} account spend budget is exhausted (including unsettled reservations)` };
+  const quote: Quote = { account, unit: price.unit, maximum: price.maximum };
+  if (options.batchId || options.quoteNewBatch) {
+    if (provider !== 'kaix' || price.unit !== 'USD' || !price.actor_charge_maximum) {
+      return { quote: null, blocker: 'Purchase batch requires a Kaix USD tariff with a platform fee allowance and positive Actor cap' };
+    }
+    if (!options.batchId) return { quote: { ...quote, actorChargeMaximum: price.actor_charge_maximum }, blocker: null };
+    const { rows: [batch] } = await db.query<{ limit_usd: string }>(`SELECT limit_usd FROM source_purchase_batch
+      WHERE id=$1 AND provider=$2${options.lock ? ' FOR UPDATE' : ''}`, [options.batchId, provider]);
+    if (!batch) return { quote: null, blocker: 'Purchase batch does not authorize this provider' };
+    // No day predicate: settled spend and unresolved reservations survive midnight.
+    const { rows: [remaining] } = await db.query<{ available: boolean }>(`SELECT
+      COALESCE(sum(COALESCE(actual,reserved)),0)+$2::numeric <= $3::numeric available
+      FROM source_purchase_receipt WHERE purchase_batch_id=$1`, [options.batchId, price.maximum, batch.limit_usd]);
+    if (!remaining.available) return { quote: null, blocker: 'Purchase batch lifetime spend budget is exhausted (including unsettled reservations)' };
+    quote.batchId = options.batchId;
+    quote.actorChargeMaximum = price.actor_charge_maximum;
+  }
+  return { quote, blocker: null };
 }
 
-export async function recordPurchase(db:PoolClient,dispatchId:string,jobId:string,provider:string,quote:NonNullable<Awaited<ReturnType<typeof quotePurchase>>>){
-  await db.query(`INSERT INTO source_purchase_receipt(dispatch_id,job_id,provider,account,unit,day,estimated,reserved)
-    VALUES($1,$2,$3,$4,$5,(now() AT TIME ZONE 'UTC')::date,$6,$6)`,[dispatchId,jobId,provider,quote.account,quote.unit,quote.maximum]);
+export async function recordPurchase(db: PoolClient, dispatchId: string, jobId: string, provider: string, quote: Quote) {
+  await db.query(`INSERT INTO source_purchase_receipt(dispatch_id,job_id,provider,account,unit,day,estimated,reserved,purchase_batch_id)
+    VALUES($1,$2,$3,$4,$5,(now() AT TIME ZONE 'UTC')::date,$6,$6,$7)`, [dispatchId,jobId,provider,quote.account,quote.unit,quote.maximum,quote.batchId ?? null]);
 }

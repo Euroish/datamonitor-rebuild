@@ -63,7 +63,7 @@ function readCursor(raw: string, expected: string) {
 // canonical fields can be filled by another source, provider or private batch.
 async function queryTopics(pool: Pool, options: {
   slug: string | null; after: string | null; topicLimit: number; window: Window; filters: Filters;
-  cursor: { id: string; time: string } | null; pageSize: number; details: boolean;
+  cursor: { id: string; time: string } | null; pageSize: number; details: boolean; communityView?: boolean;
 }): Promise<Row[]> {
   const { rows } = await pool.query<Row>(`
     WITH input AS (
@@ -71,7 +71,7 @@ async function queryTopics(pool: Pool, options: {
         $5::text community, $6::timestamptz cursor_at, $7::uuid cursor_id,
         $8::int page_size, $9::text after_slug, $10::int topic_limit, $11::boolean details
     ), topics AS MATERIALIZED (
-      SELECT t.slug,t.question,t.monitor_id,m.enabled FROM intel_open_topic t
+      SELECT CASE WHEN $12::boolean THEN 'communities' ELSE t.slug END slug,t.slug policy_slug,t.question,t.monitor_id,m.enabled FROM intel_open_topic t
       JOIN intel_monitor m ON m.id=t.monitor_id CROSS JOIN input i
       WHERE t.published AND (i.slug IS NULL OR t.slug=i.slug)
         AND (i.slug IS NOT NULL OR i.after_slug IS NULL OR t.slug>i.after_slug)
@@ -79,7 +79,7 @@ async function queryTopics(pool: Pool, options: {
     ), sources AS MATERIALIZED (
       SELECT t.slug,os.collection_source_id,os.allowed_providers,os.allow_title,os.allow_excerpt,os.allow_url,os.allow_community,
         cs.state,cs.automatic_collection_blocked,cs.last_success_at
-      FROM topics t JOIN intel_open_topic_source os ON os.topic_slug=t.slug AND os.enabled AND cardinality(os.allowed_providers)>0
+      FROM topics t JOIN intel_open_topic_source os ON os.topic_slug=t.policy_slug AND os.enabled AND cardinality(os.allowed_providers)>0
       JOIN intel_monitor_source ms ON ms.monitor_id=t.monitor_id AND ms.collection_source_id=os.collection_source_id
       JOIN collection_source cs ON cs.id=os.collection_source_id AND cs.feed_lane='monitor_only'
     ), eligible AS MATERIALIZED (
@@ -90,6 +90,11 @@ async function queryTopics(pool: Pool, options: {
       FROM sources s JOIN content_discovery d ON d.collection_source_id=s.collection_source_id
       JOIN content c ON c.id=d.content_id JOIN source p ON p.id=c.source_id CROSS JOIN input i
       WHERE c.kind='post' AND c.availability='available'
+        AND (NOT $12::boolean OR (p.code='reddit' AND EXISTS (
+          SELECT 1 FROM content_discovery direct JOIN collection_source cs ON cs.id=direct.collection_source_id
+          JOIN sources permitted ON permitted.collection_source_id=cs.id AND permitted.slug=s.slug
+          WHERE direct.content_id=c.id AND cs.target->>'type'='community'
+            AND lower(cs.target->>'community')=lower(c.community_name))))
         AND (c.created_at_source IS NULL OR (c.created_at_source>=i.from_at AND c.created_at_source<i.to_at))
         AND NOT EXISTS (
           SELECT 1 FROM content_discovery other
@@ -127,14 +132,14 @@ async function queryTopics(pool: Pool, options: {
         CASE WHEN e.allow_title AND char_length(e.title)<=500 AND doc.title_length<=500 THEN e.title END public_title
       FROM eligible e CROSS JOIN input i
       LEFT JOIN public_content_search_document doc ON doc.content_id=e.id
-      WHERE e.event_at>=i.from_at AND e.event_at<i.to_at
+      WHERE e.event_at>=i.from_at AND e.event_at<i.to_at AND (NOT $12::boolean OR e.allow_community)
         AND (i.term IS NULL OR (e.allow_title AND char_length(e.title)<=500 AND doc.title_length<=500
           AND e.title !~ '[<&]'
           AND position(i.term in btrim(regexp_replace(lower(normalize(e.title,NFKC)),'[[:space:]]+',' ','g')))>0
           AND position(i.term in substring(doc.search_text from 1 for doc.title_length))>0))
         AND (i.community IS NULL OR (e.allow_community AND left(e.community_name,120)=i.community))
     )
-    SELECT t.slug,t.question,NOT t.enabled monitor_paused,NOW() as_of,
+    SELECT DISTINCT ON (t.slug) t.slug,t.question,NOT t.enabled monitor_paused,NOW() as_of,
       (SELECT count(*)::int FROM filtered f WHERE f.slug=t.slug) sample_size,
       (SELECT count(*)::int FROM sources s WHERE s.slug=t.slug) authorized_sources,
       (SELECT count(*)::int FROM sources s WHERE s.slug=t.slug AND s.state='active') active_sources,
@@ -162,7 +167,7 @@ async function queryTopics(pool: Pool, options: {
     FROM topics t CROSS JOIN input i ORDER BY t.slug`, [
     options.slug, options.window.from, options.window.to, options.filters.query, options.filters.community,
     options.cursor?.time ?? null, options.cursor?.id ?? null, options.pageSize,
-    options.after, options.topicLimit, options.details,
+    options.after, options.topicLimit, options.details, options.communityView ?? false,
   ]);
   return rows;
 }
@@ -188,6 +193,22 @@ function safeUrl(value: string | null) {
     const url = new URL(value);
     return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password ? url.href : null;
   } catch { return null; }
+}
+
+export async function readOpenCommunities(pool: Pool, input: { community?: string; search?: string; after?: string; limit?: number; days?: number }) {
+  const to = new Date().toISOString();
+  const window = { from: input.community ? new Date(Date.parse(to)-(input.days ?? 30)*DAY).toISOString() : '1970-01-01T00:00:00.000Z', to };
+  const [row] = await queryTopics(pool, { slug: null, after: null, topicLimit: 1000, window,
+    filters: { query: null, community: input.community ?? null }, cursor: null, pageSize: 30, details: true, communityView: true });
+  if (input.community) {
+    if (!row?.sample_size) fail(404, 'Published community sample not found');
+    return { subreddit: input.community, window, public: true, buckets: row.buckets,
+      evidence: row.evidence.slice(0,30).map(item => ({ id: item.id, title: safeText(item.title,500), excerpt: safeText(item.excerpt,220), url: safeUrl(item.url), community: item.community, eventAt: item.eventAt })) };
+  }
+  const names = (row?.communities ?? []).flatMap(c => c.community ? [c.community.toLowerCase()] : [])
+    .filter(name => name > (input.after ?? '') && name.includes((input.search ?? '').toLowerCase())).sort();
+  const selected = names.slice(0,input.limit ?? 100);
+  return { items: selected.map(subreddit => ({ subreddit, collectionState: 'published' })), nextCursor: names.length > selected.length ? selected.at(-1) : null };
 }
 
 export async function listOpenTopics(pool: Pool, query: { after?: string; limit?: number }) {

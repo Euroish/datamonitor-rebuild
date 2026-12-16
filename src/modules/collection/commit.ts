@@ -24,8 +24,11 @@ function computeNextScheduleInterval(
 ) {
   const cadence = schedule.cadenceSeconds ?? 3600;
   const previous = schedule.intervalSeconds ?? cadence;
+  // AppView cursors point into account history, even for a quiet recent window.
+  // A bounded snapshot must not halve the interval on every scheduled run.
+  if (!page.exhausted && (job.provider === "feed" || job.provider === "bluesky_appview")) return cadence;
   if (page.warning || job.provider === "newsnow") return cadence;
-  if (!page.exhausted) return job.provider === "feed" ? cadence : Math.max(120, Math.floor(previous / 2));
+  if (!page.exhausted) return Math.max(120, Math.floor(previous / 2));
   if (page.notModified || job.records_inserted + addedCount === 0) {
     if (job.provider === "feed" || job.provider === "bluesky_appview") return Math.min(Math.max(cadence, 86400), Math.ceil(previous * 1.5));
     return Math.min(Math.max(cadence, 14400), Math.ceil(previous * 1.25));

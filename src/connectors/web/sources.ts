@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { load } from "cheerio";
 import Parser from "rss-parser";
 import { feedXml } from "./feed-xml";
+import { feedTextCompleteness } from './feed-completeness';
 import type { JsonValue } from "../../../packages/contracts/src/common";
 import { SourceTarget } from "../../../packages/contracts/src/collection";
 import type { webBoards } from "../../../packages/contracts/src/web-boards";
@@ -216,11 +217,13 @@ function article(input: {
     ...input.metrics,
   };
   const primaryImage: ExtractedWebImage | undefined = input.image ?? (input.thumbnail ? { url: input.thumbnail } : undefined);
+  const imageDetails = primaryImage && (primaryImage.width != null || primaryImage.height != null || primaryImage.altText)
+    ? [primaryImage.width ?? null, primaryImage.height ?? null, primaryImage.altText ?? null] : [];
   const evidence = input.rank !== undefined || Object.keys(metrics).length > 0
-    ? JSON.stringify([externalId, snapshot, metrics, input.title, input.text, input.publishedAt, input.author, channel, textCompleteness])
+    ? JSON.stringify([externalId, snapshot, metrics, input.title, input.text, input.publishedAt, input.author, channel, textCompleteness, ...(primaryImage ? [primaryImage.url, ...imageDetails] : [])])
     : JSON.stringify([
         externalId, input.title, input.text, input.publishedAt, input.author, channel, textCompleteness,
-        ...(primaryImage ? [primaryImage.url] : []),
+        ...(primaryImage ? [primaryImage.url, ...imageDetails] : []),
         ...(input.relatedUrl ? [input.relatedUrl] : []),
       ]);
   return {
@@ -448,7 +451,7 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
               publishedAt: parseFeedPublishedAt(entry, nowMs),
               author: entry.creator,
               summary: entry.contentEncoded ?? entry.content ?? entry.summary,
-              textCompleteness: entry.contentEncoded ? 'full' : 'summary',
+              textCompleteness: entry.shortened ? "summary" : feedTextCompleteness(url.href, entry.contentEncoded),
               image,
               thumbnail: image?.url,
             };

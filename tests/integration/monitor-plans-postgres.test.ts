@@ -46,6 +46,14 @@ test("monitor plan preview and creation use the same normalized sources without 
   assert.equal(plan.sources[0].scheduled.systemResources, 51);
   assert.equal(plan.sources[0].scheduled.providerReady, false);
   assert.ok(plan.blockers.some((reason: string) => reason.includes("budget")));
+  await db.pool.query(`INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state,enabled_providers,automatic_enabled,automatic_source_ids)
+    VALUES('unified-collection',now(),now(),'active','{kaix}',true,'{}')`);
+  const excluded = await app.inject({ method: "POST", url: "/v1/intelligence/monitors/preview", headers, payload: body });
+  assert.ok(excluded.json().blockers.includes("Provider kaix is manual-only on this worker"), excluded.body);
+  assert.equal(excluded.json().sources[0].scheduled.providerReady, false);
+  const manual = await app.inject({ method: "POST", url: "/v1/intelligence/monitors/preview", headers, payload: { ...body, enabled: false } });
+  assert.deepEqual(manual.json().blockers, []);
+  await db.pool.query("DELETE FROM source_worker_heartbeat WHERE id='unified-collection'");
   const popularPreview = await app.inject({ method: "POST", url: "/v1/intelligence/monitors/preview", headers,
     payload: { ...body, config: { ...body.config, sort: "top" } } });
   assert.equal(popularPreview.statusCode, 200, popularPreview.body);

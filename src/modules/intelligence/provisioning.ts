@@ -5,7 +5,7 @@ import type { SourceInput } from "../../../packages/contracts/src/collection";
 import type { MonitorConfigValue, MonitorKindValue } from "../../../packages/contracts/src/intelligence";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { fail } from "../../shared/errors";
-import { collectionDemand, collectionRequestRestriction, ensureManagedSource, findManagedSource, getGlobalSocialBudget, getProviderDailyUsage, syncManagedMonitorSchedules, validateSource } from "../collection/index";
+import { collectionDemand, collectionRequestRestriction, ensureManagedSource, findManagedSource, getGlobalSocialBudget, getProviderDailyUsage, purchaseAdmission, automaticRestriction, readAutomaticCollectionPolicy, syncManagedMonitorSchedules, validateSource } from "../collection/index";
 import { packXAccountBatches } from "./metrics";
 
 
@@ -249,13 +249,14 @@ export async function estimateMonitorCollection(
     maxCommentsPerPost: number;
   },
 ) {
-  const [usage, globalBudget] = await Promise.all([
-    getProviderDailyUsage(pool, ["kaix", "red_crawler", "twitterapis", "scrapebadger"]),
+  const [usage, globalBudget, worker] = await Promise.all([
+    getProviderDailyUsage(pool, [...new Set(input.sources.map(s=>s.primaryProvider))]),
     getGlobalSocialBudget(pool),
+    readAutomaticCollectionPolicy(pool),
   ]);
   const resourcesToday = usage.reduce((sum, u) => sum + u.resourcesToday, 0);
   const monitorResourcesToday = Math.max(0, input.monitorUsedToday ?? 0);
-  const sources = input.sources.map(source => {
+  const sources = await Promise.all(input.sources.map(async source => {
     const provider = input.providers.find(p => p.capability.provider === source.primaryProvider && p.capability.platform === source.platform);
     const options = { limit: input.limitPerSource, includeComments: input.includeComments, maxCommentsPerPost: input.maxCommentsPerPost };
     const demand = collectionDemand(source.primaryProvider, provider, source.target.type, options);
@@ -267,9 +268,17 @@ export async function estimateMonitorCollection(
     if (source.automaticCollectionBlocked) blockers.push("Source has an unresolved paid request");
     const budget = usage.find(item => item.provider === source.primaryProvider);
     if (!budget?.enabled || !budget.dailyRequests) blockers.push("Provider budget is unavailable");
+    const group = input.sources.filter(s=>s.primaryProvider===source.primaryProvider).map(s=>collectionDemand(s.primaryProvider,provider,s.target.type,options));
+    const purchase = await purchaseAdmission(pool, source.primaryProvider, group.reduce((n,d)=>n+d.systemResources,0), { starts: group.reduce((n,d)=>n+d.requests,0), sourceId: source.id, providers: input.providers });
+    if (purchase.blocker) blockers.push(purchase.blocker);
+    if (worker && !worker.enabled_providers.includes(source.primaryProvider)) blockers.push('Collection worker has disabled this provider');
+    const automaticBlockers = [...blockers];
+    const automaticIssue = automaticRestriction(worker, source.primaryProvider, source.id);
+    if (automaticIssue && !automaticBlockers.includes(automaticIssue.reason)) automaticBlockers.push(automaticIssue.reason);
     return { sourceId: source.id, platform: source.platform, provider: source.primaryProvider, target: source.target,
-      requests: demand.requests, personalResources: demand.personalResources, systemResources: demand.systemResources, blockers };
-  });
+      requests: demand.requests, personalResources: demand.personalResources, systemResources: demand.systemResources, blockers,
+      automaticEligible: automaticBlockers.length===0, automaticBlockers };
+  }));
   const estimatedRequests = sources.reduce((sum, d) => sum + d.requests, 0);
   const estimatedMaxItems = sources.reduce((sum, d) => sum + d.personalResources, 0);
   const estimatedSystemResources = sources.reduce((sum, d) => sum + d.systemResources, 0);

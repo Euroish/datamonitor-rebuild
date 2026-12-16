@@ -16,10 +16,16 @@ const BatchesQuery = Type.Object(
     sourceId: Type.Optional(Id),
     jobId: Type.Optional(Id),
     forProjectId: Type.Optional(Id),
+    mine: Type.Optional(Type.Boolean()),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
   },
   { additionalProperties: false },
 );
+
+// Only completed, standalone browser collections belong to a personal workspace.
+const personalCollection = `j.purpose='collect' AND j.operation='radar' AND j.status='succeeded'
+  AND j.requested_by_client_kind='browser' AND j.requested_by_user_id=cb.created_by_user_id
+  AND j.request_json->>'projectVisibility'='private' AND j.request_json->>'projectId' IS NULL`;
 
 export type RequireWritableProject = (db: Pool | PoolClient, actor: Actor, projectId: string) => Promise<unknown>;
 
@@ -110,6 +116,9 @@ export async function batchRoutes(app: FastifyInstance, pool: Pool, project?: {
     const { rows } = await pool.query<{
       id: string;
       jobId: string | null;
+      jobStatus: string | null;
+      from: string | null;
+      to: string | null;
       sourceId: string;
       sourceLabel: string;
       platform: string;
@@ -121,9 +130,11 @@ export async function batchRoutes(app: FastifyInstance, pool: Pool, project?: {
       visibility: "private" | "shared";
       createdAt: string;
       createdByUserId: string | null;
+      canManage: boolean;
     }>(
       `SELECT cb.id,
               cb.job_id AS "jobId",
+              j.status AS "jobStatus", j.from_at AS "from", j.to_at AS "to",
               cb.collection_source_id AS "sourceId",
               cs.label AS "sourceLabel",
               p.code AS platform,
@@ -134,7 +145,8 @@ export async function batchRoutes(app: FastifyInstance, pool: Pool, project?: {
               cb.item_count AS "itemCount",
               cb.visibility,
               cb.created_at AS "createdAt",
-              cb.created_by_user_id AS "createdByUserId"
+              cb.created_by_user_id AS "createdByUserId",
+              (cb.created_by_user_id=$5 AND ${personalCollection}) IS TRUE AS "canManage"
        FROM collection_batch cb
        JOIN collection_source cs ON cs.id = cb.collection_source_id
        JOIN source p ON p.id = cs.platform_id
@@ -144,6 +156,7 @@ export async function batchRoutes(app: FastifyInstance, pool: Pool, project?: {
          AND ($2::uuid IS NULL OR cb.collection_source_id = $2)
          AND ($3::uuid IS NULL OR cb.job_id = $3)
          AND (NOT $4::boolean OR cb.visibility = 'shared' OR cb.created_by_user_id = $5::uuid)
+         AND (NOT $8::boolean OR cb.created_by_user_id=$5)
          AND ($7::uuid[] IS NULL OR (cs.usage_domain = 'research' AND cb.item_count > 0 AND NOT (cb.id = ANY($7))))
        ORDER BY cb.created_at DESC, cb.id DESC
        LIMIT $6`,
@@ -155,10 +168,40 @@ export async function batchRoutes(app: FastifyInstance, pool: Pool, project?: {
         actor.userId ?? null,
         limit,
         attachedIds,
+        request.query.mine ?? false,
       ],
     );
     return { batches: rows };
   });
+
+  api.patch(
+    "/v1/me/batches/:id",
+    {
+      config: { auth: { access: "viewer_write", browserOnly: true } },
+      schema: { params: ParamsId, body: Type.Object({
+        label: Type.Optional(Type.String({ minLength: 1, maxLength: 140, pattern: "\\S" })),
+        visibility: Type.Optional(BatchVisibilityInput.properties.visibility),
+      }, { minProperties: 1, additionalProperties: false }) },
+    },
+    async ({ actor, params, body }) => transaction(pool, async client => {
+      const { rows: [batch] } = await client.query<{ collection_source_id: string; visibility: string }>(
+        `SELECT cb.collection_source_id,cb.visibility FROM collection_batch cb
+         JOIN source_collection_job j ON j.id=cb.job_id
+         JOIN collection_source cs ON cs.id=cb.collection_source_id
+         WHERE cb.id=$1 AND cb.created_by_user_id=$2 AND cb.discarded_at IS NULL
+           AND ($3::uuid[] IS NULL OR cb.collection_source_id=ANY($3)) AND ${personalCollection}
+         FOR UPDATE OF cs, cb`, [params.id, actor!.userId, actor!.allowedSourceIds]);
+      if (!batch) fail(404, "Batch not found");
+      if (body.visibility && body.visibility !== batch.visibility)
+        await advanceSourceEvidence(client, batch.collection_source_id, false);
+      const { rows: [updated] } = await client.query(
+        `UPDATE collection_batch SET label=COALESCE($2,label),visibility=COALESCE($3,visibility)
+         WHERE id=$1 AND discarded_at IS NULL RETURNING id,label,visibility`,
+        [params.id, body.label?.trim(), body.visibility]);
+      if (!updated) fail(404, "Batch not found");
+      return { batch: updated };
+    }),
+  );
 
   api.patch(
     "/v1/batches/:id/visibility",

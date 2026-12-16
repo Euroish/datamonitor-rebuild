@@ -17,7 +17,7 @@ const tierWeight = { T1: 3, T1_5: 2, T2: 1 };
 type Query = Static<typeof StoryQuery>;
 type Row = {
   id: string; platform: StoryEvidence["platform"]; title: string; url: string | null;
-  excerpt: string | null; author: ContentAuthor | null; language: string | null; links: string[];
+  excerpt: string | null; full_text: boolean; author: ContentAuthor | null; language: string | null; links: string[];
   thumbnail: string | null; published_at: Date | null; event_at: Date; first_fetched_at: Date;
   source_id: string; label: string; source_group: string; tier: StoryEvidence["tier"]; publisher: string | null; participant: string; comparable: boolean;
 };
@@ -64,6 +64,7 @@ type Entry = StoryTitle & {
   time: number;
   excerpt: string | null;
   english: boolean;
+  fullText: boolean;
   sourceGroup: string;
   normalizedLang: string;
   evidence: StoryEvidence;
@@ -308,7 +309,8 @@ export async function readStoryWindow(
       WHERE recent.first_fetched_at >= ${start} AND recent.first_fetched_at < ${end} AND undated.created_at_source IS NULL
     )
     SELECT c.id,p.code AS platform,COALESCE(NULLIF(btrim(c.title),''),left(c.body_text,240)) AS title,
-      COALESCE(c.permalink,c.url) AS url,left(c.body_text,300) AS excerpt,c.content_author AS author,c.language,
+      COALESCE(c.permalink,c.url) AS url,CASE WHEN btrim(c.body_text) ~* '^comments[[:space:]]*$' THEN NULL ELSE left(c.body_text,300) END AS excerpt,
+       COALESCE(c.platform_details->>'textCompleteness'='full' AND p.code='web',false) full_text,c.content_author AS author,c.language,
       ARRAY(SELECT m->>'url' FROM jsonb_array_elements(c.content_media) m WHERE m->>'type'='link' LIMIT 3) AS links,
       (SELECT m->>'url' FROM jsonb_array_elements(c.content_media) m WHERE m->>'type'='image' LIMIT 1) AS thumbnail,
       c.created_at_source AS published_at,COALESCE(c.created_at_source,d.first_fetched_at) AS event_at,d.first_fetched_at,
@@ -356,7 +358,7 @@ export async function readStoryWindow(
         id: row.id, title: row.title, url: row.url, links: row.links, time: row.event_at.getTime(),
         excerpt: row.excerpt, sourceGroup: row.source_group, normalizedLang: detected,
         evidence: evidence(row), discoveries: [row],
-        english: detected === "en",
+        english: detected === "en", fullText: row.full_text,
       });
     }
   }
@@ -366,7 +368,9 @@ export async function readStoryWindow(
     const active = group.filter(item => item.discoveries.some(row => row.event_at.getTime() >= activeFrom));
     const recent = active.filter(item => item.time >= from);
     if (!recent.length) return [];
-    active.sort((a, b) => tierWeight[b.evidence.tier] - tierWeight[a.evidence.tier]
+    active.sort((a, b) => Number(b.fullText)-Number(a.fullText)
+      || Number(b.evidence.platform==='web' && !!b.excerpt)-Number(a.evidence.platform==='web' && !!a.excerpt)
+      || tierWeight[b.evidence.tier] - tierWeight[a.evidence.tier]
       || (a.evidence.tier !== "T2" ? Number(b.english) - Number(a.english) : 0)
       || Number(!!b.excerpt) - Number(!!a.excerpt) || a.time - b.time || a.id.localeCompare(b.id));
     const representative = active[0];

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { link, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { setTimeout as wait } from "node:timers/promises";
 
 const [planPath, mode, ...extra] = process.argv.slice(2);
@@ -17,7 +17,7 @@ function normalizeTask(task, index) {
   const start = typeof from === "string" ? Date.parse(from) : NaN;
   const end = typeof to === "string" ? Date.parse(to) : NaN;
   if (typeof sourceId !== "string" || !uuid.test(sourceId) || !Number.isFinite(start) || !Number.isFinite(end) || start >= end ||
-      !Number.isInteger(limit) || limit < 1 || limit > 300 ||
+      !Number.isInteger(limit) || limit < 1 || limit > 10_000 ||
       typeof includeComments !== "boolean" || typeof useFallback !== "boolean" ||
       (maxCommentsPerPost !== undefined && (!Number.isInteger(maxCommentsPerPost) || maxCommentsPerPost < 1 || maxCommentsPerPost > 50))) {
     throw new Error(`Invalid source, dates, or collection limits in task ${index + 1}`);
@@ -31,13 +31,15 @@ function normalizeTask(task, index) {
 }
 
 async function main() {
-  if (!planPath || (mode !== undefined && mode !== "--apply") || extra.length) {
-    throw new Error("Usage: npm run collect:batch -- plan.json [--apply]");
+  const communityMode = mode === "--resolve-communities" || mode === "--apply-communities";
+  if (!planPath || (mode !== undefined && !communityMode && mode !== "--apply" && mode !== "--check-sources") || extra.length) {
+    throw new Error("Usage: npm run collect:batch -- plan.json [--resolve-communities|--check-sources|--apply|--apply-communities]");
   }
   const raw = JSON.parse(await readFile(planPath, "utf8"));
   if (!Array.isArray(raw) || raw.length === 0) throw new Error("Expected a nonempty array of collection tasks");
-  const tasks = [...new Map(raw.map(normalizeTask).map(task => [task.key, task])).values()];
-  if (mode !== "--apply") {
+  const normalizePlan = plan => [...new Map(plan.map(normalizeTask).map(task => [task.key, task])).values()];
+  let tasks = communityMode ? [] : normalizePlan(raw);
+  if (mode === undefined) {
     console.log(JSON.stringify({
       plannedTasks: tasks.length, duplicateTasks: raw.length - tasks.length,
       requestedLimitSum: tasks.reduce((sum, task) => sum + task.body.limit, 0),
@@ -46,19 +48,15 @@ async function main() {
   }
 
   const base = new URL(process.env.COLLECT_API_URL ?? "");
-  const token = process.env.COLLECT_API_TOKEN;
+  const token = process.env.COLLECT_API_TOKEN_FILE
+    ? (await readFile(process.env.COLLECT_API_TOKEN_FILE, "utf8")).trim()
+    : process.env.COLLECT_API_TOKEN;
   const localHttp = base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname);
   if (!token || (base.protocol !== "https:" && !localHttp) || base.username || base.password || base.search || base.hash) {
     throw new Error("Set COLLECT_API_TOKEN and COLLECT_API_URL (HTTPS or loopback HTTP)");
   }
   const url = base.href.replace(/\/$/, "");
-  const fingerprint = hash([url, tasks.map(task => task.key)]);
   const progressPath = planPath + ".progress.json";
-  const progress = await readFile(progressPath, "utf8").then(JSON.parse, error => {
-    if (error.code !== "ENOENT") throw error;
-    return { fingerprint, tasks: {} };
-  });
-  if (progress.fingerprint !== fingerprint) throw new Error("Plan or API changed. Use a different plan file to start a new run.");
 
   async function saveProgress() {
     const temporary = progressPath + "." + randomUUID() + ".tmp";
@@ -97,14 +95,89 @@ async function main() {
         continue;
       }
       if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error(`Collection API HTTP ${response.status}. Progress saved at ${progressPath}`);
+        const detail = (await response.json().catch(() => null))?.error?.message;
+        const hint = task && response.status === 404 ? " Select an accessible source from GET /v1/sources." : "";
+        throw new Error(`Collection API HTTP ${response.status} at ${path}: ${detail ?? response.statusText}.${hint}`);
       }
       return response.json();
     }
     throw new Error("Collection API still rate limited. Resume with the same plan.");
   }
 
+  const activeSources = async () => (await request("/v1/sources?state=active")).sources;
+  const communityName = community => community.toLowerCase().replace(/^r\//, "");
+  const isKaixCommunity = (s, name) => s.platform === "reddit" && s.primaryProvider === "kaix" && s.deliveryMode === "pull" &&
+    s.contentKind === "post" && !s.automaticCollectionBlocked && s.target.type === "community" &&
+    s.target.community.toLowerCase() === name && Object.keys(s.target).every(k => k === "type" || k === "community");
+
+  async function resolveCommunities() {
+    const sources = await activeSources();
+    const plan = [], missing = [];
+    for (const [index, { community, ...options }] of raw.entries()) {
+      if (typeof community !== "string" || !/^(?:r\/)?[a-z0-9_]{2,21}$/i.test(community) || "sourceId" in options || options.useFallback) {
+        throw new Error(`Expected a Kaix community without sourceId or fallback at task ${index + 1}`);
+      }
+      const name = communityName(community);
+      const source = sources.find(s => isKaixCommunity(s, name));
+      if (!source) { missing.push(name); continue; }
+      const task = { ...options, sourceId: source.id };
+      normalizeTask(task, index);
+      plan.push(task);
+    }
+    if (missing.length) throw new Error(`No active accessible plain Kaix post source for: ${[...new Set(missing)].join(", ")}`);
+    return plan;
+  }
+
+  async function checkSources(plannedTasks, expectedCommunities) {
+    const planned = [...new Set(plannedTasks.map(task => task.sourceId))];
+    if (!planned.length) return { plannedSources: 0, activeVisibleSources: 0, unavailableSourceIds: [] };
+    const visible = new Set((await activeSources())
+      .filter(source => !expectedCommunities || isKaixCommunity(source, expectedCommunities.get(source.id)))
+      .map(source => source.id));
+    const unavailableSourceIds = planned.filter(id => !visible.has(id));
+    return { plannedSources: planned.length, activeVisibleSources: planned.length - unavailableSourceIds.length, unavailableSourceIds };
+  }
+
+  if (mode === "--resolve-communities") {
+    console.log(JSON.stringify(await resolveCommunities()));
+    return;
+  }
+  if (mode === "--check-sources") {
+    const result = await checkSources(tasks);
+    console.log(JSON.stringify(result));
+    if (result.unavailableSourceIds.length) process.exitCode = 2;
+    return;
+  }
+
+  const existing = await readFile(progressPath, "utf8").then(JSON.parse, error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  const communityInput = communityMode ? hash([url, raw]) : undefined;
+  if (existing && existing.communityInput !== communityInput) {
+    throw new Error("Plan or API changed. Resume with the original plan and mode.");
+  }
+  const pinnedPlan = communityMode ? (existing ? existing.pinnedPlan : await resolveCommunities()) : undefined;
+  if (communityMode) tasks = normalizePlan(pinnedPlan);
+  const fingerprint = hash([url, tasks.map(task => task.key)]);
+  if (existing && existing.fingerprint !== fingerprint) throw new Error("Plan or API changed. Use a different plan file to start a new run.");
+  const progress = existing ?? { fingerprint, tasks: {}, ...(communityMode ? { communityInput, pinnedPlan } : {}) };
+  // Initial community resolution checks every source. On resume and UUID plans,
+  // check unsent tasks only: accepted jobs keep their original source and key.
+  if (!communityMode || existing) {
+    const expectedCommunities = pinnedPlan && new Map(pinnedPlan.map((task, index) => [task.sourceId.toLowerCase(), communityName(raw[index].community)]));
+    const result = await checkSources(tasks.filter(task => !progress.tasks[task.key]), expectedCommunities);
+    if (result.unavailableSourceIds.length) throw new Error(`Inactive or inaccessible sources: ${result.unavailableSourceIds.join(", ")}`);
+  }
+  if (!existing) {
+    // Publish the pinned plan before any POST, without replacing another process's plan.
+    const temporary = progressPath + "." + randomUUID() + ".tmp";
+    await writeFile(temporary, JSON.stringify(progress, null, 2) + "\n", { mode: 0o600 });
+    try {
+      await link(temporary, progressPath);
+    } finally {
+      await unlink(temporary);
+    }
+  }
   let paused = false;
   for (let offset = 0; offset < tasks.length && !stopping && !paused; offset += windowSize) {
     const window = tasks.slice(offset, offset + windowSize);

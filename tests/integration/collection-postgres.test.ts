@@ -13,6 +13,54 @@ import { testDatabase } from "../helpers/database";
 
 const origin = "http://workbench.test";
 
+test("owner approves one private Kaix community run with a fixed ceiling and an idempotent receipt", async t => {
+  const db = await testDatabase();
+  await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
+  await db.pool.query(`UPDATE source_provider_budget SET enabled=true,daily_requests=30,monthly_requests=100,
+    daily_resources=NULL,monthly_resources=NULL WHERE provider='kaix';
+    UPDATE source_billing_price SET fixed_upper=1.25,platform_overhead_upper=0.25,batch_only=true WHERE provider='kaix'`);
+  const caps: string[] = [];
+  const kaix = new KaixContentConnector({networkEnabled:true,apiToken:"synthetic-token"}, async (url,init) => {
+    if (init?.method !== "POST") return Response.json([]);
+    caps.push(new URL(String(url)).searchParams.get("maxTotalChargeUsd")!);
+    return Response.json({data:{id:"sampleRun",defaultDatasetId:"sampleData",status:"SUCCEEDED"}});
+  });
+  const app = await buildApp({ pool:db.pool, sessionSecret:"owner-purchase-".repeat(3),origin,secureCookies:false,providers:[kaix] });
+  t.after(() => app.close());
+  t.after(db.close);
+  const login = await app.inject({method:"POST",url:"/v1/auth/login",headers:{origin},
+    payload:{email:"owner@example.test",password:"fixture-password-123"}});
+  const headers = {origin,cookie:login.headers["set-cookie"]!.toString().split(";")[0]};
+  const source = await app.inject({method:"POST",url:"/v1/sources",headers,
+    payload:{platform:"reddit",primaryProvider:"kaix",deliveryMode:"pull",label:"space",target:{type:"community",community:"space"},contentKind:"post"}});
+  assert.equal(source.statusCode,200,source.body);
+  const {id:sourceId,revision}=source.json().source;
+  const plan={sourceId,from:new Date(Date.now()-86400000).toISOString(),to:new Date().toISOString(),limit:20};
+  const path="/v1/research/collection-plans/";
+  const preview=await app.inject({method:"POST",url:path+"preview",headers,payload:plan});
+  assert.deepEqual(preview.json().purchase,{unit:"USD",maximum:"1.250000",approval:"once",sourceRevision:revision});
+  const key=randomUUID();
+  const approve=(maximumUsd:string)=>app.inject({method:"POST",url:path+"approve-once",
+    headers:{...headers,"idempotency-key":key},payload:{...plan,maximumUsd,sourceRevision:revision}});
+  assert.equal((await approve("1.000000")).statusCode,409);
+  assert.equal((await db.pool.query("SELECT id FROM source_purchase_batch")).rowCount,0);
+  const [a,b]=await Promise.all([approve("1.250000"),approve("1.250000")]);
+  assert.equal(a.statusCode,200,a.body);
+  assert.equal(b.statusCode,200,b.body);
+  assert.equal(a.json().jobId,b.json().jobId);
+  assert.equal((await db.pool.query("SELECT id FROM source_purchase_batch")).rowCount,1);
+  await workOnce(db.pool,[kaix]);
+  assert.deepEqual(caps,["1.000000"]);
+  const ledger=await app.inject({url:"/v1/sources/purchases",headers});
+  assert.equal(ledger.statusCode,200,ledger.body);
+  const account=ledger.json().accounts.find((r:{account:string})=>r.account==="apify");
+  assert.equal(account.unsettled,"1.250000");
+  assert.equal(account.remaining,"9998.750000");
+  assert.equal(ledger.json().receipts[0].jobId,a.json().jobId);
+  assert.equal(ledger.json().receipts[0].reserved,"1.250000");
+  assert.equal((await approve("1.250000")).json().jobId,a.json().jobId);
+});
+
 test("PG16 stages share one batch, reserve per Run, and do not replay an uncertain hydration", async (t) => {
   const db = await testDatabase();
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
@@ -476,6 +524,51 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
   assert.equal(safeResult.status, "failed");
   assert.equal(safeResult.page_request_attempts, 3);
   assert.equal(safeResult.automatic_collection_blocked, false);
+  await t.test("AppView pages manual windows without accelerating scheduled history scans", async () => {
+    const paged = new BlueskyAppViewContentConnector({ networkEnabled: true, fetcher: async (url) => {
+      const next = new URL(String(url)).searchParams.get("cursor");
+      const post = { uri: "at://did:plc:fixture/app.bsky.feed.post/abc",
+        author: { did: "did:plc:fixture", handle: "fixture.bsky.social" },
+        record: { $type: "app.bsky.feed.post", text: "Test post", createdAt: new Date(Date.parse(now) - 60000).toISOString() } };
+      return Response.json({ feed: [{ post }], cursor: next ? "older" : "next" });
+    } });
+    await db.pool.query(`UPDATE source_provider_budget SET daily_resources=500,monthly_resources=500,minimum_interval_ms=0
+      WHERE provider='bluesky_appview'`);
+    const payload = { sourceId: safeId, from: new Date(Date.parse(now) - 86400000).toISOString(), to: now, limit: 101 };
+    const preview = await app.inject({ method: "POST", url: "/v1/research/collection-plans/preview", headers, payload });
+    assert.equal(preview.json().estimate.requests, 2, preview.body);
+    const run = await app.inject({ method: "POST", url: "/v1/research/collection-plans/collect",
+      headers: { ...headers, "idempotency-key": randomUUID() }, payload });
+    assert.equal(run.statusCode, 200, run.body);
+    for (let i = 0; i < 2; i++) await workOnce(db.pool, [paged]);
+    const { rows: [manual] } = await db.pool.query("SELECT status,request_count,records_processed FROM source_collection_job WHERE id=$1", [run.json().jobId]);
+    assert.deepEqual(manual, { status: "succeeded", request_count: 2, records_processed: 1 });
+    const job = (await app.inject({ url: '/v1/source-jobs/recent?jobId=' + run.json().jobId, headers })).json().jobs[0];
+    const batch = (await app.inject({ url: '/v1/batches?jobId=' + run.json().jobId, headers })).json().batches[0];
+    assert.equal(job.pagesCommitted, 2);
+    assert.equal(job.rawScanned, 2);
+    assert.equal(batch.jobStatus, 'succeeded');
+    assert.equal(batch.from, payload.from);
+    assert.equal(batch.id, job.batchId);
+    assert.equal(batch.itemCount, 1);
+    await db.pool.query(`UPDATE collection_source SET next_due_at=now(),
+      schedule='{"enabled":true,"cadenceSeconds":14400,"intervalSeconds":120,"maxPages":1}' WHERE id=$1`, [safeId]);
+    const automation = async () => (await app.inject({ url: '/v1/sources', headers })).json()
+      .sources.find((s: { id: string }) => s.id === safeId).automation;
+    await db.pool.query(`INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state,enabled_providers,automatic_enabled,automatic_source_ids)
+      VALUES('unified-collection',now(),now(),'active','{bluesky_appview}',true,'{}')`);
+    assert.deepEqual(await automation(), { status: "excluded", lastSuccessAt: null, lastNonemptyAt: null });
+    assert.equal((await scheduleDueSourcesOnce(db.pool, [paged], [])).enqueuedCount, 0);
+    await db.pool.query("UPDATE source_worker_heartbeat SET automatic_source_ids=ARRAY[$1::uuid]", [safeId]);
+    await scheduleDueSourcesOnce(db.pool, [paged], [safeId]);
+    await workOnce(db.pool, [paged]);
+    const { rows: [after] } = await db.pool.query("SELECT schedule,incremental_to FROM collection_source WHERE id=$1", [safeId]);
+    assert.equal((await automation()).status, "scheduled");
+    assert.ok((await automation()).lastNonemptyAt);
+    await db.pool.query("DELETE FROM source_worker_heartbeat WHERE id='unified-collection'");
+    assert.equal(after.schedule.intervalSeconds, 14400);
+    assert.equal(after.incremental_to, null);
+  });
   await t.test("project hydration queues the selected root and preserves the discovery watermark", async () => {
     const project = await app.inject({
       method: "POST", url: "/v1/projects", headers,
@@ -559,6 +652,10 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
     await db.pool.query(`
       UPDATE source_provider_budget SET enabled=true,daily_requests=4,monthly_requests=4,daily_resources=100,monthly_resources=100
       WHERE provider='feed'`);
+    const plan = await app.inject({ method: "POST", url: "/v1/research/collection-plans/preview", headers,
+      payload: { sourceId: id, from: new Date(Date.parse(now) - 86400000).toISOString(), to: now, limit: 20 } });
+    assert.equal(plan.json().executable, true, plan.body);
+    assert.equal(plan.json().purchase, null);
     const runUntil = async (runs: number) => {
       const worker = startWorker(db.pool, [feed], undefined, {automaticCollectionEnabled:true, automaticSourceIds:[id]});
       try {
@@ -578,13 +675,14 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
     const latest = await app.inject({ url: "/v1/content/feed?query=%E7%AE%97%E5%8A%9B&searchScope=title", headers });
     assert.equal(latest.statusCode, 200, latest.body);
     assert.deepEqual(latest.json().items.map(({ title }: { title: string }) => title), ["开源算力工具"]);
-    await db.pool.query("UPDATE collection_source SET next_due_at=now() WHERE id=$1", [id]);
+    await db.pool.query(`UPDATE collection_source SET next_due_at=now(),incremental_to=now()-interval '24 hours',
+      schedule=schedule||'{"intervalSeconds":86400}'::jsonb WHERE id=$1`, [id]);
     await runUntil(2);
     assert.equal(feedChecks, 2);
     const { rows: [last] } = await db.pool.query(`
-      SELECT status,records_inserted,request_count FROM source_collection_job
+      SELECT status,records_inserted,request_count,to_at-from_at >= interval '24 hours' AS covered FROM source_collection_job
       WHERE collection_source_id=$1 ORDER BY created_at DESC LIMIT 1`, [id]);
-    assert.deepEqual(last, { status: "succeeded", records_inserted: 0, request_count: 1 });
+    assert.deepEqual(last, { status: "succeeded", records_inserted: 0, request_count: 1, covered: true });
     overflowingFeed = true;
     try {
       await db.pool.query(`UPDATE collection_source SET next_due_at=now(),

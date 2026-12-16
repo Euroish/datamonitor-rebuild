@@ -49,8 +49,48 @@
     header Cache-Control no-store
     reverse_proxy {$API_UPSTREAM:app:3000}
   }
-  handle {
+  @oldItem {
+    path /
+    query item=*
+  }
+  @oldMode {
+    path /
+    query mode=*
+  }
+  @workspace path_regexp work ^/(stories|communities(/[^/]+)?|authors/(reddit|x)/[^/]+|read|explore(/runs/[a-fA-F0-9-]{36})?|monitors|account(/(confirm|reset|verify))?|topics(/(communities/[^/]+|[^/]+))?|docs(/[^/]+)?)/?$
+  handle @oldItem {
+    redir * /read?{query} 302
+  }
+  handle @oldMode {
+    redir * /read?{query} 302
+  }
+  handle @workspace {
+    root * /srv/web
     header Cache-Control no-store
-    respond 404
+    header X-Robots-Tag "noindex, nofollow"
+    rewrite * /app.html
+    file_server
+  }
+  handle /assets/* {
+    root * /srv/web
+    header Cache-Control "public, max-age=31536000, immutable"
+    file_server
+  }
+  handle {
+    root * /srv/web
+    header Cache-Control no-cache
+    route {
+      try_files {path}/index.html {path} =404
+      file_server {
+        disable_canonical_uris
+      }
+    }
+  }
+  handle_errors 404 {
+    root * /srv/web
+    header Cache-Control no-store
+    header X-Robots-Tag noindex
+    rewrite * /404.html
+    file_server
   }
 }

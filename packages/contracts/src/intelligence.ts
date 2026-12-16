@@ -106,7 +106,8 @@ export const MonitorEstimate = Type.Object({
   remainingMonitorDailyBudget: Type.Union([Type.Integer(), Type.Null()]), systemDailyCeiling: Type.Union([Type.Integer(), Type.Null()]), systemResourcesToday: Type.Integer(),
   remainingSystemDailyBudget: Type.Union([Type.Integer(), Type.Null()]), exceedsMonitorBudget: Type.Boolean(), exceedsSystemCeiling: Type.Boolean(),
   sources: Type.Array(Type.Object({ sourceId: Id, platform: Type.String(), provider: Type.String(), target: Target,
-    requests: Type.Integer(), personalResources: Type.Integer(), systemResources: Type.Integer(), blockers: Type.Array(Type.String()) })),
+    requests: Type.Integer(), personalResources: Type.Integer(), systemResources: Type.Integer(), blockers: Type.Array(Type.String()),
+    automaticEligible: Type.Boolean(), automaticBlockers: Type.Array(Type.String()) })),
   providers: Type.Array(Type.Object({ provider: Type.String(), enabled: Type.Boolean(), dailyRequests: Type.Integer(),
     dailyResources: Type.Union([Type.Integer(), Type.Null()]), requestsToday: Type.Integer(), resourcesToday: Type.Integer() })),
 });
@@ -218,6 +219,7 @@ export const AuthorProfileQuery = Type.Object({
 }, { additionalProperties: false });
 
 export const CommunityListQuery = Type.Object({
+  view: Type.Optional(Type.Union([Type.Literal('direct'),Type.Literal('historical')])),
   search: Type.Optional(Type.String({maxLength:80})),
   after: Type.Optional(Type.String({maxLength:80})),
   window: Type.Optional(Type.Union([Type.Literal('7d'),Type.Literal('30d'),Type.Literal('90d')])),

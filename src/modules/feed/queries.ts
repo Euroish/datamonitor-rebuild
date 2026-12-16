@@ -221,7 +221,7 @@ export async function queryFeedCandidates(
     ? ` AND (EXISTS (SELECT 1 FROM user_source_subscription sub WHERE sub.user_id = $${values.push(input.followingUserId)} AND sub.collection_source_id = cs.id)
         OR EXISTS (SELECT 1 FROM feed_user_preference pref WHERE pref.user_id = $${values.length} AND cs.source_group = ANY(pref.followed_topics)))`
     : "";
-  const minutes = "CASE WHEN s.code='web' AND c.body_text IS NOT NULL AND char_length(c.body_text)>0 THEN ceil(char_length(c.body_text)/(CASE WHEN c.language LIKE 'zh%' THEN 400.0 ELSE 1200.0 END))::int END";
+  const minutes = "CASE WHEN s.code='web' AND c.platform_details->>'textCompleteness'='full' AND c.body_text IS NOT NULL AND char_length(c.body_text)>0 THEN ceil(char_length(c.body_text)/(CASE WHEN c.language LIKE 'zh%' THEN 400.0 ELSE 1200.0 END))::int END";
   const lens = input.lens==='longread' ? ` AND (${minutes})>=5` : input.lens==='chinese' ? " AND c.language LIKE 'zh%'" :
     input.lens==='visual' ? " AND (cs.reader_type='visual_story' OR EXISTS(SELECT 1 FROM jsonb_array_elements(c.content_media) m WHERE m->>'type' IN ('image','video')))" :
     input.lens==='discussion' ? " AND c.metric_comments>=5" : "";

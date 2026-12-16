@@ -1,11 +1,11 @@
-# SIFTLINE 开发与协作规则
+# Openfield 开发与协作规则
 
 本文件定义 Agent 在本仓库执行任务时的硬约束。2026-12-06 核查：后端 `main@e3b6f5f`，Web 独立工作树 `feat/r7-web@b9e8e7c`；生产 API 镜像 `rbug-live2`，已应用 89 条迁移，Web 已接入代理。运行基线统一维护在状态页。不向 `main` 回迁旧分支前端、夹具或过期状态文档。
 
 ## 1. 开工顺序
 
 1. 检查当前分支与 `git status`。确认是否存在并行线程修改共享文件。
-2. 阅读[当前状态](docs/status.md)与[唯一开发计划](docs/plans/backend-consolidation-v3.md)。
+2. 阅读[当前状态](docs/status.md)与[后端 V3](docs/plans/backend-consolidation-v3.md)；前端及原 S11 工作读 [RFrontend](docs/plans/rfrontend.md)。
 3. 按任务范围阅读[后端架构](docs/architecture.md)、[API 契约](docs/contracts.md)与[开发手册](docs/development.md)。
 4. 仅在追溯历史决策时阅读[历史归档](docs/archive/README.md)。不把归档内容当作当前待办。
 

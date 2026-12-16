@@ -1,3 +1,4 @@
+import { automaticProviders } from "./worker-capabilities";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
@@ -19,7 +20,7 @@ import {
   listApifyProviderNames,
   listBudgetedSocialProviders,
 } from "./provider-registry";
-import { quotePurchase, recordPurchase } from "./purchase-budget";
+import { purchaseAdmission, recordPurchase } from "./purchase-budget";
 import { scheduleDueSourcesOnce } from "./schedule";
 import { type BatchCommittedHook } from "./batches";
 import { lockSource } from "./sql";
@@ -116,7 +117,7 @@ async function claimNextJob(
           SELECT DISTINCT ON (j.collection_source_id) j.collection_source_id,j.id,j.status,j.purpose,j.provider,j.provider_state,
             j.next_run_at,j.lease_until,j.created_at
           FROM source_collection_job j WHERE j.status IN ('queued','retrying','running')
-            AND (($4::boolean AND ($5::uuid[] IS NULL OR (j.collection_source_id=ANY($5) AND j.provider IN ('feed','bluesky_appview','reddit_rss')))) OR (j.purpose<>'scheduled' AND NOT (j.request_json ? 'autoMonitorId')))
+            AND (($4::boolean AND ($5::uuid[] IS NULL OR (j.collection_source_id=ANY($5) AND j.provider=ANY($6::text[])))) OR (j.purpose<>'scheduled' AND NOT (j.request_json ? 'autoMonitorId')))
           ORDER BY j.collection_source_id,
             (j.status='running' AND j.lease_until>NOW()) DESC,
             (j.status='running' OR j.provider_state->>'runId' IS NOT NULL
@@ -147,7 +148,7 @@ async function claimNextJob(
             ))
           )
         ORDER BY ${dispatchOrder("head")},head.created_at,cs.id FOR UPDATE OF cs SKIP LOCKED LIMIT 1`,
-        [cooledHosts, kaixMaxConcurrent, apifyProviderList, automaticCollectionEnabled, sourceIds ?? null],
+        [cooledHosts, kaixMaxConcurrent, apifyProviderList, automaticCollectionEnabled, sourceIds ?? null, automaticProviders],
       )
     ).rows[0];
     if (!candidate) return null;
@@ -198,6 +199,7 @@ async function admitJobDispatch(
   job: QueryResultRow & {
     requested_by_user_id: string | null;
     requested_by_client_kind: string | null;
+    purchase_batch_id: string | null;
     provider: string;
     collection_source_id: string;
     page_size: number;
@@ -236,7 +238,8 @@ async function admitJobDispatch(
     const commentLimit = refresh
       ? undefined
       : requestedCommentLimit(job.provider, hydrate ? "post" : currentSource.target.type, job.page_size, job.request_json);
-    if (!(await isViewerJobStillAuthorized(client, job, commentLimit))) {
+    if ((job.request_json.approval && job.request_json.approval.sourceRevision !== currentSource.revision) ||
+        !(await isViewerJobStillAuthorized(client, job, commentLimit))) {
       await client.query(
         `UPDATE source_collection_job SET status='cancelled',finished_at=now(),
           lease_token=NULL,lease_until=NULL,error='Collection policy revoked before dispatch'
@@ -299,9 +302,9 @@ async function admitJobDispatch(
       "SELECT 1 FROM source_collection_job WHERE id<>$1 AND provider IN ('twitterapis','scrapebadger') AND status='running' AND lease_until>now() AND provider_state->>'phase'='starting' LIMIT 1",[job.id])).rowCount){
       await client.query("UPDATE source_collection_job SET status='queued',next_run_at=now()+interval '2 seconds',lease_token=NULL,lease_until=NULL,attempts=attempts-1 WHERE id=$1 AND lease_token=$2",[job.id,token]);return false;
     }
-    const quote=vendor?await quotePurchase(client,job.provider,vendor,resources):null;
-    if(vendor&&!quote){
-      await client.query("UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,lease_until=NULL,error='Paid start requires an approved tariff and available account spend' WHERE id=$1 AND lease_token=$2",[job.id,token]);
+    const {quote,blocker}=await purchaseAdmission(client,job.provider,resources,{lock:true,sourceId:source.id,jobId:job.id,batchId:job.purchase_batch_id,providers});
+    if(blocker){
+      await client.query("UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,lease_until=NULL,error=$3 WHERE id=$1 AND lease_token=$2",[job.id,token,blocker]);
       return false;
     }
     // This hook debits monitor/viewer usage and advances due times. Run it only
@@ -340,6 +343,7 @@ async function admitJobDispatch(
     const dispatchId=quote?randomUUID():undefined;
     if(quote&&dispatchId)await recordPurchase(client,dispatchId,job.id,job.provider,quote);
     const startingState = { phase: "starting", ...(dispatchId ? { dispatchId } : {}),
+      ...(job.provider === "kaix" && quote?.unit === "USD" ? { maxTotalChargeUsd: quote.actorChargeMaximum ?? quote.maximum } : {}),
       ...(monitorAuthorized ? { monitorAuthorized } : {}), ...(completedRuns.length ? { completedRuns } : {}) };
     const updated = await client.query(
       `UPDATE source_collection_job SET provider_state=$4,error=NULL,
@@ -543,11 +547,12 @@ export function startWorker(pool: Pool, providers: ContentProvider[], onError?: 
 
   const heartbeat = (state: "active" | "stopped") =>
     (hooks.controlPool ?? pool).query(
-      `INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state,enabled_providers)
-       VALUES('unified-collection',$1,now(),$2,$3)
-       ON CONFLICT (id) DO UPDATE SET started_at=EXCLUDED.started_at,last_heartbeat_at=EXCLUDED.last_heartbeat_at,state=EXCLUDED.state,enabled_providers=EXCLUDED.enabled_providers
+      `INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state,enabled_providers,automatic_enabled,automatic_source_ids)
+       VALUES('unified-collection',$1,now(),$2,$3,$4,$5)
+       ON CONFLICT (id) DO UPDATE SET started_at=EXCLUDED.started_at,last_heartbeat_at=EXCLUDED.last_heartbeat_at,state=EXCLUDED.state,enabled_providers=EXCLUDED.enabled_providers,
+         automatic_enabled=EXCLUDED.automatic_enabled,automatic_source_ids=EXCLUDED.automatic_source_ids
        WHERE source_worker_heartbeat.started_at<=EXCLUDED.started_at`,
-      [startedAt, state, providers.filter(p=>p.capability.enabled).map(p=>p.capability.provider)],
+      [startedAt, state, providers.filter(p=>p.capability.enabled).map(p=>p.capability.provider),workerHooks.automaticCollectionEnabled,workerHooks.automaticSourceIds ?? null],
     ).catch((error) => onError?.(error));
 
   const reportLiveness = async () => {

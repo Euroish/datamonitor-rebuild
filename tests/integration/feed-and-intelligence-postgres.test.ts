@@ -102,6 +102,37 @@ test("PG16 feed stream and hot preserve lane selection across channel scopes", a
   await assertStream("&channelScope=social&includeNews=true", [reddit, "reddit:news:Rail depot expansion", trends]);
 });
 
+test("a discussion feed records its discovery without replacing the original article", async t => {
+  const db = await testDatabase();
+  t.after(db.close);
+  const url = "https://go.example/blog/release";
+  await transaction(db.pool, async client => {
+    const write = async (feedUrl: string, text: string | null, date: string) => {
+      const { rows: [source] } = await client.query(
+        `INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,created_at,updated_at)
+         SELECT gen_random_uuid(),id,'feed',$1,jsonb_build_object('type','feed','url',$1::text),'article','pull',now(),now()
+         FROM source WHERE code='web' RETURNING id,platform_id`, [feedUrl]);
+      const item = batchItem(source.id, {
+        platform: "web", kind: "article", externalId: url, url, text, publishedAt: date, fetchedAt: date,
+        platformDetails: { platform: "web", publisher: "go.example", canonicalUrl: url, feedUrl,
+          textCompleteness: text ? "summary" : "title_only" },
+      });
+      item.observation = { ...item.observation, provider: "feed", fetchedAt: date, sourceObservedAt: null, metrics: {} };
+      return commitContentBatch(client, { id: source.id, platformId: source.platform_id, platform: "web",
+        provider: "feed", contentKinds: ["article"] }, prepareContentBatch([item]), date);
+    };
+    const original = await write("https://go.example/feed", "Original article", "2026-12-14T00:00:00.000Z");
+    const discussion = await write("https://forum.example/rss", "Comments", "2026-12-15T02:56:49.000Z");
+    assert.deepEqual(discussion.contentIds, original.contentIds);
+    const { rows: [row] } = await client.query(
+      `SELECT body_text, created_at_source, (SELECT count(*)::int FROM content_discovery WHERE content_id=c.id) discoveries
+       FROM content c WHERE c.id=$1`, [original.contentIds[0]]);
+    assert.equal(row.body_text, "Original article");
+    assert.equal(row.created_at_source.toISOString(), "2026-12-14T00:00:00.000Z");
+    assert.equal(row.discoveries, 2);
+  });
+});
+
 function makeRedditBatchItem(
   sourceId: string,
   nowIso: string,

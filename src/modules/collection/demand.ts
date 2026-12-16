@@ -8,12 +8,10 @@ export function collectionDemand(
   input: { limit: number; includeComments?: boolean; maxCommentsPerPost?: number },
 ) {
   const pageSize = providerName === "twitterapis" ? Math.min(input.limit, 20)
-    : providerName === "scrapebadger" ? Math.min(input.limit, 100)
+    : providerName === "scrapebadger" || providerName === "bluesky_appview" ? Math.min(input.limit, 100)
     : input.limit;
   const kaix = providerName === "kaix" ? kaixCollectionBudget(targetType, input.limit, input) : undefined;
-  const maxPages = providerName === "twitterapis" ? Math.min(500, Math.ceil(input.limit / 20))
-    : providerName === "scrapebadger" ? Math.min(500, Math.ceil(input.limit / 100))
-    : kaix?.requests ?? 1;
+  const maxPages = kaix?.requests ?? Math.ceil(input.limit / pageSize);
   const systemResources = kaix && kaix.requests > 1 ? kaix.systemResources : maxPages * (provider
     ? providerResourceReservation({ provider: providerName, targetType, pageSize,
         includeComments: input.includeComments, maxCommentsPerPost: input.maxCommentsPerPost,

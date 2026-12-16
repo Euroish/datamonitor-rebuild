@@ -187,6 +187,9 @@ export function startPrecomputedWorker(pool:Pool,buildAnalysis:PrecomputedAnalys
 export async function readPrecomputedOverview(pool:Pool,actor:Actor,kind:'community'|'baseline30'|'monitor',subject:string,days:number){
   if(![7,30,90].includes(days))fail(422,'Precomputed windows are 7, 30 or 90 days');
   if(actor.allowedSourceIds!==null)return {schemaVersion:'analytics-v3',scopeCoverage:{state:'restricted',counts:null,reasonCode:'custom_source_scope'},freshness:{state:'not_ready',generatedAt:null},modules:[]};
+  // Community seeds use the guest principal. Authenticated readers need their live scope,
+  // including authorized monitor-only and owned batches.
+  if(kind==='community'&&actor.userId!==GUEST)return {schemaVersion:'analytics-v3',scopeCoverage:{state:'not_ready',counts:null,reasonCode:'public_snapshot_audience'},freshness:{state:'not_ready',generatedAt:null},modules:[]};
   const audience=kind==='monitor'?await authorizedMonitorOwner(pool,actor,subject):null,key=scopeKey(audience,kind,subject);
   const {rows:[snapshot]}=await pool.query<{response_json:Record<string,unknown>;revision:string;current_revision:string;safe_revision:boolean;acl_revision:string;current_acl:string}>(`SELECT i.response_json,i.revision,s.revision current_revision,i.revision>=s.minimum_read_revision safe_revision,i.acl_revision,a.revision current_acl
     FROM intel_insight_snapshot i JOIN intel_precompute_scope s ON s.key=i.scope_key CROSS JOIN intel_precompute_acl a WHERE i.scope_key=$1 AND i.window_days=$2`,[key,days]);
@@ -216,15 +219,34 @@ export async function loadPrecomputedEvidenceScope(db:PoolClient,actor:Actor,sna
   return {principal,scope:snapshot.response_json.resolvedScope};
 }
 
-export async function readCommunityDirectory(pool:Pool,actor:Actor,input:{search?:string;after?:string;limit?:number;days?:number;monitorId?:string}){
+export async function readCommunityDirectory(pool:Pool,actor:Actor,input:{search?:string;after?:string;limit?:number;days?:number;monitorId?:string;view?:'direct'|'historical'}){
   const monitor=input.monitorId?await loadMonitor(pool,actor,input.monitorId):undefined;
   const sourceIds=monitor?.sourceIds;
   const filter=monitor?.monitor.config.bindingMode==='bind_existing'?{communities:monitor.monitor.config.subreddits}:{};
   const compiled=compileContentFilter(actor,filter,sourceIds,{},false,contentVisibility(actor));
   const values=[...compiled.values,input.after??'',`%${(input.search??'').replace(/[\\%_]/g,'\\$&').toLowerCase()}%`,(input.limit??100)+1];
-  const {rows}=await pool.query<{subreddit:string}>(`SELECT DISTINCT lower(c.community_name) subreddit FROM ${contentSourceTables} WHERE c.community_name IS NOT NULL
-    AND lower(c.community_name)>$${values.length-2} AND lower(c.community_name) LIKE $${values.length-1} AND ${compiled.text}
-    ORDER BY subreddit LIMIT $${values.length}`,values);
+  const {rows}=await pool.query<{subreddit:string}>(input.view==='historical'
+    ? `WITH names AS MATERIALIZED (
+        SELECT DISTINCT c.community_name FROM content c WHERE c.source_id=(SELECT id FROM source WHERE code='reddit')
+          AND lower(c.community_name)>$${values.length-2} AND lower(c.community_name) LIKE $${values.length-1}),
+      direct AS MATERIALIZED (
+        SELECT DISTINCT lower(cs.target->>'community') subreddit FROM collection_source cs
+        WHERE cs.platform_id=(SELECT id FROM source WHERE code='reddit') AND cs.target->>'type'='community'
+          AND EXISTS (SELECT 1 FROM content_discovery d JOIN content c ON c.id=d.content_id JOIN source p ON p.id=c.source_id
+            WHERE d.collection_source_id=cs.id AND c.source_id=cs.platform_id AND lower(c.community_name)=lower(cs.target->>'community')
+              AND ${compiled.discovery} AND ${compiled.text}))
+      SELECT DISTINCT lower(n.community_name) subreddit FROM names n
+      WHERE NOT EXISTS (SELECT 1 FROM direct WHERE direct.subreddit=lower(n.community_name))
+        AND EXISTS (SELECT 1 FROM ${contentSourceTables} WHERE c.source_id=(SELECT id FROM source WHERE code='reddit')
+          AND c.community_name=n.community_name AND ${compiled.text})
+      ORDER BY subreddit LIMIT $${values.length}`
+    : `SELECT DISTINCT lower(cs.target->>'community') subreddit FROM collection_source cs
+      WHERE cs.platform_id=(SELECT id FROM source WHERE code='reddit') AND cs.target->>'type'='community'
+        AND lower(cs.target->>'community')>$${values.length-2} AND lower(cs.target->>'community') LIKE $${values.length-1}
+        AND EXISTS (SELECT 1 FROM content_discovery d JOIN content c ON c.id=d.content_id JOIN source p ON p.id=c.source_id
+          WHERE d.collection_source_id=cs.id AND lower(c.community_name)=lower(cs.target->>'community')
+            AND ${compiled.discovery} AND ${compiled.text})
+      ORDER BY subreddit LIMIT $${values.length}`,values);
   const selected=rows.slice(0,input.limit??100);
   const states=await communityCollectionStates(pool,actor,selected.map(r=>r.subreddit));
   return {items:await Promise.all(selected.map(async r=>({subreddit:r.subreddit,collectionState:states.get(r.subreddit)??'historical',overview:await readPrecomputedOverview(pool,actor,'community',r.subreddit,input.days??30)}))),nextCursor:rows.length>selected.length?selected.at(-1)!.subreddit:null};

@@ -227,6 +227,13 @@ export const Source = strictMerge([
     nextDueAt: Type.Optional(Type.Union([DateTime, Type.Null()])),
     lastCheckedAt: Type.Optional(Type.Union([DateTime, Type.Null()])),
     lastSuccessAt: Type.Optional(Type.Union([DateTime, Type.Null()])),
+    automation: Type.Optional(Type.Object({
+      status: Type.Union([Type.Literal("paused"), Type.Literal("blocked"), Type.Literal("offline"),
+        Type.Literal("provider_disabled"), Type.Literal("manual_only"), Type.Literal("excluded"),
+        Type.Literal("pending"), Type.Literal("overdue"), Type.Literal("scheduled")]),
+      lastSuccessAt: Type.Union([DateTime, Type.Null()]),
+      lastNonemptyAt: Type.Union([DateTime, Type.Null()]),
+    })),
     automaticCollectionBlocked: Type.Optional(Type.Boolean()),
     usageDomain: Type.Optional(Type.Union([Type.Literal("research"), Type.Literal("feed")])),
     coverage: Type.Union([Type.Literal("unknown"), Type.Literal("partial")]),

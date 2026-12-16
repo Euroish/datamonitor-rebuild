@@ -1,3 +1,4 @@
+import { automaticProviders } from "./worker-capabilities";
 import type { Pool } from "pg";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { notifyChannel } from "../../platform/pg-notify";
@@ -28,7 +29,7 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
       JOIN provider_caps pc ON pc.primary_provider = cs.primary_provider
       WHERE cs.state='active' AND cs.delivery_mode='pull' AND NOT cs.automatic_collection_blocked
         AND cs.schedule @> '{"enabled":true}' AND cs.next_due_at<=now()
-        AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider IN ('feed','bluesky_appview','reddit_rss')))
+        AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider=ANY($3::text[])))
     ), provider_readiness AS MATERIALIZED (
       SELECT primary_provider, cost, provider_ready_at(primary_provider, cost) <= now() AS is_ready
       FROM provider_costs
@@ -37,9 +38,13 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
         GREATEST(COALESCE(cs.incremental_to - make_interval(secs =>
           COALESCE((cs.schedule->>'overlapSeconds')::int,300)),
           now() - make_interval(hours => COALESCE((cs.schedule->>'initialLookbackHours')::int,24))),
-          now() - make_interval(hours => CASE WHEN cs.incremental_to IS NULL
-            THEN COALESCE((cs.schedule->>'initialLookbackHours')::int,24)
-            ELSE COALESCE((cs.schedule->>'maxCatchupHours')::int,6) END)) AS from_at,
+          now() - CASE WHEN cs.incremental_to IS NULL
+            THEN make_interval(hours => COALESCE((cs.schedule->>'initialLookbackHours')::int,24))
+            WHEN cs.primary_provider='feed' AND cs.schedule->>'maxCatchupHours' IS NULL
+            THEN GREATEST(interval '6 hours', make_interval(secs =>
+              COALESCE((cs.schedule->>'intervalSeconds')::int,(cs.schedule->>'cadenceSeconds')::int,3600)
+              + COALESCE((cs.schedule->>'overlapSeconds')::int,300) + 300))
+            ELSE make_interval(hours => COALESCE((cs.schedule->>'maxCatchupHours')::int,6)) END) AS from_at,
         now() AS to_at
       FROM collection_source cs
       JOIN provider_caps pc ON pc.primary_provider = cs.primary_provider
@@ -53,7 +58,7 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
         AND pr.cost = (CASE WHEN cs.primary_provider IN ('twitterapis','scrapebadger') THEN pc.cap ELSE page.size + 1 END)
       WHERE cs.state='active' AND cs.delivery_mode='pull' AND NOT cs.automatic_collection_blocked
         AND cs.schedule @> '{"enabled":true}' AND cs.next_due_at<=now() AND pr.is_ready
-        AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider IN ('feed','bluesky_appview','reddit_rss')))
+        AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider=ANY($3::text[])))
         AND NOT EXISTS (SELECT 1 FROM source_collection_job j WHERE j.collection_source_id=cs.id
           AND j.status IN ('queued','retrying','running') AND j.operation<>'hydrate')
       ORDER BY cs.next_due_at,cs.id LIMIT 32 FOR UPDATE OF cs SKIP LOCKED
@@ -67,7 +72,7 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
     UPDATE collection_source cs SET next_due_at=now() + make_interval(secs =>
       COALESCE((schedule->>'intervalSeconds')::int,(schedule->>'cadenceSeconds')::int,3600))
     FROM enqueued WHERE cs.id=enqueued.collection_source_id`,
-    [limits, sourceIds ?? null],
+    [limits, sourceIds ?? null, automaticProviders],
   );
   const enqueuedCount = result.rowCount ?? 0;
   if (enqueuedCount > 0) await notifyChannel(pool, "collection_jobs_ready");

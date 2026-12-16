@@ -1,3 +1,4 @@
+import { automaticRestriction, readAutomaticCollectionPolicy } from "./worker-capabilities";
 import { randomUUID } from "node:crypto";
 import type { Static } from "@sinclair/typebox";
 import type { Pool, PoolClient } from "pg";
@@ -74,7 +75,34 @@ export async function listSources(
     `${sourceSelect} WHERE ${where.join(" AND ")} ORDER BY cs.created_at,cs.id`,
     values,
   );
-  return rows.map(sourceFromRow);
+  const sources = rows.map(sourceFromRow);
+  const enabled = sources.filter(s => s.schedule?.enabled && s.deliveryMode === "pull");
+  if (!enabled.length) return sources;
+  const [worker, history] = await Promise.all([
+    readAutomaticCollectionPolicy(pool),
+    pool.query<{ id: string; success: Date | null; nonempty: Date | null; pending: boolean }>(
+      `SELECT collection_source_id AS id,
+        max(finished_at) FILTER (WHERE status='succeeded') AS success,
+        max(finished_at) FILTER (WHERE status='succeeded' AND records_processed>0) AS nonempty,
+        bool_or(status IN ('queued','running','retrying')) AS pending
+       FROM source_collection_job WHERE collection_source_id=ANY($1::uuid[])
+         AND purpose='scheduled' AND operation='radar' GROUP BY collection_source_id`,
+      [enabled.map(s => s.id)],
+    ),
+  ]);
+  const byId = new Map(history.rows.map(row => [row.id, row]));
+  for (const s of enabled) {
+    const last = byId.get(s.id);
+    const status = s.state !== "active" ? "paused"
+      : s.automaticCollectionBlocked ? "blocked"
+      : automaticRestriction(worker, s.primaryProvider, s.id)?.status ??
+        (last?.pending ? "pending"
+          : !s.nextDueAt || Date.parse(s.nextDueAt) < Date.now() - 300_000 ? "overdue"
+          : "scheduled");
+    s.automation = { status, lastSuccessAt: last?.success?.toISOString() ?? null,
+      lastNonemptyAt: last?.nonempty?.toISOString() ?? null };
+  }
+  return sources;
 }
 
 export async function listSourcesByIds(db: Pool | PoolClient, ids: readonly string[]): Promise<CollectionSource[]> {
