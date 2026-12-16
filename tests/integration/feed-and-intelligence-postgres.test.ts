@@ -465,12 +465,16 @@ test("content enrichment, source removal, feed anti-repeat and monitor rollups p
     "SELECT positive_count, exposure_count FROM feed_user_affinity WHERE dim_type='platform' AND dim_key='reddit'",
   )).rows[0], { positive_count: 2, exposure_count: 1 });
 
-  // Seen post never repeats in swipe stream
+  // A new round ranks seen items last. Only explicit exclusions remove the sole candidate.
   const afterSwipe = await app.inject({
     url: "/v1/feed/stream?limit=10",
     headers,
   });
-  assert.equal(afterSwipe.json().items.length, 0);
+  assert.equal(afterSwipe.statusCode, 200, afterSwipe.body);
+  assert.deepEqual(afterSwipe.json().items.map((item: { id: string }) => item.id), [postContentId]);
+  const excluded = await app.inject({ url: `/v1/feed/stream?excludeIds=${postContentId}`, headers });
+  assert.equal(excluded.statusCode, 200, excluded.body);
+  assert.deepEqual(excluded.json().items, []);
 
   const prefGet = await app.inject({ url: "/v1/feed/preferences", headers });
   assert.equal(prefGet.statusCode, 200);
@@ -589,6 +593,8 @@ test("content enrichment, source removal, feed anti-repeat and monitor rollups p
   const kwMonId = kwMon.json().monitor.id as string;
   assert.equal(kwMon.json().monitor.sourceCount, 4);
 
+  // Exercise the configured ceiling and the 19,999-unit reservation below, independent of defaults.
+  await db.pool.query("UPDATE source_global_budget SET daily_social_item_ceiling=20000, auto_hydration_enabled=true");
   const est = await app.inject({
     method: "POST",
     url: `/v1/intelligence/monitors/${kwMonId}/estimate`,
