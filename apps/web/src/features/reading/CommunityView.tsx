@@ -18,6 +18,7 @@ import {
   type Range,
   type Report,
 } from "./community";
+import { RedditLatest } from "./RedditLatest";
 import { useCommunityUpdate } from "./CommunityUpdate";
 
 const muted = "text-sm text-[var(--color-ink-muted)]";
@@ -221,18 +222,19 @@ function Workspace({
           公开发布样本 · 仅展示获准帖子 ·{" "}
           <button
             className="underline"
-            onClick={() => openAuthPrompt("登录后查看授权评论和实时来源")}
+            onClick={() => openAuthPrompt("登录后查看授权评论和保存关注")}
           >
-            登录更新
+            登录查看评论
           </button>
         </p>
       )}
+      {live && communityName(name) && <RedditLatest name={name} key={round} />}
       {main.isPending ? (
         <p role="status">正在读取样本…</p>
       ) : main.isError ? (
         <p role="alert">
           {main.error instanceof ApiError && main.error.status === 404
-            ? "此窗口暂无公开发布的帖子"
+            ? "统计窗口内暂无已上架样本"
             : "社区统计读取失败"}{" "}
           ·{" "}
           <button className="underline" onClick={() => void main.refetch()}>
