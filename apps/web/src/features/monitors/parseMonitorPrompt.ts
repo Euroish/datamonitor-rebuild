@@ -1,7 +1,7 @@
 import type { MonitorConfigValue, MonitorCreateRequest, MonitorKindValue } from "@/api/contracts";
 
 export type SocialPlatformChoice = "reddit" | "x";
-export type BackfillPlatformChoice = "reddit" | "x" | "bluesky";
+type BackfillPlatformChoice = "reddit" | "x" | "bluesky";
 
 export interface ParsedMonitorIntent {
   kind: MonitorKindValue;
