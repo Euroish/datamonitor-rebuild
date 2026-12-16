@@ -120,6 +120,8 @@ export interface ContentProvider {
   readonly executionMeta?: ProviderExecutionMeta;
   normalizeTarget(target: SourceTarget, kind: PublicContentKind): SourceTarget;
   collectPage(request: CollectContentPageRequest): Promise<CollectedPage>;
+  /** Public listing from the native endpoint, independent of stored content and private observations. */
+  publicListing?(community: string): Promise<Array<{ title: string; url: string; publishedAt: string }>>;
   /** Re-normalize a previously archived raw payload without touching upstream or charging resources. */
   remapRawPayload?(input: {
     sourceId: string;

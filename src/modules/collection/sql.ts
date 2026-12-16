@@ -123,7 +123,9 @@ async function reactivateArchivedSource(
      SET state='active',delivery_mode=$5,label=$6,fallback_provider=$7,schedule=$8::jsonb,
          next_due_at=CASE WHEN $8::jsonb @> '{"enabled":true}' THEN now() END,
          tier=$9,owner_entity_id=$10,source_group=$11,tags=$12,locale=$13,fetch_policy=$14::jsonb,
-         feed_lane=$15,quality_grade=$16,reader_policy=$17,monitor_managed=false,revision=cs.revision+1,updated_at=NOW()
+         feed_lane=$15,quality_grade=$16,reader_policy=$17,
+         usage_domain=CASE WHEN cs.primary_provider='reddit_rss' THEN CASE WHEN $15='monitor_only' THEN 'research' ELSE 'feed' END ELSE cs.usage_domain END,
+         monitor_managed=false,revision=cs.revision+1,updated_at=NOW()
      FROM source s WHERE s.id=cs.platform_id AND s.code=$1 AND cs.primary_provider=$2
        AND cs.content_kind=$3 AND cs.target=$4::jsonb AND cs.state='archived' RETURNING cs.id`,
     [
@@ -164,7 +166,7 @@ export async function insertSource(
         input.platform, input.fallbackProvider ?? null, input.schedule ?? { enabled: false },
         input.tier ?? "T2", input.ownerEntityId ?? null, input.sourceGroup ?? null, input.tags ?? [],
         input.locale ?? null, input.fetchPolicy ?? {}, input.feedLane ?? "discussion", input.qualityGrade ?? null,
-        input.platform === "web" ? "feed" : "research", mode === "monitor", input.readerPolicy ?? (input.feedLane==='release'?'updates':'primary'),
+        input.platform === "web" || (mode === "admin" && input.primaryProvider === "reddit_rss" && input.feedLane !== "monitor_only") ? "feed" : "research", mode === "monitor", input.readerPolicy ?? (input.feedLane==='release'?'updates':'primary'),
       ],
     )
   ).rows[0];

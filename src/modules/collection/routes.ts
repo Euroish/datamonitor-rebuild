@@ -148,6 +148,38 @@ export async function collectionRoutes(
         }
       : undefined);
   await planRoutes(app, pool, providers, requireWritableProject, options?.getCredentialState);
+  const native = providers.find(p => p.capability.provider === "reddit_rss" && p.capability.enabled);
+  async function readListing(community: string) {
+    if (!native?.publicListing) fail(503, "Native Reddit listing unavailable");
+    await transaction(pool, async client => {
+      await client.query("SELECT 1 FROM source_provider_budget WHERE provider='reddit_rss' FOR UPDATE");
+      const admission = await client.query(`UPDATE source_provider_budget SET last_request_at=now()
+        WHERE provider='reddit_rss' AND provider_ready_at(provider,100)<=now()`);
+      if (!admission.rowCount) fail(429, "Native listing budget unavailable");
+      await client.query(`INSERT INTO source_provider_usage(provider,day,requests,resources_reserved)
+        VALUES('reddit_rss',(now() AT TIME ZONE 'UTC')::date,1,100)
+        ON CONFLICT(provider,day) DO UPDATE SET requests=source_provider_usage.requests+1,
+          resources_reserved=source_provider_usage.resources_reserved+100`);
+    });
+    const items = await native.publicListing(community).catch(() => fail(502, "Reddit listing unavailable"));
+    return { community, fetchedAt: new Date().toISOString(), items };
+  }
+  const listings = new Map<string, { until: number; result: ReturnType<typeof readListing> }>();
+  api.get("/v1/public/reddit/:community/latest", {
+    config: { auth: { access: "public_read", browserOnly: true } },
+    schema: { params: Type.Object({ community: Type.String({ pattern: "^[A-Za-z0-9_]{2,21}$" }) }) },
+  }, async (request,reply) => {
+    reply.header("Cache-Control","no-store");
+    const name=request.params.community.toLowerCase();
+    const now=Date.now();
+    for(const [key,item] of listings) if(item.until<=now) listings.delete(key);
+    const cached=listings.get(name);
+    if(cached) return cached.result;
+    const result=readListing(name);
+    listings.set(name,{until:now+60000,result});
+    try { return await result; }
+    catch(error){ listings.delete(name); throw error; }
+  });
   api.get(
     "/v1/public/sources",
     {

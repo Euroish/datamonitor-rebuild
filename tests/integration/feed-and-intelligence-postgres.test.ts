@@ -959,6 +959,11 @@ test("content enrichment, source removal, feed anti-repeat and monitor rollups p
   });
   assert.equal((await refresh("vibecoding",randomUUID())).json().state,"no_native_source");
   await db.pool.query("UPDATE source_provider_budget SET enabled=true,daily_requests=100,monthly_requests=100,daily_resources=1000,monthly_resources=1000,minimum_interval_ms=0 WHERE provider='reddit_rss'");
+  const latest = await app.inject({url:"/v1/public/reddit/PhaseOne/latest"});
+  assert.equal(latest.statusCode,200,latest.body);
+  assert.equal(latest.json().items[0].title,"New evidence");
+  assert.deepEqual(Object.keys(latest.json().items[0]).sort(),["publishedAt","title","url"]);
+  assert.equal((await app.inject({url:"/v1/public/reddit/phaseone/latest"})).json().fetchedAt, latest.json().fetchedAt);
   const listing = await app.inject({
     method: "POST", url: "/v1/sources", headers,
     payload: { label:"Native listing", platform:"reddit", primaryProvider:"reddit_rss", deliveryMode:"pull",
