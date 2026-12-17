@@ -574,6 +574,7 @@ function Summary({ report: r }: { report: Stored }) {
         {format(s.totalComments)}（{s.reportedPosts} 帖有报数）
         {s.totalComments && !s.commentCount ? " · 暂无可读评论" : ""}
       </p>
+      {r.topPosts.length > 0 && <h3 className="font-semibold">热门帖子</h3>}
       {r.topPosts.slice(0, 3).map((p) => (
         <Link
           className="block hover:underline"
@@ -587,6 +588,30 @@ function Summary({ report: r }: { report: Stored }) {
           </span>
         </Link>
       ))}
+      <p className={muted}>
+        本窗 {format(s.postCount)} 个帖子中，{format(s.postsWithReplies)} 个有同期评论样本。
+        评论按讨论串抽样，优先收录热门帖的高分回复。
+      </p>
+      {r.commentHighlights.length > 0 && (
+        <details>
+          <summary className="cursor-pointer font-medium">
+            看看大家怎么说 · {r.commentHighlights.length} 个讨论串
+          </summary>
+          <p className={muted}>每帖选一条有正文的高分评论，按得分排序。</p>
+          {r.commentHighlights.map((reply) => (
+            <article key={reply.id} className="space-y-1 border-b border-[var(--color-border-subtle)] py-3">
+              <Link className="font-medium hover:underline" to={"/read?item=" + reply.postId}>
+                {reply.title ?? "阅读原帖"}
+              </Link>
+              <blockquote className="break-words leading-relaxed">{reply.excerpt}</blockquote>
+              <Link className="text-sm underline" to={"/read?item=" + reply.id}>
+                查看评论 · {format(reply.score)} 分
+              </Link>
+              <span className={muted}> · 本帖收录 {format(reply.sampleCount)} 条回复</span>
+            </article>
+          ))}
+        </details>
+      )}
     </div>
   );
 }

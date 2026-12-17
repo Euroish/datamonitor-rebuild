@@ -14,6 +14,7 @@ export type Stored = {
     commentCount: number;
     uniqueAuthors: number;
     replyAuthors: number;
+    postsWithReplies: number;
     totalComments: number | null;
     reportedPosts: number;
     subscribers: number | null;
@@ -31,6 +32,14 @@ export type Stored = {
     avgEngagement: number;
   }[];
   topAuthors: { handle: string; postCount: number }[];
+  commentHighlights: {
+    id: string;
+    postId: string;
+    title: string | null;
+    score: number;
+    sampleCount: number;
+    excerpt: string;
+  }[];
   topPosts: {
     id: string;
     title: string | null;
