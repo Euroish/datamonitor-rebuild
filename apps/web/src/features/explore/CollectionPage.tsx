@@ -14,6 +14,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { parseBackfillTarget } from "@/features/monitors/parseMonitorPrompt";
 import type { CollectionSource } from "@contracts/collection";
+import { KAIX_COMMENT_BATCH_SIZE, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE } from "@contracts/collection-budget";
 import { apiRequest, createIdempotencyKey } from "@/api/client";
 import type {
   ResearchPlanPreviewRequest as Plan,
@@ -199,6 +200,8 @@ function PlanForm({
           : 100
         : 10000,
   );
+  const large = canSample && allowance.bypassPlanLimits;
+  const defaultPosts = large ? KAIX_LARGE_SAMPLE.posts : 100;
   const maxDays = policy?.maxLookbackDays ?? 365;
   const maxComments = policy?.maxCommentsPerPost ?? 500;
   const preview = useMutation({
@@ -261,8 +264,8 @@ function PlanForm({
       data: ResearchPlanPreviewResponse;
       idempotencyKey: string;
     }) => {
-      if (data.purchase?.approval === "once") {
-        const { sourceId, from, to, limit, queryHints } = body;
+      if (data.purchase?.approval) {
+        const { sourceId, from, to, limit, queryHints, includeComments, maxCommentPosts, maxCommentsPerPost } = body;
         return (
           await apiRequest<ResearchPlanCollectResponse>(
             "/research/collection-plans/approve-once",
@@ -276,6 +279,10 @@ function PlanForm({
                 to,
                 limit,
                 queryHints,
+                includeComments,
+                maxCommentPosts,
+                maxCommentsPerPost,
+                maximumStarts: data.purchase.approval === "batch" ? data.estimate.requests : undefined,
                 sourceRevision: data.purchase.sourceRevision,
                 maximumUsd: data.purchase.maximum,
               },
@@ -474,13 +481,13 @@ function PlanForm({
               <label>
                 {canSample ? "帖子上限" : "采集条数"}
                 <input
-                  key={cap}
+                  key={cap + ":" + defaultPosts}
                   name="limit"
                   type="number"
                   required
                   min={1}
                   max={cap}
-                  defaultValue={Math.min(100, cap, remaining || 100)}
+                  defaultValue={Math.min(defaultPosts, cap, remaining || defaultPosts)}
                 />
               </label>
               {customRange && (
@@ -512,10 +519,11 @@ function PlanForm({
                 <>
                   <label>
                     抽样帖子上限
-                    <input name="threads" type="number" min={1} max={50} required defaultValue={25} />
+                    <input name="threads" type="number" min={1} max={KAIX_COMMENT_POST_CAP}
+                      required defaultValue={large ? KAIX_LARGE_SAMPLE.threads : 25} />
                   </label>
                   <p className="cl-full cl-hint">
-                    优先选讨论多、得分高和近期发布的帖子。每 25 帖一组，按 Top 排序收录回复。
+                    优先选讨论多、得分高和近期发布的帖子。每 {KAIX_COMMENT_BATCH_SIZE} 帖一组，按 Top 排序收录回复。
                   </p>
                 </>
               )}
@@ -528,7 +536,8 @@ function PlanForm({
                     min={1}
                     max={maxComments}
                     required
-                    defaultValue={Math.min(15, maxComments)}
+                    key={String(large)}
+                    defaultValue={Math.min(large ? KAIX_LARGE_SAMPLE.perThread : 15, maxComments)}
                   />
                 </label>
               )}
@@ -616,6 +625,7 @@ function PlanForm({
                   <p className="cl-hint">
                     先采最多 {plan.body.limit} 帖，再从其中最多 {result.estimate.commentSample.threads} 帖
                     各取前 {result.estimate.commentSample.perThread} 条评论。
+                    最多收录 {(plan.body.limit + result.estimate.commentSample.threads * result.estimate.commentSample.perThread).toLocaleString()} 条内容。
                     评论最多占 {result.estimate.commentSample.requests} 次请求，已计入预估。
                   </p>
                 )}
@@ -657,9 +667,9 @@ function PlanForm({
                     {w}
                   </p>
                 ))}
-                {result.executable && result.purchase?.approval === "once" && (
+                {result.executable && result.purchase?.approval && (
                   <p>
-                    本次只运行一次，结果保存为私有批次。费用按供应商账单结算。
+                    本次授权一个私有批次，最多发起 {result.estimate.requests} 次付费请求。费用按供应商账单结算。
                   </p>
                 )}
                 {result.executable && (

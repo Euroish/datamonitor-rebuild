@@ -153,7 +153,7 @@ export interface UserRssUnsubscribeResponse {
 /** Exact response payload of POST /v1/research/collection-plans/preview (src/modules/collection/plans.ts) */
 export interface ResearchPlanPreviewResponse {
   resolutionStatus: "matched_source" | "blocked" | "needs_admin_source" | "on_demand_available";
-  purchase?: ({unit: string; maximum: string} & ({approval:"once";sourceRevision:number}|{approval?:undefined})) | null;
+  purchase?: ({unit: string; maximum: string} & ({approval:"once" | "batch";sourceRevision:number}|{approval?:undefined})) | null;
   executable: boolean;
   matchedSource: {
     id: string;
