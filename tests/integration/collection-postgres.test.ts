@@ -227,6 +227,10 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
   const [summary] = recent.json().jobs;
   assert.deepEqual([summary.acceptedPosts, summary.acceptedComments], [251, 2]);
   assert.equal(summary.insertedEligibleText,253);
+  const evidence = await app.inject({url:"/v1/content?batchIds="+summary.batchId+"&availableOnly=true&limit=20",headers});
+  assert.equal(evidence.statusCode,200,evidence.body);
+  assert.equal(evidence.json().items.length,20);
+  assert.ok(evidence.json().nextCursor);
   assert.deepEqual(summary.stages.map((s:{stage:string;accepted:number;repeatedRoots:number}) => [s.stage,s.accepted,s.repeatedRoots]),
     [["posts",250,0],["fanout",1,0],["comments",2,2]]);
   assert.equal(summary.costStatus,"pending");
