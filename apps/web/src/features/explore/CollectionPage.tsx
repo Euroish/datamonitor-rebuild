@@ -91,7 +91,7 @@ function message(value: string) {
   if (value.includes("preview again"))
     return "来源或报价已经变化，请重新预览。";
   if (value.includes("requires an approved purchase batch"))
-    return "渠道要求批次授权。请由所有者从已绑定的 Reddit 社区或搜索来源确认本次采购。";
+    return "渠道要求批次授权。请由管理员或所有者从已绑定的 Reddit 社区或搜索来源确认本次采购。";
   if (value.includes("unresolved paid request")) return "上次扣费正在核对。";
   if (value.startsWith("Target is not registered"))
     return "暂时找不到这个目标，试试其他账号或关键词。";

@@ -74,7 +74,7 @@ export function Operations({ staff }: { staff: boolean }) {
             </p>
             <p>
               {usage.bypassPlanLimits
-                ? "所有者使用系统渠道预算"
+                ? "按系统渠道预算采集，个人不限额"
                 : usage.effectivePolicy.allowAutoSchedule
                   ? "自动采集最短间隔 " +
                     usage.effectivePolicy.minScheduleIntervalHours +
