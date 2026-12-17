@@ -443,6 +443,9 @@ test("content, feed and monitor reads isolate private batches; paused monitors r
   });
   assert.equal(facetsB.statusCode, 200, facetsB.body);
   assert.equal(facetsB.json().matchedContentCount, 5);
+  const windowB = await app.inject({ url: `/v1/content?from=${fromIso}&to=${toIso}&limit=50`, headers: viewerBHeaders });
+  const idsB = new Set(windowB.json().items.map((item: {id: string}) => item.id));
+  assert.equal(facetsB.json().timeline.reduce((n: number, bucket: {count:number}) => n + bucket.count, 0), idsB.size);
 
   const exportB = await app.inject({ url: "/v1/content/export?format=json", headers: viewerBHeaders });
   assert.equal(exportB.statusCode, 200, exportB.body);

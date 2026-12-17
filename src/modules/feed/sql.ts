@@ -159,8 +159,8 @@ export async function readFeedStream(
   if (mode === "following" && !isAuthenticatedUser(actor)) fail(401, "Authentication required");
   const state = await loadUserFeedState(pool, actor);
   const limit = query.limit ?? 20;
-  const publicVisibility = resolveContentVisibility?.(actor, { publicOnly: !isAuthenticatedUser(actor) })
-    ?? contentVisibility(actor, { publicOnly: !isAuthenticatedUser(actor) });
+  const publicVisibility = resolveContentVisibility?.(actor, { publicOnly: true })
+    ?? contentVisibility(actor, { publicOnly: true });
   const hours = query.window === '90d' ? 2160 : query.window === '30d' ? 720 : 168;
   const scopeHash = createHash('sha256').update(JSON.stringify([actor.userId, actor.role, actor.allowedSourceIds,
     mode, query.topic, query.platform, query.channelScope, query.language, query.includeNews ?? state.includeNewsLane,
@@ -264,8 +264,8 @@ export async function readFeedHotBoard(
   const limit = query.limit ?? 30;
   const offset = query.offset ?? 0;
   const nowMs = Date.now();
-  const publicVisibility = resolveContentVisibility?.(actor, { publicOnly: !isAuthenticatedUser(actor) })
-    ?? contentVisibility(actor, { publicOnly: !isAuthenticatedUser(actor) });
+  const publicVisibility = resolveContentVisibility?.(actor, { publicOnly: true })
+    ?? contentVisibility(actor, { publicOnly: true });
   let effectiveHours = hours;
   const fetchCandidates = (lookbackHours: number) => queryFeedCandidates(pool, actor, {
     lookbackHours, limit: 480, asOf: new Date(nowMs), topic: query.topic, platform: query.platform,
@@ -380,8 +380,8 @@ export async function recordFeedEvents(
     pool,
     actor,
     uniqueContentIds,
-    resolveContentVisibility?.(actor, { publicOnly: !isAuthenticatedUser(actor) })
-      ?? contentVisibility(actor, { publicOnly: !isAuthenticatedUser(actor) }),
+    resolveContentVisibility?.(actor, { publicOnly: true })
+      ?? contentVisibility(actor, { publicOnly: true }),
   );
   if (dimsMap.size !== uniqueContentIds.length) fail(404, "Content not found");
   return transaction(pool, async (client: PoolClient) => {

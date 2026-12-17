@@ -69,14 +69,19 @@ export async function contentFacets(
   );
   const threadAware = filter.threadAware ?? project?.thread_aware ?? false;
   const interval = compiled.values.push(bucket === "day" ? "1 day" : "6 hours");
+  // Roll up the small bucket/platform/kind cube once. Thread counts are not
+  // additive across buckets, so that path retains distinct anchors at each level.
+  const cells = threadAware ? "matches" : "(SELECT bucket,platform,kind,count(*) AS n FROM matches GROUP BY 1,2,3) cells";
+  const counts = threadAware ? "count(DISTINCT anchor_id) AS count, count(*) AS matched"
+    : "COALESCE(sum(n),0) AS count, COALESCE(sum(n),0) AS matched";
   const { rows } = await pool.query<FacetRow>(
     `WITH matches AS (
       SELECT date_bin($${interval}::interval, created_at_source, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket,
         platform, kind, anchor_id
       FROM (${matchingNodes(compiled, threadAware)}) matched
     )
-    SELECT bucket, platform, kind, GROUPING(bucket, platform, kind) AS grouping, ${threadAware ? "COUNT(DISTINCT anchor_id)" : "COUNT(*)"} AS count, COUNT(*) AS matched
-    FROM matches
+    SELECT bucket, platform, kind, GROUPING(bucket, platform, kind) AS grouping, ${counts}
+    FROM ${cells}
     GROUP BY GROUPING SETS ((), (bucket), (bucket, platform), (platform), (kind))
     ORDER BY grouping DESC, bucket, platform, kind`,
     compiled.values,
