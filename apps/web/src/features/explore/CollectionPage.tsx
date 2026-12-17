@@ -339,7 +339,7 @@ function PlanForm({
     setGoal(posts);
     const body: Plan = {
       ...(source?.platform === "reddit" && source.target.type === "community"
-        ? { queryHints: { ...queryHints, timeRange: "all" as const } }
+        ? { queryHints: { ...queryHints, timeRange: "all" as const, replaceEngagementFilters: true } }
         : Object.keys(queryHints).length ? { queryHints } : {}),
       ...(source
         ? { sourceId: source.id }
