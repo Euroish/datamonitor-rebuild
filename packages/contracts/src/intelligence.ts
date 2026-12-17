@@ -1,6 +1,7 @@
 import { Type, type Static } from "@sinclair/typebox";
 import { DateTime, Id, Platform } from "./common";
 import { Target } from "./collection";
+import { KAIX_COMMENT_POST_CAP } from "./collection-budget";
 
 export const MonitorKind = Type.Union([
   Type.Literal("keyword"),
@@ -94,10 +95,10 @@ export const IntelMonitor = Type.Object({
 
 export const MonitorCollectBody = Type.Object({
   lookbackHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 720 })),
-  limitPerSource: Type.Optional(Type.Integer({ minimum: 10, maximum: 200 })),
+  limitPerSource: Type.Optional(Type.Integer({ minimum: 10, maximum: 10000 })),
   includeComments: Type.Optional(Type.Boolean()),
-  maxCommentPosts: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
-  maxCommentsPerPost: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+  maxCommentPosts: Type.Optional(Type.Integer({ minimum: 1, maximum: KAIX_COMMENT_POST_CAP })),
+  maxCommentsPerPost: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
 }, { additionalProperties: false });
 
 export const MonitorEstimate = Type.Object({

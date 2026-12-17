@@ -4,6 +4,7 @@ import {
   type PublicContentKind, SourceGroup, SourceGroupPattern, SourceLocale, SourceTier, strictMerge,
 } from "./common";
 import { ContentItem } from "./content";
+import { KAIX_COMMENT_POST_CAP } from "./collection-budget";
 
 const jobIdPattern = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 export const JobStatusQuery = Type.Object({
@@ -306,7 +307,7 @@ export const Collect = Type.Object(
     to: DateTime,
     limit: Type.Integer({ minimum: 1, maximum: 10000 }),
     includeComments: Type.Optional(Type.Boolean()),
-    maxCommentPosts: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+    maxCommentPosts: Type.Optional(Type.Integer({ minimum: 1, maximum: KAIX_COMMENT_POST_CAP })),
     useFallback: Type.Optional(Type.Boolean()),
     maxCommentsPerPost: Type.Optional(
       Type.Integer({ minimum: 1, maximum: 500 }),
@@ -366,7 +367,7 @@ export const ResearchPlanPreviewInput = Type.Object(
     to: DateTime,
     limit: Type.Integer({ minimum: 1, maximum: 10000 }),
     includeComments: Type.Optional(Type.Boolean()),
-    maxCommentPosts: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+    maxCommentPosts: Type.Optional(Type.Integer({ minimum: 1, maximum: KAIX_COMMENT_POST_CAP })),
     maxCommentsPerPost: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
     useFallback: Type.Optional(Type.Boolean()),
     queryHints: Type.Optional(QueryHints),
