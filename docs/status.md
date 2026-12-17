@@ -1,5 +1,12 @@
 # 生产快照 · 2026-12-17 UTC
 
+03:16 UTC，生产 API、Worker、Web 已统一发布 `main-fbaf905`。6 个 AppView 与 1 个 Reddit RSS 来源的定时配置已关闭，Worker 心跳排除这两个渠道，历史内容保留。发布前备份 1,213,387,030 字节，归档目录、SHA-256 与镜像 107 项迁移核验通过；切换前后 reading、unknown 和费用回执指纹一致。/readyz 和公网 /healthz 200，匿名覆盖查询 401。
+
+r/ClaudeCode 以绑定 Machine Key 两次调用 Kaix，每轮帖子目标 10,000。按任务、批次和供应商 Run 回执核对：
+
+- 首轮近 30 天，扫描 14,717 条，收录 1,633 帖、12,121 条评论，50 串均有可读回复。新增 11,150，修订 2,604，有效文本 13,594。第 2 个 Run 提交后受账户预算限制中断，结算后在原批次继续剩余 25 串，3 笔共 $0.672381。
+- 第二轮按 nextFrom 重叠 5 分钟，02:47:00–03:08:50 UTC 只追帖。扫描 2,548 条、窗外 2,546，新增 1、修订 1，结算 $0.120759。两轮均成功，4 笔合计 $0.793140，未结 0。授权覆盖与任务接口均返回 bounded_sample。另对账旧批次 2 笔共 $0.016093，单独计费。
+
 02:21 UTC 开始切换，`siftline-production` 已统一发布 `main-e827abb`（API、Worker、Web）。移除 Reddit 原生 RSS 接口及运行渠道，Worker 心跳确认排除该渠道；社区页读取库存、预览付费更新。r/LocalLLaMA 的 Kaix 来源仍因历史费用待核对而阻塞。本轮采购 0。备份 1,182,563,680 字节，归档目录及 SHA-256 校验通过；107 项迁移与生产一致。切换前后 reading、unknown、未结回执指纹及回执总数一致。API / Worker 健康，公网 /healthz 200，匿名覆盖接口 401，/explore?view=collect 与构建入口一致。
 
 01:54 UTC，`siftline-production` 已发布 API / Worker `a2dc903` 和 Web `8d24bb4`。逻辑备份 2,934,584,928 字节，归档目录及 SHA-256 校验通过。镜像内 107 项迁移校验和与生产台账一致。发布前后 8 个 reading、41 个 unknown 及 28 张未结回执（预留 $35）指纹一致，活跃 Worker 1 个。应用内 /readyz 与公网 TLS /healthz 均为 200，匿名来源接口 401，公网 /explore 的 6 个静态资源引用与构建一致。
@@ -66,7 +73,7 @@
 
 [研究预览](../src/modules/research/findings-preview.ts)检查库存数、可用文本数和最近抓取时间。缺少文本或超过 24 小时会提示采集。预览返回 `automaticCollection: false`。Web 的 `ExplorePage.tsx` 调用 `/analytics/query` 预览存量，通过另一个页面进入采集。
 
-现有连接器的能力不同。Web Feed 已使用条件请求。Bluesky AppView 读取账号历史。X 连接器支持账号和搜索。Kaix 返回有界样本。新设计需要补充开放网页检索、链接解析、商品报价和按分支获取会话的能力。渠道实现与目标取数矩阵分开验收。
+现有连接器的能力不同。Web Feed 已使用条件请求。当时 Bluesky AppView 读取账号历史，现已退役。X 连接器支持账号和搜索。Kaix 返回有界样本。新设计需要补充开放网页检索、链接解析、商品报价和按分支获取会话的能力。渠道实现与目标取数矩阵分开验收。
 
 [分析运行](../src/modules/research/analytics-runs.ts)已有租约、按模块发布和恢复机制。调度器同时容纳两个运行。单个运行按顺序执行模块。目标链路需要分开调度外部检索、首屏与后台深算，避免慢模块阻塞首屏。
 
