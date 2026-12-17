@@ -1,5 +1,7 @@
 # 生产快照 · 2026-12-17 UTC
 
+07:48 UTC，`siftline-production` 的 API、Worker、Web 已统一发布 `main-5923811`（W1、P2 与研究任务修复）。切换前无在途非 Feed 任务，逻辑备份 1,215,979,226 字节，归档目录、SHA-256 和镜像内 107 项迁移核验通过。切换前后 reading、unknown、未结回执指纹及费用回执总数一致。API 和 Worker 健康，/readyz 与公网 TLS /healthz 200，匿名覆盖查询 401，公网 /explore?view=collect 与构建入口一致。
+
 03:16 UTC，生产 API、Worker、Web 已统一发布 `main-fbaf905`。6 个 AppView 与 1 个 Reddit RSS 来源的定时配置已关闭，Worker 心跳排除这两个渠道，历史内容保留。发布前备份 1,213,387,030 字节，归档目录、SHA-256 与镜像 107 项迁移核验通过；切换前后 reading、unknown 和费用回执指纹一致。/readyz 和公网 /healthz 200，匿名覆盖查询 401。
 
 r/ClaudeCode 以绑定 Machine Key 两次调用 Kaix，每轮帖子目标 10,000。按任务、批次和供应商 Run 回执核对：
