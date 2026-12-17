@@ -219,11 +219,11 @@ async function previewMatchedSource(
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
   const { maxPages, requests, systemResources, personalResources, commentSample } = collectionDemand(providerName, provider, matched.target.type, body);
   const estimate = { requests, systemResources, personalResources, commentSample };
-  const once = actor.role === "owner" && actor.clientKind === "browser" && providerName === "kaix" &&
-    matched.target.type === "community" && matched.content_kind === "post" && requests === 1 &&
-    !body.projectId && !body.useFallback && !body.includeComments;
+  const canApprove = actor.role === "owner" && actor.clientKind === "browser" && providerName === "kaix" &&
+    ["community", "search"].includes(matched.target.type) && matched.content_kind === "post" &&
+    !body.projectId && !body.useFallback;
   const purchase = await purchaseAdmission(pool, providerName, systemResources, {
-    starts: requests, sourceId: matched.id, providers, quoteNewBatch: once,
+    starts: requests, sourceId: matched.id, providers, quoteNewBatch: canApprove,
   });
   if (purchase.blocker) blockers.push({ code: 'budget_unavailable', message: purchase.blocker });
   const coverageGuidance = computePlanCoverageGuidance({
@@ -282,7 +282,7 @@ async function previewMatchedSource(
     },
     reusableBatches,
     purchase: purchase.quote && { unit: purchase.quote.unit, maximum: purchase.quote.maximum,
-      ...(once ? { approval: "once", sourceRevision: matched.revision } : {}) },
+      ...(canApprove ? { approval: requests === 1 ? "once" : "batch", sourceRevision: matched.revision } : {}) },
     estimate,
     blockers: blockers.map(item => item.message),
     restrictions: [...new Set(blockers.map(item => item.code))],
@@ -489,7 +489,9 @@ export async function planRoutes(
     {
       config: { auth: { access: "admin_mfa", browserOnly: true } },
       schema: { headers: IdempotencyHeaders, body: Type.Object({
-        ...Type.Pick(ResearchPlanPreviewInput, ["from", "to", "limit", "queryHints"]).properties,
+        ...Type.Pick(ResearchPlanPreviewInput, ["from", "to", "limit", "queryHints", "includeComments",
+          "maxCommentPosts", "maxCommentsPerPost"]).properties,
+        maximumStarts: Type.Optional(Type.Integer({ minimum: 2, maximum: 500 })),
         sourceId: Type.String({ format: "uuid" }),
         sourceRevision: Type.Integer({ minimum: 1 }),
         maximumUsd: Type.String({ pattern: "^[0-9]{1,14}[.][0-9]{6}$" }),
@@ -498,10 +500,10 @@ export async function planRoutes(
     async (request) => {
       const actor = request.actor!;
       if (actor.role !== "owner" || actor.clientKind !== "browser") fail(403, "Owner approval required");
-      const { maximumUsd, sourceRevision, ...body } = request.body;
+      const { maximumUsd, maximumStarts, sourceRevision, ...body } = request.body;
       const outcome = await transaction(pool, client => enqueueCollectionForSource(client, actor, providers, {
         ...body, projectVisibility: "private", requestKey: request.headers["idempotency-key"],
-      }, { maximumUsd, sourceRevision }));
+      }, { maximumUsd, maximumStarts, sourceRevision }));
       if (outcome.created) await notifyChannel(pool, "collection_jobs_ready");
       return { jobId: outcome.jobId, sourceId: body.sourceId,
         analysis: { createTaskPath: "/v1/research/tasks", waitsForCollection: true,

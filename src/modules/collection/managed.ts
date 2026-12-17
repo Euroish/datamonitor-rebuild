@@ -118,7 +118,7 @@ export async function enqueueCollectionForSource(
     projectVisibility?: "private" | "shared";
     rejectCreate?: { statusCode: number; message: string };
   },
-  approval?: { maximumUsd: string; sourceRevision: number },
+  approval?: { maximumUsd: string; maximumStarts?: number; sourceRevision: number },
 ): Promise<{ jobId: string; created: boolean; personalResources: number }> {
   const { sourceId, requestKey, requestHash, rejectCreate, projectVisibility, ...body } = input;
   const source = await lockSource(client, actor, sourceId);
@@ -159,11 +159,11 @@ export async function enqueueCollectionForSource(
   const id = randomUUID();
   if (approval) {
     if (actor.role !== "owner" || actor.clientKind !== "browser") fail(403, "Owner approval required");
-    if (providerName !== "kaix" || source.target.type !== "community" || source.content_kind !== "post" ||
-        maxPages !== 1 || body.includeComments || body.useFallback || body.projectId || source.revision !== approval.sourceRevision)
-      fail(409, "Community or collection scope changed; preview again");
+    if (providerName !== "kaix" || !["community", "search"].includes(source.target.type) || source.content_kind !== "post" ||
+        maxPages !== (approval.maximumStarts ?? 1) || body.useFallback || body.projectId || source.revision !== approval.sourceRevision)
+      fail(409, "Source or collection scope changed; preview again");
     const { quote, blocker } = await purchaseAdmission(client, providerName, systemResources,
-      { sourceId, providers, quoteNewBatch: true, lock: true });
+      { sourceId, providers, starts: maxPages, quoteNewBatch: true, lock: true });
     if (!quote || quote.maximum !== approval.maximumUsd) fail(409, blocker ?? "Price changed; preview again");
     // One browser approval belongs to exactly one job. Dispatch rechecks both spending limits.
     await client.query("INSERT INTO source_purchase_batch(id,provider,limit_usd) VALUES($1,$2,$3)", [id, providerName, quote.maximum]);

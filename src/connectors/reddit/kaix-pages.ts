@@ -20,11 +20,15 @@ export function selectCommentThreads(pool: CommentCandidate[], limit: number): C
   if (pool.length <= limit) return discussion;
   const score = [...pool].sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || busy(a, b));
   const recent = [...pool].sort((a, b) => (b.published ?? 0) - (a.published ?? 0) || busy(a, b));
-  const lanes = [discussion, score, recent, discussion, discussion];
+  const hot = discussion.values();
+  const lanes = [hot, score.values(), recent.values(), hot, hot];
   const selected = new Map<string, CommentCandidate>();
   while (selected.size < limit) {
-    const next = lanes[selected.size % lanes.length].find(item => !selected.has(item.id))!;
-    selected.set(next.id, next);
+    const lane = lanes[selected.size % lanes.length];
+    let next = lane.next();
+    while (!next.done && selected.has(next.value.id)) next = lane.next();
+    if (next.done) break;
+    selected.set(next.value.id, next.value);
   }
   return [...selected.values()];
 }

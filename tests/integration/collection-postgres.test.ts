@@ -59,6 +59,26 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   assert.equal(ledger.json().receipts[0].jobId,a.json().jobId);
   assert.equal(ledger.json().receipts[0].reserved,"1.250000");
   assert.equal((await approve("1.250000")).json().jobId,a.json().jobId);
+
+  // Finish the deferred dataset read before collecting from this source again.
+  await db.pool.query("UPDATE source_collection_job SET next_run_at=now() WHERE id=$1", [a.json().jobId]);
+  await workOnce(db.pool, [kaix]);
+  assert.deepEqual(caps, ["1.000000"]);
+  const large = { ...plan, limit: 10000, includeComments: true, maxCommentPosts: 500, maxCommentsPerPost: 50 };
+  const quote = (await app.inject({ method: "POST", url: path+"preview", headers, payload: large })).json();
+  assert.deepEqual(quote.purchase, { unit: "USD", maximum: "26.250000", approval: "batch", sourceRevision: revision });
+  assert.deepEqual(quote.estimate.commentSample, { threads: 500, perThread: 50, requests: 20 });
+  const batchKey = randomUUID();
+  const submit = (maximumStarts: number) => app.inject({ method: "POST", url: path+"approve-once",
+    headers: { ...headers, "idempotency-key": batchKey },
+    payload: { ...large, maximumStarts, maximumUsd: quote.purchase.maximum, sourceRevision: revision } });
+  assert.equal((await submit(20)).statusCode, 409);
+  const accepted = await submit(21);
+  assert.equal(accepted.statusCode, 200, accepted.body);
+  assert.equal((await submit(21)).json().jobId, accepted.json().jobId);
+  assert.deepEqual((await db.pool.query(`SELECT j.max_pages,b.limit_usd FROM source_collection_job j
+    JOIN source_purchase_batch b ON b.id=j.purchase_batch_id WHERE j.id=$1`, [accepted.json().jobId])).rows,
+    [{ max_pages: 21, limit_usd: "26.250000" }]);
 });
 
 test("PG16 stages share one batch, reserve per Run, and do not replay an uncertain hydration", async (t) => {

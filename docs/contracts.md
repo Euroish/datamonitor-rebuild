@@ -57,7 +57,7 @@
 - 七模块支持“存量 + 本次补采”。先用同一目标和时间窗预览；用户确认后由采集入口执行，待 job 成功，从 `GET /v1/batches?jobId=…` 取获准批次 ID。在 `POST /v1/analytics/runs` 的顶层传 `supplementBatchId` 并保持原 Scope；`scope.batchIds` 仅用于主动缩小分析总体。分析本身仅使用已提交数据，执行和重试均无爬取副作用。
 - `scopeCoverage.totalScopedCount` 是快照中去重的授权总体；`supplement.matchedCount` 是该总体与补采批次的交集，`otherStoredCount` 是其余记录，`supplement.selectedCount` 是进入文本样本的补采记录数。重复发现的内容计入交集一次。`upstreamCoverage=unknown` 标明未测得全网覆盖率。省略批次时依据为 `authorized_stored`；输入快照固定批次及计数。空范围表示授权存量没有命中。
 - 独立研究采集先 POST `/research/collection-plans/preview` 读存量、字段、费用和阻塞，再由用户确认 POST `…/collect`。预览返回 `estimate.requests`、`estimate.personalResources` 与收费报价 `purchase.{unit,maximum}`。确认时使用 `matchedSource.id` 作为 `sourceId`。独立任务可指定获授权的 pull 来源；项目任务仅支持研究来源。projectId 可省略，此时创建发起人的私有批次。派发重验权限与预算。
-- Owner 浏览器预览已匹配的 Kaix 社区帖子时，单次无评论、无备用渠道、无项目的计划可返回 `purchase.approval=once`、`sourceRevision` 及 USD 费用上限。用户确认后，按 admin_mfa 策略 POST `/research/collection-plans/approve-once`，提交 sourceId、sourceRevision、from、to、limit、可选 queryHints、六位小数的 maximumUsd 字符串及 Idempotency-Key。事务创建与任务同 ID 的一次性采购批次。任务结果默认私有。派发时重查 Owner 身份、来源版本、费率与账户及批次预算。
+- Owner 浏览器预览已匹配的 Kaix 社区或搜索帖子时，无备用渠道、无项目的计划可返回 `purchase.approval=once`（单次）或 `batch`（多次）、`sourceRevision` 及 USD 费用上限。多次请求须原样提交评论参数及 `maximumStarts=estimate.requests`，服务端重新计算总启动数和整批价格。用户确认后，按 admin_mfa 策略 POST `/research/collection-plans/approve-once`，提交 sourceId、sourceRevision、from、to、limit、可选 queryHints、六位小数的 maximumUsd 字符串及 Idempotency-Key。事务创建与任务同 ID 的一次性采购批次。任务结果默认私有。派发时重查 Owner 身份、来源版本、费率与账户及批次预算。
 - 无来源范围限制的浏览器管理员可用 `GET /sources/purchases` 查看内部费用账户、待结算优先的 100 条回执与最近 100 条 unknown 任务。可用金额为每日上限减 UTC 今日已结算金额和全部未结算预留。按供应商凭证登记实付金额沿用 `POST /source-jobs/:id/reconcile`。
 - Free 日资源 5,000、单批 5,000、每帖评论 50、项目 10、采集窗口 90 天、启用监测 2、最短周期 24 小时。Pro 对应 10,000/10,000/200/50/180 天/10/6 小时。日请求继续计量，套餐请求业务额度为 null；实际策略和个人覆盖由 quotas summary 返回。
 - 监测自动预览、监测估算和来源目录共用 Worker 准入判断，核对心跳、渠道开关和自动来源名单。手动创建提交 `enabled=false`，关联已有来源，保留目标。后续可从监测页发起采集。
@@ -67,7 +67,7 @@
 - global/provider 资源业务帽退役。provider 开关、请求预算、并发、速率和费用回执继续生效。个人日资源跨 provider 汇总并在账户锁内预扣；共享来源任务只扣一个计费主体。
 - 定时、手动、回填、自动水合分别走既有预扣入口；估计资源是有界供给预留，处理、新增、更新、去重、次级评论和真实费用分别记录。`accountingVersion:2` 区分 acceptedPrimary/acceptedSecondary；旧运行恢复中无法还原的分类用 null。
 - 多 monitor 引用一个托管来源使用最短启用周期；无引用停止调度及未启动任务，保留来源/历史。per-monitor 与 per_source 调度并存。
-- Kaix 社区和搜索的手动采集、研究计划、监测手动采集共用分阶段预算。开启 includeComments 时，limit 只限制帖子；maxCommentPosts（1–50，省略按 50，Web 默认 25）限制抽样帖子数，maxCommentsPerPost 默认 15。先收录窗口内合格帖子，再从有讨论的帖子中每五席按评论数、得分、发布时间、评论数、评论数依次选取未选中的帖子，每 25 帖一组取 Top 回复。定时发现仍独立于自动补评论。
+- Kaix 社区和搜索的手动采集、研究计划、监测手动采集共用分阶段预算。开启 includeComments 时，limit 只限制帖子；maxCommentPosts（1–1,000，省略按 50）限制抽样帖子数，maxCommentsPerPost 省略按 15。Web Owner 默认 10,000 帖，开启评论后默认 500 串 × 50 条；手动监测每来源最多 10,000 帖。先收录窗口内合格帖子，再从有讨论的帖子中每五席按评论数、得分、发布时间、评论数、评论数依次选取未选中的帖子，每 25 帖一组取 Top 回复。定时发现仍独立于自动补评论。
 - 研究计划 estimate.commentSample 为 threads、perThread、requests 上限，请求已包含在预估总数内。任务 recent 的 acceptedPosts、acceptedComments 为收录量；commentSample.covered/requested 统计已取得可读评论的讨论串数和已进入采样的讨论串数。新增和更新按 canonical 写入另计。
 - Reddit minCommentScore 独立于帖子的 minLikes/minComments；缺测保持未知，本地过滤后写入。它作用于 Kaix、Red Crawler 及继承的水合，不回删历史。X 不接受该评论门槛。
 - provider 原生单次能力继续有效：Kaix/X 单任务最多 10,000，Red Crawler 搜索/评论各自有界，Web 每任务最多 100 篇；Bluesky 每页最多 100 条、手动任务最多 10,000 条。预览返回实际供给限制和覆盖提示。
