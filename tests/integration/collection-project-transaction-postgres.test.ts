@@ -37,6 +37,7 @@ test("PG16 collection commits project batches atomically and never replays after
   const sourceId = source.json().source.id as string;
   assert.equal(source.json().source.usageDomain, "feed");
   assert.equal(source.json().source.feedLane, "release");
+  await db.pool.query("UPDATE collection_source SET usage_domain='research' WHERE id=$1", [sourceId]);
   const project = await app.inject({ method: "POST", url: "/v1/projects", headers,
     payload: { name: "Compatibility", datasetMode: "batch" } });
   assert.equal(project.statusCode, 200, project.body);
@@ -69,8 +70,27 @@ test("PG16 collection commits project batches atomically and never replays after
   }
   // Retry a safe, free provider; the failed transaction must not leave a partial page or batch.
   await db.pool.query("UPDATE source_collection_job SET status='queued',next_run_at=now(),provider_state='{}' WHERE id=$1", [jobId]);
-  hooks.onProjectBatchCommitted = attachBatchToProjectInTx;
-  assert.equal(await workOnce(db.pool, [feed], undefined, undefined, hooks), true);
+  // Force a real 55P03 after page writes. Only the local transaction may repeat.
+  const blocker = await db.pool.connect();
+  let attempts = 0;
+  try {
+    await blocker.query("BEGIN");
+    await blocker.query("SELECT pg_advisory_xact_lock(107, 1)");
+    hooks.onProjectBatchCommitted = async (client, info) => {
+      attempts++;
+      await attachBatchToProjectInTx(client, info);
+      await client.query("SET LOCAL lock_timeout='50ms'");
+      try {
+        await client.query("SELECT pg_advisory_xact_lock(107, 1)");
+      } finally {
+        await blocker.query("ROLLBACK");
+      }
+    };
+    assert.equal(await workOnce(db.pool, [feed], undefined, undefined, hooks), true);
+  } finally {
+    blocker.release(true);
+  }
+  assert.equal(attempts, 2);
   assert.equal(afterCommitCalls, 1);
   assert.deepEqual(observedCommit, { id: sourceId, result: { changed: true, hydration: false }, linkedBatches: 1 });
   assert.equal(fetches, 2);

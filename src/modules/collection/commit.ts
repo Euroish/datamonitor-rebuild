@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Pool, PoolClient, QueryResultRow } from "pg";
+import { DatabaseError, type Pool, type PoolClient, type QueryResultRow } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { CollectedPage, ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { createCpuExecutor, CpuExecutorBusyError, type CpuExecutor } from "../../platform/cpu-executor";
@@ -424,32 +424,49 @@ export async function prepareAndCommitPage(
   page: CollectedPage, elapsedMs: number, providers: readonly ContentProvider[],
   signal?: AbortSignal, executorOverride?: CpuExecutor, onBatchCommitted?: BatchCommittedHook, commitLease={locked:false},
 ) {
-    const executor = executorOverride ?? createCpuExecutor();
-    const leaseSignal = signal ?? new AbortController().signal;
-    let dirty: boolean | undefined;
-    try {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const acceptedItems = capsPrimaryItems(job, providers) ? (await selectCappedItems(pool, job, source, page)).acceptedItems : page.items;
-        const prepareAt = performance.now();
-        const prepared = await preparePage(executor, { acceptedItems, rawCapture: page.rawCapture }, leaseSignal);
-        if (leaseSignal.aborted) fail(409, "Collection lease lost");
-        try {
-          const preparedAt = performance.now(),times={connected:0,locked:0};
-          dirty = await transaction(pool, (client) => commitCollectedPage(client, job, source, provider, token, page,
-            prepared.batches, acceptedItems, prepared.raw, elapsedMs, providers, onBatchCommitted,times,commitLease), leaseSignal);
-          console.info(JSON.stringify({event:'collection_page_commit',jobId:job.id, networkMs:elapsedMs,
-            prepareMs:prepared.cpuMs, cpuQueueAndTransferMs:Math.max(0,Math.round(preparedAt-prepareAt)-prepared.cpuMs),
-            connectionAndBeginMs:Math.round(times.connected-preparedAt),lockWaitMs:Math.round(times.locked-times.connected),lockedCommitMs:Math.round(performance.now()-times.locked)}));
-          break;
-        } catch (error) {
-          commitLease.locked=false;
-          if (!(error instanceof CollectionSelectionChanged) || attempt === 2 || signal?.aborted) throw error;
-        }
-      }
-    } finally {
-      if (!executorOverride) await executor.stop();
-    }
+  const executor = executorOverride ?? createCpuExecutor();
+  const leaseSignal = signal ?? new AbortController().signal;
+  const prepare = async () => {
+    const acceptedItems = capsPrimaryItems(job, providers)
+      ? (await selectCappedItems(pool, job, source, page)).acceptedItems : page.items;
+    const started = performance.now();
+    const prepared = await preparePage(executor, { acceptedItems, rawCapture: page.rawCapture }, leaseSignal);
+    const cpuQueueAndTransferMs = Math.max(0, Math.round(performance.now() - started) - prepared.cpuMs);
+    return { acceptedItems, prepared, cpuQueueAndTransferMs };
+  };
 
-  if (dirty === undefined) fail(409, "Collection membership changed during preparation");
-  return dirty;
+  try {
+    let input = await prepare();
+    for (let attempt = 0; ; attempt++) {
+      if (leaseSignal.aborted) fail(409, "Collection lease lost");
+      const { acceptedItems, prepared, cpuQueueAndTransferMs } = input;
+      const started = performance.now(), times = { connected: 0, locked: 0 };
+      let dirty: boolean;
+      try {
+        dirty = await transaction(pool, client => commitCollectedPage(client, job, source, provider, token, page,
+          prepared.batches, acceptedItems, prepared.raw, elapsedMs, providers, onBatchCommitted, times, commitLease), leaseSignal);
+      } catch (error) {
+        commitLease.locked = false;
+        if (attempt >= 2 || leaseSignal.aborted) throw error;
+        if (error instanceof CollectionSelectionChanged) {
+          input = await prepare();
+          continue;
+        }
+        // PostgreSQL aborted this transaction. Reuse the purchased page; the next
+        // transaction rechecks the lease and membership under the source/job locks.
+        if (!(error instanceof DatabaseError) || !["55P03", "40P01"].includes(error.code ?? "")) throw error;
+        await sleep(100 * 2 ** attempt + Math.random() * 100, undefined, { signal: leaseSignal });
+        continue;
+      }
+      console.info(JSON.stringify({
+        event: "collection_page_commit", jobId: job.id, networkMs: elapsedMs, commitRetries: attempt,
+        prepareMs: prepared.cpuMs, cpuQueueAndTransferMs,
+        connectionAndBeginMs: Math.round(times.connected - started), lockWaitMs: Math.round(times.locked - times.connected),
+        lockedCommitMs: Math.round(performance.now() - times.locked),
+      }));
+      return dirty;
+    }
+  } finally {
+    if (!executorOverride) await executor.stop();
+  }
 }
