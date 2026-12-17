@@ -45,7 +45,35 @@ export async function pricePlan(request: Plan, authGeneration: number) {
 }
 type Priced = Awaited<ReturnType<typeof pricePlan>>;
 
-export async function confirmPlan(
+export class QuoteChanged extends Error {
+  constructor() { super("来源、范围或价格已变化，请重新核价"); }
+}
+
+export function canExplore({data}: Priced) {
+  return data.executable || !!(data.requiresPreparation && data.purchase && !data.blockers.length && !data.restrictions.length);
+}
+
+export async function startExploration(plan: Priced, authGeneration: number) {
+  if (!plan.data.requiresPreparation) return confirmPlan(plan,authGeneration);
+  if (!canExplore(plan)) throw new QuoteChanged();
+  const { platform, targetType, targetValue, ...request } = plan.body;
+  const {data:source} = await apiRequest<{sourceId:string;sourceRevision:number}>(
+    "/research/collection-plans/prepare-source",
+    {method:"POST",body:{platform,targetType,targetValue},authGeneration},
+  );
+  const priced = await pricePlan({...request,sourceId:source.sourceId},authGeneration);
+  const {matchedSource, purchase, estimate, resolvedTarget, quoteId, executable} = priced.data;
+  const expected = plan.data.resolvedTarget;
+  if (!executable || !quoteId || matchedSource?.id !== source.sourceId || matchedSource.provider !== "kaix"
+    || !expected || !resolvedTarget || resolvedTarget.platform !== expected.platform ||
+    resolvedTarget.type !== expected.type || resolvedTarget.value !== expected.value ||
+    !purchase?.approval || purchase.sourceRevision !== source.sourceRevision ||
+    purchase.unit !== plan.data.purchase!.unit || !(Number(purchase.maximum) <= Number(plan.data.purchase!.maximum)) ||
+    estimate.requests > plan.data.estimate.requests) throw new QuoteChanged();
+  return confirmPlan({...priced,idempotencyKey:plan.idempotencyKey},authGeneration);
+}
+
+async function confirmPlan(
   { body, data, idempotencyKey }: Priced,
   authGeneration: number,
 ) {
@@ -178,7 +206,7 @@ export function QuoteActions({
           {a.requests} 次 · 最高 {a.maximum} {a.unit} · 重新报价
         </Button>
       ))}
-      {data.executable && purchase && (
+      {canExplore(plan) && purchase && (
         <p>
           本批最多 {body.limit}{" "}
           {matchedSource?.platform === "web" ? "条" : "帖"}
@@ -215,7 +243,7 @@ export function QuoteActions({
           <p>本批预计占个人额度 {data.estimate.personalResources} 单位</p>
         </details>
       )}
-      {data.executable &&
+      {canExplore(plan) &&
         (coverage.isLoading && !failed ? (
           <span role="status">正在核对最近两轮样本…</span>
         ) : Date.now() >= expiry && !failed ? (

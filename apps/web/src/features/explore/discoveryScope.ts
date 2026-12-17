@@ -1,3 +1,4 @@
+import type { ResearchPlanPreviewRequest } from "@/api/contracts";
 import { communityName, DAY, withinDay } from "../reading/community";
 
 export const platforms = { reddit: "Reddit", web: "网页", x: "X", bluesky: "Bluesky" };
@@ -32,6 +33,30 @@ export function discoveryScope(params: URLSearchParams, now: number) {
       filters: { kinds: kind ? [kind] : undefined },
     },
   };
+}
+
+export function livePlan(text: string, site: "reddit" | "x", days: number, limit: number, comments: boolean, now: number): ResearchPlanPreviewRequest {
+  const raw = text.trim();
+  const sub = site === "reddit" && raw.includes("/") ? communityName(raw) : undefined;
+  return {
+    platform:site, targetType:sub ? "community" : "search", targetValue:sub || raw,
+    from:new Date(now - days*DAY).toISOString(), to:new Date(now).toISOString(), limit,
+    ...(site === "reddit" ? {
+      queryHints: {sort:"new",timeRange:"all"},
+      ...(comments ? {includeComments:true,maxCommentPosts:25,maxCommentsPerPost:30} : {}),
+    } : {}),
+  };
+}
+
+// Upstream search can match variants absent from local text. Batch membership is the evidence boundary.
+export function liveScope(batchId: string, from: string, to: string, kind: string, day: string) {
+  const days = Math.round((Date.parse(to)-Date.parse(from))/DAY);
+  const params = new URLSearchParams({days:String(days),kind,day,at:String(Date.parse(to))});
+  const scope = discoveryScope(params,Date.parse(to));
+  scope.window = {from,to};
+  scope.evidence = scope.selected ? withinDay(scope.window,scope.selected) : scope.window;
+  return {...scope, filters:{...scope.filters,batchIds:batchId},
+    report:{...scope.report,window:scope.evidence,batchIds:[batchId]}};
 }
 
 // Render every UTC date, including gaps and the two clipped boundary days.

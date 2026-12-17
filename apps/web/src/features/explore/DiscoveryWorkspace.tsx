@@ -13,6 +13,7 @@ import { communityName, type Range } from "../reading/community";
 import { dailyCounts, discoveryScope, kinds, platforms } from "./discoveryScope";
 import { ReportComposer, ReportHistory } from "./ReportComposer";
 import { moduleInfo, stamp, type ModuleId } from "./reportModel";
+import { LiveExplore } from "./LiveExplore";
 import { Receipt } from "./CollectionReceipt";
 import { pending, type Batch, type Job } from "./collectionModel";
 import "./discovery.css";
@@ -32,10 +33,11 @@ const label = (key: string) => ({ ...platforms, ...kinds } as Record<string, str
 const number = (n: number) => n.toLocaleString("zh-CN");
 const period = (range: Range) => stamp(range.from) + " 至 " + stamp(range.to) + " UTC";
 
-function useCounts(filters: Scope["filters"], range: Range) {
+function useCounts(filters: Scope["filters"], range: Range, enabled = true) {
   const { authGeneration } = useAuthSession();
   const query = { ...filters, ...range, bucket: "day" };
   return useQuery({
+    enabled,
     queryKey: ["discover-counts", authGeneration, query],
     retry: false, staleTime: 60000,
     queryFn: async ({ signal }) => (await apiRequest<Static<typeof ContentFacets>>("/content/facets", {
@@ -46,7 +48,8 @@ function useCounts(filters: Scope["filters"], range: Range) {
 
 function Overview({ scope, change }: { scope: Scope; change: (fields: Record<string, string>) => void }) {
   const current = useCounts(scope.filters, scope.window);
-  const previous = useCounts(scope.filters, scope.previous);
+  const batch = "batchIds" in scope.filters;
+  const previous = useCounts(scope.filters, scope.previous, !batch);
   const data = current.data;
   if (!data) return (
     <section className="discovery-panel" role="status">
@@ -69,12 +72,12 @@ function Overview({ scope, change }: { scope: Scope; change: (fields: Record<str
       <h2 aria-live="polite">
         {data.count ? <>共 {number(data.count)} 条可读记录{top && "，" + label(top.name) + "占 " + (100 * top.count / data.count).toFixed(1) + "%"}</> : "当前范围没有匹配记录"}
       </h2>
-      <p className="discovery-meta">
+      {batch ? <p className="discovery-meta">本批可见样本 · {period(scope.window)}</p> : <p className="discovery-meta">
         {previous.data && delta !== undefined
           ? <>前窗 {number(previous.data.count)} 条 · {delta === 0 ? "两窗持平" : (delta > 0 ? "增加 " : "减少 ") + number(Math.abs(delta)) + " 条"}</>
           : previous.isError ? <button className="underline" onClick={() => void previous.refetch()}>前窗读取失败 · 重试</button> : "正在核对前窗…"}
         {" · "}{period(scope.previous)}
-      </p>
+      </p>}
       {data.count > 0 && <div className="discovery-plots">
         <div className="min-w-0">
           <h3>哪天发布的内容最多？</h3>
@@ -87,7 +90,7 @@ function Overview({ scope, change }: { scope: Scope; change: (fields: Record<str
             <h3>{group.title}</h3>
             {group.rows.map(row =>
               <button key={row.name} className="discovery-share"
-                disabled={group.key === "kind" ? !Object.hasOwn(kinds, row.name) : !!scope.filters.community}
+                disabled={batch && group.key === "platform" || (group.key === "kind" ? !Object.hasOwn(kinds, row.name) : !!scope.filters.community)}
                 onClick={() => change({ [group.key]: row.name === (group.key === "kind" ? scope.filters.kind : scope.filters.platform) ? "" : row.name })}>
                 <span>{label(row.name)}</span>
                 <span aria-hidden="true"><i style={{ width: row.count / data.count * 100 + "%" }}/></span>
@@ -96,7 +99,7 @@ function Overview({ scope, change }: { scope: Scope; change: (fields: Record<str
           </div>)}
         </div>
       </div>}
-      <p className="discovery-meta">按发布时间统计可读库存，首尾日按窗口截取。空白日无匹配记录。点击构成条筛选全窗；选日只限定原文和新报告。统计与原文分别实时读取。</p>
+      <p className="discovery-meta">按发布时间统计{batch ? "本批可读内容" : "可读库存"}，首尾日按窗口截取。空白日无匹配记录。点击构成条筛选全窗；选日只限定原文和新报告。统计与原文分别实时读取。</p>
     </section>
   );
 }
@@ -183,6 +186,13 @@ function JobProgress({ id, dismiss, analyze }: { id: string; dismiss: () => void
 }
 
 export default function DiscoveryWorkspace() {
+  const [params] = useSearchParams();
+  if (params.get("view") === "stock" || params.has("jobId") || ["web","bluesky"].includes(params.get("platform") ?? ""))
+    return <StockWorkspace/>;
+  return <LiveExplore overview={Overview} originals={Originals}/>;
+}
+
+function StockWorkspace() {
   const { status, authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
   const [params, setParams] = useSearchParams();
   const [now] = useState(Date.now);
@@ -196,6 +206,7 @@ export default function DiscoveryWorkspace() {
   function trackJob(id?: string) {
     setCollect(false);
     const next = new URLSearchParams(params);
+    next.set("view","stock");
     if (id) next.set("jobId", id);
     else next.delete("jobId");
     setParams(next, { replace: true });
@@ -206,6 +217,7 @@ export default function DiscoveryWorkspace() {
   }, [params, now, setParams]);
   function change(fields: Record<string, string>) {
     const next = new URLSearchParams(params);
+    next.set("view","stock");
     if (query === undefined && community && params.get("q")?.includes("/")) {
       next.delete("q");
       next.set("community", community);
@@ -223,7 +235,7 @@ export default function DiscoveryWorkspace() {
       <div className="discovery-inner">
         <header>
           <div className="flex flex-wrap items-baseline justify-between gap-3">
-            <h1>探索讨论</h1>
+            <h1>历史库存</h1><Link className="underline" to={"/explore?" + new URLSearchParams({q:query ?? (community ? "r/"+community : ""),days:String(scope.days)})}>联网探索 →</Link>
             <Link className="text-sm underline" to={"/explore?" + new URLSearchParams({view:"advanced", q:query ?? "", community:community ?? "", days:String(scope.days), platform:platform ?? "", kind:kind ?? ""})}>组合条件与历史研究</Link>
           </div>
           <form className="discovery-search" key={JSON.stringify([query,community])} onSubmit={e => {
@@ -252,7 +264,7 @@ export default function DiscoveryWorkspace() {
               <option value="">全部类型</option>
               {Object.entries(kinds).map(([key, value]) => <option value={key} key={key}>{value}</option>)}
             </select>
-            <button className="underline" onClick={() => setParams({ at: String(Date.now()), ...(jobId ? { jobId } : {}) })}>重置</button>
+            <button className="underline" onClick={() => setParams({ view:"stock", at: String(Date.now()), ...(jobId ? { jobId } : {}) })}>重置</button>
             {jobId && isAuthenticated ? null : term ?
               <button className="underline" onClick={() => isAuthenticated ? setCollect(true) : openAuthPrompt("登录后查看补采范围和费用")}>补采 Reddit {community ? "社区" : "关键词"}</button>
               : <Link className="underline" to="/explore?view=collect" state={{ term: query ?? "", platform, days: scope.days }}>查找采集来源</Link>}

@@ -4,8 +4,8 @@ import { buildSoftTooltip, VIZ_THEME } from "@/viz/theme";
 
 const Canvas = lazy(() => import("@/viz/EChartView").then(m => ({default: m.EChartView})));
 
-export function CommunityChart({ buckets, comments, selected, select }: {
-  buckets: Point[]; comments: boolean; selected?: string; select: (day: string) => void;
+export function CommunityChart({ buckets, comments, selected, select, onZoomChange }: {
+  buckets: Point[]; comments: boolean; selected?: string; select: (day: string) => void; onZoomChange: (zoomed:boolean) => void;
 }) {
   const title = comments ? "可读评论" : "收录帖子";
   const option = useMemo(() => {
@@ -46,7 +46,7 @@ export function CommunityChart({ buckets, comments, selected, select }: {
     };
   }, [buckets, comments, selected, title]);
   return <Suspense fallback={<div style={{height:310}}>正在载入趋势…</div>}>
-    <Canvas option={option} preserveZoom height={310} ariaLabel={title + " · UTC 日趋势，逐日数据见明细"}
+    <Canvas option={option} preserveZoom onZoomChange={onZoomChange} height={310} ariaLabel={title + " · UTC 日趋势，逐日数据见明细"}
       onPointClick={p => { if (p.nodeId) select(p.nodeId); }}/>
   </Suspense>;
 }

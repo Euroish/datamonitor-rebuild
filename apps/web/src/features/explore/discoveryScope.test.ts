@@ -1,5 +1,16 @@
 import { expect, it } from "vitest";
-import { dailyCounts, discoveryScope } from "./discoveryScope";
+import { dailyCounts, discoveryScope, livePlan, liveScope } from "./discoveryScope";
+
+it("quotes upstream searches and scopes results to the paid batch even for related terms", () => {
+  const now = Date.parse("2026-12-17T10:00:00Z");
+  const plan = livePlan("graph databases","reddit",7,1000,true,now);
+  expect(plan).toMatchObject({targetType:"search",targetValue:"graph databases",includeComments:true});
+  expect(livePlan("r/books","reddit",7,1000,false,now).targetType).toBe("community");
+  expect(livePlan("books","x",7,100,true,now)).not.toHaveProperty("includeComments");
+  const scope = liveScope("batch",plan.from!,plan.to!,"post","2026-12-17");
+  expect(scope.filters).toMatchObject({batchIds:"batch",query:undefined});
+  expect(scope.report).toMatchObject({batchIds:["batch"],window:{from:"2026-12-17T00:00:00.000Z",to:plan.to}});
+});
 
 it("keeps the community, kind and partial last UTC day aligned across evidence and reports", () => {
   const params = new URLSearchParams({ q: "https://www.reddit.com/r/ClaudeAI/", kind: "comment", day: "2026-12-17" });

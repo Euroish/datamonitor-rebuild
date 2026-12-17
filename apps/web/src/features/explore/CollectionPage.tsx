@@ -15,7 +15,7 @@ import { parseBackfillTarget } from "@/features/monitors/parseMonitorPrompt";
 import type { CollectionSource, SourceCoverage } from "@contracts/collection";
 import { KAIX_COMMENT_BATCH_SIZE, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE } from "@contracts/collection-budget";
 import { apiRequest, ApiError } from "@/api/client";
-import { pricePlan, confirmPlan, QuoteActions } from "./CollectionQuote";
+import { pricePlan, startExploration, canExplore, QuoteChanged, QuoteActions } from "./CollectionQuote";
 import { Receipt } from "./CollectionReceipt";
 import type {
   ResearchPlanPreviewRequest as Plan,
@@ -302,7 +302,7 @@ function PlanForm({
   });
   const collect = useMutation({
     retry: false,
-    mutationFn: (plan: Awaited<ReturnType<typeof pricePlan>>) => confirmPlan(plan, authGeneration),
+    mutationFn: (plan: Awaited<ReturnType<typeof pricePlan>>) => startExploration(plan, authGeneration),
     onSuccess: ({ jobId }) => {
       void client.invalidateQueries({
         queryKey: ["collection", authGeneration],
@@ -667,7 +667,7 @@ function PlanForm({
                 {result.blockers.some(b => b.includes("unresolved paid request")) &&
                   <Link className="cl-link" to={path("jobs")}>查看待对账任务 →</Link>}
                 {result.coverage.timeWindowFilterMode === "post_filter" &&
-                result.executable ? (
+                canExplore(plan) ? (
                   <p>按发布时间筛选来源返回的内容。</p>
                 ) : result.coverage.warnings?.length &&
                   result.coverage.sliceCount ? (
@@ -681,12 +681,12 @@ function PlanForm({
                     {w}
                   </p>
                 ))}
-                {result.executable && result.purchase?.approval && (
+                {canExplore(plan) && (result.purchase?.approval || result.requiresPreparation) && (
                   <p>
                     本次授权一个私有批次，最多发起 {result.estimate.requests} 次付费请求。费用按供应商账单结算。
                   </p>
                 )}
-                {collect.error instanceof ApiError && collect.error.status === 409
+                {collect.error instanceof QuoteChanged || collect.error instanceof ApiError && collect.error.status === 409
                   ? <Button onClick={() => reprice(plan.body)}>条件已变化 · 重新报价</Button>
                   : <QuoteActions plan={plan} busy={busy || collect.isSuccess} failed={collect.isError}
                       reprice={reprice} confirm={() => collect.mutate(plan)} />}

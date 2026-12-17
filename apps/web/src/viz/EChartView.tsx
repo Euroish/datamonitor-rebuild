@@ -31,6 +31,7 @@ interface EChartViewProps {
   option: EChartsCoreOption;
   height?: number;
   preserveZoom?: boolean;
+  onZoomChange?: (zoomed: boolean) => void;
   ariaLabel: string;
   onPointClick?: (event: EChartClickEvent) => void;
 }
@@ -45,11 +46,14 @@ export function EChartView({
   option,
   height = 272,
   preserveZoom = false,
+  onZoomChange,
   ariaLabel,
   onPointClick,
 }: EChartViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
+  const zoomHandlerRef = useRef(onZoomChange);
+  zoomHandlerRef.current = onZoomChange;
   const clickHandlerRef = useRef(onPointClick);
   clickHandlerRef.current = onPointClick;
 
@@ -76,6 +80,11 @@ export function EChartView({
       }
     };
     chart.on("click", handleClick);
+    chart.on("datazoom", () => {
+      if (!zoomHandlerRef.current) return;
+      const zoom = chart.getOption().dataZoom as {start:number;end:number}[];
+      zoomHandlerRef.current(zoom.some(z => z.start > 0 || z.end < 100));
+    });
 
     const resizeObserver = new ResizeObserver(() => {
       chart.resize();
