@@ -18,13 +18,14 @@ export function requestedCommentLimit(provider: string, targetType: string, page
 
 export const KAIX_FANOUT_PAGE_SIZE = 250;
 export const KAIX_FANOUT_COMMUNITIES = 5;
-export const KAIX_COMMENT_POST_CAP = 50;
+export const KAIX_COMMENT_POST_CAP = 1000;
+export const KAIX_LARGE_SAMPLE = { posts: 10000, threads: 500, perThread: 50 } as const;
 export const KAIX_COMMENT_BATCH_SIZE = 25;
 
 export function kaixCollectionBudget(targetType: string, limit: number, request: CollectionOptions) {
   const fanoutPages = targetType === "search" && limit > KAIX_FANOUT_PAGE_SIZE ? KAIX_FANOUT_COMMUNITIES : 0;
   const hydratePosts = request.includeComments && (targetType === "search" || targetType === "community")
-    ? Math.min(limit, request.maxCommentPosts ?? KAIX_COMMENT_POST_CAP, KAIX_COMMENT_POST_CAP)
+    ? Math.min(limit, request.maxCommentPosts ?? 50, KAIX_COMMENT_POST_CAP)
     : 0;
   const requests = 1 + fanoutPages + Math.ceil(hydratePosts / KAIX_COMMENT_BATCH_SIZE);
   const rows = limit + fanoutPages * KAIX_FANOUT_PAGE_SIZE + hydratePosts * (1 + (request.maxCommentsPerPost ?? 15));
