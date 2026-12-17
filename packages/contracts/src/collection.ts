@@ -11,6 +11,19 @@ export const JobStatusQuery = Type.Object({
   ids: Type.String({ maxLength: 3699, pattern: `^${jobIdPattern}(?:,${jobIdPattern}){0,99}$` }),
 }, { additionalProperties: false });
 
+export const SourceCoverageQuery = Type.Object({
+  ids: Type.String({ maxLength: 739, pattern: `^${jobIdPattern}(?:,${jobIdPattern}){0,19}$` }),
+  days: Type.Union([Type.Literal("7"), Type.Literal("30"), Type.Literal("90")]),
+}, { additionalProperties: false });
+
+export type SourceCoverage = {
+  from: string;
+  to: string;
+  daily: { sourceId: string; day: string; posts: number; comments: number; articles: number }[];
+  scheduled: { sourceId: string; status: string; nextAttempt: string | null;
+    finishedAt: string | null; inserted: number }[];
+};
+
 const selectorPart = "(?:[a-zA-Z][\\w-]*|\\*|[.#][a-zA-Z_-][\\w-]*)(?:[.#][a-zA-Z_-][\\w-]*)*";
 const ListSelector = Type.String({ maxLength: 160, pattern: `^${selectorPart}(?:(?: +| *> *)${selectorPart}){0,7}$` });
 const ListPath = Type.String({ maxLength: 160, pattern: "^[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+){0,7}$" });

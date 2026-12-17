@@ -11,9 +11,6 @@ import { Button } from "@/ui/Button";
 import { pending, type Job } from "../explore/collectionModel";
 import type { Range } from "./community";
 
-type Refresh =
-  | { state: "accepted"; jobId: string; nextDueAt: string | null }
-  | { state: "no_native_source" };
 export function useCommunityUpdate(
   name: string,
   range: Range,
@@ -23,22 +20,6 @@ export function useCommunityUpdate(
   const { authGeneration, isAuthenticated, user } = useAuthSession();
   const base = "/intelligence/communities/" + encodeURIComponent(name);
   const key = ["community-update", authGeneration, name, round, range];
-  const native = useQuery({
-    queryKey: key,
-    enabled: isAuthenticated && live,
-    staleTime: Infinity,
-    retry: false,
-    queryFn: async () =>
-      (
-        await apiRequest<Refresh>(base + "/refresh", {
-          authGeneration,
-          method: "POST",
-          body: range,
-          idempotencyKey: "native_" + user!.userId + "_" + round,
-          signal: AbortSignal.timeout(15000),
-        })
-      ).data,
-  });
   const paid = useMutation({
     retry: false,
     onSuccess: (result) => sessionStorage.setItem(jobKey, result.jobId),
@@ -68,8 +49,7 @@ export function useCommunityUpdate(
     queryKey: [...key, "quote"],
     retry: false,
     staleTime: Infinity,
-    enabled:
-      isAuthenticated && live && native.data?.state === "no_native_source",
+    enabled: isAuthenticated && live,
     queryFn: async () => {
       const request = {
         ...range,
@@ -88,9 +68,7 @@ export function useCommunityUpdate(
   const jobKey = "community-job:" + user?.userId + ":" + name + ":" + round;
   const jobId =
     paid.data?.jobId ??
-    (native.data?.state === "accepted"
-      ? native.data.jobId
-      : (sessionStorage.getItem(jobKey) ?? undefined));
+    sessionStorage.getItem(jobKey) ?? undefined;
   const job = useQuery({
     queryKey: ["community-job", authGeneration, jobId],
     enabled: !!jobId,
@@ -119,10 +97,6 @@ export function useCommunityUpdate(
   const quote = preview.data?.data;
   const status = !live ? (
     "历史选区 · 仅读取库存"
-  ) : native.isError ? (
-    "实时来源请求失败，仍可阅读库存"
-  ) : native.isPending ? (
-    "正在检查实时来源…"
   ) : jobId ? (
     <>
       {job.isError || job.data === null
@@ -145,7 +119,7 @@ export function useCommunityUpdate(
   ) : !quote ? (
     "正在检查可用渠道…"
   ) : !quote.executable ? (
-    "实时更新受限 · " +
+    "付费更新受限 · " +
     quote.restrictions
       .map(
         (r) =>
@@ -164,7 +138,7 @@ export function useCommunityUpdate(
   ) : quote.purchase ? (
     <>
       <span>
-        本轮最多 100 帖 · {quote.purchase.unit} {quote.purchase.maximum}{" "}
+        {quote.matchedSource?.provider ?? "kaix"} · 最多 100 帖 · {quote.purchase.unit} {quote.purchase.maximum}{" "}
         封顶{" "}
       </span>
       <Button
@@ -176,7 +150,7 @@ export function useCommunityUpdate(
       </Button>
     </>
   ) : (
-    "暂无可自动更新的社区源"
+    "暂无可用报价"
   );
   const controls = (
     <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -186,11 +160,8 @@ export function useCommunityUpdate(
           提交结果待查 · 核对任务
         </Link>
       )}
-      {native.data?.state === "accepted" && native.data.nextDueAt && (
-        <span>
-          来源下次计划 {new Date(native.data.nextDueAt).toLocaleString()}
-        </span>
-      )}
+      {live && <Link className="underline" to="/explore?view=collect"
+        state={{term: "r/" + name, platform: "reddit"}}>批量采集与评论抽样</Link>}
       {follow.data ? (
         <Link className="underline" to={"/monitors?m=" + follow.data.monitorId}>
           {follow.data.enabled ? "查看跟踪" : "已保存 · 设置持续更新"}

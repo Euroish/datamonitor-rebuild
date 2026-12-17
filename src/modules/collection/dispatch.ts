@@ -314,7 +314,7 @@ async function admitJobDispatch(
       const auth = await hooks.authorizeScheduledSourceDispatch(client, {
         sourceId: source.id,
         editorial: hooks.automaticSourceIds?.includes(source.id) && !currentSource.user_managed && !currentSource.monitor_managed && currentSource.usage_domain==='feed' && currentSource.feed_lane!=='monitor_only' &&
-          ((job.provider==='feed' && currentSource.platform==='web' && currentSource.target.type==='feed' && !currentSource.target.list) || (job.provider==='bluesky_appview' && currentSource.platform==='bluesky') || (job.provider==='reddit_rss' && currentSource.platform==='reddit' && currentSource.target.type==='community')),
+          ((job.provider==='feed' && currentSource.platform==='web' && currentSource.target.type==='feed' && !currentSource.target.list) || (job.provider==='bluesky_appview' && currentSource.platform==='bluesky')),
         jobId: job.id,
         provider: job.provider,
         resources,

@@ -125,9 +125,9 @@
 
 绝对窗口以 `published_at_or_first_seen` 按可见发现回退，返回 `fallbackCount`。仅计可用的 Reddit 帖与评论。非空 UTC 日算部分观测，空白日期标为未观测。平台报数只加总有指标的帖子，样本数见 `reportedPosts`，全部缺失返回 null。发帖者与回复者分别按 handle 去重。标签排除未标注，前 12 项带逐日计数；同行按共同有帖日比较，缺榜标明未入榜。下钻 `GET /content` 复用窗口、timeBasis、community、kind 和 `availableOnly=true`，可传精确 `flair` 和逗号分隔的 `utcDays`。
 
-公开浏览开启时，`GET /public/reddit/:community/latest` 由浏览器按社区名读取原生 new RSS，无需预建来源或关注。仅返回标题、原站链接、发布时间和本轮读取时间，单页至多 100 帖。同一进程同社区共享 60 秒结果和在途请求，页面前台每 5 分钟更新，独立于历史统计。计入 reddit_rss 渠道用量，渠道关闭或不可达时保留原站跳转与历史数据。后台持续追新走单独配置的非 monitor_only 原生 Feed 来源和 Worker 调度名单。
+Reddit 社区页按权限读取库存，最近窗口只预览付费方案。快速更新最多 100 帖，批量采集在采集中心配置，均须确认。原生 RSS 入口和调度已移除。discussion 统计窗口内最近 200 个非空标题的重复词组（至少两帖），每组带最多三个原帖入口。
 
-登录用户打开最近窗口时并行 POST `/intelligence/communities/:subreddit/refresh`，携带 Idempotency-Key 和同一 from/to。只认领授权的活跃 reddit_rss 社区来源，单次至多 100 帖（Feed 取 new，研究源取 top/day），走私有批次、原有预算与 Worker。返回 accepted、jobId 与来源 nextDueAt 或 no_native_source；后者可单独预览采购，付费须另行确认。已有来源的周期调度独立于关注。
+GET /sources/coverage 按授权来源（ids 最多 20 个）与 days=7/30/90 查询 UTC 首次发现日、可见帖子/评论/文章数和最近一次定时任务状态。当天为部分日；跨来源可重复，首次发现与任务全局新增分开计数。
 
 以下为 `days` 路径的[聚合实现](../src/modules/intelligence/queries.ts)。
 

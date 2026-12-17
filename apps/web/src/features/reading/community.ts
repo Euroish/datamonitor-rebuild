@@ -40,6 +40,10 @@ export type Stored = {
     sampleCount: number;
     excerpt: string;
   }[];
+  discussion?: {
+    sampled: number;
+    topics: { term: string; count: number; examples: { id: string; title: string }[] }[];
+  };
   topPosts: {
     id: string;
     title: string | null;

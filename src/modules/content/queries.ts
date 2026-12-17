@@ -59,6 +59,26 @@ export async function findRefreshablePostsForSource(
   ).rows.map(({ external_id }) => external_id);
 }
 
+// Each discovery is unique within a source. Use its first observation, not the
+// publication date or a later metrics refresh, for acquisition coverage.
+export async function sourceDiscoveryDays(
+  db: Pool, actor: Actor, sourceIds: string[], from: string, to: string,
+  visibility: import("./search").BatchMembership,
+) {
+  const scope = compileContentFilter(actor, {}, sourceIds, {}, false, visibility);
+  const start = scope.values.push(from), end = scope.values.push(to);
+  return (await db.query<import("../../../packages/contracts/src/collection").SourceCoverage["daily"][number]>(
+    `SELECT d.collection_source_id AS "sourceId",
+       (d.first_fetched_at AT TIME ZONE 'UTC')::date::text AS day,
+       count(*) FILTER (WHERE c.kind='post')::int posts,
+       count(*) FILTER (WHERE c.kind='comment')::int comments,
+       count(*) FILTER (WHERE c.kind='article')::int articles
+     FROM content_discovery d JOIN content c ON c.id=d.content_id
+     WHERE ${scope.discovery} AND c.availability='available'
+       AND d.first_fetched_at >= $${start} AND d.first_fetched_at < $${end}
+     GROUP BY 1,2 ORDER BY 1,2`, scope.values)).rows;
+}
+
 export async function countDiscoveriesBySourceSince(
   db: Pool | PoolClient,
   hours: number,

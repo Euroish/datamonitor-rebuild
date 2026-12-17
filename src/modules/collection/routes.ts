@@ -18,6 +18,8 @@ import {
   SourceFetchPolicy,
   SourceInput,
   SourceListQuery,
+  SourceCoverageQuery,
+  type SourceCoverage,
   SourceOwner,
   SourceSchedule,
   SourceTags,
@@ -26,10 +28,10 @@ import type { ContentProvider } from "../../connectors/shared/content-provider.i
 import { notifyChannel } from "../../platform/pg-notify";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
-import { canonical, commitContentBatch, prepareContentBatch } from "../content/index";
+import { canonical, commitContentBatch, prepareContentBatch, sourceDiscoveryDays } from "../content/index";
 import { getGlobalSocialBudget, socialResourcesReservedToday, updateGlobalSocialBudget } from "./automatic-hydration";
 import { sourcePreviewRoute, validateDomainLane, validateFallback, validateSource } from "./config";
-import { batchRoutes, recordCommittedBatch, type RequireWritableProject } from "./batches";
+import { batchRoutes, contentVisibility, recordCommittedBatch, type RequireWritableProject } from "./batches";
 import { planRoutes } from "./plans";
 import { sourceImportRoute } from "./import";
 import { subscriptionRoutes } from "./subscriptions";
@@ -148,38 +150,6 @@ export async function collectionRoutes(
         }
       : undefined);
   await planRoutes(app, pool, providers, requireWritableProject, options?.getCredentialState);
-  const native = providers.find(p => p.capability.provider === "reddit_rss" && p.capability.enabled);
-  async function readListing(community: string) {
-    if (!native?.publicListing) fail(503, "Native Reddit listing unavailable");
-    await transaction(pool, async client => {
-      await client.query("SELECT 1 FROM source_provider_budget WHERE provider='reddit_rss' FOR UPDATE");
-      const admission = await client.query(`UPDATE source_provider_budget SET last_request_at=now()
-        WHERE provider='reddit_rss' AND provider_ready_at(provider,100)<=now()`);
-      if (!admission.rowCount) fail(429, "Native listing budget unavailable");
-      await client.query(`INSERT INTO source_provider_usage(provider,day,requests,resources_reserved)
-        VALUES('reddit_rss',(now() AT TIME ZONE 'UTC')::date,1,100)
-        ON CONFLICT(provider,day) DO UPDATE SET requests=source_provider_usage.requests+1,
-          resources_reserved=source_provider_usage.resources_reserved+100`);
-    });
-    const items = await native.publicListing(community).catch(() => fail(502, "Reddit listing unavailable"));
-    return { community, fetchedAt: new Date().toISOString(), items };
-  }
-  const listings = new Map<string, { until: number; result: ReturnType<typeof readListing> }>();
-  api.get("/v1/public/reddit/:community/latest", {
-    config: { auth: { access: "public_read", browserOnly: true } },
-    schema: { params: Type.Object({ community: Type.String({ pattern: "^[A-Za-z0-9_]{2,21}$" }) }) },
-  }, async (request,reply) => {
-    reply.header("Cache-Control","no-store");
-    const name=request.params.community.toLowerCase();
-    const now=Date.now();
-    for(const [key,item] of listings) if(item.until<=now) listings.delete(key);
-    const cached=listings.get(name);
-    if(cached) return cached.result;
-    const result=readListing(name);
-    listings.set(name,{until:now+60000,result});
-    try { return await result; }
-    catch(error){ listings.delete(name); throw error; }
-  });
   api.get(
     "/v1/public/sources",
     {
@@ -202,6 +172,27 @@ export async function collectionRoutes(
       capabilities: providers.map((provider) => provider.capability),
     }),
   );
+  api.get("/v1/sources/coverage", {
+    config: { auth: { access: "authenticated", machineScope: "read" } },
+    schema: { querystring: SourceCoverageQuery },
+  }, async (request): Promise<SourceCoverage> => {
+    const actor = request.actor!;
+    const ids = request.query.ids.toLowerCase().split(",");
+    for (const id of ids) assertSource(actor, id);
+    const to = new Date().toISOString();
+    const from = new Date(Date.parse(to.slice(0, 10)) - (Number(request.query.days) - 1) * 86400000).toISOString();
+    const [daily, scheduled] = await Promise.all([
+      sourceDiscoveryDays(pool, actor, ids, from, to, contentVisibility(actor)),
+      pool.query<SourceCoverage["scheduled"][number]>(
+        `SELECT DISTINCT ON (collection_source_id) collection_source_id AS "sourceId", status,
+          CASE WHEN status IN ('queued','retrying') THEN next_run_at END AS "nextAttempt",
+          finished_at AS "finishedAt", records_inserted AS inserted
+         FROM source_collection_job WHERE collection_source_id=ANY($1::uuid[])
+           AND purpose='scheduled' AND operation='radar'
+         ORDER BY collection_source_id,created_at DESC,id DESC`, [ids]),
+    ]);
+    return { from, to, daily, scheduled: scheduled.rows };
+  });
   api.get(
     "/v1/sources/budgets",
     { config: { auth: { access: "admin", browserOnly: true } } },

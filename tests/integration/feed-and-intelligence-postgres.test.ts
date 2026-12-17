@@ -6,7 +6,6 @@ import { buildApp } from "../../apps/api/src/app";
 import type { FeedCardDto, FeedHotResponse, FeedStreamResponse } from "../../packages/contracts/src/feed";
 import { bootstrapOwner } from "../../src/modules/access/index";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
-import { redditNativeRss } from "../../src/connectors/reddit/native-rss";
 import { redCrawler } from "../../src/connectors/reddit/red-crawler";
 import { scrapeBadger } from "../../src/connectors/x/scrapebadger";
 import { twitterApis } from "../../src/connectors/x/twitterapis";
@@ -200,11 +199,8 @@ test("content enrichment, source removal, feed anti-repeat and monitor rollups p
   await bootstrapOwner(db.pool, "fixture-password-123", "owner@example.test");
 
   const origin = "http://v2.test";
-  const native = redditNativeRss(true, async () => ({ status: 200, body:
-    `<feed><entry><id>t3_live123</id><title>New evidence</title><published>${new Date(Date.now()-3600000).toISOString()}</published><link href="https://www.reddit.com/r/phaseone/comments/live123/test/"/></entry></feed>` }));
   const providers = [
     new KaixContentConnector({ networkEnabled: true, apiToken: "tok" }),
-    native,
     redCrawler({ SOURCE_NETWORK_ENABLED: "true", APIFY_API_TOKEN: "tok" }),
     twitterApis({ SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "tok" }),
     scrapeBadger({ SOURCE_NETWORK_ENABLED: "true", SCRAPEBADGER_API_KEY: "tok" }),
@@ -953,30 +949,8 @@ test("content enrichment, source removal, feed anti-repeat and monitor rollups p
     assert.equal(list.json().items.length, kind === 'post' ? 12 : 38);
   }
   assert.equal((await app.inject({url})).statusCode, 404);
-  const refresh = (name: string, key: string) => app.inject({
-    method: "POST", url: `/v1/intelligence/communities/${name}/refresh`,
-    headers: { ...headers, "idempotency-key": key }, payload: { from: pubIso, to: t2 },
-  });
-  assert.equal((await refresh("vibecoding",randomUUID())).json().state,"no_native_source");
-  await db.pool.query("UPDATE source_provider_budget SET enabled=true,daily_requests=100,monthly_requests=100,daily_resources=1000,monthly_resources=1000,minimum_interval_ms=0 WHERE provider='reddit_rss'");
-  const latest = await app.inject({url:"/v1/public/reddit/PhaseOne/latest"});
-  assert.equal(latest.statusCode,200,latest.body);
-  assert.equal(latest.json().items[0].title,"New evidence");
-  assert.deepEqual(Object.keys(latest.json().items[0]).sort(),["publishedAt","title","url"]);
-  assert.equal((await app.inject({url:"/v1/public/reddit/phaseone/latest"})).json().fetchedAt, latest.json().fetchedAt);
-  const listing = await app.inject({
-    method: "POST", url: "/v1/sources", headers,
-    payload: { label:"Native listing", platform:"reddit", primaryProvider:"reddit_rss", deliveryMode:"pull",
-      contentKind:"post", feedLane:"discussion", target:{type:"community",community:"phaseone"},
-      schedule:{enabled:true,cadenceSeconds:3600} },
-  });
-  assert.ok(listing.statusCode < 300, listing.body);
-  const key = randomUUID();
-  const accepted = await refresh("phaseone",key);
-  assert.equal(accepted.json().state,"accepted",accepted.body);
-  assert.equal((await refresh("phaseone",key)).json().jobId,accepted.json().jobId);
-  assert.equal(await workOnce(db.pool,[native]),true);
-  assert.equal((await app.inject({url,headers})).json().summary.postCount,13);
+  assert.equal(app.hasRoute({ method: "GET", url: "/v1/public/reddit/:community/latest" }), false);
+  assert.equal(app.hasRoute({ method: "POST", url: "/v1/intelligence/communities/:subreddit/refresh" }), false);
 
   // Auth isolation: unauthenticated denied on /v1/intelligence/*
   assert.equal(

@@ -17,6 +17,7 @@ export {
 export { summarizeScopedContent } from "./facets";
 export {
   countDiscoveriesBySourceSince,
+  sourceDiscoveryDays,
   findHydratableRedditPosts,
   findCommunityHydrationCandidates,
   findRefreshablePostsForSource,

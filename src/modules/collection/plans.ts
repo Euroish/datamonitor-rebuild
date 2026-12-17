@@ -9,7 +9,7 @@ import {
   type ResearchCollectionRestriction,
   type ResearchPlanPreviewRequest,
 } from "../../../packages/contracts/src/collection";
-import { DateTime, IdempotencyHeaders } from "../../../packages/contracts/src/common";
+import { IdempotencyHeaders } from "../../../packages/contracts/src/common";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { countSourceSamples } from "../content/index";
 import { fail } from "../../shared/errors";
@@ -407,35 +407,6 @@ export async function planRoutes(
   getCredentialState?: CredentialStateResolver,
 ) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
-  // A live view can only trigger the native listing. Paid providers use the separate approval flow.
-  api.post("/v1/intelligence/communities/:subreddit/refresh", {
-    config: { auth: { access: "viewer_write", browserOnly: true } },
-    schema: { headers: IdempotencyHeaders,
-      params: Type.Object({ subreddit: Type.String({ pattern: "^[a-zA-Z0-9_]{2,21}$" }) }),
-      body: Type.Object({ from: DateTime, to: DateTime }, { additionalProperties: false }) },
-  }, async request => {
-    const { from, to } = request.body;
-    const span = Date.parse(to) - Date.parse(from);
-    if (span <= 0 || span > 90 * 86400000) fail(422, "Expected an interval of up to 90 days");
-    const actor = request.actor!;
-    const result = await transaction(pool, async client => {
-      const allowed = actor.role === "owner" ? null : (await loadEffectivePolicyForUser(client, actor.userId)).allowedSourceIds;
-      const { rows: [source] } = await client.query<{id: string; next_due_at: Date | null}>(`
-        SELECT cs.id,cs.next_due_at FROM collection_source cs JOIN source p ON p.id=cs.platform_id
-        WHERE p.code='reddit' AND cs.primary_provider='reddit_rss' AND cs.content_kind='post'
-          AND cs.target->>'type'='community' AND lower(cs.target->>'community')=$1
-          AND cs.state='active' AND cs.delivery_mode='pull' AND NOT cs.automatic_collection_blocked
-          AND ($2::uuid[] IS NULL OR cs.id=ANY($2)) AND ($3::uuid[] IS NULL OR cs.id=ANY($3))
-        ORDER BY cs.id LIMIT 1 FOR UPDATE OF cs`, [request.params.subreddit.toLowerCase(),actor.allowedSourceIds,allowed]);
-      if (!source) return { state: "no_native_source" as const };
-      const job = await enqueueCollectionForSource(client,actor,providers,{
-        sourceId:source.id,from,to,limit:100,projectVisibility:"private",requestKey:request.headers["idempotency-key"],
-      });
-      return { state:"accepted" as const, ...job, nextDueAt:source.next_due_at };
-    });
-    if (result.state === "accepted" && result.created) await notifyChannel(pool,"collection_jobs_ready");
-    return result;
-  });
   api.post(
     "/v1/research/collection-plans/preview",
     { config: { auth: { access: "viewer_write", browserOnly: true } }, schema: { body: ResearchPlanPreviewInput } },
@@ -461,7 +432,7 @@ export async function planRoutes(
            AND (cs.usage_domain = 'research' OR ($3::uuid IS NOT NULL AND $4::uuid IS NULL))
            AND ($1::uuid[] IS NULL OR cs.id = ANY($1::uuid[]))
            AND ($2::uuid[] IS NULL OR cs.id = ANY($2::uuid[]))
-         ORDER BY (cs.state='active') DESC, cs.automatic_collection_blocked, cs.created_at, cs.id`,
+         ORDER BY (cs.state='active') DESC, (cs.primary_provider='kaix') DESC, cs.automatic_collection_blocked, cs.created_at, cs.id`,
         [actor.allowedSourceIds, isViewer ? effective.allowedSourceIds : null, body.sourceId ?? null, body.projectId ?? null],
       );
       let matched = body.sourceId ? candidateRows.find((r) => r.id === body.sourceId) : undefined;
@@ -470,7 +441,7 @@ export async function planRoutes(
         normalizedTarget = normalizeTargetValue(body.targetType, body.targetValue);
         matched = candidateRows.find(
           (r) =>
-            r.platform === body.platform &&
+            r.platform === body.platform && r.primary_provider !== "reddit_rss" &&
             sourceTargetMatches((r.target ?? {}) as Record<string, unknown>, body.targetType!, normalizedTarget!),
         );
       }

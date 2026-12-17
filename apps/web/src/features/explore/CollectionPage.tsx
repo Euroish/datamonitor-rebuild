@@ -13,7 +13,7 @@ import {
 import { useState, type FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { parseBackfillTarget } from "@/features/monitors/parseMonitorPrompt";
-import type { CollectionSource } from "@contracts/collection";
+import type { CollectionSource, SourceCoverage } from "@contracts/collection";
 import { KAIX_COMMENT_BATCH_SIZE, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE } from "@contracts/collection-budget";
 import { apiRequest, createIdempotencyKey } from "@/api/client";
 import type {
@@ -140,6 +140,56 @@ type Allowance = {
   };
   myUsage: { resourcesReserved: number };
 };
+
+function Coverage({ source }: { source: CollectionSource }) {
+  const { authGeneration } = useAuthSession();
+  const [days, setDays] = useState("7");
+  const { data, isError } = useQuery({
+    queryKey: ["collection", authGeneration, "coverage", source.id, days],
+    queryFn: async ({ signal }) => (await apiRequest<SourceCoverage>("/sources/coverage", {
+      query: { ids: source.id, days }, authGeneration, signal,
+    })).data,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+  if (isError) return <p>收录记录暂时不可用</p>;
+  if (!data) return <p>正在读取收录记录…</p>;
+  const job = data.scheduled[0];
+  const totals = data.daily.reduce<[number, number, number]>((sum, d) =>
+    [sum[0] + d.posts, sum[1] + d.comments, sum[2] + d.articles], [0, 0, 0]);
+  return (
+    <div>
+      <div className="cl-filters">
+        {["7", "30", "90"].map(n => (
+          <button type="button" key={n} aria-pressed={days === n} onClick={() => setDays(n)}>{n} 天</button>
+        ))}
+      </div>
+      <details>
+        <summary className="cursor-pointer py-2">
+          {data.daily.length} 天有收录 · {totals[0]} 帖 / {totals[1]} 评论 / {totals[2]} 文章
+        </summary>
+        <p>按本来源首次发现日统计可见内容（UTC，含今天）</p>
+        <div className="max-h-48 overflow-y-auto">
+          {Array.from({ length: Number(days) }, (_, i) => {
+            const date = new Date(Date.parse(data.to) - i * 86400000).toISOString().slice(0, 10);
+            const row = data.daily.find(d => d.day === date);
+            return <p key={date} className="tabular-nums">{date} · {row
+              ? row.posts + " 帖 / " + row.comments + " 评论 / " + row.articles + " 文章"
+              : "无可见新增"}</p>;
+          })}
+        </div>
+      </details>
+      {source.schedule?.enabled && <p>最近定时任务：{!job ? "暂无记录"
+        : job.status === "succeeded" ? "成功 · 新增 " + job.inserted + " 条"
+        : job.status === "retrying" ? "等待重试"
+        : job.status === "running" ? "执行中"
+        : job.status === "queued" ? "排队中"
+        : job.status === "cancelled" ? "已取消" : "失败"}
+        {job?.nextAttempt && " · 计划 " + dateLabel(job.nextAttempt)}
+      </p>}
+    </div>
+  );
+}
 
 function PlanForm({
   source,
@@ -369,6 +419,7 @@ function PlanForm({
           {platform[source.platform]} · {address(source)}
         </p>
       )}
+      {source && <Coverage source={source} />}
       {source?.automation && (
         <p>
           {scheduleLabel[source.automation.status]}
@@ -765,7 +816,7 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
         { query: { state: "active" }, authGeneration, signal },
       );
       return res.data.sources
-        .filter((s) => s.deliveryMode === "pull")
+        .filter((s) => s.deliveryMode === "pull" && s.primaryProvider !== "reddit_rss")
         .sort(
           (a, b) =>
             Number(!!a.automaticCollectionBlocked) -
@@ -890,7 +941,7 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
               <span>
                 <b>{subscribed.get(s.id) ?? s.label}</b>
                 <small>
-                  {platform[s.platform]} · {address(s)}
+                  {platform[s.platform]} · {address(s)} · {s.primaryProvider}
                 </small>
               </span>
               <small>

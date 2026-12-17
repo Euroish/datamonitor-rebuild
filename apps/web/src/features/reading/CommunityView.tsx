@@ -18,7 +18,6 @@ import {
   type Range,
   type Report,
 } from "./community";
-import { RedditLatest } from "./RedditLatest";
 import { useCommunityUpdate } from "./CommunityUpdate";
 
 const muted = "text-sm text-[var(--color-ink-muted)]";
@@ -151,7 +150,7 @@ function Workspace({
           disabled={update.busy}
           onClick={() => refresh(params.get("days") ?? "30")}
         >
-          {live ? "实时更新" : "回到最近"}
+          {live ? "刷新库存" : "回到最近"}
         </Button>
         <a className="text-sm underline" href="#originals">
           看原文
@@ -228,7 +227,7 @@ function Workspace({
           </button>
         </p>
       )}
-      {live && communityName(name) && <RedditLatest name={name} key={round} />}
+      <a className="text-sm underline" href={"https://www.reddit.com/r/" + encodeURIComponent(name) + "/new/"} target="_blank" rel="noreferrer">在 Reddit 查看最新帖子 ↗</a>
       {main.isPending ? (
         <p role="status">正在读取样本…</p>
       ) : main.isError ? (
@@ -574,6 +573,18 @@ function Summary({ report: r }: { report: Stored }) {
         {format(s.totalComments)}（{s.reportedPosts} 帖有报数）
         {s.totalComments && !s.commentCount ? " · 暂无可读评论" : ""}
       </p>
+      {!!r.discussion?.topics.length && (
+        <section>
+          <h3 className="font-semibold">反复出现的话题</h3>
+          <p className={muted}>按最近 {r.discussion.sampled} 个可读标题统计，展开查看原帖</p>
+          {r.discussion.topics.map(t => (
+            <details key={t.term}>
+              <summary className="cursor-pointer py-1">{t.term} · {t.count} 帖</summary>
+              {t.examples.map(p => <Link key={p.id} className="block py-1 pl-4 hover:underline" to={"/read?item=" + p.id}>{p.title}</Link>)}
+            </details>
+          ))}
+        </section>
+      )}
       {r.topPosts.length > 0 && <h3 className="font-semibold">热门帖子</h3>}
       {r.topPosts.slice(0, 3).map((p) => (
         <Link

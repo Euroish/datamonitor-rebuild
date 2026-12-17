@@ -8,7 +8,7 @@ import { redCrawler } from "../../src/connectors/reddit/red-crawler";
 import { contentVisibility, createSnapshotBatch, recordCommittedBatch } from "../../src/modules/collection/batches";
 import { enqueueHydrationForScope } from "../../src/modules/collection/hydrate";
 import { workOnce } from "../../src/modules/collection/dispatch";
-import { commitContentBatch, findCommunityHydrationCandidates, prepareContentBatch } from "../../src/modules/content/index";
+import { commitContentBatch, findCommunityHydrationCandidates, prepareContentBatch, sourceDiscoveryDays } from "../../src/modules/content/index";
 import { hydrateHotCommunityPost, startMonitorRefreshWorker } from "../../src/modules/intelligence/index";
 import { getMonitorOverview, listMonitorPosts } from "../../src/modules/intelligence/analytics";
 import { communityReport } from "../../src/modules/intelligence/community-report";
@@ -128,6 +128,9 @@ test("community highlights span threads and only visible replies satisfy the aut
   const range = { from: posts[3].publishedAt!, to: new Date().toISOString() };
   const report = await communityReport(db.pool, actor, "fixture", range);
   assert.equal(report.summary.postsWithReplies, 2);
+  assert.equal(report.discussion.sampled, 4);
+  assert.equal(report.discussion.topics[0].count, 4);
+  assert.equal(report.discussion.topics[0].examples.length, 3);
   assert.deepEqual(report.commentHighlights.map((r: { score: number }) => r.score), [16, 1]);
   assert.equal(report.commentHighlights[0].sampleCount, 15);
   const candidates = (user: Actor) => transaction(db.pool, client =>
@@ -141,6 +144,9 @@ test("community highlights span threads and only visible replies satisfy the aut
   const visible = await communityReport(db.pool, viewer, "fixture", range);
   assert.equal(visible.commentHighlights[0].score, 15);
   assert.equal(visible.commentHighlights[0].sampleCount, 14);
+  const daily = (user: Actor) => sourceDiscoveryDays(db.pool, user, [source.id], range.from, range.to, contentVisibility(user));
+  assert.equal((await daily(viewer)).reduce((n, d) => n + d.comments, 0), 15);
+  assert.equal((await daily(actor)).reduce((n, d) => n + d.comments, 0), 16);
 });
 
 test("manual hydration cannot duplicate an active automatic hydration", async t => {

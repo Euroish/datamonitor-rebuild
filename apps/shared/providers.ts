@@ -1,5 +1,4 @@
 import type { CredentialVault } from "../../src/modules/collection/index";
-import { redditNativeRss } from '../../src/connectors/reddit/native-rss';
 import { BlueskyAppViewContentConnector } from "../../src/connectors/bluesky/bluesky-appview-content.connector";
 import { createApifyFetch } from "../../src/connectors/apify/apify-fetch";
 import { resolveKaixConfig } from "../../src/connectors/reddit/kaix.config";
@@ -16,7 +15,6 @@ export function createProviders(vault: CredentialVault) {
       scrapeBadger(process.env, fetch, () => vault.getSecret("scrapebadger")),
       webSource("newsnow"),
       webSource("feed"),
-      redditNativeRss(process.env.SOURCE_NETWORK_ENABLED==='true'),
       redCrawler(process.env, apifyFetch, () => vault.getSecret("red_crawler")),
       new KaixContentConnector(
         {

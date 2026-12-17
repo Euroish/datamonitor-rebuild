@@ -3,6 +3,41 @@ import type { Actor } from '../../../packages/contracts/src/access';
 import { contentVisibility } from '../collection/index';
 import { compileContentFilter, contentSourceTables } from '../content/index';
 
+import { tokenizeClauses } from "../../shared/text/analysis";
+
+type TopicPost = { id: string; title: string };
+
+function recurringTopics(posts: TopicPost[], subreddit: string) {
+  const mentions = new Map<string, TopicPost[]>();
+  for (const post of posts) {
+    const terms = new Set<string>();
+    for (const clause of tokenizeClauses(post.title, { maxTokensPerDoc: 32 })) {
+      for (const [i, term] of clause.entries()) {
+        if (term === subreddit || /^\d+$/.test(term)) continue;
+        terms.add(term);
+        if (i > 0 && clause[i - 1] !== subreddit) terms.add(clause[i - 1] + " " + term);
+      }
+    }
+    for (const term of terms) {
+      const hits = mentions.get(term) ?? [];
+      hits.push(post);
+      mentions.set(term, hits);
+    }
+  }
+  const ranked = [...mentions].filter(([, hits]) => hits.length >= 2)
+    .sort(([a, x], [b, y]) => y.length - x.length || b.length - a.length || a.localeCompare(b));
+  const topics: { term: string; count: number; examples: TopicPost[] }[] = [];
+  const seen = new Set<string>();
+  for (const [term, hits] of ranked) {
+    const key = hits.map(p => p.id).join(",");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    topics.push({ term, count: hits.length, examples: hits.slice(0, 3) });
+    if (topics.length === 5) break;
+  }
+  return { sampled: posts.length, topics };
+}
+
 // One statement snapshot. Use the list's discovery predicate even for the fallback clock.
 export async function communityReport(pool: Pool, actor: Actor, subreddit: string, range: { from: string; to: string }) {
   const previousFrom = new Date(2 * Date.parse(range.from) - Date.parse(range.to)).toISOString();
@@ -68,11 +103,15 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
       ARRAY(SELECT to_jsonb(heat) FROM heat ORDER BY dow,hour) AS "postingHeatmap",
       ARRAY(SELECT to_jsonb(authors) FROM authors) AS "topAuthors",
       ARRAY(SELECT to_jsonb(hot) FROM hot) AS "topPosts",
+      ARRAY(SELECT jsonb_build_object('id', id, 'title', left(title, 300))
+        FROM posts WHERE btrim(title)<>'' ORDER BY ts DESC,id LIMIT 200) AS titles,
       ARRAY(SELECT jsonb_build_object('id',h.id,'postId',h."postId",'title',h.title,'score',h.score,
         'excerpt',left(c.body_text,240),'sampleCount',t.replies)
         FROM (SELECT * FROM highlights ORDER BY score DESC, ts DESC, id LIMIT 5) h
         JOIN threads t ON t.id=h."postId" JOIN content c ON c.id=h.id
         ORDER BY h.score DESC,h.ts DESC,h.id) AS "commentHighlights"
     FROM posts`, scope.values);
-  return { subreddit, window: { ...range, previousFrom, timeBasis }, ...report };
+  const { titles, ...overview } = report;
+  return { subreddit, window: { ...range, previousFrom, timeBasis }, ...overview,
+    discussion: recurringTopics(titles, subreddit) };
 }

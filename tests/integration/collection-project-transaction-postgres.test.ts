@@ -97,6 +97,9 @@ test("PG16 collection commits project batches atomically and never replays after
   assert.equal((await db.pool.query("SELECT status FROM source_collection_job WHERE id=$1", [jobId])).rows[0].status, "succeeded");
   assert.equal(await workOnce(db.pool, [feed], undefined, undefined, hooks), false);
   assert.equal(fetches, 2, "post-commit failure never replays collection");
+  const coverage = await app.inject({ url: "/v1/sources/coverage?days=7&ids=" + sourceId, headers });
+  assert.equal(coverage.statusCode, 200, coverage.body);
+  assert.equal(coverage.json().daily[0].articles, 1);
 
   const ids = (await db.pool.query<{ id: string }>("SELECT id FROM content")).rows.map(row => row.id);
   const record = () => transaction(db.pool, client => recordCommittedBatch(client, {
