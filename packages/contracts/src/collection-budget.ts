@@ -6,7 +6,7 @@ export const providerBudgetBounds = {
   minimumIntervalMs: { minimum: 0, maximum: 3_600_000 },
 } as const;
 
-type CollectionOptions = { includeComments?: boolean; maxCommentsPerPost?: number };
+export type CollectionOptions = { includeComments?: boolean; maxCommentPosts?: number; maxCommentsPerPost?: number };
 
 export function requestedCommentLimit(provider: string, targetType: string, pageSize: number, request: CollectionOptions) {
   if (targetType === "post") {
@@ -24,7 +24,7 @@ export const KAIX_COMMENT_BATCH_SIZE = 25;
 export function kaixCollectionBudget(targetType: string, limit: number, request: CollectionOptions) {
   const fanoutPages = targetType === "search" && limit > KAIX_FANOUT_PAGE_SIZE ? KAIX_FANOUT_COMMUNITIES : 0;
   const hydratePosts = request.includeComments && (targetType === "search" || targetType === "community")
-    ? Math.min(limit, KAIX_COMMENT_POST_CAP)
+    ? Math.min(limit, request.maxCommentPosts ?? KAIX_COMMENT_POST_CAP, KAIX_COMMENT_POST_CAP)
     : 0;
   const requests = 1 + fanoutPages + Math.ceil(hydratePosts / KAIX_COMMENT_BATCH_SIZE);
   const rows = limit + fanoutPages * KAIX_FANOUT_PAGE_SIZE + hydratePosts * (1 + (request.maxCommentsPerPost ?? 15));
