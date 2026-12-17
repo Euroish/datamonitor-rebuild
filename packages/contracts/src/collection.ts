@@ -306,6 +306,7 @@ export const Collect = Type.Object(
     to: DateTime,
     limit: Type.Integer({ minimum: 1, maximum: 10000 }),
     includeComments: Type.Optional(Type.Boolean()),
+    maxCommentPosts: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
     useFallback: Type.Optional(Type.Boolean()),
     maxCommentsPerPost: Type.Optional(
       Type.Integer({ minimum: 1, maximum: 500 }),
@@ -365,6 +366,7 @@ export const ResearchPlanPreviewInput = Type.Object(
     to: DateTime,
     limit: Type.Integer({ minimum: 1, maximum: 10000 }),
     includeComments: Type.Optional(Type.Boolean()),
+    maxCommentPosts: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
     maxCommentsPerPost: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
     useFallback: Type.Optional(Type.Boolean()),
     queryHints: Type.Optional(QueryHints),

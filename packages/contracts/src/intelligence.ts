@@ -96,6 +96,7 @@ export const MonitorCollectBody = Type.Object({
   lookbackHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 720 })),
   limitPerSource: Type.Optional(Type.Integer({ minimum: 10, maximum: 200 })),
   includeComments: Type.Optional(Type.Boolean()),
+  maxCommentPosts: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
   maxCommentsPerPost: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
 }, { additionalProperties: false });
 
