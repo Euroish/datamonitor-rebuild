@@ -11,6 +11,7 @@ import { workOnce } from "../../src/modules/collection/dispatch";
 import { commitContentBatch, findCommunityHydrationCandidates, prepareContentBatch, sourceDiscoveryDays } from "../../src/modules/content/index";
 import { hydrateHotCommunityPost, startMonitorRefreshWorker } from "../../src/modules/intelligence/index";
 import { getMonitorOverview, listMonitorPosts } from "../../src/modules/intelligence/analytics";
+import { crossWindow } from "../../packages/contracts/src/community.examples";
 import { communityReport } from "../../src/modules/intelligence/community-report";
 import { refreshMonitorRollups } from "../../src/modules/intelligence/rollups";
 import { deleteMonitor } from "../../src/modules/intelligence/sql";
@@ -111,6 +112,51 @@ test("automatic selection only ranks posts visible to the monitor owner", async 
     findCommunityHydrationCandidates(client, source.id, "fixture", contentVisibility({ role: "viewer", userId })));
   assert.deepEqual(await visible(randomUUID()), ["t3_refresh0"]);
   assert.deepEqual(await visible(actor.userId), ["t3_refresh2"]);
+});
+
+test("community: cross-window threads, exact evidence, clocks and revoked roots", async t => {
+  const { db, actor, source } = await fixture(t, true);
+  const { from, to, replies, posts } = crossWindow;
+  const fetchedAt = "2025-04-03T00:00:00Z";
+  const roots = replies.map((_,i) => batchItem(source.id, { externalId: "t3_old"+i, title: "old "+i,
+    publishedAt: "2025-03-01T00:00:00Z", fetchedAt }));
+  const comments = replies.flatMap((n,i) => Array.from({length:n}, (_,j) => batchItem(source.id, {
+    kind:"comment", title:null, externalId: "t1_old"+i+"x"+j, fetchedAt, publishedAt:"2025-04-02T01:00:00Z",
+    references:[{kind:"post",relation:"thread_root",externalId:roots[i].externalId}],
+  })));
+  const items = [...roots,...comments,...Array.from({length:posts}, (_,i) => batchItem(source.id, {
+    externalId:"t3_new"+i, fetchedAt, publishedAt:from,
+  })),batchItem(source.id,{ externalId:"t3_missing", fetchedAt })];
+  await transaction(db.pool, client => commitContentBatch(client, {
+    id: source.id, platformId: source.platform_id, platform:"reddit", provider:"kaix", contentKinds:["post","comment"],
+  }, prepareContentBatch(items),fetchedAt));
+  const viewer = {...actor,role:"viewer" as const,userId:randomUUID()};
+  const range = {from,to};
+  const read = (options = {}) => communityReport(db.pool,viewer,"fixture",range,{timeBasis:"published",...options});
+  const { summary, version, activity, buckets } = await read();
+  assert.deepEqual([summary.postCount,summary.commentCount,summary.postsWithReplies],[112,190,0]);
+  assert.deepEqual(buckets.map((b:{lateCount:number})=>b.lateCount),[112,190]);
+  assert.deepEqual(activity.top.map((p:{replies:number})=>p.replies),[50,34,24]);
+  assert.deepEqual([activity.threadCount,activity.otherReplies,activity.ungrouped],[15,82,0]);
+  const query = {version,evidenceKind:"comment",day:"2025-04-02"};
+  const ids:string[] = [];
+  do {
+    const page = await read({...query,offset:ids.length});
+    ids.push(...page.items.map((p:{id:string})=>p.id));
+    if (page.nextOffset===null) break;
+  } while (ids.length<200);
+  assert.deepEqual(ids.sort(),comments.map(c=>c.id).sort());
+  assert.equal((await read({...query,thread:roots[0].id})).items.length,50);
+  await transaction(db.pool,client=>createSnapshotBatch(client,{
+    sourceId:source.id,userId:actor.userId,label:"private root",contentIds:[roots[0].id],
+  }));
+  await assert.rejects(read(query),{statusCode:409});
+  const after = await read();
+  assert.equal(after.activity.ungrouped,50);
+  assert.equal(JSON.stringify(after).includes(roots[0].id),false);
+  const late = {from:fetchedAt,to:"2025-04-04T00:00:00Z"};
+  assert.equal((await communityReport(db.pool,actor,"fixture",late)).summary.fallbackCount,1);
+  assert.equal((await communityReport(db.pool,actor,"fixture",late,{timeBasis:"published"})).summary.postCount,0);
 });
 
 test("community highlights span threads and only visible replies satisfy the automatic sample", async t => {

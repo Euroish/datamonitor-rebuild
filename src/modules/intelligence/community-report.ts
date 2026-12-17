@@ -1,8 +1,13 @@
+import type { Static } from '@sinclair/typebox';
+import type { CommunityDeepDiveQuery } from '../../../packages/contracts/src/intelligence';
+import type { CommunityPage, Point } from '../../../packages/contracts/src/community';
+import { fail } from '../../shared/errors';
 import type { Pool } from 'pg';
 import type { Actor } from '../../../packages/contracts/src/access';
 import { contentVisibility } from '../collection/index';
 import { compileContentFilter, contentSourceTables } from '../content/index';
 
+import { communityCollectionStates } from './precomputed';
 import { tokenizeClauses } from "../../shared/text/analysis";
 
 type TopicPost = { id: string; title: string };
@@ -39,17 +44,20 @@ function recurringTopics(posts: TopicPost[], subreddit: string) {
 }
 
 // One statement snapshot. Use the list's discovery predicate even for the fallback clock.
-export async function communityReport(pool: Pool, actor: Actor, subreddit: string, range: { from: string; to: string }) {
+export async function communityReport(pool: Pool, actor: Actor, subreddit: string, range: { from: string; to: string }, query: Static<typeof CommunityDeepDiveQuery> = {}) {
   const previousFrom = new Date(2 * Date.parse(range.from) - Date.parse(range.to)).toISOString();
-  const timeBasis = 'published_at_or_first_seen';
+  const timeBasis = query.timeBasis ?? 'published_at_or_first_seen';
   const scope = compileContentFilter(actor, {
     platform: 'reddit', community: subreddit, kinds: ['post', 'comment'], availableOnly: true,
-    from: previousFrom, to: range.to, timeBasis,
+    timeBasis,
   }, undefined, {}, false, contentVisibility(actor));
   const boundary = `$${scope.values.push(range.from)}::timestamptz`;
-  const { rows: [report] } = await pool.query(`
+  const bind = (v: unknown) => '$' + scope.values.push(v);
+  const end = bind(range.to);
+  const base = `
     WITH sample AS MATERIALIZED (
       SELECT c.id, c.kind, c.external_id, c.title, c.author_handle, c.metric_comments, c.metric_score,
+        md5(c.body_text) body_hash, c.created_at_source, ${scope.firstSeenExpression} seen,
         CASE WHEN c.kind='comment' AND c.metric_score>0 THEN length(btrim(left(c.body_text,240))) >= 20 END AS substantive,
         CASE WHEN c.kind='comment' THEN
           jsonb_path_query_first(c.content_references, '$[*] ? (@.relation == "thread_root" && @.kind == "post").externalId') #>> '{}'
@@ -58,8 +66,48 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
         NULLIF(c.platform_details->>'subredditSubscribers','')::bigint members,
         c.created_at_source IS NULL fallback, ${scope.timeExpression} ts
       FROM ${contentSourceTables} WHERE ${scope.text}
+        AND ${scope.timeExpression} >= ${bind(previousFrom)}::timestamptz AND ${scope.timeExpression} < ${end}::timestamptz
     ), current_items AS MATERIALIZED (
       SELECT *, (ts AT TIME ZONE 'UTC')::date AS day FROM sample WHERE ts >= ${boundary}
+    ), roots AS MATERIALIZED (
+      SELECT c.id,c.external_id,c.title FROM ${contentSourceTables}
+      WHERE ${scope.text} AND c.kind='post' AND c.external_id IN (SELECT root FROM current_items WHERE root IS NOT NULL)
+    ), revision AS (
+      SELECT md5(jsonb_build_array(${bind(subreddit)}::text,${boundary},${end}::timestamptz,${bind(timeBasis)}::text,
+        (SELECT string_agg(md5(s::text),'' ORDER BY id) FROM sample s),
+        (SELECT string_agg(md5(r::text),'' ORDER BY id) FROM roots r))::text) version
+    )`;
+  if (query.evidenceKind) {
+    const offset = query.offset ?? 0;
+    const { rows: [page] } = await pool.query<CommunityPage>(`${base}
+      SELECT version, ARRAY(SELECT jsonb_build_object('id',s.id,'title',s.title,'text',left(c.body_text,500),
+        'handle',s.author_handle,'publishedAt',s.created_at_source)
+        FROM current_items s JOIN content c ON c.id=s.id
+        WHERE s.kind=${bind(query.evidenceKind)}
+          ${query.day ? `AND s.day=${bind(query.day)}::date` : ''}
+          ${query.thread ? `AND s.root=(SELECT external_id FROM roots WHERE id=${bind(query.thread)})` : ''}
+          ${query.flair ? `AND s.flair=${bind(query.flair)}` : ''}
+          ${query.utcDays ? `AND s.day::text=ANY(${bind(query.utcDays.split(','))}::text[])` : ''}
+        ORDER BY s.ts DESC,s.id LIMIT 51 OFFSET ${bind(offset)}) items FROM revision`, scope.values);
+    if (page.version !== query.version) fail(409,'Community data changed; refresh the report');
+    return { ...page, nextOffset: page.items.length > 50 ? offset + 50 : null, items: page.items.slice(0,50) };
+  }
+  const { rows: [report] } = await pool.query(`${base},
+    counts AS (
+      SELECT s.day,r.id,count(*) replies,
+        (array_agg(s.id ORDER BY s.metric_score DESC NULLS LAST,s.ts DESC,s.id))[1] reply
+      FROM current_items s LEFT JOIN roots r ON r.external_id=s.root
+      WHERE s.kind='comment' GROUP BY GROUPING SETS ((s.day,r.id),(r.id))
+    ), ranked AS (
+      SELECT *,row_number() OVER (PARTITION BY day ORDER BY (id IS NULL),replies DESC,id) pos FROM counts
+    ), activity AS (
+      SELECT a.day,jsonb_build_object('threadCount',count(a.id),
+        'ungrouped',coalesce(sum(replies) FILTER (WHERE a.id IS NULL),0),
+        'otherReplies',coalesce(sum(replies) FILTER (WHERE a.id IS NOT NULL AND pos>3),0),
+        'top',coalesce(jsonb_agg(jsonb_build_object('postId',a.id,'title',r.title,'replies',replies,
+          'replyId',reply,'excerpt',left(c.body_text,240)) ORDER BY pos)
+          FILTER (WHERE a.id IS NOT NULL AND pos<=3),'[]')) result
+      FROM ranked a LEFT JOIN roots r ON r.id=a.id LEFT JOIN content c ON c.id=a.reply AND pos<=3 GROUP BY a.day
     ), posts AS MATERIALIZED (SELECT * FROM current_items WHERE kind='post'),
     threads AS MATERIALIZED (
       SELECT p.id, count(*) AS replies
@@ -71,7 +119,8 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
       WHERE r.substantive AND lower(coalesce(r.author_handle,'')) <> 'automoderator'
       ORDER BY r.root, r.metric_score DESC, r.ts DESC, r.id
     ), daily AS (
-      SELECT day, count(*) FILTER (WHERE kind='post') AS "postCount",
+      SELECT day, count(*) FILTER (WHERE (seen AT TIME ZONE 'UTC')::date>day) AS "lateCount",
+        count(*) FILTER (WHERE kind='post') AS "postCount",
         count(*) FILTER (WHERE kind='comment') AS "commentCount",
         sum(metric_comments) FILTER (WHERE kind='post') AS "sumComments"
       FROM current_items GROUP BY day
@@ -98,7 +147,14 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
       'latestAt',(SELECT max(ts) FROM current_items),
       'previousPosts',(SELECT count(*) FROM sample WHERE kind='post' AND ts < ${boundary}),
       'previousComments',(SELECT count(*) FROM sample WHERE kind='comment' AND ts < ${boundary})) summary,
-      ARRAY(SELECT to_jsonb(daily) FROM daily ORDER BY day) trend,
+      (SELECT version FROM revision) version,
+      (SELECT result FROM activity WHERE day IS NULL) activity,
+      ARRAY(SELECT jsonb_build_object('day',d.day,'coverage',CASE WHEN daily.day IS NULL THEN 'unobserved' ELSE 'partial' END,
+        'postCount',coalesce("postCount",0),'commentCount',coalesce("commentCount",0),'sumComments',"sumComments",
+        'lateCount',coalesce("lateCount",0),'activity',result)
+        FROM (SELECT generate_series(date_trunc('day',${boundary} AT TIME ZONE 'UTC'),
+          (${end}::timestamptz AT TIME ZONE 'UTC') - interval '1 microsecond',interval '1 day')::date AS day) d
+        LEFT JOIN daily USING(day) LEFT JOIN activity USING(day) ORDER BY d.day) trend,
       ARRAY(SELECT to_jsonb(tags) FROM tags ORDER BY count DESC,flair LIMIT 12) flairs,
       ARRAY(SELECT to_jsonb(heat) FROM heat ORDER BY dow,hour) AS "postingHeatmap",
       ARRAY(SELECT to_jsonb(authors) FROM authors) AS "topAuthors",
@@ -111,7 +167,12 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
         JOIN threads t ON t.id=h."postId" JOIN content c ON c.id=h.id
         ORDER BY h.score DESC,h.ts DESC,h.id) AS "commentHighlights"
     FROM posts`, scope.values);
-  const { titles, ...overview } = report;
-  return { subreddit, window: { ...range, previousFrom, timeBasis }, ...overview,
+  const { titles, trend: buckets, ...overview } = report;
+  const trend = buckets.filter((p: {coverage:string}) => p.coverage==='partial')
+    .map(({day,postCount,commentCount,sumComments}: Point) =>
+      ({day,postCount,commentCount,sumComments}));
+  overview.activity ??= { threadCount: 0, ungrouped: 0, otherReplies: 0, top: [] };
+  const states = await communityCollectionStates(pool,actor,[subreddit]);
+  return { subreddit, collectionState: states.get(subreddit) ?? 'historical', window: { ...range, previousFrom, timeBasis }, ...overview, trend, buckets,
     discussion: recurringTopics(titles, subreddit) };
 }

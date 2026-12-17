@@ -123,7 +123,13 @@
 | 登录后传 `window` | [预计算读取](../src/modules/intelligence/precomputed.ts)的社区分支返回 `scopeCoverage.state=not_ready`、`reasonCode=public_snapshot_audience`。该码表示快照适用主体不同。与 `monitorId` 同传返回 422 |
 | 登录后传 `days` 且省略 `window` | [即时详情](../src/modules/intelligence/analytics.ts)默认近 14 天。返回下列六组字段。无可见样本时返回 404 |
 
-绝对窗口以 `published_at_or_first_seen` 按可见发现回退，返回 `fallbackCount`。仅计可用的 Reddit 帖与评论。非空 UTC 日算部分观测，空白日期标为未观测。平台报数只加总有指标的帖子，样本数见 `reportedPosts`，全部缺失返回 null。发帖者与回复者分别按 handle 去重。标签排除未标注，前 12 项带逐日计数；同行按共同有帖日比较，缺榜标明未入榜。下钻 `GET /content` 复用窗口、timeBasis、community、kind 和 `availableOnly=true`，可传精确 `flair` 和逗号分隔的 `utcDays`。
+社区绝对窗 `GET /intelligence/communities/:subreddit?from=…&to=…` 返回 UTC 半开窗和结果 `version`。Web 显式传 `timeBasis=published`；省略时按 `published_at_or_first_seen` 使用可见首次发现回退，返回 `fallbackCount`。授权响应保留稀疏 trend；buckets 列出裁剪后的全部 UTC 日，coverage 为 partial 或 unobserved。未观测日的计数占位仅用于加总；部分观测日的零值指样本内零条。lateCount 为首次可见收录日晚于发布日的条数。collectionState 单列当前供给状态。
+
+授权响应及有评论的日桶提供 activity。按窗内评论的 thread_root 关联独立可见的同社区根帖，允许窗外根帖。threadCount 为已归组串数；top 前三串的 replies、otherReplies 和 ungrouped 合计为本窗可读评论数。未归组回复保留在评论列表，根帖上下文单列。
+
+向同一接口传回生效的 from、to、timeBasis、version，加 evidenceKind=post 或 comment、可选 day、thread（根帖内部 ID）、flair、utcDays，按 nextOffset 续传 offset。授权每页 50 条 items；匿名只读公开帖子，每页 30 条 evidence。逐页重验权限和结果版本，变化返回 409，刷新整窗。版本指纹用于实时对账。
+
+仅计可用的 Reddit 帖与评论。非空 UTC 日算部分观测，空白日期标为未观测。平台报数只加总有指标的帖子，样本数见 `reportedPosts`，全部缺失返回 null。发帖者与回复者分别按 handle 去重。标签排除未标注，前 12 项带逐日计数；同行按共同有帖日比较，缺榜标明未入榜。下钻 `GET /content` 复用窗口、timeBasis、community、kind 和 `availableOnly=true`，可传精确 `flair` 和逗号分隔的 `utcDays`。
 
 Reddit 社区页按权限读取库存，最近窗口只预览付费方案。快速更新最多 100 帖，批量采集在采集中心配置，均须确认。原生 RSS 入口和调度已移除。discussion 统计窗口内最近 200 个非空标题的重复词组（至少两帖），每组带最多三个原帖入口。
 

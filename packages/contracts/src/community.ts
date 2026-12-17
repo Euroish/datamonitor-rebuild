@@ -25,6 +25,7 @@ export type Stored = {
   window: Range & { previousFrom: string; timeBasis: CommunityClock };
   version: string;
   activity: Activity;
+  collectionState: "historical" | "collecting" | "paused" | "blocked";
   summary: {
     postCount: number;
     commentCount: number;

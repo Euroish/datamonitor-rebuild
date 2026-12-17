@@ -8,11 +8,13 @@ import { stripHtmlToPlainText } from "../../shared/text/html";
 
 const DAY = 86_400_000;
 
+type CommunityOptions = { timeBasis?: 'published' | 'published_at_or_first_seen'; version?: string; day?: string; offset?: number };
 type Window = { from: string; to: string };
 type Filters = { query: string | null; community: string | null };
 type PageItem = { id: string; title: string | null; excerpt: string | null; url: string | null;
   platform: ContentPlatform; community: string | null; eventAt: string; cursorTime: string };
 type Row = {
+  version: string; fallback_count: number;
   slug: string; question: string; monitor_paused: boolean; as_of: Date;
   sample_size: number; authorized_sources: number; active_sources: number; blocked_sources: number;
   last_success_at: Date | null; last_evidence_at: Date | null; buckets: { day: string; count: number }[];
@@ -62,6 +64,7 @@ function readCursor(raw: string, expected: string) {
 // snapshot. Every discovery and observed provider must be authorized:
 // canonical fields can be filled by another source, provider or private batch.
 async function queryTopics(pool: Pool, options: {
+  communityOptions?: CommunityOptions;
   slug: string | null; after: string | null; topicLimit: number; window: Window; filters: Filters;
   cursor: { id: string; time: string } | null; pageSize: number; details: boolean; communityView?: boolean;
 }): Promise<Row[]> {
@@ -84,7 +87,7 @@ async function queryTopics(pool: Pool, options: {
       JOIN collection_source cs ON cs.id=os.collection_source_id AND cs.feed_lane='monitor_only'
     ), eligible AS MATERIALIZED (
       SELECT s.slug,c.id,p.code platform,c.title,c.clean_excerpt,c.permalink,c.url,c.community_name,
-        COALESCE(c.created_at_source,MIN(d.first_fetched_at)) event_at,MAX(d.last_fetched_at) evidence_at,
+        c.created_at_source IS NULL fallback, COALESCE(c.created_at_source,MIN(d.first_fetched_at)) event_at,MAX(d.last_fetched_at) evidence_at,
         BOOL_AND(s.allow_title) allow_title,BOOL_AND(s.allow_excerpt) allow_excerpt,
         BOOL_AND(s.allow_url) allow_url,BOOL_AND(s.allow_community) allow_community
       FROM sources s JOIN content_discovery d ON d.collection_source_id=s.collection_source_id
@@ -95,7 +98,7 @@ async function queryTopics(pool: Pool, options: {
           JOIN sources permitted ON permitted.collection_source_id=cs.id AND permitted.slug=s.slug
           WHERE direct.content_id=c.id AND cs.target->>'type'='community'
             AND lower(cs.target->>'community')=lower(c.community_name))))
-        AND (c.created_at_source IS NULL OR (c.created_at_source>=i.from_at AND c.created_at_source<i.to_at))
+        AND ((NOT $13::boolean AND c.created_at_source IS NULL) OR (c.created_at_source>=i.from_at AND c.created_at_source<i.to_at))
         AND NOT EXISTS (
           SELECT 1 FROM content_discovery other
           WHERE other.content_id=c.id AND NOT EXISTS (
@@ -141,6 +144,11 @@ async function queryTopics(pool: Pool, options: {
     )
     SELECT DISTINCT ON (t.slug) t.slug,t.question,NOT t.enabled monitor_paused,NOW() as_of,
       (SELECT count(*)::int FROM filtered f WHERE f.slug=t.slug) sample_size,
+      CASE WHEN $12 THEN (SELECT count(*)::int FROM filtered f WHERE f.slug=t.slug AND fallback) END fallback_count,
+      CASE WHEN $12 THEN (SELECT md5(jsonb_build_array(i.community,i.from_at,i.to_at,$13,string_agg(md5(jsonb_build_array(
+        f.id,f.event_at,f.fallback,f.public_title,CASE WHEN allow_excerpt THEN clean_excerpt END,
+        CASE WHEN allow_url THEN COALESCE(permalink,url) END)::text),'' ORDER BY f.id))::text)
+        FROM filtered f WHERE f.slug=t.slug) END version,
       (SELECT count(*)::int FROM sources s WHERE s.slug=t.slug) authorized_sources,
       (SELECT count(*)::int FROM sources s WHERE s.slug=t.slug AND s.state='active') active_sources,
       (SELECT count(*)::int FROM sources s WHERE s.slug=t.slug AND s.automatic_collection_blocked) blocked_sources,
@@ -161,13 +169,15 @@ async function queryTopics(pool: Pool, options: {
           f.platform,f.public_community community,f.event_at AS "eventAt",
           to_char(f.event_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorTime"
         FROM filtered f WHERE f.slug=t.slug
+          AND ($14::date IS NULL OR (f.event_at AT TIME ZONE 'UTC')::date=$14)
           AND (i.cursor_at IS NULL OR (f.event_at,f.id)<(i.cursor_at,i.cursor_id))
-        ORDER BY f.event_at DESC,f.id DESC LIMIT (i.page_size+1)
+        ORDER BY f.event_at DESC,f.id DESC LIMIT (i.page_size+1) OFFSET $15
       ) page),'[]'::jsonb) ELSE '[]'::jsonb END evidence
     FROM topics t CROSS JOIN input i ORDER BY t.slug`, [
     options.slug, options.window.from, options.window.to, options.filters.query, options.filters.community,
     options.cursor?.time ?? null, options.cursor?.id ?? null, options.pageSize,
     options.after, options.topicLimit, options.details, options.communityView ?? false,
+    options.communityOptions?.timeBasis==='published',options.communityOptions?.day ?? null,options.communityOptions?.offset ?? 0,
   ]);
   return rows;
 }
@@ -195,14 +205,16 @@ function safeUrl(value: string | null) {
   } catch { return null; }
 }
 
-export async function readOpenCommunities(pool: Pool, input: { community?: string; search?: string; after?: string; limit?: number; days?: number; range?: Window }) {
+export async function readOpenCommunities(pool: Pool, input: CommunityOptions & { community?: string; search?: string; after?: string; limit?: number; days?: number; range?: Window }) {
   const to = new Date().toISOString();
   const window = input.range ?? { from: input.community ? new Date(Date.parse(to)-(input.days ?? 30)*DAY).toISOString() : '1970-01-01T00:00:00.000Z', to };
   const [row] = await queryTopics(pool, { slug: null, after: null, topicLimit: 1000, window,
-    filters: { query: null, community: input.community ?? null }, cursor: null, pageSize: 30, details: true, communityView: true });
+    filters: { query: null, community: input.community ?? null }, cursor: null, pageSize: 30, details: true, communityView: true, communityOptions: input });
   if (input.community) {
+    if (input.version && (row?.version!==input.version || !row.sample_size)) fail(409,'Published sample changed; refresh the report');
     if (!row?.sample_size) fail(404, 'Published community sample not found');
-    return { subreddit: input.community, window: {...window,timeBasis:'published_at_or_first_seen'}, public: true, buckets: row.buckets,
+    return { subreddit: input.community, window: {...window,timeBasis:input.timeBasis ?? 'published_at_or_first_seen'}, public: true,
+      version:row.version, fallbackCount:row.fallback_count, nextOffset:row.evidence.length>30 ? (input.offset ?? 0)+30 : null, buckets: row.buckets,
       evidence: row.evidence.slice(0,30).map(item => ({ id: item.id, title: safeText(item.title,500), excerpt: safeText(item.excerpt,220), url: safeUrl(item.url), community: item.community, eventAt: item.eventAt })) };
   }
   const names = (row?.communities ?? []).flatMap(c => c.community ? [c.community.toLowerCase()] : [])

@@ -941,6 +941,10 @@ test("content enrichment, source removal, feed anti-repeat and monitor rollups p
   assert.equal(report.statusCode, 200, report.body);
   const { summary, trend, flairs, window } = report.json();
   assert.deepEqual(trend, [{ day: pubIso.slice(0,10), postCount: 12, commentCount: 38, sumComments: 240 }]);
+  const page = await app.inject({headers,url:url+'&evidenceKind=comment&version='+report.json().version});
+  assert.equal(page.statusCode,200,page.body);
+  assert.equal(page.json().items.length,38);
+  assert.equal((await app.inject({headers,url:url+'&timeBasis=published&evidenceKind=post&version='+report.json().version})).statusCode,409);
   assert.equal(summary.totalComments, 240);
   assert.equal(flairs[0].count, 12);
   for (const kind of ['post','comment']) {
