@@ -7,7 +7,7 @@ import { apiRequest, ApiError } from "@/api/client";
 import { Button } from "@/ui/Button";
 import { pricePlan, startExploration, canExplore, QuoteChanged } from "./CollectionQuote";
 import { Receipt } from "./CollectionReceipt";
-import { dateLabel, pending, type Job } from "./collectionModel";
+import { analysisWindows, dateLabel, pending, type Job } from "./collectionModel";
 import { livePlan, liveScope } from "./discoveryScope";
 import { ReportComposer } from "./ReportComposer";
 
@@ -162,7 +162,8 @@ export function LiveExplore({overview:Overview,originals:Originals}:Results) {
           </div>
           <Originals key={JSON.stringify(scope.report)} scope={scope}/>
         </section>
-        {compose && <ReportComposer scope={scope.report} sourceLabel={job.sourceLabel}
+        {compose && <ReportComposer scope={scope.report}
+          windows={analysisWindows(Date.parse(scope.evidence.from),Date.parse(scope.evidence.to))} sourceLabel={job.sourceLabel}
           initialModules={["trends","topics","evidence"]} onClose={()=>show(false)}/>}
       </>}
       {!id && jobs.data && <section className="discovery-panel">

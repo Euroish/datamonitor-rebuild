@@ -73,7 +73,12 @@ export function Plaza() {
     }, 280);
     return () => clearTimeout(timer);
   },[term,query,params,set]);
-  const q = useCommunityDirectory(view, communityName(query) ?? query.trim().slice(0,80), days);
+  const search = communityName(query) ?? query.trim().slice(0,80);
+  const summary = useCommunityDirectory(view,search,days);
+  const directory = useCommunityDirectory(view,search,undefined,!summary.data);
+  const q = summary.data ? summary : directory;
+  const loadingStats = isAuthenticated && !summary.data && summary.isFetching;
+  const retry = () => isAuthenticated ? summary.refetch() : directory.refetch();
   const range = q.data?.pages[0]?.window;
   const items = q.data?.pages.flatMap(p => p.items) ?? [];
   const [order, setOrder] = useState("name");
@@ -110,8 +115,8 @@ export function Plaza() {
               <div>{[7,30,90].map(n => <button key={n} aria-pressed={n===days}
                 onClick={() => set({view,days:String(n),q:query})}>{n} 天</button>)}</div>
             </> : <h2>已公开社区</h2>}
-            <button aria-label="刷新社区目录" disabled={q.isFetching} onClick={() => void q.refetch()}>
-              <RotateCw size={15} className={q.isFetching ? "animate-spin" : ""}/>
+            <button aria-label="刷新社区目录" disabled={q.isFetching || loadingStats} onClick={() => void retry()}>
+              <RotateCw size={15} className={q.isFetching || loadingStats ? "animate-spin" : ""}/>
             </button>
           </div>
           {range && <div className="plaza-scope">
@@ -122,12 +127,14 @@ export function Plaza() {
               <option value="comments">已载入 · 评论最多</option>
             </select>
           </div>}
-          {q.isError && <button onClick={()=>void q.refetch()}>目录更新失败 · 重试</button>}
+          {loadingStats && <p role="status" className="plaza-scope">正在统计帖子和评论，社区可直接打开…</p>}
+          {isAuthenticated && summary.isError && <button onClick={()=>void summary.refetch()}>趋势更新失败 · 重试统计</button>}
+          {q === directory && directory.isError && <button onClick={()=>void directory.refetch()}>目录读取失败 · 重试</button>}
           {q.isPending ? <p role="status">正在读取目录…</p> : items.length ? <>
             {range && <div className="plaza-row plaza-label"><span>社区 / 调度</span><span>帖子</span><span>评论</span><span>每日发帖</span><span>代表帖</span></div>}
             <ul>{items.map(item => <DirectoryRow key={item.subreddit} item={item}
               range={range} days={days} followed={following.has(item.subreddit)}/>)}</ul>
-            {q.hasNextPage && <button className="plaza-more" disabled={q.isFetchingNextPage}
+            {!loadingStats && q.hasNextPage && <button className="plaza-more" disabled={q.isFetchingNextPage}
               onClick={()=>void q.fetchNextPage()}>{q.isFetchingNextPage ? "正在读取…" : "更多社区 ↓"}</button>}
           </> : !q.isError && <p className="py-6">{query ? "目录中暂无匹配项" : "当前暂无可见社区"} · <Link to="/stories">浏览近期报道</Link></p>}
         </section>

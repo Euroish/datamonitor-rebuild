@@ -50,13 +50,22 @@ export function livePlan(text: string, site: "reddit" | "x", days: number, limit
 
 // Upstream search can match variants absent from local text. Batch membership is the evidence boundary.
 export function liveScope(batchId: string, from: string, to: string, kind: string, day: string) {
-  const days = Math.round((Date.parse(to)-Date.parse(from))/DAY);
-  const params = new URLSearchParams({days:String(days),kind,day,at:String(Date.parse(to))});
+  const params = new URLSearchParams({kind,at:String(Date.parse(to))});
   const scope = discoveryScope(params,Date.parse(to));
+  const date = Date.parse(day);
+  scope.selected = /^\d{4}-\d{2}-\d{2}$/.test(day) && date < Date.parse(to) &&
+    date + DAY > Date.parse(from) && new Date(date).toISOString().startsWith(day) ? day : undefined;
   scope.window = {from,to};
   scope.evidence = scope.selected ? withinDay(scope.window,scope.selected) : scope.window;
   return {...scope, filters:{...scope.filters,batchIds:batchId},
     report:{...scope.report,window:scope.evidence,batchIds:[batchId]}};
+}
+
+// Adjacent half-open slices can share one UTC date. Each post belongs to exactly one slice.
+export function sumRows<K extends string>(rows: {key:K;count:number}[]) {
+  const totals = new Map<K,number>();
+  for (const {key,count} of rows) totals.set(key,(totals.get(key) ?? 0)+count);
+  return Array.from(totals,([key,count]) => ({key,count}));
 }
 
 // Render every UTC date, including gaps and the two clipped boundary days.

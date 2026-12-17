@@ -7,7 +7,7 @@ import type { CommunityDirectory as Authorized, Range } from "@contracts/communi
 
 type DirectoryItemAuth = Authorized["items"][number];
 export type DirectoryItem = DirectoryItemAuth | {
-  subreddit: string; collectionState:"published"; summary?: never;
+  subreddit: string; collectionState:"published" | DirectoryItemAuth["collectionState"]; summary?: never;
 };
 type CommunityDirectory = {
   window?: Range;
@@ -16,11 +16,11 @@ type CommunityDirectory = {
 };
 type Cursor = { after: string; range?: Range };
 
-export function useCommunityDirectory(view: string, search: string, days = 30) {
+export function useCommunityDirectory(view: string, search: string, days?: number, enabled = true) {
   const { isAuthenticated, authGeneration, status } = useAuthSession();
   return useInfiniteQuery({
     queryKey: ["communities", view, search, days, authGeneration],
-    enabled: status !== "loading",
+    enabled: enabled && status !== "loading" && (days === undefined || isAuthenticated),
     staleTime: 60_000,
     refetchOnWindowFocus: true,
     refetchInterval: 180_000,
@@ -29,8 +29,8 @@ export function useCommunityDirectory(view: string, search: string, days = 30) {
     queryFn: async ({ pageParam: { after, range }, signal }) => {
       const query = {
         view, search, after: after || undefined, limit: 40,
-        summary: isAuthenticated || undefined,
-        ...(range ? { from: range.from, to: range.to } : { window: days + "d" }),
+        summary: days !== undefined || undefined,
+        ...(range ? { from: range.from, to: range.to } : { window: (days ?? 30) + "d" }),
       };
       return (await apiRequest<CommunityDirectory>("/intelligence/communities", {
         query, signal, authGeneration,
