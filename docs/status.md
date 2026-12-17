@@ -1,5 +1,7 @@
 # 生产快照 · 2026-12-17 UTC
 
+02:21 UTC 开始切换，`siftline-production` 已统一发布 `main-e827abb`（API、Worker、Web）。移除 Reddit 原生 RSS 接口及运行渠道，Worker 心跳确认排除该渠道；社区页读取库存、预览付费更新。r/LocalLLaMA 的 Kaix 来源仍因历史费用待核对而阻塞。本轮采购 0。备份 1,182,563,680 字节，归档目录及 SHA-256 校验通过；107 项迁移与生产一致。切换前后 reading、unknown、未结回执指纹及回执总数一致。API / Worker 健康，公网 /healthz 200，匿名覆盖接口 401，/explore?view=collect 与构建入口一致。
+
 01:54 UTC，`siftline-production` 已发布 API / Worker `a2dc903` 和 Web `8d24bb4`。逻辑备份 2,934,584,928 字节，归档目录及 SHA-256 校验通过。镜像内 107 项迁移校验和与生产台账一致。发布前后 8 个 reading、41 个 unknown 及 28 张未结回执（预留 $35）指纹一致，活跃 Worker 1 个。应用内 /readyz 与公网 TLS /healthz 均为 200，匿名来源接口 401，公网 /explore 的 6 个静态资源引用与构建一致。
 
 00:31 UTC，`siftline-production` 仅升级 PG16 至迁移 107（`40c2293`）。备份目录与 SHA-256 校验通过。升级前后 10 个 reading、41 个 unknown 的任务与 Run 指纹一致，28 张未结回执合计预留 $35。应用内 `/readyz` 和公网 `/healthz` 返回 200，匿名来源接口返回 401。续读后首批 500 条已写入。API、Worker、Web 沿用原版本。
