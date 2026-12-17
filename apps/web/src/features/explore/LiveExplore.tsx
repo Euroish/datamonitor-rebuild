@@ -1,0 +1,179 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState, type ComponentType } from "react";
+import { Link, useSearchParams } from "react-router";
+import { Globe2, Search } from "lucide-react";
+import { useAuthSession } from "@/app/AuthSessionProvider";
+import { apiRequest, ApiError } from "@/api/client";
+import { Button } from "@/ui/Button";
+import { pricePlan, startExploration, canExplore, QuoteChanged } from "./CollectionQuote";
+import { Receipt } from "./CollectionReceipt";
+import { dateLabel, pending, type Job } from "./collectionModel";
+import { livePlan, liveScope } from "./discoveryScope";
+import { ReportComposer } from "./ReportComposer";
+
+type Scope = ReturnType<typeof liveScope>;
+type Results = {
+  overview: ComponentType<{scope: Scope; change: (fields:Record<string,string>) => void}>;
+  originals: ComponentType<{scope: Scope}>;
+};
+
+function LiveSearch({jobId}: {jobId: string | null}) {
+  const { isAuthenticated, authGeneration, openAuthPrompt } = useAuthSession();
+  const [params,set] = useSearchParams();
+  const [text, edit] = useState(jobId ? "" : params.get("q") || (params.get("community") ? "r/"+params.get("community") : ""));
+  const [site, choose] = useState<"reddit"|"x">(params.get("platform") === "x" ? "x" : "reddit");
+  const [days, period] = useState(["30","90"].includes(params.get("days") ?? "") ? Number(params.get("days")) : 7);
+  const [limit, size] = useState(site === "reddit" ? 1000 : 100);
+  const [comments, sample] = useState(params.get("kind") === "comment");
+  const input = JSON.stringify([text.trim(),site,days,limit,comments]);
+  const [draft, prepare] = useState<{input:string;at:number}>();
+  useEffect(() => {
+    if (!text.trim() || !isAuthenticated) return;
+    const timer = setTimeout(() => prepare({input,at:Date.now()}),450);
+    return () => clearTimeout(timer);
+  },[input,isAuthenticated,text]);
+  const enabled = isAuthenticated && !!text.trim() && draft?.input === input;
+  const quote = useQuery({
+    queryKey:["live-quote",authGeneration,input,draft?.at],
+    enabled, retry:false, gcTime:0, refetchOnWindowFocus:false, refetchOnReconnect:false,
+    queryFn:() => pricePlan(livePlan(text,site,days,limit,comments,draft!.at),authGeneration),
+  });
+  const plan = enabled ? quote.data : undefined;
+  const start = useMutation({
+    mutationFn:(priced:Awaited<ReturnType<typeof pricePlan>>) => startExploration(priced, authGeneration),
+    retry:false,
+    onSuccess:({jobId}) => set({liveJob:jobId,q:text.trim(),platform:site,days:String(days)}),
+  });
+  const busy = start.isPending || start.isSuccess;
+  useEffect(() => {
+    if (!plan || busy || start.isError) return;
+    const expiry = plan.data.expiresAt && Date.parse(plan.data.expiresAt);
+    const wait = expiry ? Math.min(120_000,expiry-Date.now()) : 120_000;
+    const timer = setTimeout(() => prepare({input,at:Date.now()}),Math.max(1000,wait));
+    return () => clearTimeout(timer);
+  },[plan,input,busy,start.isError]);
+  const purchase = plan?.data.purchase;
+  const executable = !!plan && canExplore(plan) && !quote.isFetching;
+  const failed = start.error;
+  const expired = failed instanceof QuoteChanged || (failed instanceof ApiError && failed.status === 409);
+  const fresh = () => { start.reset(); prepare({input,at:Date.now()}); };
+  const stock = "/explore?" + new URLSearchParams({view:"stock",q:text.trim(),platform:site,days:String(days)});
+  return <header className="live-search">
+    <div className="flex flex-wrap items-center gap-4">
+      <h1 className="mr-auto">联网探索</h1>
+      <Link to={stock}>历史库存</Link>
+      <Link to="/explore?view=advanced">高级研究</Link>
+      <Link to="/explore?view=collect&tab=jobs">采集记录</Link>
+    </div>
+    <form onSubmit={e => {
+      e.preventDefault();
+      if (!isAuthenticated) return openAuthPrompt("登录后从社交平台采集最新讨论");
+      if (!plan || busy || !executable || failed) return;
+      if (plan.data.expiresAt && Date.parse(plan.data.expiresAt) <= Date.now()) return fresh();
+      start.mutate(plan);
+    }}>
+      <fieldset disabled={busy}>
+        <div className="live-query">
+          <Search size={19}/>
+          <input type="search" required maxLength={200} aria-label="联网探索关键词"
+            placeholder={site === "reddit" ? "搜索 Reddit 关键词、r/社区或社区链接" : "搜索 X 关键词"}
+            value={text} onChange={e=>edit(e.target.value)}/>
+          <Button type="submit" variant="primary" disabled={!text.trim() || (isAuthenticated && (!executable || !!failed))}>
+            <Globe2 size={16}/>{busy ? "正在提交…" : !isAuthenticated ? "登录探索" :
+              !text.trim() ? "联网探索" : !plan && !quote.isError ? "自动核价中…" :
+              purchase ? "联网探索 · 最高 "+ Number(purchase.maximum)+" "+purchase.unit : "联网探索"}
+          </Button>
+        </div>
+        <div className="discovery-controls">
+          {(["reddit","x"] as const).map(s => <button key={s} type="button" aria-pressed={site===s}
+            onClick={()=>{choose(s);size(s==="x"?100:1000);}}>{s==="x"?"X":"Reddit"}</button>)}
+          <select aria-label="采集范围" value={days} onChange={e=>period(Number(e.target.value))}>
+            {[7,30,90].map(d=><option key={d} value={d}>近 {d} 天</option>)}
+          </select>
+          <select aria-label="请求帖子上限" value={limit} onChange={e=>size(Number(e.target.value))}>
+            {(site==="x"?[50,100,500]:[100,1000,10000]).map(n=><option value={n} key={n}>最多 {n.toLocaleString()} 帖</option>)}
+          </select>
+          {site==="reddit" && <label><input type="checkbox" checked={comments} onChange={e=>sample(e.target.checked)}/> 同采评论 · 25 串 × 30 条</label>}
+        </div>
+      </fieldset>
+    </form>
+    <div className="discovery-meta" aria-live="polite">
+      {failed ? expired ? <button className="underline" onClick={fresh}>报价或来源状态变化，重新核价</button> :
+        <Link to="/explore?view=collect&tab=jobs">提交结果待核对 · 查看任务</Link> :
+        quote.isError ? <button className="underline" onClick={fresh}>核价失败 · 重试</button> :
+        plan && !canExplore(plan) ? <>{plan.data.blockers.join(" · ")} <Link className="underline" to="/explore?view=collect" state={{term:text,platform:site,days}}>调整方案</Link></> :
+        plan ? <>本次从 {site==="x"?"X":"Reddit"} {plan.data.resolvedTarget?.type==="community"?"社区":"搜索"}取样 · {plan.data.estimate.requests} 次请求 · 截至 {dateLabel(plan.body.to!)} · 点击后发起{purchase ? "付费" : ""}采集</> :
+        <>输入后自动核价，提交后从平台获取新样本。已有任务在后台继续。</>}
+      {jobId && <Link className="ml-3 underline" to="/explore">采集历史</Link>}
+    </div>
+  </header>;
+}
+
+export function LiveExplore({overview:Overview,originals:Originals}:Results) {
+  const {authGeneration,isAuthenticated} = useAuthSession();
+  const [params,set] = useSearchParams();
+  const id = params.get("liveJob");
+  const client = useQueryClient();
+  const [compose, show] = useState(false);
+  const jobs = useQuery({
+    queryKey:["live-jobs",authGeneration,id], enabled:isAuthenticated, retry:false,
+    queryFn:async ({signal}) => (await apiRequest<{jobs:Job[]}>("/source-jobs/recent",{
+      query:{jobId:id || undefined,mine:true,limit:id?1:20},signal,authGeneration,
+    })).data.jobs,
+    refetchOnWindowFocus:true,
+    refetchInterval:q => q.state.data?.some(j=>pending(j.status) && !j.paused && j.phase!=="unknown") ? 3500 : id ? false : 60_000,
+  });
+  const job = id ? jobs.data?.[0] : undefined;
+  const running = job && pending(job.status) && !job.paused && job.phase!=="unknown";
+  const scope = job?.batchId && job.from && job.to && (job.recordsProcessed > 0 || job.status==="succeeded")
+    ? liveScope(job.batchId,job.from,job.to,params.get("kind") ?? "",params.get("day") ?? "") : null;
+  useEffect(() => {
+    if (!job?.batchId) return;
+    for (const key of ["discover-counts","discover-originals"]) {
+      void client.invalidateQueries({queryKey:[key,authGeneration,{batchIds:job.batchId}]},{cancelRefetch:false});
+    }
+  },[authGeneration,client,job?.batchId,job?.status,job?.recordsProcessed,job?.pagesCommitted]);
+  function change(fields:Record<string,string>) {
+    const url = new URLSearchParams(params);
+    url.delete("day");
+    for (const [k,v] of Object.entries(fields)) v ? url.set(k,v) : url.delete(k);
+    set(url,{replace:true});
+  }
+  return <main className="discovery">
+    <div className="discovery-inner">
+      <LiveSearch key={JSON.stringify([authGeneration,id,params.get("q"),params.get("community"),params.get("platform"),params.get("days")])} jobId={id}/>
+      {isAuthenticated && jobs.isError && <button onClick={()=>void jobs.refetch()}>读取任务失败 · 重试</button>}
+      {id && isAuthenticated && jobs.isSuccess && !job && <p>当前账户查不到本次任务。</p>}
+      {job && <section className="discovery-panel">
+        <h2>{job.sourceLabel}</h2>
+        <p className="discovery-meta" role="status">
+          {job.paused ? "暂停" : job.phase==="unknown" ? "费用待核对" : running ? "正在采集，自动更新" :
+            job.status==="succeeded" ? "本次采集完成" : "本次采集已停止"} · {dateLabel(job.createdAt)} · 新增 {job.recordsInserted} · 修订 {job.recordsUpdated}
+        </p>
+        <Receipt job={job}/>
+      </section>}
+      {scope && job && <>
+        <Overview scope={scope} change={change}/>
+        <section className="discovery-panel">
+          <div className="flex flex-wrap items-center gap-4">
+            <h2 className="mr-auto">本批原文 {scope.selected}</h2>
+            {(scope.selected || scope.filters.kind) && <button className="underline" onClick={()=>change({kind:""})}>全部样本</button>}
+            {job.status==="succeeded" && <Button onClick={()=>show(true)}>分析这批内容</Button>}
+          </div>
+          <Originals key={JSON.stringify(scope.report)} scope={scope}/>
+        </section>
+        {compose && <ReportComposer scope={scope.report} sourceLabel={job.sourceLabel}
+          initialModules={["trends","topics","evidence"]} onClose={()=>show(false)}/>}
+      </>}
+      {!id && jobs.data && <section className="discovery-panel">
+        <h2>最近的社媒采集</h2>
+        {jobs.data.filter(j=>["reddit","x"].includes(j.platform) && j.purpose==="collect").map(j=>
+          <Link key={j.id} className="live-row" to={"/explore?liveJob="+j.id}>
+            <strong>{j.sourceLabel}</strong><span>{dateLabel(j.createdAt)}</span>
+            <span>{j.status==="succeeded"?j.recordsProcessed+" 条":j.paused?"暂停":pending(j.status)?"采集中":"已停止"}</span>
+          </Link>)}
+        <Link className="underline" to="/explore?view=collect&tab=jobs">所有任务 →</Link>
+      </section>}
+    </div>
+  </main>;
+}

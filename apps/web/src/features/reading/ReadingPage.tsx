@@ -142,7 +142,7 @@ export function ReadingPage() {
       publishedLabel: "", isFetchedTimeOnly: true, completeness: "仅标题",
       headline: item.title ?? "已收藏内容", tldr: item.body_text?.slice(0, 200) ?? "", keyPoints: [],
       translationStatus: null, body: [], coverUrl: null, images: [], corroborationCount: 1,
-      primaryMetric: "", commentsLabel: "", collectedComments: 0, reportedComments: 0, comments: [], url: "#",
+      primaryMetric: "", commentsLabel: "", collectedComments: 0, reportedComments: null, comments: [], url: "#",
     } satisfies ReadingItem));
     if (liveCards.length > 0) {
       return liveCards.map((card) =>

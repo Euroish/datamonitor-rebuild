@@ -1,22 +1,63 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/api/client";
+import { monitorsListQueryOptions } from "@/api/queries";
+import { useAuthSession } from "@/app/AuthSessionProvider";
+import type { CommunityDirectory as Authorized, Range } from "@contracts/community";
 
+type DirectoryItemAuth = Authorized["items"][number];
+export type DirectoryItem = DirectoryItemAuth | {
+  subreddit: string; collectionState:"published"; summary?: never;
+};
 type CommunityDirectory = {
-  items: { subreddit: string }[];
+  window?: Range;
+  items: DirectoryItem[];
   nextCursor: string | null;
 };
+type Cursor = { after: string; range?: Range };
 
-export function useCommunityDirectory(view: string, search: string, authGeneration: number) {
+export function useCommunityDirectory(view: string, search: string, days = 30) {
+  const { isAuthenticated, authGeneration, status } = useAuthSession();
   return useInfiniteQuery({
-    queryKey: ["communities", view, search, authGeneration],
+    queryKey: ["communities", view, search, days, authGeneration],
+    enabled: status !== "loading",
+    staleTime: 60_000,
+    refetchOnWindowFocus: true,
+    refetchInterval: 180_000,
     retry: false,
-    initialPageParam: "",
-    queryFn: async ({ pageParam, signal }) => {
-      const query = new URLSearchParams({ view, window: "30d", limit: "40", search, after: pageParam });
-      return (await apiRequest<CommunityDirectory>("/intelligence/communities?" + query, {
-        signal, authGeneration,
+    initialPageParam: { after: "" } as Cursor,
+    queryFn: async ({ pageParam: { after, range }, signal }) => {
+      const query = {
+        view, search, after: after || undefined, limit: 40,
+        summary: isAuthenticated || undefined,
+        ...(range ? { from: range.from, to: range.to } : { window: days + "d" }),
+      };
+      return (await apiRequest<CommunityDirectory>("/intelligence/communities", {
+        query, signal, authGeneration,
       })).data;
     },
-    getNextPageParam: page => page.nextCursor ?? undefined,
+    getNextPageParam: page => page.nextCursor
+      ? { after: page.nextCursor, range: page.window } : undefined,
   });
+}
+
+export function useCommunityShortcuts(current?: string) {
+  const { authGeneration, isAuthenticated } = useAuthSession();
+  const client = useQueryClient();
+  const monitors = useQuery(monitorsListQueryOptions(authGeneration, isAuthenticated));
+  const recent = useQuery<string[]>({
+    queryKey: ["recent-communities", authGeneration],
+    initialData: [], enabled: false, staleTime: Infinity, gcTime: Infinity,
+  });
+  useEffect(() => {
+    if (current) client.setQueryData<string[]>(["recent-communities", authGeneration],
+      (old = []) => [current, ...old.filter(n => n !== current)].slice(0, 6));
+  }, [client, current, authGeneration]);
+  const following = new Map<string, { monitorId: string; enabled: boolean }>();
+  for (const monitor of monitors.data?.monitors ?? []) {
+    const sub = monitor.config.subreddits?.[0];
+    if (monitor.config.bindingMode === "bind_existing" && sub)
+      following.set(sub.toLowerCase(), { monitorId: monitor.id, enabled: monitor.enabled });
+  }
+  return { recent: recent.data, following };
 }

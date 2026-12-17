@@ -1,8 +1,7 @@
-import { useCommunityDirectory } from './useCommunityDirectory';
 import { useQuery } from '@tanstack/react-query';
-import { communityName, supplyLabel, type Stored } from './community';
+import { supplyLabel, type Stored } from './community';
 import { Plaza } from './Plaza';
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { useState } from 'react';
 import type { StoryFeed, StoryInsights } from '@contracts/content-stories';
 import { apiRequest, pollAccepted } from '@/api/client';
@@ -45,24 +44,22 @@ function Stories(){
    const result=await pollAccepted<StoryInsights>({signal,fetchStep:s=>apiRequest('/content/stories/insights',{query:{view},authGeneration,signal:s})});
    if(result.status==='timeout')throw new Error('洞察仍在计算');return result.data;}});
  return <>{q.data&&<p className={caption}>{view==='latest'?'近 48 小时暂无匹配的跨源热点，已扩大到近 7 天，按最近更新排列。':'近 48 小时 · 按热度排列'} <span>{q.data.from.slice(0,10)} — {q.data.to.slice(0,10)} UTC</span></p>}<Button variant="secondary" size="sm" disabled={!view} onClick={()=>setOpen(!open)} aria-expanded={open}>故事洞察</Button>{open&&<section aria-live="polite" className="rounded-lg bg-[var(--color-inset)] p-3 text-sm">{insights.isError?<Button size="sm" onClick={()=>void insights.refetch()}>重新读取洞察</Button>:insights.isPending?'正在分析收录样本…':<><p>{insights.data.activityTrend.summaryText}</p><div className="mt-2 flex flex-wrap gap-2">{insights.data.hotKeywords.items.slice(0,10).map(k=><Button size="sm" key={k.term} onClick={()=>setParams({term:k.term})}>{k.term}</Button>)}</div></>}</section>}{term&&<Button size="sm" onClick={()=>setParams({})}>{term} ×</Button>}{q.isPending?'正在整理故事…':q.isError?<Button onClick={()=>q.refetch()}>故事读取失败 · 重试</Button>:!q.data.items.length?'近 7 天没有匹配的跨源报道':q.data.items.map(s=><article className="border-b border-[var(--color-border-subtle)] py-3" key={s.storyKey}><p className={caption}>{s.representative.sourceLabel} · {s.independentCount ?? 0} 个独立出处</p><Articles items={[s.representative]}/>{s.excerpt&&<p className="px-4 text-sm text-[var(--color-ink-secondary)]">{s.excerpt}</p>}{(s.independentEvidence??[]).filter(i=>i.id!==s.representative.id).map(i=><a key={i.id} className="mt-2 block px-4 text-sm underline" href={i.url??'/read?item='+i.id} target="_blank" rel="noreferrer">{i.sourceLabel} · {i.title}</a>)}{s.related.length>0&&<details className="mt-3 px-4 text-sm"><summary className="cursor-pointer">展开相关报道 · {s.relatedCount}</summary><Articles items={s.related}/></details>}</article>)}</>}
-function CommunityRows({names}:{names:string[]}) {
- const [top,setTop]=useState(0);
- const [chosen,choose]=useState<string[]>([]);
- const start=Math.max(0,Math.floor(top/44)-5),end=start+24;
- return <>{chosen.length>1&&<Link className="underline" to={'/communities/'+chosen[0]+'?peers='+chosen.slice(1).join(',')}>对比 {chosen.length} 个社区</Link>}<div aria-label="社区搜索结果" className="max-h-[min(60vh,560px)] overflow-y-auto" onScroll={e=>setTop(e.currentTarget.scrollTop)}>
- <ul style={{paddingTop:start*44,paddingBottom:Math.max(0,names.length-end)*44}}>{names.slice(start,end).map((name,index)=><li key={name} aria-posinset={start+index+1} aria-setsize={names.length} className="flex h-11 items-center"><input type="checkbox" aria-label={`选择 r/${name} 对比`} checked={chosen.includes(name)} disabled={chosen.length===5&&!chosen.includes(name)} onChange={e=>choose(e.target.checked?[...chosen,name]:chosen.filter(n=>n!==name))}/><Link className={row+' truncate'} to={'/communities/'+encodeURIComponent(name)}>r/{name}</Link></li>)}</ul></div></>
-}
-function Directory(){
-  const navigate=useNavigate();
-  const {authGeneration,isAuthenticated}=useAuthSession();const [params,set]=useSearchParams();const search=params.get('q')??'';
-  const view=isAuthenticated&&params.get('view')==='historical'?'historical':'direct';
-  const q=useCommunityDirectory(view,search,authGeneration);
-  return <>{isAuthenticated&&<nav aria-label="社区目录类型" className="flex gap-4 text-sm"><Link aria-current={view==='direct'?'page':undefined} className="underline" to="/topics">直接采集社区</Link><Link aria-current={view==='historical'?'page':undefined} className="underline" to="/topics?view=historical">历史提及（单列）</Link></nav>}
-    <form onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget);const q=String(data.get('q')??'').trim();const name=communityName(q);if(name&&(e.nativeEvent as SubmitEvent).submitter?.getAttribute('value')!=='search')navigate('/communities/'+name);else set({view,q})}} className="flex gap-2"><input key={search} name="q" defaultValue={search} maxLength={200} aria-label="社区名称" placeholder="社区名、r/名称或 Reddit 链接" className="min-w-0 flex-1 rounded-lg bg-[var(--color-inset)] px-3 text-base"/><Button type="submit">打开</Button><Button type="submit" value="search" variant="secondary">搜索</Button></form>
-    {view==='direct'&&!search&&<nav className="flex flex-wrap gap-3 text-sm" aria-label="直接浏览 Reddit">{['LocalLLaMA','MachineLearning','programming','technology'].map(name=><Link className="underline" key={name} to={'/communities/'+name.toLowerCase()}>r/{name}</Link>)}</nav>}
-    {!search&&view==='direct'&&<Plaza/>}
-
-    {q.isError?<p role="alert">目录读取失败。<Button size="sm" onClick={()=>void q.refetch()}>重新读取</Button></p>:q.isPending?'正在读取目录…':!q.data.pages[0]?.items.length?search?'没有匹配的社区，可直接打开完整名称':<p>{isAuthenticated?'当前目录还没有可见样本':'公开目录暂无上架社区'} · <Link className="underline" to="/stories">浏览可读报道</Link></p>:<CommunityRows key={view+search} names={q.data.pages.flatMap(p=>p.items.map(i=>i.subreddit))}/>}{q.hasNextPage&&<Button disabled={q.isFetchingNextPage} onClick={()=>void q.fetchNextPage()}>更多社区</Button>}</>;
-}
 function Author({platform,handle}:{platform:string;handle:string}){const q=useRead<{profile:{bio:string|null};topPosts:{id:string;title:string|null}[]}>(`/intelligence/authors/${encodeURIComponent(platform)}/${encodeURIComponent(handle)}?days=30`);return q.isPending?'正在读取作者档案…':q.isError?'当前范围未找到作者':<><p>{q.data.profile.bio}</p><p className={caption}>最近 30 天 · 热门原文</p><Articles items={q.data.topPosts}/></>}
-export function Component(){const {subreddit,platform,handle}=useParams();const stories=useLocation().pathname==='/stories';const {isAuthenticated,openAuthPrompt}=useAuthSession();if(subreddit)return <main className="h-full overflow-y-auto bg-[var(--color-paper)]"><CommunityView key={subreddit} subreddit={subreddit}/></main>;return <main className="h-full overflow-y-auto bg-[var(--color-canvas)] p-2 sm:p-10"><div className={'mx-auto space-y-5 rounded-[var(--radius-sheet)] bg-[var(--color-paper)] p-4 break-words shadow-[var(--shadow-sheet)] sm:p-8 '+'max-w-3xl'}><Link className={caption} to="/read">阅读工作区</Link><h1 className="text-2xl font-semibold tracking-tight">{stories?'热点故事':handle?'@'+handle:'社区广场'}</h1>{stories?<Stories/>:handle&&platform?isAuthenticated?<Author platform={platform} handle={handle}/>:<Button onClick={()=>openAuthPrompt('登录后查看作者档案')}>登录查看</Button>:<><p className={caption}>Reddit · {isAuthenticated?'当前授权存量':'公开可读内容'}</p><Directory/><Link className="block text-sm underline" to="/topics/published">浏览已发布专题与示例</Link></>}</div></main>}
+export function Component() {
+  const {subreddit,platform,handle} = useParams();
+  const {isAuthenticated,openAuthPrompt} = useAuthSession();
+  const stories = useLocation().pathname === "/stories";
+  if (subreddit) return <main className="h-full overflow-y-auto bg-[var(--color-paper)]">
+    <CommunityView key={subreddit} subreddit={subreddit}/>
+  </main>;
+  if (!stories && !handle) return <Plaza/>;
+  return <main className="h-full overflow-y-auto bg-[var(--color-canvas)] p-2 sm:p-10">
+    <div className="mx-auto max-w-3xl space-y-5 rounded-[var(--radius-sheet)] bg-[var(--color-paper)] p-4 break-words shadow-[var(--shadow-sheet)] sm:p-8">
+      <Link className={caption} to="/read">发现</Link>
+      <h1 className="text-2xl font-semibold tracking-tight">{stories ? "热点故事" : "@"+handle}</h1>
+      {stories ? <Stories/> : handle && platform && (isAuthenticated
+        ? <Author platform={platform} handle={handle}/>
+        : <Button onClick={()=>openAuthPrompt("登录后查看作者档案")}>登录查看</Button>)}
+    </div>
+  </main>;
+}

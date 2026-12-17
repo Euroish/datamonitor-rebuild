@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useCommunityShortcuts } from "./useCommunityDirectory";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { apiRequest, ApiError } from "@/api/client";
 import type { ResearchPlanPreviewRequest as Plan } from "@/api/contracts";
@@ -9,7 +10,7 @@ import { pending, type Job } from "../explore/collectionModel";
 import { Receipt } from "../explore/CollectionReceipt";
 import {
   pricePlan,
-  confirmPlan,
+  startExploration, canExplore, QuoteChanged,
   QuoteActions,
 } from "../explore/CollectionQuote";
 import { withinDay, type Range } from "./community";
@@ -46,7 +47,7 @@ function UpdateOffer({
   });
   const paid = useMutation({
     mutationFn: (plan: Awaited<ReturnType<typeof pricePlan>>) =>
-      confirmPlan(plan, authGeneration),
+      startExploration(plan, authGeneration),
     onSuccess: (result) => onJob(result.jobId),
     retry: false,
   });
@@ -57,7 +58,7 @@ function UpdateOffer({
     else setRequest(body);
   }
   if (
-    preview.isError ||
+    preview.isError || paid.error instanceof QuoteChanged ||
     (paid.error instanceof ApiError && paid.error.status === 409)
   )
     return (
@@ -87,7 +88,7 @@ function UpdateOffer({
           帖
         </p>
       )}
-      {!data.executable && (
+      {!canExplore(plan) && (
         <p>
           当前方案受限 · 继续阅读已有样本
           {data.restrictions.includes("charge_unresolved") && " · 等待费用对账"}
@@ -95,6 +96,16 @@ function UpdateOffer({
             " · 暂无可用来源"}
         </p>
       )}
+      {!paid.isError && <div className="flex flex-wrap items-center gap-1">
+        <span className="mr-2">本批请求</span>
+        {[100, 1000, 10000].map(n => <Button key={n} size="sm"
+          variant={body.limit === n ? "primary" : "ghost"}
+          disabled={paid.isPending || body.limit === n}
+          onClick={() => {
+            setGoal(n);
+            reprice({...body,limit:n,maxCommentPosts:body.maxCommentPosts ? Math.min(n,body.maxCommentPosts) : undefined});
+          }}>{n.toLocaleString()} 帖</Button>)}
+      </div>}
       <QuoteActions
         plan={plan}
         busy={paid.isPending || paid.isSuccess}
@@ -208,7 +219,10 @@ export function useCommunityUpdate(
         ? 3500
         : false,
   });
+  const { following } = useCommunityShortcuts();
+  const client = useQueryClient();
   const follow = useMutation({
+    onSuccess: () => client.invalidateQueries({queryKey:["intelligence", "monitors", authGeneration]}),
     mutationFn: async () =>
       (
         await apiRequest<{ monitorId: string; enabled: boolean }>(
@@ -217,6 +231,7 @@ export function useCommunityUpdate(
         )
       ).data,
   });
+  const binding = following.get(name) ?? follow.data;
   const j = job.data?.[0];
   const busy = !!j && pending(j.status) && !j.paused && j.phase !== "unknown";
   const controls = (
@@ -283,12 +298,12 @@ export function useCommunityUpdate(
   return {
     controls,
     following: <div className="flex items-center gap-2 text-sm">
-        {follow.data ? (
+        {binding ? (
           <Link
             className="underline"
-            to={"/monitors?m=" + follow.data.monitorId}
+            to={"/monitors?m=" + binding.monitorId}
           >
-            {follow.data.enabled ? "查看跟踪" : "已保存 · 设置持续更新"}
+            {binding.enabled ? "查看跟踪" : "已关注 · 设置跟踪"}
           </Link>
         ) : (
           <Button

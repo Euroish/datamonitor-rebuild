@@ -38,6 +38,15 @@ interface PostReaderDrawerProps {
  * opens full text, crawled images, thread comments, and Chinese translation without tab-bounce.
  */
 export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
+  return (
+    <Drawer open={seed !== null} onOpenChange={open => { if (!open) onClose(); }}
+      size="wide" title={seed?.community ?? "帖子详情"} description="完整正文、配图与原帖评论">
+      {seed && <PostReader key={seed.id} seed={seed}/>}
+    </Drawer>
+  );
+}
+
+export function PostReader({ seed }: { seed: PostReaderDrawerSeed }) {
   const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
   const { preferChinese, toggleMode } = useTranslationPreference();
   const [useful, setUseful] = useState(false);
@@ -115,7 +124,7 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
           })
         : "时间未知",
       isFetchedTimeOnly: !seed.publishedAt,
-      completeness: seed.snippet ? "RSS 摘要" : "仅标题",
+      completeness: seed.snippet ? "内容摘录" : "仅标题",
       headline: seed.title,
       tldr: seed.snippet ?? "",
       keyPoints: [],
@@ -127,7 +136,7 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
       primaryMetric: seed.platform.toUpperCase(),
       commentsLabel: "暂无评论",
       collectedComments: 0,
-      reportedComments: 0,
+      reportedComments: null,
       comments: [],
       url: seed.url ?? "#",
     };
@@ -162,17 +171,10 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
     }
   }, [showTranslatedComments, commentTranslations.isFetching, commentTranslations.hasUnavailable]);
 
-  return (
-    <Drawer
-      open={seed !== null}
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-      size="wide"
-      title={article?.sourceLabel ?? "帖子详情"}
-      description={article?.community ?? "完整正文、配图与原帖评论"}
-    >
-      {article ? (
+  if (detailQuery.isError) return <p role="alert" className="p-4">
+    无法读取这篇原文。<button className="underline" onClick={() => void detailQuery.refetch()}>重试</button>
+  </p>;
+  return article ? (
         <ReaderPane
           article={article}
           compact
@@ -206,7 +208,5 @@ export function PostReaderDrawer({ seed, onClose }: PostReaderDrawerProps) {
           translatingComments={commentTranslations.isFetching}
           onToggleTranslateComments={() => setShowTranslatedComments((prev) => !prev)}
         />
-      ) : null}
-    </Drawer>
-  );
+  ) : null;
 }

@@ -540,14 +540,14 @@ export function ReaderPane({
                   </Button>
                 ) : null}
                 <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">
-                  已收录 {article.collectedComments} 条 · 平台共 {article.reportedComments} 条
+                  已载入 {article.collectedComments} 条{article.reportedComments !== null && " · 平台报数 " + article.reportedComments + " 条"}
                 </span>
               </div>
             </div>
 
-            {article.comments.length === 0 ? (
+            {isThreadLoading && !article.comments.length ? null : article.comments.length === 0 ? (
               <p className="rounded-[var(--radius-panel)] bg-[var(--color-canvas)] px-4 py-3 text-[13px] text-[var(--color-ink-muted)]">
-                暂未抓取到该帖评论。
+                当前没有可读评论。
               </p>
             ) : (
               <div className="space-y-3">

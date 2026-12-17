@@ -1,9 +1,4 @@
 import {
-  Activity,
-  BookOpen,
-  Compass,
-  Database,
-  Flame,
   HelpCircle,
   LogIn,
   Menu,
@@ -14,7 +9,7 @@ import {
 } from "lucide-react";
 import * as m from "motion/react-m";
 import { Component, Suspense, lazy, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
-import { Link, NavLink, Outlet, useLocation } from "react-router";
+import { Link, Outlet, useLocation } from "react-router";
 import { toast } from "sonner";
 import { AuthDialog } from "@/features/auth/AuthDialog";
 
@@ -26,7 +21,7 @@ import { Drawer } from "@/ui/Drawer";
 import { SPRING_SNAPPY } from "@/ui/MotionShell";
 import { PopoverMenu } from "@/ui/PopoverMenu";
 import { StateNotice } from "@/ui/StateNotice";
-import { AppContextSidebar, type WorkspaceMode } from "./AppContextSidebar";
+import { AppContextSidebar, navItems, type WorkspaceMode } from "./AppContextSidebar";
 import { useAuthSession } from "./AuthSessionProvider";
 
 const LazyRssSubscriptionsDrawer = lazy(
@@ -75,26 +70,12 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
 
 function useWorkspaceMode(): WorkspaceMode {
   const { pathname, search } = useLocation();
-  if (pathname === "/explore" && new URLSearchParams(search).get("view") === "collect") return "collect";
+  if (pathname === "/read" && new URLSearchParams(search).get("mode") === "saved") return "library";
   if (pathname.startsWith("/explore")) return "explore";
   if (pathname.startsWith("/topics") || pathname.startsWith("/communities")) return "topics";
   if (pathname.startsWith("/monitors")) return "monitors";
   return "reading";
 }
-
-const navItems: Array<{
-  key: WorkspaceMode;
-  to: string;
-  label: string;
-  icon: typeof BookOpen;
-  dot?: boolean;
-}> = [
-  { key: "reading", to: "/read", label: "阅读", icon: BookOpen },
-  { key: "collect", to: "/explore?view=collect", label: "采集", icon: Database },
-  { key: "explore", to: "/explore", label: "探索", icon: Compass },
-  { key: "topics", to: "/topics", label: "社区", icon: Flame },
-  { key: "monitors", to: "/monitors", label: "监测", icon: Activity },
-];
 
 function WorkspaceDock({
   sidebarCollapsed,
@@ -141,10 +122,10 @@ function WorkspaceDock({
             const Icon = item.icon;
             const active = mode === item.key;
             return (
-              <NavLink
+              <Link
                 key={item.key}
                 to={item.to}
-                end={item.key === "reading"}
+                aria-current={active ? "page" : undefined}
                 aria-label={item.label}
                 className={`relative flex w-12 flex-col items-center gap-1 rounded-[12px] py-2 transition-colors ${
                   active
@@ -164,13 +145,7 @@ function WorkspaceDock({
                 <span className="relative z-10 text-[10.5px] font-medium leading-none">
                   {item.label}
                 </span>
-                {item.dot ? (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-2 right-2.5 z-10 size-1.5 rounded-full bg-[var(--color-accent)]"
-                  />
-                ) : null}
-              </NavLink>
+              </Link>
             );
           })}
         </nav>
@@ -187,7 +162,7 @@ function WorkspaceDock({
           <Search className="size-[16px]" />
         </button>
 
-        {mode === "reading" || mode === "monitors" ? (
+        {mode === "reading" || mode === "library" || mode === "monitors" ? (
           <button
             type="button"
             onClick={onToggleSidebar}
@@ -255,7 +230,7 @@ export function AppShell() {
   const openMonitorWizard=()=>setMonitorWizard(true);
 
   const mode = useWorkspaceMode();
-  const showContextNav = (mode === "reading" || mode === "monitors") && !sidebarCollapsed;
+  const showContextNav = (mode === "reading" || mode === "library" || mode === "monitors") && !sidebarCollapsed;
 
 
   useEffect(() => {
@@ -322,7 +297,8 @@ export function AppShell() {
               <Link
                 key={tab.key}
                 to={tab.to}
-                className={`rounded-full px-1.5 py-1.5 text-[12px] sm:px-2 font-medium transition-colors ${
+                aria-current={mode === tab.key ? "page" : undefined}
+                className={`rounded-full whitespace-nowrap px-1 py-2 text-[12px] min-[370px]:px-1.5 sm:px-2 font-medium transition-colors ${
                   mode === tab.key
                     ? "bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]"
                     : "text-[var(--color-ink-secondary)]"

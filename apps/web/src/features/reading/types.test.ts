@@ -10,6 +10,14 @@ it("selects observed metrics by time rather than source ordering or a late backf
   expect(latestSnapshot([])).toBeUndefined();
 });
 
+it("keeps Reddit excerpts and missing upstream reply counts distinct from RSS and zero", () => {
+  const card = makeFeedCard({ platform: "reddit" });
+  card.discussion.comments = null;
+  expect(mapLiveCardToReadingItem(card)).toMatchObject({ completeness: "内容摘录", reportedComments: null });
+  card.discussion.comments = 0;
+  expect(mapLiveCardToReadingItem(card).reportedComments).toBe(0);
+});
+
 function makeFeedCard(overrides: Partial<FeedCardDto> = {}): FeedCardDto {
   return {
     id: "77511f64-ceea-04c2-be44-4f167fc861eb",

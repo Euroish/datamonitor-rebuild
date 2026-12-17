@@ -37,7 +37,7 @@ export interface ReadingItem {
   authorHandle: string;
   publishedLabel: string;
   isFetchedTimeOnly: boolean;
-  completeness: "原文全文" | "RSS 摘要" | "仅标题";
+  completeness: "原文全文" | "RSS 摘要" | "内容摘录" | "仅标题";
   headline: string;
   originalHeadline?: string | null;
   tldr: string;
@@ -51,7 +51,7 @@ export interface ReadingItem {
   primaryMetric: string;
   commentsLabel: string;
   collectedComments: number;
-  reportedComments: number;
+  reportedComments: number | null;
   comments: ReadingComment[];
   url: string;
 }
@@ -170,7 +170,7 @@ export function mapLiveCardToReadingItem(
     authorHandle: card.author?.displayName ?? card.author?.handle ?? card.source.label,
     publishedLabel: timeInfo.label,
     isFetchedTimeOnly: timeInfo.isFetchedOnly,
-    completeness: card.tldr ? "RSS 摘要" : "仅标题",
+    completeness: card.tldr ? (card.platform === "web" ? "RSS 摘要" : "内容摘录") : "仅标题",
     headline: card.headline,
     originalHeadline: null,
     tldr: card.tldr ?? "",
@@ -188,7 +188,7 @@ export function mapLiveCardToReadingItem(
     commentsLabel:
       card.discussion.comments !== null ? `${card.discussion.comments} 评论` : "暂无评论",
     collectedComments: card.topCommentsPreview.length,
-    reportedComments: card.discussion.comments ?? card.topCommentsPreview.length,
+    reportedComments: card.discussion.comments ?? null,
     comments: card.topCommentsPreview.map((c) => ({
       author: c.author,
       time: "热门评论",
@@ -243,7 +243,7 @@ export function mapContentDetailToReadingItem(
       ? "原文全文"
       : content.textState === "missing"
         ? "仅标题"
-        : "RSS 摘要";
+        : content.platform === "web" ? "RSS 摘要" : "内容摘录";
 
   const paragraphs = splitParagraphs(content.text);
   const latestObs = latestSnapshot(content.observations)?.metrics ?? {};
@@ -307,7 +307,7 @@ export function mapContentDetailToReadingItem(
           ? `${mappedComments.length} 评论`
           : (fallback?.commentsLabel ?? "暂无评论"),
     collectedComments: mappedComments.length,
-    reportedComments: commentsCount ?? mappedComments.length,
+    reportedComments: commentsCount,
     comments: mappedComments,
     url: content.url ?? fallback?.url ?? "#",
   };

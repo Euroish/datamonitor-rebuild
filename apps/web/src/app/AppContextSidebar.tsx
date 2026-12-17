@@ -1,5 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  Activity,
+  Library,
+  ChartNoAxesCombined,
   ArrowLeft,
   ArrowRight,
   Bookmark,
@@ -16,12 +19,20 @@ import { monitorsListQueryOptions, rssSubscriptionsQueryOptions } from "@/api/qu
 import { useAuthSession } from "./AuthSessionProvider";
 
 
-export type WorkspaceMode = "reading" | "collect" | "explore" | "topics" | "monitors";
+export const navItems = [
+  { key: "reading", to: "/read", label: "发现", icon: Compass },
+  { key: "topics", to: "/topics", label: "社区", icon: Flame },
+  { key: "explore", to: "/explore", label: "研究", icon: ChartNoAxesCombined },
+  { key: "monitors", to: "/monitors", label: "跟踪", icon: Activity },
+  { key: "library", to: "/read?mode=saved", label: "资料库", icon: Library },
+] as const;
+export type WorkspaceMode = (typeof navItems)[number]["key"];
 
 const READING_VIEWS = [
   { key: "foryou", label: "全部推荐", icon: Inbox, to: "/read" },
   { key: "hot", label: "热门讨论", icon: Flame, to: "/read?mode=hot&lane=social" },
   { key: "stories", label: "热点故事", icon: Sparkles, to: "/stories" },
+  { key: "saved", label: "已收藏", icon: Library, to: "/read?mode=saved" },
   { key: "following", label: "我的关注", icon: Bookmark, to: "/read?mode=following" },
 ] as const;
 
@@ -66,7 +77,7 @@ export function AppContextSidebar({
             {isMonitors ? "监测任务" : "Openfield"}
           </span>
           {!isMonitors ? (
-            <span className="text-[11.5px] text-[var(--color-ink-muted)]">阅读</span>
+            <span className="text-[11.5px] text-[var(--color-ink-muted)]">{mode === "library" ? "资料库" : "发现"}</span>
           ) : null}
         </div>
 
@@ -88,13 +99,7 @@ export function AppContextSidebar({
 
       {showModeTabs ? (
         <div className="grid grid-cols-5 gap-1 px-3 pb-3">
-          {[
-            { key: "reading", to: "/read", label: "阅读" },
-            { key: "collect", to: "/explore?view=collect", label: "采集" },
-            { key: "explore", to: "/explore", label: "探索" },
-            { key: "topics", to: "/topics", label: "话题" },
-            { key: "monitors", to: "/monitors", label: "监测" },
-          ].map((tab) => (
+          {navItems.map((tab) => (
             <Link
               key={tab.key}
               to={tab.to}
@@ -240,7 +245,7 @@ export function AppContextSidebar({
             >
               <span className="inline-flex items-center gap-2">
                 <Compass className="size-3.5 text-[var(--color-ink-muted)]" />
-                <span>公开话题趋势</span>
+                <span>社区广场</span>
               </span>
               <ArrowRight className="size-3 text-[var(--color-ink-muted)] transition-transform group-hover:translate-x-0.5" />
             </Link>
