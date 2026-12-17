@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiRequest } from "@/api/client";
+import { apiRequest, ApiError } from "@/api/client";
 import { monitorsListQueryOptions } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import type { CommunityDirectory as Authorized, Range } from "@contracts/community";
@@ -24,12 +24,15 @@ export function useCommunityDirectory(view: string, search: string, days?: numbe
     staleTime: 60_000,
     refetchOnWindowFocus: true,
     refetchInterval: 180_000,
-    retry: false,
+    // After a cold deployment only the aggregate can exceed the data request deadline.
+    // Keep the fast directory usable while the first page warms.
+    retry: (failures, error) => days !== undefined && failures === 0 &&
+      error instanceof ApiError && error.status === 503,
     initialPageParam: { after: "" } as Cursor,
     queryFn: async ({ pageParam: { after, range }, signal }) => {
       const query = {
         view, search, after: after || undefined, limit: 40,
-        summary: days !== undefined || undefined,
+        summary: days === undefined ? undefined : true,
         ...(range ? { from: range.from, to: range.to } : { window: (days ?? 30) + "d" }),
       };
       return (await apiRequest<CommunityDirectory>("/intelligence/communities", {
