@@ -320,6 +320,18 @@ test("paid kaix run persists identifiers, polls without another POST and keeps n
   assert.equal(f.requests[0].input!.maxItems, 300);
 });
 
+test("Kaix rechecks a legacy exhausted poll marked reading with a nonterminal status without a paid start", async () => {
+  const f = fixture([receipt("SUCCEEDED"), [root]]);
+  const page = await f.connector.collectPage({
+    ...bounds, source: sourceFixture(), limit: 300, checkpoint: null,
+    execution: { ...f.execution(), state: { phase: "reading", readRetries: 12, remoteStatus: "RUNNING",
+      runId: "fixtureRun", datasetId: "fixtureDataset" } },
+  });
+  assert.equal(page.items.length, 1);
+  assert.deepEqual(f.requests.map(r => r.url.pathname), ["/v2/actor-runs/fixtureRun", "/v2/datasets/fixtureDataset/items"]);
+  assert.ok(f.requests.every(r => !r.input));
+});
+
 test("Kaix checkpoints raw dataset offsets between bounded chunks, including filtered rows", async () => {
   const rows = Array.from({ length: 650 }, (_, i) => post(`id${i}`, {
     score: i < 500 ? 1 : 10,

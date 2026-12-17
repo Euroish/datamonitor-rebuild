@@ -55,7 +55,10 @@ export class ApifyClient {
       throw new ContentProviderError("Invalid Apify run receipt; inspect provider console", false);
     if (typeof oldId !== "string" && saved?.phase !== "starting")
       throw new ContentProviderError("Unresolved paid start; inspect provider console", false);
-    const hasTerminalReceipt = saved?.phase === "reading" && typeof saved.datasetId === "string" && !!saved.datasetId;
+    // Older workers marked exhausted status polls as reading even while the Run was pending.
+    const pendingStatuses = ["READY", "RUNNING", "TIMING-OUT", "ABORTING"];
+    const hasTerminalReceipt = saved?.phase === "reading" && typeof saved.datasetId === "string" && !!saved.datasetId
+      && !pendingStatuses.includes(String(saved.remoteStatus));
     if (hasTerminalReceipt && saved?.remoteStatus != null && !["SUCCEEDED", "FAILED", "ABORTED", "TIMED-OUT"].includes(String(saved.remoteStatus)))
       throw new ContentProviderError("Invalid persisted Apify terminal status", false);
     let run: Record<string, unknown> | null;
@@ -88,7 +91,7 @@ export class ApifyClient {
     };
     const status = String(run?.status);
     if (!hasTerminalReceipt) await execution.saveState({ phase: "running", runId, datasetId, remoteStatus: status, ...actualBuild });
-    if (["READY", "RUNNING", "TIMING-OUT", "ABORTING"].includes(status))
+    if (pendingStatuses.includes(status))
       return { kind: "pending" as const };
     if (!["SUCCEEDED", "FAILED", "ABORTED", "TIMED-OUT"].includes(status))
       throw new ContentProviderError(`Unrecognized Apify run status; inspect provider console`, false);

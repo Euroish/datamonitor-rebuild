@@ -71,10 +71,9 @@ export function classifyJobFailure(
   const canRetryRead = !unknown && hasRunId && (phase === "running" || phase === "reading") &&
     httpStatus !== 402 && (transient || httpStatus === 429 || (httpStatus ?? 0) >= 500);
   const readRetries = Number(job.provider_state?.readRetries ?? 0);
-  const readRetryExhausted = canRetryRead && readRetries >= maxReadRetries;
-  const retryRead = canRetryRead && !readRetryExhausted;
+  const retryRead = canRetryRead && readRetries < maxReadRetries;
   const fallback = findFallbackProvider(providers, job, failedSource, phase, hasRunId, httpStatus);
-  return { retryStart, retryRejectedCapacity, retryRead, readRetryExhausted, fallback, unknown };
+  return { retryStart, retryRejectedCapacity, retryRead, fallback, unknown };
 }
 
 export async function handleJobError(
@@ -144,7 +143,7 @@ export async function handleJobError(
     return;
   }
   const errorMessage = error instanceof Error ? error.message : "Collection failed";
-  const nextPhase = plan.unknown ? "unknown" : plan.readRetryExhausted ? "reading"
+  const nextPhase = plan.unknown ? "unknown"
     : phase === "running" || phase === "reading" ? phase : "failed";
   await client.query(
     `UPDATE source_collection_job SET status='failed',error=$3,provider_state=provider_state||$4::jsonb,
