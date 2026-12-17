@@ -270,25 +270,32 @@ export async function readCommunityDirectory(pool:Pool,actor:Actor,input:Directo
   const states=await communityCollectionStates(pool,actor,selected.map(r=>r.subreddit));
   const nextCursor=rows.length>selected.length?selected.at(-1)!.subreddit:null;
   if(input.summary){
-    const scope=compileContentFilter(actor,{...filter,platform:'reddit',kinds:['post','comment'],availableOnly:true,timeBasis:range.timeBasis},sourceIds,{},false,contentVisibility(actor));
+    // community_name is normalized on write; keep the indexed column bare.
+    const scope=compileContentFilter(actor,{...filter,communities:selected.map(r=>r.subreddit),platform:'reddit',kinds:['post','comment'],availableOnly:true,timeBasis:range.timeBasis},sourceIds,{},false,contentVisibility(actor));
     const bind=(value:unknown)=>'$'+scope.values.push(value);
-    const names=bind(selected.map(r=>r.subreddit)),from=bind(range.from),to=bind(range.to);
+    const from=bind(range.from),to=bind(range.to);
     const {rows:summaries}=await pool.query<{subreddit:string;summary:CommunityDirectorySummary}>(`WITH sample AS MATERIALIZED (
-      SELECT c.id,lower(c.community_name) subreddit,c.kind,c.title,c.created_at_source,${scope.timeExpression} ts,c.engagement_score,c.velocity_score
-      FROM ${contentSourceTables} WHERE ${scope.text} AND lower(c.community_name)=ANY(${names}::text[])
+      SELECT c.id,c.community_name subreddit,c.kind,c.created_at_source,${scope.timeExpression} ts,c.engagement_score,c.velocity_score
+      FROM ${contentSourceTables} WHERE ${scope.text}
         AND ${scope.timeExpression}>=${from}::timestamptz AND ${scope.timeExpression}<${to}::timestamptz
     ), daily AS (
-      SELECT subreddit,(ts AT TIME ZONE 'UTC')::date AS day,count(*)::int count FROM sample WHERE kind='post' GROUP BY 1,2
-    ), ranked AS (
-      SELECT *,row_number() OVER(PARTITION BY subreddit ORDER BY engagement_score+0.5*velocity_score DESC,ts DESC,id) pos
-      FROM sample WHERE kind='post'
-    ) SELECT subreddit,jsonb_build_object('postCount',count(*) FILTER(WHERE kind='post'),
-      'commentCount',count(*) FILTER(WHERE kind='comment'),
-      'latestPostPublishedAt',max(created_at_source) FILTER(WHERE kind='post'),
-      'latestCommentPublishedAt',max(created_at_source) FILTER(WHERE kind='comment'),
-      'representativePost',(SELECT jsonb_build_object('id',r.id,'title',r.title) FROM ranked r WHERE r.subreddit=s.subreddit AND pos=1),
-      'trend',ARRAY(SELECT jsonb_build_object('day',day,'postCount',count) FROM daily d WHERE d.subreddit=s.subreddit ORDER BY day)) summary
-      FROM sample s GROUP BY subreddit`,scope.values);
+      SELECT subreddit,(ts AT TIME ZONE 'UTC')::date AS day,
+        count(*) FILTER(WHERE kind='post') posts,count(*) FILTER(WHERE kind='comment') comments,
+        max(created_at_source) FILTER(WHERE kind='post') post_published,
+        max(created_at_source) FILTER(WHERE kind='comment') comment_published
+      FROM sample GROUP BY 1,2
+    ), totals AS (
+      SELECT subreddit,sum(posts) posts,sum(comments) comments,max(post_published) post_published,max(comment_published) comment_published,
+        coalesce(jsonb_agg(jsonb_build_object('day',day,'postCount',posts) ORDER BY day) FILTER(WHERE posts>0),'[]') trend
+      FROM daily GROUP BY subreddit
+    ), representatives AS (
+      SELECT DISTINCT ON(subreddit) subreddit,id FROM sample WHERE kind='post'
+      ORDER BY subreddit,engagement_score+0.5*velocity_score DESC,ts DESC,id
+    ) SELECT s.subreddit,jsonb_build_object('postCount',s.posts,'commentCount',s.comments,
+      'latestPostPublishedAt',s.post_published,'latestCommentPublishedAt',s.comment_published,
+      'representativePost',CASE WHEN r.id IS NOT NULL THEN jsonb_build_object('id',r.id,'title',c.title) END,
+      'trend',s.trend) summary
+      FROM totals s LEFT JOIN representatives r USING(subreddit) LEFT JOIN content c ON c.id=r.id`,scope.values);
     const byName=new Map(summaries.map(r=>[r.subreddit,r.summary]));
     return {window:range,items:selected.map(r=>({subreddit:r.subreddit,collectionState:states.get(r.subreddit)??'historical',
       summary:byName.get(r.subreddit)??{postCount:0,commentCount:0,latestPostPublishedAt:null,latestCommentPublishedAt:null,representativePost:null,trend:[]}})),nextCursor};

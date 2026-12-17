@@ -5,7 +5,7 @@ import type { Pool } from 'pg';
 import type { Actor } from '../../packages/contracts/src/access';
 import { createSnapshotBatch } from '../../src/modules/collection/index';
 import { commitContentBatch, prepareContentBatch } from '../../src/modules/content/index';
-import { communityDirectoryWindow, readCommunityDirectory, readPrecomputedOverview, seedPrecomputedScopes } from '../../src/modules/intelligence/precomputed';
+import { bindExistingCommunity, communityDirectoryWindow, readCommunityDirectory, readPrecomputedOverview, seedPrecomputedScopes } from '../../src/modules/intelligence/precomputed';
 import { transaction } from '../../src/storage/db';
 import { batchItem } from '../helpers/content-batch-fixtures';
 import { testDatabase } from '../helpers/database';
@@ -59,6 +59,10 @@ test('directory summary batches same-window available posts/replies with paginat
   assert.deepEqual(summary.trend,[{day:'2026-01-02',postCount:2}]);
   assert.ok(summary.representativePost);assert.notEqual(summary.representativePost.title,'Secret title');
   assert.deepEqual(page.window,{...range,timeBasis:'published'});
+  const bound=await bindExistingCommunity(db.pool,db.actor,'technology');
+  const monitored=await readCommunityDirectory(db.pool,db.actor,{...input,monitorId:bound.monitorId,limit:100});
+  assert.deepEqual(monitored.items.map(row=>row.subreddit),['technology']);
+  assert.equal(monitored.items[0].summary.postCount,2);
   const machine={...db.actor,clientKind:'machine' as const,allowedSourceIds:[shared.sourceId]};
   const restricted=await readCommunityDirectory(db.pool,machine,{...input,limit:100});
   assert.equal(restricted.items.length,1);assert.equal(restricted.items[0].summary.postCount,1);
@@ -68,7 +72,39 @@ test('directory summary batches same-window available posts/replies with paginat
   await db.pool.query("UPDATE collection_batch SET visibility='private' WHERE collection_source_id=$1",[shared.sourceId]);
   assert.equal((await readCommunityDirectory(db.pool,machine,input)).items.length,0);
   assert.equal((await db.pool.query('SELECT count(*)::int n FROM source_collection_job')).rows[0].n,0);
-  assert.throws(()=>communityDirectoryWindow({summary:true,from:range.from}),/from\/to/);
+  assert.throws(()=>communityDirectoryWindow({summary:true,from:range.from}),{statusCode:422});
+});
+
+test('a 40-community summary aggregates its sample once per branch and hydrates only representative titles',async t=>{
+  const db=await fixture();t.after(db.close);
+  const actor={...db.actor,role:'admin' as const};
+  for(let i=0;i<40;i++)await db.add('directory'+String(i).padStart(2,'0'),'shared',db.otherId,
+    Array.from({length:75},(_,j)=>i===39||j===74?{kind:'comment' as const,title:null}
+      :{title:`Post ${j} `+'wide representative title '.repeat(80)}));
+  await db.pool.query('ANALYZE content; ANALYZE content_discovery; ANALYZE collection_source');
+  await db.pool.query("SET work_mem='64kB'");
+  let statement:{sql:string;values:unknown[]}|undefined;
+  const observed=new Proxy(db.pool,{get(target,key){
+    if(key==='query')return (...args:unknown[])=>{
+      if(typeof args[0]==='string'&&args[0].includes('WITH sample AS MATERIALIZED'))
+        statement={sql:args[0],values:args[1] as unknown[]};
+      return Reflect.apply(target.query,target,args);
+    };
+    const value:unknown=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
+  }}) as Pool;
+  const page=await readCommunityDirectory(observed,actor,{summary:true,...range,limit:40});
+  assert.equal(page.items.length,40);assert.equal(page.nextCursor,null);
+  assert.equal(page.items[0].summary.postCount,74);assert.equal(page.items[0].summary.commentCount,1);
+  assert.equal(page.items[0].summary.representativePost!.title!.length>1000,true);
+  const comments=page.items[39].summary;
+  assert.deepEqual([comments.postCount,comments.commentCount,comments.representativePost,comments.trend],[0,75,null,[]]);
+  assert.ok(statement);
+  type Plan={'Node Type':string;'CTE Name'?:string;'Actual Loops':number;Plans?:Plan[]};
+  const {rows}=await db.pool.query<{ 'QUERY PLAN':{Plan:Plan}[] }>('EXPLAIN (ANALYZE,FORMAT JSON) '+statement.sql,statement.values);
+  const flatten=(plan:Plan):Plan[]=>[plan,...(plan.Plans??[]).flatMap(flatten)];
+  const scans=flatten(rows[0]['QUERY PLAN'][0].Plan).filter(plan=>plan['CTE Name']==='sample');
+  assert.ok(scans.length>0);
+  assert.ok(scans.every(plan=>plan['Actual Loops']===1),'sample must not be rescanned for every community');
 });
 
 test('legacy directory loads public snapshots once per page and preserves fresh/stale/audience responses',async t=>{
