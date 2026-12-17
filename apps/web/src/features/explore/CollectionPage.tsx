@@ -173,6 +173,7 @@ function PlanForm({
   const canFilter =
     (social === "x" || social === "reddit") &&
     (targetType === "search" || targetType === "community");
+  const canSample = social === "reddit" && canFilter && (!source || source.primaryProvider === "kaix");
   const [customRange, setCustomRange] = useState(false);
   const [analysis, setAnalysis] = useState(false);
   const isWeb = (source?.platform ?? site) === "web";
@@ -226,6 +227,7 @@ function PlanForm({
         to,
         limit,
         includeComments,
+        maxCommentPosts,
         maxCommentsPerPost,
         queryHints,
       } = body;
@@ -237,6 +239,7 @@ function PlanForm({
             to,
             limit,
             includeComments,
+            maxCommentPosts,
             maxCommentsPerPost,
           }
         : body;
@@ -324,6 +327,7 @@ function PlanForm({
       ...(comments
         ? {
             includeComments: true,
+            ...(canSample ? { maxCommentPosts: Number(form.get("threads")) } : {}),
             maxCommentsPerPost: Number(form.get("comments")),
           }
         : {}),
@@ -468,7 +472,7 @@ function PlanForm({
                 </select>
               </label>
               <label>
-                采集条数
+                {canSample ? "帖子上限" : "采集条数"}
                 <input
                   key={cap}
                   name="limit"
@@ -501,12 +505,23 @@ function PlanForm({
                       checked={comments}
                       onChange={(e) => setComments(e.target.checked)}
                     />
-                    同时采集评论
+                    {canSample ? "帖子采集后，精选评论" : "同时采集评论"}
                   </label>
                 )}
+              {comments && canSample && (
+                <>
+                  <label>
+                    抽样帖子上限
+                    <input name="threads" type="number" min={1} max={50} required defaultValue={25} />
+                  </label>
+                  <p className="cl-full cl-hint">
+                    优先选讨论多、得分高和近期发布的帖子。每 25 帖一组，按 Top 排序收录回复。
+                  </p>
+                </>
+              )}
               {comments && (
                 <label>
-                  每帖评论数
+                  每帖评论上限
                   <input
                     name="comments"
                     type="number"
@@ -596,6 +611,13 @@ function PlanForm({
               <div className="cl-estimate" aria-live="polite">
                 {result.matchedSource && !source && (
                   <h3>{result.matchedSource.label}</h3>
+                )}
+                {result.estimate.commentSample && (
+                  <p className="cl-hint">
+                    先采最多 {plan.body.limit} 帖，再从其中最多 {result.estimate.commentSample.threads} 帖
+                    各取前 {result.estimate.commentSample.perThread} 条评论。
+                    评论最多占 {result.estimate.commentSample.requests} 次请求，已计入预估。
+                  </p>
                 )}
                 {result.executable && (
                   <dl>
@@ -954,9 +976,16 @@ function Jobs({ id }: { id?: string }) {
                 </small>
               </div>
               <div className="cl-main">
-                <b>处理 {j.recordsProcessed} 条</b>
+                <b>
+                  {j.acceptedPosts != null && j.acceptedComments != null
+                    ? `收录 ${j.acceptedPosts} 帖 · ${j.acceptedComments} 条评论`
+                    : `处理 ${j.recordsProcessed} 条`}
+                </b>
                 <small>
                   新增 {j.recordsInserted} · 更新 {j.recordsUpdated}
+                  {j.commentSample && (
+                    <> · 有可读评论的帖子 {j.commentSample.covered}/{j.commentSample.requested}</>
+                  )}
                 </small>
               </div>
               {id && j.batchId && !pending(j.status) ? null : j.batchId &&

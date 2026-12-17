@@ -54,6 +54,9 @@ export type Job = {
   requestCount: number;
   pagesCommitted: number;
   rawScanned: number | null;
+  commentSample: { requested: number; covered: number } | null;
+  acceptedPosts: number | null;
+  acceptedComments: number | null;
   recordsProcessed: number;
   recordsInserted: number;
   recordsUpdated: number;

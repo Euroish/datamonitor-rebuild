@@ -189,6 +189,7 @@ export interface ResearchPlanPreviewResponse {
     requests: number;
     systemResources: number;
     personalResources: number;
+    commentSample?: { threads: number; perThread: number; requests: number };
   };
   blockers: string[];
   restrictions: ResearchCollectionRestriction[];
