@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createPool } from "../../../src/storage/db";
 import { createCpuExecutor } from "../../../src/platform/cpu-executor";
 import { createProviders } from "../../shared/providers";
@@ -55,6 +56,8 @@ export async function main() {
       cpuExecutor: cpu,
       controlPool: control,
       automaticCollectionEnabled, automaticSourceIds,
+      scheduledKaixKey: process.env.SOURCE_SCHEDULED_KAIX_KEY_FILE
+        ? readFileSync(process.env.SOURCE_SCHEDULED_KAIX_KEY_FILE, "utf8").trim() : undefined,
       refreshCredentials: () => vault.reload(),
       onProjectBatchCommitted: attachBatchToProjectInTx,
       authorizeScheduledSourceDispatch,

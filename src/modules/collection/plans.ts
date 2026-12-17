@@ -202,7 +202,7 @@ async function previewMatchedSource(
   policyBlockers: Restriction[],
   getCredentialState?: CredentialStateResolver,
 ) {
-  const isViewer = actor.role !== "owner";
+  const isViewer = actor.role === "viewer";
   const allowFallback = !isViewer || effective.allowProviderChoice;
   const fallbackRequested = Boolean(body.useFallback) && allowFallback;
   const providerName: string =
@@ -225,7 +225,7 @@ async function previewMatchedSource(
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
   const { maxPages, requests, systemResources, personalResources, commentSample } = collectionDemand(providerName, provider, matched.target.type, body);
   const estimate = { requests, systemResources, personalResources, commentSample };
-  const canApprove = actor.role === "owner" && actor.clientKind === "browser" && providerName === "kaix" &&
+  const canApprove = actor.role !== "viewer" && actor.clientKind === "browser" && providerName === "kaix" &&
     ["community", "search"].includes(matched.target.type) && matched.content_kind === "post" &&
     !body.projectId && !body.useFallback;
   const purchase = await purchaseAdmission(pool, providerName, systemResources, {
@@ -348,7 +348,7 @@ async function previewUnmatchedTarget(
   policyBlockers: Restriction[],
   getCredentialState?: CredentialStateResolver,
 ) {
-  const isViewer = actor.role !== "owner";
+  const isViewer = actor.role === "viewer";
   const allowOnDemand = actor.allowedSourceIds === null && (!isViewer || effective.allowedSourceIds === null);
   const providerName = body.platform ? PRIMARY_ON_DEMAND_PROVIDER[body.platform] : undefined;
   const provider = providerName
@@ -470,7 +470,7 @@ export async function planRoutes(
       const fromMs = Date.parse(body.from);
       const toMs = Date.parse(body.to);
       if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) fail(422, "Invalid collection window");
-      const isViewer = actor.role !== "owner";
+      const isViewer = actor.role === "viewer";
       const effective = await loadEffectivePolicyForUser(pool, actor.userId);
       const policyBlockers = collectPolicyBlockers(isViewer, effective, body, (toMs - fromMs) / 86_400_000);
 
@@ -520,7 +520,7 @@ export async function planRoutes(
     },
     async (request) => {
       const actor = request.actor!;
-      if (actor.role !== "owner" || actor.clientKind !== "browser") fail(403, "Owner approval required");
+      if (actor.role === "viewer" || actor.clientKind !== "browser") fail(403, "Administrator approval required");
       const { maximumUsd, maximumStarts, sourceRevision, quoteId: supplied, ...body } = request.body;
       const expiry = Number(supplied?.split(".")[0]);
       const outcome = await transaction(pool, client => enqueueCollectionForSource(client, actor, providers, {

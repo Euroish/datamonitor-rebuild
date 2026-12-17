@@ -91,7 +91,7 @@ export async function loadEffectivePolicyForUser(
   ).rows[0];
   if (!policyRow) fail(lockForUpdate ? 403 : 500, lockForUpdate ? "Collection policy unavailable" : "Plan policy missing");
   const effective = resolveEffectivePolicy(policyRow, userRow.quota_override as UserQuotaOverride | null);
-  if (userRow.role === "owner") return { ...effective, dailyRequests: null, dailyResources: null };
+  if (userRow.role === "owner" || userRow.role === "admin") return { ...effective, dailyRequests: null, dailyResources: null };
   return effective;
 }
 
@@ -121,26 +121,26 @@ export async function admitViewerCollection(
   if (await collectionWorkerDisabled(client,req.provider)) fail(503, `Collection worker has disabled provider ${req.provider}`);
   const effective = await loadEffectivePolicyForUser(client, actor.userId, true);
 
-  if (actor.role !== "owner" && req.useFallback && !effective.allowProviderChoice) {
+  if (actor.role === "viewer" && req.useFallback && !effective.allowProviderChoice) {
     fail(403, "Your plan does not allow choosing a backup provider");
   }
 
-  if (actor.role !== "owner" && !effective.manualCollectEnabled) {
+  if (actor.role === "viewer" && !effective.manualCollectEnabled) {
     fail(403, `Manual collection is disabled for ${effective.planTier} tier`);
   }
-  if (actor.role !== "owner" && !effective.allowedProviders.includes(req.provider)) {
+  if (actor.role === "viewer" && !effective.allowedProviders.includes(req.provider)) {
     fail(403, `Provider ${req.provider} is not enabled for your plan`);
   }
-  if (actor.role !== "owner" && effective.allowedSourceIds !== null && !effective.allowedSourceIds.includes(req.sourceId)) {
+  if (actor.role === "viewer" && effective.allowedSourceIds !== null && !effective.allowedSourceIds.includes(req.sourceId)) {
     fail(403, "This source is outside your allowed collection scope");
   }
-  if (actor.role !== "owner" && req.limit > effective.maxBatchLimit) {
+  if (actor.role === "viewer" && req.limit > effective.maxBatchLimit) {
     fail(422, `Requested limit ${req.limit} exceeds your plan max (${effective.maxBatchLimit})`);
   }
-  if (actor.role !== "owner" && req.includeComments && (req.maxCommentsPerPost ?? 15) > effective.maxCommentsPerPost) {
+  if (actor.role === "viewer" && req.includeComments && (req.maxCommentsPerPost ?? 15) > effective.maxCommentsPerPost) {
     fail(422, `Comment hydration exceeds your plan max (${effective.maxCommentsPerPost})`);
   }
-  if (actor.role !== "owner" && req.from && req.to) {
+  if (actor.role === "viewer" && req.from && req.to) {
     const spanDays = (Date.parse(req.to) - Date.parse(req.from)) / 86_400_000;
     if (Number.isFinite(spanDays) && spanDays > effective.maxLookbackDays + 0.05) {
       fail(422, `Requested window exceeds your plan max lookback (${effective.maxLookbackDays} days)`);
@@ -240,7 +240,7 @@ export async function isViewerJobStillAuthorized(db: Pool | PoolClient, job: {
   if (!job.requested_by_user_id || job.requested_by_client_kind !== "browser") return true;
   const user = await getUserRoleStatus(db, job.requested_by_user_id);
   if (!user || user.status !== "active") return false;
-  if (user.role === "owner") return true;
+  if (user.role === "owner" || user.role === "admin") return true;
   if (job.request_json?.approval) return false;
   const effective = await loadEffectivePolicyForUser(db, job.requested_by_user_id);
   if (!effective.manualCollectEnabled) return false;
@@ -288,7 +288,7 @@ export async function policyRoutes(app: FastifyInstance, pool: Pool, providers: 
     const resetsAtUtc = new Date(Date.UTC(utcNow.getUTCFullYear(), utcNow.getUTCMonth(), utcNow.getUTCDate() + 1)).toISOString();
 
     if (request.query.mine) return {
-      scope: "personal" as const, bypassPlanLimits: actor.role === "owner", resetsAtUtc,
+      scope: "personal" as const, bypassPlanLimits: actor.role !== "viewer", resetsAtUtc,
       effectivePolicy: effective, myUsage: myTotals,
     };
     if (actor.role === "viewer") {
@@ -356,9 +356,9 @@ export async function policyRoutes(app: FastifyInstance, pool: Pool, providers: 
     const isOwner = actor.role === "owner";
     return {
       scope: "admin" as const,
-      bypassPlanLimits: isOwner,
+      bypassPlanLimits: true,
       effectiveCapabilities: {
-        bypassPlanLimits: isOwner,
+        bypassPlanLimits: true,
         canManageSources: true,
         canManageBudgets: true,
         canManageUserOverrides: true,

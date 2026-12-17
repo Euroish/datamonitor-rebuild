@@ -21,7 +21,7 @@ const browserIdlePolicy = `s.expires_at=s.created_at+interval '7 days' OR
              END`;
 
 export async function findActor(
-  pool: Pool,
+  pool: Pool | PoolClient,
   token: string,
   clientKind: "browser" | "machine",
   requireMfa = false,

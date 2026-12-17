@@ -60,17 +60,17 @@
 - 预览匹配来源时，`limits` 区分个人、渠道和账户余量；账户可用额与未结预留仅管理浏览器可见。`blockersByStage` 给出受阻阶段、原因、下一动作和可重试时间。`alternatives` 提供缩减规模的候选，选中后按新参数重新预览。Web 将五分钟有效的 `quoteId` 随审批提交，创建前在锁内核对主体、来源版本、时间窗、参数、启动数、费率和最高费用；同一幂等键先复用已有任务。
 - `GET /source-jobs/recent?jobId=…` 返回请求窗、批次唯一内容、有效文本和分 Run 的 `stages`。评论组重取根帖单列；批次有效文本按当前可见内容统计，新增有效文本按写入时首次插入统计。同单位费用全部结清且分母为正时返回单条成本，否则查看 `costStatus`。历史缺项保留 null。
 - 任务操作按 `canPause` 和 `resumeAction` 展示。原购买方可暂停后续认领或恢复原授权；已购 Run 续读原偏移，费用未决时先对账。Kaix 样本的实际发布时间范围与追新起点分列；连续两轮相同样本且零新增时展示下次检查建议。
-- Owner 浏览器预览已匹配的 Kaix 社区或搜索帖子时，无备用渠道、无项目的计划可返回 `purchase.approval=once`（单次）或 `batch`（多次）、`sourceRevision` 及 USD 费用上限。多次请求须原样提交评论参数及 `maximumStarts=estimate.requests`，服务端重新计算总启动数和整批价格。用户确认后，按 admin_mfa 策略 POST `/research/collection-plans/approve-once`，提交 sourceId、sourceRevision、from、to、limit、可选 queryHints、六位小数的 maximumUsd 字符串及 Idempotency-Key。事务创建与任务同 ID 的一次性采购批次。任务结果默认私有。派发时重查 Owner 身份、来源版本、费率与账户及批次预算。
+- 管理员和 Owner 浏览器预览已匹配的 Kaix 社区或搜索帖子时，无备用渠道、无项目的计划可返回 `purchase.approval=once`（单次）或 `batch`（多次）、`sourceRevision` 及 USD 费用上限。多次请求须原样提交评论参数及 `maximumStarts=estimate.requests`，服务端重新计算总启动数和整批价格。用户确认后，按 admin_mfa 策略 POST `/research/collection-plans/approve-once`，提交 sourceId、sourceRevision、from、to、limit、可选 queryHints、六位小数的 maximumUsd 字符串及 Idempotency-Key。事务创建与任务同 ID 的一次性采购批次。任务结果默认私有。派发时重查管理员或 Owner 身份、来源版本、费率与账户及批次预算。
 - 无来源范围限制的浏览器管理员可用 `GET /sources/purchases` 查看内部费用账户、待结算优先的 100 条回执与最近 100 条 unknown 任务。可用金额为每日上限减 UTC 今日已结算金额和全部未结算预留。按供应商凭证登记实付金额沿用 `POST /source-jobs/:id/reconcile`。
 - Free 日资源 5,000、单批 5,000、每帖评论 50、项目 10、采集窗口 90 天、启用监测 2、最短周期 24 小时。Pro 对应 10,000/10,000/200/50/180 天/10/6 小时。日请求继续计量，套餐请求业务额度为 null；实际策略和个人覆盖由 quotas summary 返回。
-- 监测自动预览、监测估算和来源目录共用 Worker 准入判断，核对心跳、渠道开关和自动来源名单。手动创建提交 `enabled=false`，关联已有来源，保留目标。后续可从监测页发起采集。
-- `GET /quotas/summary` 的 `bypassPlanLimits` 仅对 Owner 返回 true。浏览器管理员可按 revision 修改渠道预算，Owner 可按 revision 修改套餐。渠道预算与付费采购授权分开管理。
+- 监测自动预览、监测估算和来源目录共用 Worker 准入判断，核对心跳、渠道开关和自动来源名单。Kaix 定时派发取 Worker 来源名单与 `SOURCE_SCHEDULED_KAIX_KEY_FILE` 指向的专用 Machine Key 绑定来源的交集。每次启动复核 collect、有效期、监测资格、采购批次和账户余额。手动创建提交 `enabled=false`，关联已有来源，保留目标。后续可从监测页发起采集。
+- `GET /quotas/summary` 的 `bypassPlanLimits` 对管理员和 Owner 返回 true。浏览器管理员可按 revision 修改渠道预算，Owner 可按 revision 修改套餐。渠道预算与付费采购授权分开管理。
 - quotaOverride 仅存例外字段。整份覆盖为 null 恢复继承；dailyRequests/dailyResources 内的 null 表示个人不限量，0 表示零额度。套餐修改使用 revision。
-- 个人窗口规则作用于新采集请求。授权存量读取按接口窗口执行。新 monitor dailyItemBudget=null，继承账户预算；存量显式预算保留 legacyOverride。Owner 日资源额度为 null；其余主体按生效个人策略受理。
+- 个人窗口规则作用于新采集请求。授权存量读取按接口窗口执行。新 monitor dailyItemBudget=null，继承账户预算；存量显式预算保留 legacyOverride。管理员和 Owner 日请求及资源额度为 null；其余主体按生效个人策略受理。
 - global/provider 资源业务帽退役。provider 开关、请求预算、并发、速率和费用回执继续生效。个人日资源跨 provider 汇总并在账户锁内预扣；共享来源任务只扣一个计费主体。
 - 定时、手动、回填、自动水合分别走既有预扣入口；估计资源是有界供给预留，处理、新增、更新、去重、次级评论和真实费用分别记录。`accountingVersion:2` 区分 acceptedPrimary/acceptedSecondary；旧运行恢复中无法还原的分类用 null。
 - 多 monitor 引用一个托管来源使用最短启用周期；无引用停止调度及未启动任务，保留来源/历史。per-monitor 与 per_source 调度并存。
-- Kaix 社区和搜索的手动采集、研究计划、监测手动采集共用分阶段预算。开启 includeComments 时，limit 只限制帖子；maxCommentPosts（1–1,000，省略按 50）限制抽样帖子数，maxCommentsPerPost 省略按 15。Web Owner 默认 10,000 帖，开启评论后默认 500 串 × 50 条；手动监测每来源最多 10,000 帖。先收录窗口内合格帖子，再从有讨论的帖子中每五席按评论数、得分、发布时间、评论数、评论数依次选取未选中的帖子，每 25 帖一组取 Top 回复。定时发现仍独立于自动补评论。
+- Kaix 社区和搜索的手动采集、研究计划、监测手动采集共用分阶段预算。开启 includeComments 时，limit 只限制帖子；maxCommentPosts（1–1,000，省略按 50）限制抽样帖子数，maxCommentsPerPost 省略按 15。Web 管理员和 Owner 默认 10,000 帖，开启评论后默认 500 串 × 50 条；手动监测每来源最多 10,000 帖。先收录窗口内合格帖子，再从有讨论的帖子中每五席按评论数、得分、发布时间、评论数、评论数依次选取未选中的帖子，每 25 帖一组取 Top 回复。定时发现仍独立于自动补评论。
 - 研究计划 estimate.commentSample 为 threads、perThread、requests 上限，请求已包含在预估总数内。任务 recent 的 acceptedPosts、acceptedComments 为收录量；commentSample.covered/requested 统计已取得可读评论的讨论串数和已进入采样的讨论串数。新增和更新按 canonical 写入另计。
 - Reddit minCommentScore 独立于帖子的 minLikes/minComments；缺测保持未知，本地过滤后写入。它作用于 Kaix、Red Crawler 及继承的水合，不回删历史。X 不接受该评论门槛。
 - provider 原生单次能力继续有效：Kaix/X 单任务最多 10,000，Red Crawler 搜索/评论各自有界，Web 每任务最多 100 篇。预览返回实际供给限制和覆盖提示。

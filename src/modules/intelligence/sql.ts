@@ -640,7 +640,7 @@ async function isMonitorOwnerEntitled(
   if (!ownerUserId) return { ok: false };
   const user = await getUserRoleStatus(client, ownerUserId);
   if (!user || user.status !== "active") return { ok: false };
-  if (user.role === "owner") return { ok: true, viewerPolicy: await loadEffectivePolicyForUser(client, ownerUserId, true) };
+  if (user.role === "owner" || user.role === "admin") return { ok: true, viewerPolicy: await loadEffectivePolicyForUser(client, ownerUserId, true) };
   const policy = await loadEffectivePolicyForUser(client, ownerUserId, true);
   if (
     !policy.allowAutoSchedule ||

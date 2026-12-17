@@ -49,7 +49,7 @@ test("monitor plan preview and creation use the same normalized sources without 
   await db.pool.query(`INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state,enabled_providers,automatic_enabled,automatic_source_ids)
     VALUES('unified-collection',now(),now(),'active','{kaix}',true,'{}')`);
   const excluded = await app.inject({ method: "POST", url: "/v1/intelligence/monitors/preview", headers, payload: body });
-  assert.ok(excluded.json().blockers.includes("Provider kaix is manual-only on this worker"), excluded.body);
+  assert.ok(excluded.json().blockers.includes("Source is outside the automatic collection allowlist"), excluded.body);
   assert.equal(excluded.json().sources[0].scheduled.providerReady, false);
   const manual = await app.inject({ method: "POST", url: "/v1/intelligence/monitors/preview", headers, payload: { ...body, enabled: false } });
   assert.deepEqual(manual.json().blockers, []);

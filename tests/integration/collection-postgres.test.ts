@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { buildApp } from "../../apps/api/src/app";
-import { bootstrapOwner } from "../../src/modules/access/sql";
+import { bootstrapOwner, createSession } from "../../src/modules/access/sql";
 import { pruneCollectionJobs, startWorker, workOnce } from "../../src/modules/collection/dispatch";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import { scheduleDueSourcesOnce } from "../../src/modules/collection/schedule";
@@ -76,6 +76,11 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   await db.pool.query("UPDATE source_collection_job SET next_run_at=now() WHERE id=$1", [a.json().jobId]);
   await workOnce(db.pool, [kaix]);
   assert.deepEqual(caps, ["1.000000"]);
+  const { rows: [admin] } = await db.pool.query(`UPDATE app_user SET role='admin',
+    quota_override='{"dailyResources":0,"dailyRequests":0,"allowAutoSchedule":false}' WHERE email='owner@example.test' RETURNING id`);
+  const quota = (await app.inject({url:"/v1/quotas/summary?mine=true",headers})).json();
+  assert.equal(quota.bypassPlanLimits, true);
+  assert.equal(quota.effectivePolicy.dailyResources, null);
   const large = { ...plan, limit: 10000, includeComments: true, maxCommentPosts: 500, maxCommentsPerPost: 50 };
   const quote = (await app.inject({ method: "POST", url: path+"preview", headers, payload: large })).json();
   assert.deepEqual(quote.purchase, { unit: "USD", maximum: "26.250000", approval: "batch", sourceRevision: revision });
@@ -133,6 +138,27 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   await db.pool.query("UPDATE source_purchase_receipt SET actual=0.2,settlement_reference='invoice2' WHERE job_id=$1 AND actual IS NULL",[id]);
   const receipt = (await app.inject({url:"/v1/source-jobs/recent?jobId="+id,headers})).json().jobs[0];
   assert.deepEqual(receipt.costPerInsertedEligibleText,{unit:"USD",amount:"0.0080000000"});
+
+  const keySession = await createSession(db.pool, admin.id, "machine", ["collect"], [sourceId], 1);
+  await db.pool.query("INSERT INTO source_purchase_batch VALUES ($1,'kaix',2.50)", [keySession.id]);
+  const monitorId = randomUUID();
+  await db.pool.query("INSERT INTO intel_monitor(id,owner_user_id,kind,name,next_due_at) VALUES ($1,$2,'keyword','Scheduled',now())",[monitorId,admin.id]);
+  await db.pool.query("INSERT INTO intel_monitor_source(monitor_id,collection_source_id) VALUES ($1,$2)",[monitorId,sourceId]);
+  const schedule = async () => {
+    await db.pool.query(`UPDATE collection_source SET schedule='{"enabled":true,"maxPages":1}',next_due_at=now() WHERE id=$1`,[sourceId]);
+    assert.equal((await scheduleDueSourcesOnce(db.pool,[kaix],[sourceId])).enqueuedCount,1);
+    await workOnce(db.pool,[kaix],undefined,undefined,{automaticCollectionEnabled:true,automaticSourceIds:[sourceId],
+      scheduledKaixKey:keySession.token,authorizeScheduledSourceDispatch});
+  };
+  await db.pool.query("UPDATE app_session SET scopes='{read}' WHERE id=$1",[keySession.id]);
+  await schedule();
+  assert.equal(caps.length,4);
+  await db.pool.query("UPDATE app_session SET scopes='{collect}' WHERE id=$1",[keySession.id]);
+  await schedule();
+  assert.equal(caps.length,5);
+  assert.equal((await db.pool.query(`SELECT 1 FROM source_purchase_receipt r JOIN source_collection_job j ON j.id=r.job_id
+    JOIN intel_monitor_source ms ON ms.collection_source_id=j.collection_source_id JOIN intel_monitor m ON m.id=ms.monitor_id
+    WHERE j.purpose='scheduled' AND r.purchase_batch_id=$1 AND j.purchase_batch_id=$1 AND m.next_due_at>now()`,[keySession.id])).rowCount,1);
 });
 
 test("PG16 stages share one batch, reserve per Run, and do not replay an uncertain hydration", async (t) => {

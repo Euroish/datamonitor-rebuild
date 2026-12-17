@@ -138,7 +138,7 @@ test("community: cross-window threads, exact evidence, clocks and revoked roots"
   await db.pool.query(`INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state,enabled_providers,automatic_enabled,automatic_source_ids)
     VALUES('unified-collection',now(),now(),'active','{kaix}',true,'{}')`);
   const { summary, version, activity, buckets, collectionState } = await read();
-  assert.equal(collectionState, "manual_only");
+  assert.equal(collectionState, "excluded");
   assert.deepEqual([summary.postCount,summary.commentCount,summary.postsWithReplies],[112,190,0]);
   assert.deepEqual(buckets.map((b:{lateCount:number})=>b.lateCount),[112,190]);
   assert.deepEqual(activity.top.map((p:{replies:number})=>p.replies),[50,34,24]);

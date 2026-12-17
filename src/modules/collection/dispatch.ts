@@ -13,7 +13,7 @@ import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { cancelHydrationOutsideBudget, deferSocialCollectionOutsideBudget, lockSocialDispatchBudget } from "./automatic-hydration";
 import { tryReserveHydrationPost } from "./hydrate";
-import { getUserRoleStatus } from "../access/index";
+import { findActor, getUserRoleStatus } from "../access/index";
 import { isViewerJobStillAuthorized, recordUserExecutedRequest, requestedCommentLimit } from "./policy";
 import {
   isApifyProvider, providerCredentialVendor,
@@ -309,7 +309,20 @@ async function admitJobDispatch(
       "SELECT 1 FROM source_collection_job WHERE id<>$1 AND provider IN ('twitterapis','scrapebadger') AND status='running' AND lease_until>now() AND provider_state->>'phase'='starting' LIMIT 1",[job.id])).rowCount){
       await client.query("UPDATE source_collection_job SET status='queued',next_run_at=now()+interval '2 seconds',lease_token=NULL,lease_until=NULL,attempts=attempts-1 WHERE id=$1 AND lease_token=$2",[job.id,token]);return false;
     }
-    const {quote,blocker}=await purchaseAdmission(client,job.provider,resources,{lock:true,sourceId:source.id,jobId:job.id,batchId:job.purchase_batch_id,providers});
+    let batchId = job.purchase_batch_id;
+    if (job.purpose === "scheduled" && job.provider === "kaix" && hooks.automaticSourceIds) {
+      const buyer = hooks.scheduledKaixKey && await findActor(client, hooks.scheduledKaixKey, "machine");
+      if (!buyer || buyer.role === "viewer" || !buyer.scopes.includes("collect") ||
+          !buyer.allowedSourceIds?.includes(source.id) || !hooks.authorizeScheduledSourceDispatch ||
+          (batchId && batchId !== buyer.sessionId)) {
+        await client.query(`UPDATE source_collection_job SET status='cancelled',finished_at=now(),
+          lease_token=NULL,lease_until=NULL,error='Scheduled Kaix purchase authorization unavailable'
+          WHERE id=$1 AND lease_token=$2`, [job.id, token]);
+        return false;
+      }
+      batchId = buyer.sessionId;
+    }
+    const {quote,blocker}=await purchaseAdmission(client,job.provider,resources,{lock:true,sourceId:source.id,jobId:job.id,batchId,providers});
     if(blocker){
       await client.query("UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,lease_until=NULL,error=$3 WHERE id=$1 AND lease_token=$2",[job.id,token,blocker]);
       return false;
@@ -353,10 +366,10 @@ async function admitJobDispatch(
       ...(job.provider === "kaix" && quote?.unit === "USD" ? { maxTotalChargeUsd: quote.actorChargeMaximum ?? quote.maximum } : {}),
       ...(monitorAuthorized ? { monitorAuthorized } : {}), ...(completedRuns.length ? { completedRuns } : {}) };
     const updated = await client.query(
-      `UPDATE source_collection_job SET provider_state=$4,error=NULL,
+      `UPDATE source_collection_job SET provider_state=$4,error=NULL,purchase_batch_id=$5,
         request_count=request_count+1,page_request_attempts=page_request_attempts+1,lease_until=NOW()+make_interval(secs=>$3)
        WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp() RETURNING id`,
-      [job.id, token, jobLeaseSeconds, startingState],
+      [job.id, token, jobLeaseSeconds, startingState, batchId],
     );
     if (!updated.rowCount) fail(409, "Collection lease lost");
     await client.query(
@@ -375,6 +388,7 @@ async function admitJobDispatch(
 export type WorkerHooks = {
   automaticCollectionEnabled?: boolean;
   automaticSourceIds?: readonly string[];
+  scheduledKaixKey?: string;
   onLeaseError?: (error: unknown) => void;
   controlPool?: Pool;
   refreshCredentials?: () => Promise<void>;

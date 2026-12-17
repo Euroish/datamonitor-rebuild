@@ -160,7 +160,7 @@ export async function enqueueCollectionForSource(
   const storedRequest = projectVisibility ? { ...requested, projectVisibility } : requested;
   const id = randomUUID();
   if (approval) {
-    if (actor.role !== "owner" || actor.clientKind !== "browser") fail(403, "Owner approval required");
+    if (actor.role === "viewer" || actor.clientKind !== "browser") fail(403, "Administrator approval required");
     if (providerName !== "kaix" || !["community", "search"].includes(source.target.type) || source.content_kind !== "post" ||
         maxPages !== (approval.maximumStarts ?? 1) || body.useFallback || body.projectId || source.revision !== approval.sourceRevision)
       fail(409, "Source or collection scope changed; preview again");

@@ -172,7 +172,7 @@ export async function jobRoutes(
       const costStatus = charges.length !== 1 ? "unavailable" : pending ? "pending" : active ? "in_progress"
         : r.insertedEligibleText == null ? "legacy" : r.insertedEligibleText === 0 ? "no_new_text" : "settled";
       const {ownApproval, nextGroup, ...summary} = r;
-      const buyer = ownApproval && actor.role === "owner" && actor.clientKind === "browser";
+      const buyer = ownApproval && actor.role !== "viewer" && actor.clientKind === "browser";
       const receipt: CollectionReceipt = {
         canPause: buyer && active && !r.paused && r.phase !== "unknown",
         stages, paused: r.paused, coverageGaps: gaps, remainingThreads: r.remainingThreads,
@@ -337,7 +337,7 @@ export async function jobRoutes(
             const actor = request.actor!;
             const originalBuyer = actor.userId === job.requested_by_user_id && actor.clientKind === job.requested_by_client_kind &&
               (actor.clientKind === "machine" ? actor.sessionId === job.purchase_batch_id :
-                actor.role === "owner" && job.purchase_batch_id === job.id);
+                actor.role !== "viewer" && job.purchase_batch_id === job.id);
             if (!originalBuyer) fail(403, "Original buyer required");
             if (job.provider !== "kaix" || !job.purchase_batch_id || job.purpose !== "collect" ||
                 !["queued","running","retrying"].includes(job.status) || phase === "unknown")
@@ -374,7 +374,7 @@ export async function jobRoutes(
               job.provider_state.completedRuns?.length === job.pages_committed &&
               actor.userId === job.requested_by_user_id && actor.clientKind === job.requested_by_client_kind &&
               (actor.clientKind === "machine" ? job.purchase_batch_id === actor.sessionId :
-                actor.role === "owner" && job.purchase_batch_id === job.id && job.request_json.approval?.sourceRevision === source.revision);
+                actor.role !== "viewer" && job.purchase_batch_id === job.id && job.request_json.approval?.sourceRevision === source.revision);
             if (nextStage) {
               const { rows: [ledger] } = await client.query(
                 `SELECT count(*)::int AS settled FROM source_purchase_receipt
