@@ -10,6 +10,7 @@ const Canvas = lazy(() =>
   import("./EChartView").then((m) => ({ default: m.EChartView })),
 );
 type Bar = {
+  missing?: boolean;
   key: string;
   label: string;
   value: number;
@@ -62,6 +63,7 @@ export function EditorialBars({
                 ? i.label.slice(5, 10) + i.label.slice(10).replace(" ", "\n")
                 : i.label,
             count: i.value,
+            missing: i.missing,
             unit: i.unit ?? unit,
             canSelect: !!onSelect && i.canSelect !== false,
           })),
@@ -112,7 +114,7 @@ export function EditorialBars({
                     {i.label}
                   </span>
                   <strong className="font-medium">
-                    {number(i.value)} {i.unit ?? unit}
+                    {i.missing ? "未观测" : `${number(i.value)} ${i.unit ?? unit}`}
                   </strong>
                 </button>
               </li>

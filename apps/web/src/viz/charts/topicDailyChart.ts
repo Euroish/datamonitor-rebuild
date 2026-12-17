@@ -7,6 +7,7 @@ import {
 } from "../theme";
 
 interface TopicDailyBucket {
+  missing?: boolean;
   day: string;
   label: string;
   count: number;
@@ -58,6 +59,7 @@ export function buildTopicDailyBarOption(
         const idx = typeof first?.dataIndex === "number" ? first.dataIndex : -1;
         const bucket = idx >= 0 ? input.buckets[idx] : undefined;
         if (!bucket) return "";
+        if (bucket.missing) return bucket.label + "\n未观测";
         return (
           bucket.label +
           "\n" +
@@ -118,7 +120,7 @@ export function buildTopicDailyBarOption(
           return {
             nodeId: bucket.canSelect === false ? undefined : bucket.day,
             cursor: bucket.canSelect === false ? "default" : "pointer",
-            value: bucket.count,
+            value: bucket.missing ? null : bucket.count,
             itemStyle: {
               color: fill,
               borderRadius: [5, 5, 1, 1],

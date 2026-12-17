@@ -280,7 +280,7 @@ export default function DiscoveryWorkspace() {
               <Button onClick={() => isAuthenticated ? setCompose({}) : openAuthPrompt("登录后根据当前条件生成报告")}>
                 {isAuthenticated ? "确认分析范围" : "登录生成报告"}
               </Button>
-              {community && <Link className="block underline text-sm" to={"/communities/" + community + "?days=" + scope.days + "&at=" + Date.parse(scope.window.to)}>查看 r/{community} 全貌与社区对比</Link>}
+              {community && <Link className="block underline text-sm" to={"/communities/" + community + "?days=" + scope.days + "&at=" + Date.parse(scope.window.to) + (scope.selected ? "&day=" + scope.selected : "") + (scope.filters.kind === "comment" ? "&kind=comment" : "")}>查看 r/{community} 全貌与社区对比</Link>}
               {isAuthenticated && <details><summary>我的报告</summary><ReportHistory/></details>}
             </aside>
           </div>

@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
+import type { CommunityPage, CommunityClock } from "@contracts/community";
 import type { ContentListResponse } from "@/api/contracts";
 import { apiRequest, ApiError } from "@/api/client";
 import { useAuthSession } from "@/app/AuthSessionProvider";
@@ -81,6 +82,7 @@ function Workspace({
     for (const [k, v] of Object.entries(fields))
       if (v) next.set(k, v);
       else next.delete(k);
+    if (!("thread" in fields) && ["kind","day","tag","at"].some(k => k in fields)) next.delete("thread");
     set(next);
   }
   const peers = [
@@ -92,13 +94,15 @@ function Workspace({
     ),
   ].slice(0, 4);
   const update = useCommunityUpdate(name, range, round, live);
+  const timeBasis: CommunityClock = params.get("timeBasis") === "published_at_or_first_seen"
+    ? "published_at_or_first_seen" : "published";
   const reports = useQueries({
     queries: [name, ...peers].map((sub) => ({
       queryKey: [
         "community",
         authGeneration,
         sub,
-        range,
+        range, timeBasis,
         sub === name ? update.version : null,
       ],
       retry: false,
@@ -107,7 +111,7 @@ function Workspace({
         (
           await apiRequest<Report>(path(sub), {
             authGeneration,
-            query: range,
+            query: { ...range, timeBasis },
             signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
           })
         ).data,
@@ -125,14 +129,46 @@ function Workspace({
     Date.parse(selected) + DAY > Date.parse(range.from) ? selected : undefined;
   const tag = isAuthenticated && kind === "post" && !day ? params.get("tag") : null;
   const selection = { day: null, tag: null };
-  const scope = report ? coverage(report) : null;
+  const scope = report ? coverage(report.window, trend) : null;
+  const view = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const root = view.current;
+    const main = root?.closest("main");
+    if (!root || !main || !report) return;
+    const key = "community-layout:" + location.pathname + location.search;
+    const saved = sessionStorage.getItem(key);
+    if (saved) {
+      sessionStorage.removeItem(key);
+      const { top, panels } = JSON.parse(saved);
+      root.querySelectorAll("details").forEach((panel, i) => { panel.open = panels.includes(i); });
+      main.scrollTop = top;
+      const observer = new ResizeObserver(() => {
+        main.scrollTop = top;
+        if (main.scrollTop >= top - 1) observer.disconnect();
+      });
+      observer.observe(root);
+      const stop = () => observer.disconnect();
+      main.addEventListener("wheel", stop, {once:true});
+      main.addEventListener("touchstart", stop, {once:true});
+      window.setTimeout(stop, 3000);
+    }
+    const save = () => sessionStorage.setItem(key, JSON.stringify({
+      top: main.scrollTop,
+      panels: Array.from(root.querySelectorAll("details")).flatMap((p,i) => p.open ? [i] : []),
+    }));
+    window.addEventListener("pagehide", save);
+    return () => window.removeEventListener("pagehide", save);
+  }, [report, params]);
   const stored = available.filter((r): r is Stored => !("public" in r));
   const matrix = stored.length > 1 ? compareTags(stored) : null;
-  const current = day ? withinDay(range, day) : range;
+  const activity = report && !("public" in report)
+    ? day ? trend.find(p => p.day === day)?.activity : report.activity : undefined;
+  const thread = kind === "comment" ? activity?.top.find(t => t.postId === params.get("thread")) : undefined;
+  const refreshReport = () => void Promise.all(reports.map(q => q.refetch()));
   const refresh = (days: string) =>
     change({ ...selection, from: null, days, at: String(Date.now()) });
   return (
-    <section className="space-y-5">
+    <section ref={view} className="space-y-5">
       <div className="flex flex-wrap items-center gap-2">
         <label className="text-sm">
           统计窗口{" "}
@@ -216,7 +252,11 @@ function Workspace({
       <p className={muted}>
         {range.from.slice(0, 16).replace("T", " ")} 至{" "}
         {range.to.slice(0, 16).replace("T", " ")}（右端不含）UTC ·
-        发布优先，缺失按首次发现
+        <select aria-label="时间依据" className={field} value={timeBasis}
+          onChange={e => change({ timeBasis: e.target.value, thread: null })}>
+          <option value="published">按发布时间</option>
+          <option value="published_at_or_first_seen">发布优先，缺失按首次发现</option>
+        </select>
       </p>
       {!isAuthenticated && (
         <p className={muted}>
@@ -228,7 +268,7 @@ function Workspace({
       ) : main.isError ? (
         <p role="alert">
           {main.error instanceof ApiError && main.error.status === 404
-            ? "本窗暂无已发布统计，可浏览下方公开帖子"
+            ? "本窗暂无已发布样本，可调整日期"
             : "社区统计读取失败"}{" "}
           ·{" "}
           <button className="underline" onClick={() => void main.refetch()}>
@@ -247,8 +287,19 @@ function Workspace({
               公开样本 · {trend.reduce((n, p) => n + p.postCount, 0)} 帖
             </h2>
           ) : (
-            <Summary report={report} />
+            <>
+              <Summary report={report} />
+              <p className={muted}>供给状态 · {{
+                historical: "仅有历史库存", collecting: "已安排更新", paused: "已暂停更新",
+                blocked: "更新受阻，等待费用对账",
+              }[report.collectionState]}</p>
+            </>
           )}
+          <p className={muted}>
+            首次发现回退 {"public" in report ? report.fallbackCount : report.summary.fallbackCount} 条 ·
+            可见库存版本 <code title={report.version}>{report.version.slice(0, 10)}</code>
+            {" "}· 每日按 UTC 截取，空白为未观测，零为当日样本内零条
+          </p>
           {trend.length > 0 && (
             <>
               <div className="flex flex-wrap gap-3">
@@ -267,12 +318,14 @@ function Workspace({
               <EditorialBars
                 title={
                   kind === "post"
-                    ? "每日收录帖子 · 有样本日"
-                    : "每日收录评论 · 有样本日"
+                    ? "每日可见帖子 · UTC"
+                    : "每日可读评论 · UTC"
                 }
                 items={trend.map((p) => ({
                   key: p.day,
                   label: p.day,
+                  missing: p.coverage === "unobserved",
+                  canSelect: p.coverage !== "unobserved",
                   value: kind === "post" ? p.postCount : p.commentCount,
                 }))}
                 selected={day ?? null}
@@ -280,6 +333,29 @@ function Workspace({
                   change({ day: day === d ? null : d, tag: null })
                 }
               />
+              {activity && (
+                <section aria-label="活跃讨论" className="space-y-2">
+                  <h3 className="font-semibold">{day ?? "本窗"} · {activity.threadCount} 个活跃讨论串</h3>
+                  <p className={muted}>
+                    按回复时间统计，含旧帖 · 前 {activity.top.length} 串 {activity.top.reduce((n,t) => n + t.replies,0)} 条
+                    {" "}· 其余串 {activity.otherReplies} 条 · 根帖缺失或受限，未归组 {activity.ungrouped} 条
+                  </p>
+                  {activity.top.map(t => (
+                    <article key={t.postId} className="border-t border-[var(--color-border-subtle)] py-2">
+                      <button className="text-left font-medium hover:underline" aria-pressed={thread === t}
+                        onClick={() => {
+                          change({ kind: "comment", thread: t.postId, tag: null });
+                          requestAnimationFrame(() => document.getElementById("originals")?.focus());
+                        }}>
+                        {t.title || "查看讨论"} · {t.replies} 条回复 ↓
+                      </button>
+                      <ReadingLink className="block break-words text-sm hover:underline" to={"/read?item=" + t.replyId}>
+                        {t.excerpt} · 查看楼层与上下文 ↗
+                      </ReadingLink>
+                    </article>
+                  ))}
+                </section>
+              )}
               <a className="inline-block text-sm font-medium underline" href="#originals">
                 查看{day ?? "本窗"}的{kind === "post" ? "帖子" : "评论"} ↓
               </a>
@@ -301,9 +377,11 @@ function Workspace({
                     </tr>
                   </thead>
                   <tbody>
-                    {trend.map((p) => (
+                    {trend.map((p) => p.coverage === "unobserved" ? (
+                      <tr key={p.day}><td>{p.day}</td><td colSpan={3}>未观测</td></tr>
+                    ) : (
                       <tr key={p.day}>
-                        <td>{p.day}</td>
+                        <td>{p.day}{p.lateCount > 0 && <span className="block">跨日补录 {p.lateCount} 条</span>}</td>
                         <td>
                           <button
                             className="py-2 underline"
@@ -503,6 +581,9 @@ function Workspace({
       <section id="originals" className="space-y-3 scroll-mt-4" tabIndex={-1}>
         <h2 className="text-lg font-semibold">
           {kind === "post" ? "原帖" : "收录评论"} {day ?? tag}{" "}
+          {thread && <button className="text-sm underline" onClick={() => change({thread:null})}>
+            {thread.title ?? "所选讨论"} · 查看全部讨论
+          </button>}
           {(day || tag) && (
             <button
               className="text-sm underline"
@@ -512,22 +593,12 @@ function Workspace({
             </button>
           )}
         </h2>
-        {isAuthenticated || (main.isError && !report && !day)
-          ? (tag ? stored.map((r) => r.subreddit) : [name]).map((s) => (
-              <Originals
-                key={s}
-                name={s}
-                range={current}
-                kind={kind}
-                tag={tag}
-                days={matrix?.common}
-                version={update.version}
-              />
-            ))
-          : report &&
-            "public" in report && (
-              <PublicEvidence report={report} range={current} day={day} />
-            )}
+        {report && ("public" in report
+          ? <PublicEvidence report={report} day={day} refresh={refreshReport} />
+          : (tag ? stored : [report]).map(r => (
+            <Originals key={r.subreddit} report={r} kind={kind} tag={tag} day={day}
+              thread={thread?.postId} days={matrix?.common} refresh={refreshReport} />
+          )))}
       </section>
       <a className="text-sm underline" href={"https://www.reddit.com/r/" + encodeURIComponent(name) + "/new/"} target="_blank" rel="noreferrer">在 Reddit 查看最新帖子 ↗</a>
       {report && !("public" in report) && (
@@ -739,47 +810,26 @@ function Breakdown({
   );
 }
 
-function Originals({
-  name,
-  range,
-  kind,
-  tag,
-  days,
-  version,
-}: {
-  name: string;
-  range: Range;
-  kind: Kind;
-  tag: string | null;
-  days?: string[];
-  version?: string;
+function Originals({ report, kind, tag, days, day, thread, refresh }: {
+  report: Stored; kind: Kind; tag: string | null; days?: string[];
+  day?: string; thread?: string; refresh: () => void;
 }) {
   const { authGeneration } = useAuthSession();
-  const filter = {
-    ...range,
-    platform: "reddit",
-    community: name,
-    kind,
-    availableOnly: true,
-    timeBasis: "published_at_or_first_seen",
-    limit: 50,
-    ...(tag ? { flair: tag, utcDays: days?.join(",") || undefined } : {}),
-  };
+  const { subreddit: name, window: { from, to, timeBasis }, version } = report;
+  const filter = { from, to, timeBasis, version, evidenceKind: kind, day, thread,
+    ...(tag ? { flair: tag, utcDays: days?.join(",") || undefined } : {}) };
   const q = useInfiniteQuery({
-    queryKey: ["community-originals", filter, authGeneration, version],
-    staleTime: 60_000,
-    initialPageParam: null as string | null,
+    queryKey: ["community-originals", name, filter, authGeneration],
+    initialPageParam: 0,
     retry: false,
     queryFn: async ({ signal, pageParam }) =>
-      (
-        await apiRequest<ContentListResponse>("/content", {
-          query: { ...filter, cursor: pageParam ?? undefined },
-          authGeneration,
-          signal,
-        })
-      ).data,
-    getNextPageParam: (p) => p.nextCursor ?? undefined,
+      (await apiRequest<CommunityPage>(path(name), {
+        query: { ...filter, offset: pageParam }, authGeneration, signal,
+      })).data,
+    getNextPageParam: p => p.nextOffset,
   });
+  if (q.error instanceof ApiError && q.error.status === 409)
+    return <Button onClick={refresh}>可见数据已变化 · 刷新图表与原文</Button>;
   const items = q.data?.pages.flatMap((p) => p.items) ?? [];
   return (
     <div>
@@ -791,7 +841,7 @@ function Originals({
           读取失败 · 重试
         </Button>
       ) : !items.length ? (
-        tag ? "所选范围暂无该标签的可读记录" : <EarlierContent name={name} kind={kind} before={range.from} />
+        tag ? "所选范围暂无该标签的可读记录" : <EarlierContent name={name} kind={kind} timeBasis={timeBasis} before={day ? withinDay(report.window, day).from : from} />
       ) : (
         <ul className="divide-y divide-[var(--color-border-subtle)]">
           {items.map((i) => (
@@ -803,7 +853,7 @@ function Originals({
                 {(kind === "comment" ? i.text : i.title) ?? "打开原文"}
               </ReadingLink>
               <p className={muted}>
-                {i.author?.handle} ·{" "}
+                {i.handle} ·{" "}
                 {i.publishedAt?.slice(0, 10) ?? "按首次发现归档"}
               </p>
             </li>
@@ -823,14 +873,14 @@ function Originals({
   );
 }
 
-function EarlierContent({ name, kind, before }: { name: string; kind: Kind; before: string }) {
+function EarlierContent({ name, kind, before, timeBasis }: { name: string; kind: Kind; before: string; timeBasis: CommunityClock }) {
   const { authGeneration } = useAuthSession();
   const q = useQuery({
-    queryKey: ["earlier-community-content", authGeneration, name, kind, before],
+    queryKey: ["earlier-community-content", authGeneration, name, kind, before, timeBasis],
     retry: false,
     queryFn: async ({ signal }) => (await apiRequest<ContentListResponse>("/content", {
       query: { platform: "reddit", community: name, kind, to: before, availableOnly: true,
-        timeBasis: "published_at_or_first_seen", sort: "recent", limit: 1 },
+        timeBasis, sort: "recent", limit: 1 },
       authGeneration, signal,
     })).data.items[0] ?? null,
   });
@@ -845,7 +895,7 @@ function EarlierContent({ name, kind, before }: { name: string; kind: Kind; befo
           <Link className="underline" to={{
             pathname: "/communities/" + encodeURIComponent(name),
             search: new URLSearchParams({
-              from: day, at: String(Date.parse(day) + DAY), kind,
+              from: day, at: String(Date.parse(day) + DAY), kind, timeBasis,
             }).toString(),
           }}>
             回看最近有记录的一天 · {day} UTC{item.publishedAt ? "" : "（首次收录）"}
@@ -855,35 +905,29 @@ function EarlierContent({ name, kind, before }: { name: string; kind: Kind; befo
   );
 }
 
-function PublicEvidence({
-  report,
-  range,
-  day,
-}: {
-  report: Published;
-  range: Range;
-  day?: string;
+function PublicEvidence({ report, day, refresh }: {
+  report: Published; day?: string; refresh: () => void;
 }) {
   const { authGeneration } = useAuthSession();
-  const q = useQuery({
-    queryKey: ["published", report.subreddit, range, authGeneration],
-    enabled: !!day,
+  const q = useInfiniteQuery({
+    queryKey: ["published", report.subreddit, report.version, day, authGeneration],
+    initialData: day ? undefined : { pages: [report], pageParams: [0] },
+    initialPageParam: 0,
+    staleTime: 60000,
     retry: false,
-    queryFn: async ({ signal }) =>
-      (
-        await apiRequest<Published>(path(report.subreddit), {
-          query: range,
-          authGeneration,
-          signal,
-        })
-      ).data,
+    queryFn: async ({ signal, pageParam }) =>
+      (await apiRequest<Published>(path(report.subreddit), {
+        query: { ...report.window, day, evidenceKind: "post", version: report.version, offset: pageParam },
+        authGeneration, signal,
+      })).data,
+    getNextPageParam: p => p.nextOffset,
   });
-  if (day && !q.data)
-    return <p>{q.isError ? "该日公开样本暂不可用" : "正在读取当天样本…"}</p>;
+  if (q.error instanceof ApiError && q.error.status === 409)
+    return <Button onClick={refresh}>公开样本已变化 · 刷新</Button>;
+  if (q.isPending) return <p>正在读取公开样本…</p>;
   return (
     <>
-      <p className={muted}>最多展示最近 30 条公开证据</p>
-      {(day ? q.data! : report).evidence.map((i) => (
+      {q.data?.pages.flatMap(p => p.evidence).map((i) => (
         <article key={i.id} className="py-2">
           {i.url ? (
             <a
@@ -900,6 +944,8 @@ function PublicEvidence({
           <p className={muted}>{i.excerpt}</p>
         </article>
       ))}
+      {q.isError && <Button onClick={() => void q.refetch()}>读取失败 · 重试</Button>}
+      {q.hasNextPage && <Button disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>更多公开帖子</Button>}
     </>
   );
 }

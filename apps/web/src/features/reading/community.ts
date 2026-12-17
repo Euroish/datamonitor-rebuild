@@ -1,71 +1,6 @@
 export const DAY = 86400000;
-export type Range = { from: string; to: string };
-export type Point = {
-  day: string;
-  postCount: number;
-  commentCount: number;
-  sumComments: number | null;
-};
-export type Stored = {
-  subreddit: string;
-  window: Range & { previousFrom: string; timeBasis: string };
-  summary: {
-    postCount: number;
-    commentCount: number;
-    uniqueAuthors: number;
-    replyAuthors: number;
-    postsWithReplies: number;
-    totalComments: number | null;
-    reportedPosts: number;
-    subscribers: number | null;
-    latestAt: string | null;
-    fallbackCount: number;
-    previousPosts: number;
-    previousComments: number;
-  };
-  trend: Point[];
-  flairs: { flair: string; count: number; days: Record<string, number> }[];
-  postingHeatmap: {
-    dow: number;
-    hour: number;
-    count: number;
-    avgEngagement: number;
-  }[];
-  topAuthors: { handle: string; postCount: number }[];
-  commentHighlights: {
-    id: string;
-    postId: string;
-    title: string | null;
-    score: number;
-    sampleCount: number;
-    excerpt: string;
-  }[];
-  discussion?: {
-    sampled: number;
-    topics: { term: string; count: number; examples: { id: string; title: string }[] }[];
-  };
-  topPosts: {
-    id: string;
-    title: string | null;
-    metricScore: number | null;
-    metricComments: number | null;
-    eventAt: string;
-  }[];
-};
-export type Published = {
-  subreddit: string;
-  public: true;
-  window: Range;
-  buckets: { day: string; count: number }[];
-  evidence: {
-    id: string;
-    title: string | null;
-    url: string | null;
-    excerpt: string | null;
-    eventAt: string;
-  }[];
-};
-export type Report = Stored | Published;
+import type { Point, Range, Report, Stored } from "@contracts/community";
+export type { Range, Report, Stored, Published } from "@contracts/community";
 export function communityName(raw: string) {
   return raw
     .trim()
@@ -81,8 +16,10 @@ export function points(r: Report): Point[] {
         postCount: b.count,
         commentCount: 0,
         sumComments: null,
+        lateCount: 0,
+        coverage: "partial" as const,
       }))
-    : r.trend;
+    : r.buckets;
 }
 export function withinDay(window: Range, day: string) {
   const start = Date.parse(day + "T00:00:00Z");
@@ -91,10 +28,10 @@ export function withinDay(window: Range, day: string) {
     to: new Date(Math.min(start + DAY, Date.parse(window.to))).toISOString(),
   };
 }
-export function coverage(r: Report) {
-  const days = points(r);
-  const start = Date.parse(r.window.from.slice(0, 10));
-  const length = Math.ceil((Date.parse(r.window.to) - start) / DAY);
+export function coverage(window: Range, buckets: Point[]) {
+  const days = buckets.filter(p => p.coverage === "partial");
+  const start = Date.parse(window.from.slice(0, 10));
+  const length = Math.ceil((Date.parse(window.to) - start) / DAY);
   return {
     last: days.at(-1)?.day,
     partial: days.length,
