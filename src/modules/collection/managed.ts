@@ -3,7 +3,7 @@ import type { Static } from "@sinclair/typebox";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { Collect, CollectionSource, SourceInput } from "../../../packages/contracts/src/collection";
-import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
+import { ContentProviderError, type ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { fail } from "../../shared/errors";
 import { kaixCapacity } from "./quote";
 import { canonical } from "../content/index";
@@ -222,6 +222,41 @@ function buildOnDemandSourceInput(
   };
 }
 
+export async function prepareOnDemandSource(
+  client: PoolClient,
+  actor: Actor,
+  providers: ContentProvider[],
+  input: { platform: 'reddit' | 'x'; targetType: 'community' | 'account' | 'search'; targetValue: string },
+): Promise<CollectionSource> {
+  if (actor.allowedSourceIds !== null) fail(403, "Your API scope restricts collection to pre-assigned sources");
+  if (actor.role === "viewer") {
+    const policy = await loadEffectivePolicyForUser(client, actor.userId, true);
+    if (policy.allowedSourceIds !== null) fail(403, "Your account policy restricts collection to pre-approved sources");
+  }
+  const sourceInput = buildOnDemandSourceInput(input.platform, input.targetType, input.targetValue);
+  let target: Static<typeof SourceInput>['target'];
+  try { ({target}=validateSource(providers, sourceInput)); }
+  catch (error) {
+    if (error instanceof ContentProviderError) fail(422,error.message);
+    throw error;
+  }
+  const targetKey = JSON.stringify({ platform: sourceInput.platform, provider: sourceInput.primaryProvider, target });
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`ondemand:${targetKey}`]);
+  const existing = (await client.query(
+    `SELECT cs.*, s.code AS platform FROM collection_source cs JOIN source s ON s.id=cs.platform_id
+     WHERE s.code=$1 AND cs.primary_provider=$2 AND cs.content_kind=$3 AND cs.target=$4::jsonb FOR UPDATE OF cs`,
+    [sourceInput.platform, sourceInput.primaryProvider, sourceInput.contentKind, target],
+  )).rows[0];
+  if (existing) {
+    if (existing.state !== "active" || existing.delivery_mode !== "pull")
+      fail(409, "Matching source is paused or archived; ask an administrator to review it in Source Management");
+    return sourceFromRow(existing);
+  }
+  const source = await insertSource(client, sourceInput, target, "admin");
+  await audit(client, actor, "source.create_on_demand", source.id);
+  return source;
+}
+
 export async function enqueueOnDemandCollection(
   client: PoolClient,
   actor: Actor,
@@ -243,40 +278,10 @@ export async function enqueueOnDemandCollection(
   if (!input.platform || !input.targetType || !input.targetValue) {
     fail(422, "Provide either sourceId or platform, targetType, and targetValue");
   }
-  if (actor.allowedSourceIds !== null) {
-    fail(403, "Your API scope restricts collection to pre-assigned sources");
-  }
-  if (actor.role === "viewer") {
-    const policy = await loadEffectivePolicyForUser(client, actor.userId, true);
-    if (policy.allowedSourceIds !== null) {
-      fail(403, "Your account policy restricts collection to pre-approved sources");
-    }
-  }
-  const sourceInput = buildOnDemandSourceInput(input.platform, input.targetType, input.targetValue);
-  const { target } = validateSource(providers, sourceInput);
-  const targetKey = JSON.stringify({ platform: sourceInput.platform, provider: sourceInput.primaryProvider, target });
-  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`ondemand:${targetKey}`]);
-
-  const existing = (
-    await client.query(
-      `SELECT cs.id, cs.state, cs.delivery_mode
-       FROM collection_source cs
-       JOIN source s ON s.id = cs.platform_id
-       WHERE s.code = $1 AND cs.primary_provider = $2 AND cs.content_kind = $3 AND cs.target = $4::jsonb
-       FOR UPDATE OF cs`,
-      [sourceInput.platform, sourceInput.primaryProvider, sourceInput.contentKind, target],
-    )
-  ).rows[0];
-  let sourceId: string;
-  if (existing) {
-    if (existing.state !== "active" || existing.delivery_mode !== "pull") {
-      fail(409, "Matching source is paused or archived; ask an administrator to review it in Source Management");
-    }
-    sourceId = existing.id;
-  } else {
-    const createdSource = await insertSource(client, sourceInput, target, "admin");
-    sourceId = createdSource.id;
-  }
+  const source = await prepareOnDemandSource(client, actor, providers, {
+    platform: input.platform, targetType: input.targetType, targetValue: input.targetValue,
+  });
+  const sourceId = source.id;
   const { platform: _p, targetType: _tt, targetValue: _tv, sourceId: _sid, ...collectFields } = input;
   const res = await enqueueCollectionForSource(client, actor, providers, { ...collectFields, sourceId });
   return { ...res, sourceId };

@@ -429,6 +429,10 @@ export const ResearchPlanPreviewInput = Type.Object(
   { additionalProperties: false },
 );
 
+export const ResearchPlanPrepareSourceInput = Type.Required(Type.Pick(ResearchPlanPreviewInput, [
+  'platform', 'targetType', 'targetValue',
+]));
+
 export type ResearchPlanPreviewRequest = Static<typeof ResearchPlanPreviewInput>;
 
 export const ResearchPlanCollectInput = ResearchPlanPreviewInput;

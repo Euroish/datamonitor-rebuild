@@ -6,6 +6,7 @@ import type { Actor } from "../../../packages/contracts/src/access";
 import {
   ResearchPlanCollectInput,
   ResearchPlanPreviewInput,
+  ResearchPlanPrepareSourceInput,
   type ResearchCollectionRestriction,
   type ResearchPlanPreviewRequest,
 } from "../../../packages/contracts/src/collection";
@@ -21,7 +22,7 @@ import { batchMembership, type RequireWritableProject } from "./batches";
 import { affordableSelections, kaixCapacity, quoteId, type SignQuote } from "./quote";
 import type { CollectionQuote } from "../../../packages/contracts/src/collection";
 import { purchaseAdmission } from './purchase-budget';
-import { enqueueCollectionForSource, enqueueOnDemandCollection } from "./managed";
+import { enqueueCollectionForSource, enqueueOnDemandCollection, prepareOnDemandSource } from "./managed";
 import { sourceSelect } from "./sql";
 import { collectionWorkerDisabled } from "./worker-capabilities";
 import {
@@ -406,8 +407,17 @@ async function previewUnmatchedTarget(
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
   const { maxPages, requests, systemResources, personalResources, commentSample } = collectionDemand(providerName!, provider, body.targetType, body);
   const estimate = { requests, systemResources, personalResources, commentSample };
-  const purchase = await purchaseAdmission(pool, providerName!, systemResources, { starts: requests, providers });
+  const requiresPreparation = !isViewer && actor.clientKind==='browser' && providerName==='kaix' &&
+    ['community','search'].includes(body.targetType) && !body.projectId && !body.useFallback;
+  const purchase = await purchaseAdmission(pool, providerName!, systemResources, {
+    starts: requests, providers, quoteNewBatch: requiresPreparation,
+  });
   if (purchase.blocker) blockers.push({ code: 'budget_unavailable', message: purchase.blocker });
+  if (requiresPreparation) {
+    const capacity = await kaixCapacity(pool);
+    if (requests > (capacity.requests ?? Infinity) || systemResources > (capacity.resources ?? Infinity))
+      blockers.push({code:'budget_unavailable',message:'Insufficient channel requests or resources for this batch'});
+  }
   const coverageGuidance = computePlanCoverageGuidance({
     provider: providerName!,
     fromIso: body.from,
@@ -418,7 +428,8 @@ async function previewUnmatchedTarget(
 
   return {
     resolutionStatus: blockers.length === 0 ? ("on_demand_available" as const) : ("blocked" as const),
-    executable: blockers.length === 0,
+    requiresPreparation,
+    executable: blockers.length === 0 && !requiresPreparation,
     matchedSource: null,
     resolvedTarget: {
       platform: body.platform,
@@ -433,8 +444,9 @@ async function previewUnmatchedTarget(
       sliceCount: coverageGuidance.sliceCount,
       coveredSliceCount: coverageGuidance.coveredSliceCount,
       warnings: coverageGuidance.warnings,
-      note:
-        blockers.length === 0
+      note: requiresPreparation
+        ? "Prepare this target after explicit user intent, then preview by sourceId and confirm the signed purchase quote."
+        : blockers.length === 0
           ? "No registered source is required; starting this run will provision the target automatically under your quota."
           : "Target is recognized for on-demand research, but current policy/budget blockers must be resolved first.",
     },
@@ -456,6 +468,17 @@ export async function planRoutes(
   signQuote?: SignQuote,
 ) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  api.post('/v1/research/collection-plans/prepare-source', {
+    config: {auth:{access:'admin',browserOnly:true}},
+    schema: {body:ResearchPlanPrepareSourceInput,response:{200:Type.Object({
+      sourceId:Type.String({format:'uuid'}),sourceRevision:Type.Integer({minimum:1}),
+    })}},
+  }, async request => {
+    if (request.body.platform==='reddit' && request.body.targetType==='account')
+      fail(422,'Prepare Reddit community/search or X account/search targets');
+    const source=await transaction(pool,client=>prepareOnDemandSource(client,request.actor!,providers,request.body));
+    return {sourceId:source.id,sourceRevision:source.revision};
+  });
   api.post(
     "/v1/research/collection-plans/preview",
     { config: { auth: { access: "viewer_write", browserOnly: true } }, schema: { body: ResearchPlanPreviewInput } },
