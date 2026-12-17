@@ -18,6 +18,8 @@ import { transaction } from "../../storage/db";
 import { loadEffectivePolicyForUser, type EffectivePolicy } from "./policy";
 import { collectionDemand } from "./demand";
 import { batchMembership, type RequireWritableProject } from "./batches";
+import { affordableSelections, kaixCapacity, quoteId, type SignQuote } from "./quote";
+import type { CollectionQuote } from "../../../packages/contracts/src/collection";
 import { purchaseAdmission } from './purchase-budget';
 import { enqueueCollectionForSource, enqueueOnDemandCollection } from "./managed";
 import { sourceSelect } from "./sql";
@@ -167,7 +169,7 @@ async function collectSourceBlockers(
   return blockers;
 }
 
-async function previewQuotaBlockers(pool: Pool, userId: string | undefined, effective: EffectivePolicy, personalResources: number) {
+async function previewQuotaBlockers(pool: Pool, userId: string | undefined, effective: EffectivePolicy, personalResources: number, limits?: CollectionQuote["limits"]) {
   if (effective.dailyRequests === null && effective.dailyResources === null) return [];
   const { rows: [usage] } = await pool.query<{ requests: number; resources: number }>(
     `SELECT COALESCE(SUM(requests_reserved),0)::int AS requests,
@@ -176,6 +178,10 @@ async function previewQuotaBlockers(pool: Pool, userId: string | undefined, effe
     [userId],
   );
   const blockers: Restriction[] = [];
+  if (limits) {
+    if (effective.dailyResources !== null) limits.personalResources = Math.max(0, effective.dailyResources - usage.resources);
+    if (effective.dailyRequests !== null) limits.personalRequests = Math.max(0, effective.dailyRequests - usage.requests);
+  }
   if (effective.dailyRequests !== null && usage.requests + 1 > effective.dailyRequests)
     blockers.push({ code: "quota_exhausted", message: "Daily user collection request quota reached" });
   if (effective.dailyResources !== null && usage.resources + personalResources > effective.dailyResources)
@@ -190,6 +196,7 @@ async function previewMatchedSource(
   providers: ContentProvider[],
   effective: EffectivePolicy,
   body: ResearchPlanPreviewRequest,
+  signQuote: SignQuote | undefined,
   matched: QueryResultRow,
   normalizedTarget: string | null,
   policyBlockers: Restriction[],
@@ -231,7 +238,48 @@ async function previewMatchedSource(
     toIso: body.to,
     maxPages,
   });
-  if (isViewer) blockers.push(...await previewQuotaBlockers(pool, actor.userId, effective, estimate.personalResources));
+  const details: CollectionQuote = { limits: { personalRequests: null, personalResources: null }, blockersByStage: [], alternatives: [] };
+  const { limits, blockersByStage } = details;
+  if (isViewer) blockers.push(...await previewQuotaBlockers(pool, actor.userId, effective, estimate.personalResources, limits));
+  const tomorrow = new Date(Date.parse(new Date().toISOString().slice(0,10)) + 86400000).toISOString();
+  const spend = purchase.spend;
+  if (spend && !isViewer) {
+    limits.accountRemaining = spend.accountRemaining;
+    limits.pendingReserved = spend.pendingReserved;
+    limits.unit = spend.unit;
+  }
+  for (const blocker of blockers) {
+    const personal = blocker.code === "scope_limit" || blocker.code === "quota_exhausted";
+    const account = blocker.message === purchase.blocker;
+    const unresolved = blocker.code === "charge_unresolved" || (account && Number(spend?.pendingReserved) > 0);
+    blockersByStage.push({ stage: personal ? "personal" : account ? "account" : blocker.code === "budget_unavailable" ? "channel" : "source",
+      code: account && spend ? "account_capacity" : blocker.code,
+      nextAction: unresolved ? "reconcile" : blocker.code === "quota_exhausted" ? "wait" : account ? "contact_owner" : "use_stock",
+      retryAt: blocker.code === "quota_exhausted" ? tomorrow : null });
+  }
+  if (providerName === "kaix" && ["community", "search"].includes(matched.target.type)) {
+    const capacity = await kaixCapacity(pool);
+    if (!isViewer) {
+      limits.channelRequests = capacity.requests;
+      limits.channelResources = capacity.resources;
+    }
+    if (requests > (capacity.requests ?? Infinity) || systemResources > (capacity.resources ?? Infinity)) {
+      blockers.push({code:"budget_unavailable", message:"Insufficient channel requests or resources for this batch"});
+      blockersByStage.push({stage:"channel",code:"channel_capacity",nextAction:"wait",retryAt:null});
+    }
+    const canResize = blockersByStage.every(b => ["quota_exhausted","account_capacity","channel_capacity"].includes(b.code) ||
+      (b.code === "scope_limit" && (Date.parse(body.to)-Date.parse(body.from))/86400000 <= effective.maxLookbackDays + 0.05));
+    if (spend && canResize && blockers.length && limits.personalRequests !== 0) {
+      details.alternatives = affordableSelections(matched.target.type, body, spend, capacity, limits.personalResources,
+        isViewer ? effective.maxBatchLimit : 10000, isViewer ? effective.maxCommentsPerPost : 500);
+      if (details.alternatives.length) for (const b of blockersByStage) b.nextAction = "resize";
+    }
+  }
+  if (signQuote && canApprove && purchase.quote && !blockers.length) {
+    const expiry = Date.now() + 300000;
+    details.quoteId = quoteId(signQuote, actor.userId, matched.id, matched.revision, body, purchase.quote.maximum, requests, expiry);
+    details.expiresAt = new Date(expiry).toISOString();
+  }
 
   const existingItemCount = await countSourceSamples(pool, matched.id, body.from, body.to,
     isViewer ? batchMembership(undefined, actor) : undefined);
@@ -251,6 +299,7 @@ async function previewMatchedSource(
   );
 
   return {
+    ...details,
     resolutionStatus: blockers.length === 0 ? ("matched_source" as const) : ("blocked" as const),
     executable: blockers.length === 0,
     matchedSource: {
@@ -404,6 +453,7 @@ export async function planRoutes(
   providers: ContentProvider[],
   requireWritableProject?: RequireWritableProject,
   getCredentialState?: CredentialStateResolver,
+  signQuote?: SignQuote,
 ) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
   api.post(
@@ -450,7 +500,7 @@ export async function planRoutes(
         );
       }
       return previewMatchedSource(
-        pool, actor, providers, effective, body, matched, normalizedTarget, policyBlockers, getCredentialState,
+        pool, actor, providers, effective, body, signQuote, matched, normalizedTarget, policyBlockers, getCredentialState,
       );
     },
   );
@@ -461,6 +511,7 @@ export async function planRoutes(
       schema: { headers: IdempotencyHeaders, body: Type.Object({
         ...Type.Pick(ResearchPlanPreviewInput, ["from", "to", "limit", "queryHints", "includeComments",
           "maxCommentPosts", "maxCommentsPerPost"]).properties,
+        quoteId: Type.Optional(Type.String({ pattern: "^[0-9]{13}[.][a-f0-9]{64}$" })),
         maximumStarts: Type.Optional(Type.Integer({ minimum: 2, maximum: 500 })),
         sourceId: Type.String({ format: "uuid" }),
         sourceRevision: Type.Integer({ minimum: 1 }),
@@ -470,9 +521,13 @@ export async function planRoutes(
     async (request) => {
       const actor = request.actor!;
       if (actor.role !== "owner" || actor.clientKind !== "browser") fail(403, "Owner approval required");
-      const { maximumUsd, maximumStarts, sourceRevision, ...body } = request.body;
+      const { maximumUsd, maximumStarts, sourceRevision, quoteId: supplied, ...body } = request.body;
+      const expiry = Number(supplied?.split(".")[0]);
+      const invalid = supplied && (!signQuote || expiry <= Date.now() || supplied !==
+        quoteId(signQuote, actor.userId, body.sourceId, sourceRevision, body, maximumUsd, maximumStarts ?? 1, expiry));
       const outcome = await transaction(pool, client => enqueueCollectionForSource(client, actor, providers, {
-        ...body, projectVisibility: "private", requestKey: request.headers["idempotency-key"],
+        ...body, rejectCreate: invalid ? { statusCode: 409, message: "Quote expired or scope changed; preview again" } : undefined,
+        projectVisibility: "private", requestKey: request.headers["idempotency-key"],
       }, { maximumUsd, maximumStarts, sourceRevision }));
       if (outcome.created) await notifyChannel(pool, "collection_jobs_ready");
       return { jobId: outcome.jobId, sourceId: body.sourceId,

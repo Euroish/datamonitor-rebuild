@@ -117,6 +117,8 @@ async function claimNextJob(
           SELECT DISTINCT ON (j.collection_source_id) j.collection_source_id,j.id,j.status,j.purpose,j.provider,j.provider_state,
             j.next_run_at,j.lease_until,j.created_at
           FROM source_collection_job j WHERE j.status IN ('queued','retrying','running')
+            AND (NOT COALESCE(j.result_summary @> '{"paused":true}',false) OR j.status='running'
+              OR j.provider_state->>'phase' IN ('starting','unknown','reading','running'))
             AND (($4::boolean AND ($5::uuid[] IS NULL OR (j.collection_source_id=ANY($5) AND j.provider=ANY($6::text[])))) OR (j.purpose<>'scheduled' AND NOT (j.request_json ? 'autoMonitorId')))
           ORDER BY j.collection_source_id,
             (j.status='running' AND j.lease_until>NOW()) DESC,
@@ -224,6 +226,11 @@ async function admitJobDispatch(
       });
   return transaction(pool, async (client) => {
     const currentSource = await lockSource(client, workerActor, source.id, false);
+    // A pause may have landed between claim and purchase admission.
+    if (job.purchase_batch_id && (await client.query(
+      `UPDATE source_collection_job SET status='queued',lease_token=NULL,lease_until=NULL
+       WHERE id=$1 AND lease_token=$2 AND result_summary @> '{"paused":true}'`, [job.id, token],
+    )).rowCount) return false;
     if (currentSource.state !== "active" || currentSource.automatic_collection_blocked ||
         (job.purpose === "scheduled" && !currentSource.schedule.enabled)) {
       await client.query(

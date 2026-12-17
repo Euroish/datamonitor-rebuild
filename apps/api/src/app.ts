@@ -302,6 +302,7 @@ export async function buildApp(options: {
     return "network_disabled";
   };
   await registerCollectionModule(app, options.pool, providers, assertProjectWritable, listProjectBatchIds, {
+    signQuote: value => sign("collection-quote-v1:" + value),
     onBatchDiscarded: removeBatchFromAllProjectsInTx,
     getCredentialState,
   });

@@ -128,6 +128,7 @@ export async function collectionRoutes(
   requireWritableProject?: RequireWritableProject,
   listProjectBatchIds?: (db: Pool, actor: Actor, id: string) => Promise<string[]>,
   options?: {
+    signQuote: (value: string) => string;
     onBatchDiscarded?: (client: PoolClient, batchId: string) => Promise<string[]>;
     getCredentialState?: (provider: string) => "ok" | "missing" | "network_disabled";
   },
@@ -149,7 +150,7 @@ export async function collectionRoutes(
           onBatchDiscarded: options.onBatchDiscarded,
         }
       : undefined);
-  await planRoutes(app, pool, providers, requireWritableProject, options?.getCredentialState);
+  await planRoutes(app, pool, providers, requireWritableProject, options?.getCredentialState, options?.signQuote);
   api.get(
     "/v1/public/sources",
     {
@@ -193,6 +194,7 @@ export async function collectionRoutes(
       pool.query<SourceCoverage["progress"][number]>(
         `WITH runs AS (
           SELECT j.collection_source_id AS source_id,j.id,j.provider,j.created_at,j.finished_at,j.status,
+            COALESCE((cs.schedule->>'cadenceSeconds')::int,3600) AS cadence,
             j.records_inserted,j.records_updated,j.records_processed,j.result_summary,j.coverage,
             j.provider_state->>'phase' AS phase, ${jobStopReason} AS reason,
             CASE WHEN j.purpose='refresh' THEN 'metrics' WHEN j.operation='hydrate' THEN 'comments'
@@ -205,10 +207,10 @@ export async function collectionRoutes(
           WHERE j.collection_source_id=ANY($1::uuid[]) AND j.purpose<>'ingest'
             AND ($2 OR j.purpose='scheduled' OR (j.requested_by_user_id=$3 AND j.requested_by_client_kind='browser'))
         ), ranked AS (
-          SELECT *, row_number() OVER (PARTITION BY source_id,lane ORDER BY created_at DESC,id DESC) AS rn,
+          SELECT *, row_number() OVER w AS rn,lead(id) OVER w AS previous_id,lead(provider) OVER w AS previous_provider,
             count(*) FILTER (WHERE status<>'succeeded' OR records_inserted>0)
-              OVER (PARTITION BY source_id,lane ORDER BY created_at DESC,id DESC) AS breaks
-          FROM runs
+              OVER w AS breaks
+          FROM runs WINDOW w AS (PARTITION BY source_id,lane ORDER BY created_at DESC,id DESC)
         ), history AS (
           SELECT source_id,lane,max(finished_at) FILTER (WHERE status='succeeded') AS success,
             max(COALESCE((result_summary->>'lastInsertedAt')::timestamptz,finished_at)) FILTER (WHERE records_inserted>0) AS added,
@@ -221,10 +223,20 @@ export async function collectionRoutes(
           result_summary->>'committedAt' AS "committedAt",coverage,
           COALESCE(unresolved,false) AS "pendingReconciliation",
           reason AS "stopReason",
-          CASE WHEN status='succeeded' AND NOT COALESCE(unresolved,false) AND resume_from IS NOT NULL THEN resume END AS "nextFrom",
+          repeated AS "repeatedSample",
+          CASE WHEN repeated THEN finished_at + make_interval(secs => cadence*2) END AS "nextCheckAt",
+          CASE WHEN status='succeeded' AND NOT repeated AND NOT COALESCE(unresolved,false) AND resume_from IS NOT NULL THEN resume END AS "nextFrom",
           records_inserted AS inserted,records_updated AS updated,records_processed-records_inserted-records_updated AS unchanged,
           result_summary#>'{accounting,duplicatesSkipped}' AS "duplicatesSkipped"
-        FROM ranked JOIN history USING(source_id,lane) WHERE rn=1 ORDER BY source_id,lane`,
+        FROM ranked JOIN history USING(source_id,lane)
+        CROSS JOIN LATERAL (SELECT CASE WHEN zeros>=2 AND provider='kaix' AND previous_provider=provider THEN EXISTS (
+          SELECT 1 FROM collection_batch a JOIN collection_batch b ON b.job_id=previous_id
+          WHERE a.job_id=ranked.id AND a.discarded_at IS NULL AND b.discarded_at IS NULL
+            AND a.item_count>0 AND a.item_count=b.item_count AND NOT EXISTS (
+              SELECT 1 FROM collection_batch_item i WHERE i.batch_id=a.id AND NOT EXISTS (
+                SELECT 1 FROM collection_batch_item j WHERE j.batch_id=b.id AND j.content_id=i.content_id))
+        ) ELSE false END AS repeated) overlap_check
+        WHERE rn=1 ORDER BY source_id,lane`,
         [ids, actor.role !== "viewer", actor.userId]),
     ]);
     return { from, to, daily, scheduled: scheduled.rows, progress: progress.rows };

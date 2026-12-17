@@ -5,6 +5,7 @@ import type { Actor } from "../../../packages/contracts/src/access";
 import type { Collect, CollectionSource, SourceInput } from "../../../packages/contracts/src/collection";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { fail } from "../../shared/errors";
+import { kaixCapacity } from "./quote";
 import { canonical } from "../content/index";
 import {
   collectionRequestRestriction,
@@ -165,6 +166,9 @@ export async function enqueueCollectionForSource(
     const { quote, blocker } = await purchaseAdmission(client, providerName, systemResources,
       { sourceId, providers, starts: maxPages, quoteNewBatch: true, lock: true });
     if (!quote || quote.maximum !== approval.maximumUsd) fail(409, blocker ?? "Price changed; preview again");
+    const capacity = await kaixCapacity(client);
+    if (maxPages > (capacity.requests ?? Infinity) || systemResources > (capacity.resources ?? Infinity))
+      fail(409, "Channel capacity changed; preview again");
     // One browser approval belongs to exactly one job. Dispatch rechecks both spending limits.
     await client.query("INSERT INTO source_purchase_batch(id,provider,limit_usd) VALUES($1,$2,$3)", [id, providerName, quote.maximum]);
     await audit(client, actor, "collection.approve_once", id);

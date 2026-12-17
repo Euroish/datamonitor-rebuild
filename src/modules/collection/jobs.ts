@@ -4,7 +4,7 @@ import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import { ParamsId } from "../../../packages/contracts/src/common";
-import { JobStatusQuery } from "../../../packages/contracts/src/collection";
+import { JobStatusQuery, type CollectionReceipt, type CollectionStage } from "../../../packages/contracts/src/collection";
 import { notifyChannel } from "../../platform/pg-notify";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
@@ -85,6 +85,15 @@ export async function jobRoutes(
          j.result_summary->>'committedAt' AS "committedAt",
          j.result_summary->>'observedFrom' AS "observedFrom", j.result_summary->>'observedTo' AS "observedTo",
          j.provider_state->'datasetOffset' AS "datasetOffset",
+         COALESCE(j.result_summary @> '{"paused":true}',false) AND j.status IN ('queued','running','retrying') AS paused,
+         j.request_json->'limit' AS "targetPosts", j.request_json->'maxCommentPosts' AS "targetThreads",
+         j.result_summary->'stages' AS stages, j.result_summary->'insertedEligibleText' AS "insertedEligibleText",
+         COALESCE(jsonb_array_length(j.checkpoint->'postIds'),0) AS "remainingThreads",
+         CASE WHEN $11 AND j.purchase_batch_id IS NOT NULL THEN (
+           SELECT (b.limit_usd-COALESCE(sum(COALESCE(r.actual,r.reserved)),0))::text
+           FROM source_purchase_batch b LEFT JOIN source_purchase_receipt r ON r.purchase_batch_id=b.id
+           WHERE b.id=j.purchase_batch_id GROUP BY b.id
+         ) END AS "batchRemainingUsd",
          j.result_summary->'accounting'->'filteredOutOfWindow' AS "filteredOutOfWindow",
          j.result_summary->'accounting'->'duplicatesSkipped' AS "duplicatesSkipped",
          j.result_summary->'accounting'->'overflowCount' AS "overflowCount",
@@ -142,10 +151,34 @@ export async function jobRoutes(
           rows.map((r) => r.requestedByUserId).filter((v): v is string => Boolean(v)),
         )
       : new Map<string, string>();
-    const jobs = rows.map((r) => ({
-      ...r,
-      requesterEmail: isAdmin && r.requestedByUserId ? (emails.get(r.requestedByUserId) ?? null) : null,
-    }));
+    const jobs = rows.map(r => {
+      const stages: CollectionStage[] | null = r.stages;
+      const charges: { unit: string; settled: string | null; pending: number }[] = r.charges ?? [];
+      const pending = charges.some(c => c.pending > 0);
+      const active = ["queued", "running", "retrying"].includes(r.status);
+      const gaps: string[] = [];
+      if (r.provider === "kaix") gaps.push("bounded_sample");
+      if (r.acceptedPosts != null && r.acceptedPosts < r.targetPosts) gaps.push("post_target_shortfall");
+      if (r.commentSample?.covered < r.commentSample?.requested) gaps.push("missing_replies");
+      if (r.remainingThreads) gaps.push("pending_threads");
+      if (r.overflowCount) gaps.push("overflow");
+      if (r.filteredOutOfWindow) gaps.push("outside_window");
+      const costStatus = charges.length !== 1 ? "unavailable" : pending ? "pending" : active ? "in_progress"
+        : r.insertedEligibleText == null ? "legacy" : r.insertedEligibleText === 0 ? "no_new_text" : "settled";
+      const receipt: CollectionReceipt = {
+        stages, paused: r.paused, coverageGaps: gaps, remainingThreads: r.remainingThreads,
+        completedGroups: stages?.filter(s => s.stage === "comments" && !["in_progress_chunk", "failed"].includes(s.stopReason)).length ?? null,
+        insertedEligibleText: r.insertedEligibleText, costStatus,
+        costPerInsertedEligibleText: costStatus === "settled"
+          ? { unit: charges[0].unit, amount: (Number(charges[0].settled) / r.insertedEligibleText).toFixed(10) } : null,
+        resumeAction: r.phase === "unknown" ? "reconcile" : r.paused ? "resume" : active ? "wait"
+          : ["running","reading"].includes(r.phase) ? "continue_run" : pending ? "reconcile"
+          : r.status === "cancelled" && !r.phase && r.remainingThreads && actor.role === "owner" &&
+            r.requestedByClientKind === "browser" && actor.clientKind === "browser" && r.requestedByUserId === actor.userId &&
+            r.batchRemainingUsd !== null ? "confirm_next_group" : null,
+      };
+      return { ...r, ...receipt, requesterEmail: isAdmin && r.requestedByUserId ? (emails.get(r.requestedByUserId) ?? null) : null };
+    });
     return { jobs, scope: isAdmin ? "all" : "personal" };
   });
   api.get("/v1/source-jobs", { config: { auth: { access: "authenticated", machineScope: "read" } }, schema: { querystring: JobStatusQuery } }, async (request) => {
@@ -249,7 +282,7 @@ export async function jobRoutes(
       return result;
     },
   );
-  for (const action of ["cancel", "retry", "continue"] as const) {
+  for (const action of ["cancel", "retry", "continue", "pause", "resume"] as const) {
     api.post(
       `/v1/source-jobs/:id/${action}`,
       {
@@ -292,7 +325,21 @@ export async function jobRoutes(
           }
           const phase = job.provider_state.phase;
           const unresolved = ["starting", "unknown"].includes(phase);
-          if (action === "cancel") {
+          if (action === "pause" || action === "resume") {
+            const actor = request.actor!;
+            const originalBuyer = actor.userId === job.requested_by_user_id && actor.clientKind === job.requested_by_client_kind &&
+              (actor.clientKind === "machine" ? actor.sessionId === job.purchase_batch_id :
+                actor.role === "owner" && job.purchase_batch_id === job.id);
+            if (!originalBuyer) fail(403, "Original buyer required");
+            if (job.provider !== "kaix" || !job.purchase_batch_id || job.purpose !== "collect" ||
+                !["queued","running","retrying"].includes(job.status) || phase === "unknown")
+              fail(409, "Only an active Kaix purchase can be paused or resumed");
+            await client.query(
+              `UPDATE source_collection_job SET result_summary=CASE WHEN $2 THEN
+                COALESCE(result_summary,'{}')||'{"paused":true}'::jsonb ELSE result_summary-'paused' END WHERE id=$1`,
+              [job.id, action === "pause"],
+            );
+          } else if (action === "cancel") {
             if (unresolved)
               await client.query(
                 "UPDATE collection_source SET automatic_collection_blocked=TRUE WHERE id=$1",

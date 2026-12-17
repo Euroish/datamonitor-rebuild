@@ -200,6 +200,7 @@ export class KaixContentConnector implements ContentProvider {
     const acceptedByThread = new Map<string, number>(previous?.acceptedByThread as [string, number][] | undefined);
     const coveredThreads = new Set<string>(previous?.coveredThreads as string[] | undefined);
     const alreadyCovered = coveredThreads.size;
+    let repeatedRoots = 0;
     let candidates = previous ? [...previous.candidates as CommentCandidate[]]
       : stage?.phase === "fanout" ? [...stage.candidates] : [];
     const density = new Map<string, number>(previous ? previous.density as [string, number][] : []);
@@ -235,6 +236,7 @@ export class KaixContentConnector implements ContentProvider {
         if (item.kind === "comment") commentThreads.add(root);
       }
       if (item.kind === "comment") hasComments = true;
+      if (stage?.phase === "hydrate_comments" && item.kind === "post") { repeatedRoots++; continue; }
       if (!passesRedditEngagementFilters(item, target)) continue;
       // Roots already passed discovery and were committed in a prior page.
       if (stage?.phase === "hydrate_comments") {
@@ -315,6 +317,7 @@ export class KaixContentConnector implements ContentProvider {
     };
     const diagnostics: CollectedPageDiagnostics = {
       rawScanned: data.length,
+      runTarget: batchIds.length ? batchIds.length * commentLimit : maxItems,
       parsedValid,
       inWindowMatched: items.length,
       ...(batchIds.length ? { commentSample: {
@@ -322,6 +325,7 @@ export class KaixContentConnector implements ContentProvider {
         covered: coveredThreads.size - alreadyCovered,
       } } : {}),
       filteredOutOfWindow,
+      ...(repeatedRoots ? { repeatedRoots } : {}),
       duplicatesSkipped,
       overflowCount,
       timeWindowMode: "post_filter",

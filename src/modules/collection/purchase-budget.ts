@@ -2,10 +2,11 @@ import type { Pool, PoolClient } from 'pg';
 import { providerCredentialVendor } from './provider-registry';
 import type { ContentProvider } from '../../connectors/shared/content-provider.interface';
 
+export type SpendWindow = { accountRemaining: string; pendingReserved: string; unit: string; fixed: string; resource: string };
 type Quote = { account: string; unit: string; maximum: string; batchId?: string; actorChargeMaximum?: string };
 export async function purchaseAdmission(db: Pool | PoolClient, provider: string, resources: number, options: {
   starts?: number; quoteNewBatch?: boolean; lock?: boolean; sourceId?: string; jobId?: string; batchId?: string | null; providers?: readonly ContentProvider[];
-} = {}): Promise<{ quote: Quote | null; blocker: string | null }> {
+} = {}): Promise<{ quote: Quote | null; blocker: string | null; spend?: SpendWindow }> {
   const account = providerCredentialVendor(provider, options.providers);
   if (!account) return { quote: null, blocker: options.batchId ? 'Purchase batch requires a billable provider' : null };
   if (options.sourceId && (await db.query(`SELECT 1 FROM source_collection_job
@@ -15,7 +16,7 @@ export async function purchaseAdmission(db: Pool | PoolClient, provider: string,
   }
   // Preview uses the same price and spend calculation without taking locks or reserving spend.
   // Dispatch locks the account before reading utilization in a second statement.
-  const { rows: [price] } = await db.query<{ unit: string; maximum: string; daily_limit: string; actor_charge_maximum: string | null; batch_only: boolean }>(`SELECT a.unit,a.daily_limit,p.batch_only,
+  const { rows: [price] } = await db.query<{ unit: string; maximum: string; daily_limit: string; actor_charge_maximum: string | null; batch_only: boolean; fixed: string; resource: string }>(`SELECT a.unit,a.daily_limit,p.batch_only,p.fixed_upper AS fixed,p.resource_upper AS resource,
     (p.fixed_upper*$4::int+p.resource_upper*$3::int) maximum,
     NULLIF((p.fixed_upper-p.platform_overhead_upper)*$4::int+p.resource_upper*$3::int,0) actor_charge_maximum
     FROM source_billing_price p JOIN source_billing_account a USING(account)
@@ -23,15 +24,18 @@ export async function purchaseAdmission(db: Pool | PoolClient, provider: string,
   [provider, account, resources, options.starts ?? 1]);
   if (!price) return { quote: null, blocker: `Provider ${provider} requires an approved tariff and account spend budget` };
   if (price.batch_only && !options.batchId && !options.quoteNewBatch) return { quote: null, blocker: `Provider ${provider} requires an approved purchase batch` };
-  const { rows: [budget] } = await db.query<{ available: boolean }>(`SELECT COALESCE(sum(COALESCE(actual,reserved)),0)+$2::numeric <= $3::numeric available
+  const { rows: [budget] } = await db.query(`SELECT COALESCE(sum(COALESCE(actual,reserved)),0)+$2::numeric <= $3::numeric available,
+      GREATEST(0,$3::numeric-COALESCE(sum(COALESCE(actual,reserved)),0))::text AS remaining,
+      COALESCE(sum(reserved) FILTER (WHERE actual IS NULL),0)::text AS pending
     FROM source_purchase_receipt WHERE account=$1 AND (actual IS NULL OR day=(now() AT TIME ZONE 'UTC')::date)`, [account, price.maximum, price.daily_limit]);
-  if (!budget.available) return { quote: null, blocker: `Provider ${provider} account spend budget is exhausted (including unsettled reservations)` };
+  const spend = { accountRemaining: budget.remaining, pendingReserved: budget.pending, unit: price.unit, fixed: price.fixed, resource: price.resource };
+  if (!budget.available) return { quote: null, spend, blocker: `Provider ${provider} account spend budget is exhausted (including unsettled reservations)` };
   const quote: Quote = { account, unit: price.unit, maximum: price.maximum };
   if (options.batchId || options.quoteNewBatch) {
     if (provider !== 'kaix' || price.unit !== 'USD' || !price.actor_charge_maximum) {
       return { quote: null, blocker: 'Purchase batch requires a Kaix USD tariff with a platform fee allowance and positive Actor cap' };
     }
-    if (!options.batchId) return { quote: { ...quote, actorChargeMaximum: price.actor_charge_maximum }, blocker: null };
+    if (!options.batchId) return { quote: { ...quote, actorChargeMaximum: price.actor_charge_maximum }, blocker: null, spend };
     const { rows: [batch] } = await db.query<{ limit_usd: string }>(`SELECT limit_usd FROM source_purchase_batch
       WHERE id=$1 AND provider=$2${options.lock ? ' FOR UPDATE' : ''}`, [options.batchId, provider]);
     if (!batch) return { quote: null, blocker: 'Purchase batch does not authorize this provider' };
@@ -43,7 +47,7 @@ export async function purchaseAdmission(db: Pool | PoolClient, provider: string,
     quote.batchId = options.batchId;
     quote.actorChargeMaximum = price.actor_charge_maximum;
   }
-  return { quote, blocker: null };
+  return { quote, blocker: null, spend };
 }
 
 export async function recordPurchase(db: PoolClient, dispatchId: string, jobId: string, provider: string, quote: Quote) {

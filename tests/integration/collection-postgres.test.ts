@@ -40,9 +40,13 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   const path="/v1/research/collection-plans/";
   const preview=await app.inject({method:"POST",url:path+"preview",headers,payload:plan});
   assert.deepEqual(preview.json().purchase,{unit:"USD",maximum:"1.250000",approval:"once",sourceRevision:revision});
+  assert.ok(Date.parse(preview.json().expiresAt)>Date.now());
+  const changed = await app.inject({method:"POST",url:path+"approve-once",headers:{...headers,"idempotency-key":randomUUID()},
+    payload:{...plan, limit:21, quoteId:preview.json().quoteId, maximumUsd:"1.250000",sourceRevision:revision}});
+  assert.equal(changed.statusCode,409);
   const key=randomUUID();
   const approve=(maximumUsd:string)=>app.inject({method:"POST",url:path+"approve-once",
-    headers:{...headers,"idempotency-key":key},payload:{...plan,maximumUsd,sourceRevision:revision}});
+    headers:{...headers,"idempotency-key":key},payload:{...plan,quoteId:preview.json().quoteId,maximumUsd,sourceRevision:revision}});
   assert.equal((await approve("1.000000")).statusCode,409);
   assert.equal((await db.pool.query("SELECT id FROM source_purchase_batch")).rowCount,0);
   const [a,b]=await Promise.all([approve("1.250000"),approve("1.250000")]);
@@ -69,6 +73,13 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   const quote = (await app.inject({ method: "POST", url: path+"preview", headers, payload: large })).json();
   assert.deepEqual(quote.purchase, { unit: "USD", maximum: "26.250000", approval: "batch", sourceRevision: revision });
   assert.deepEqual(quote.estimate.commentSample, { threads: 500, perThread: 50, requests: 20 });
+  await db.pool.query("UPDATE source_billing_account SET daily_limit=3.75 WHERE account='apify'");
+  const reduced = (await app.inject({ method:"POST",url:path+"preview",headers,payload:large })).json();
+  assert.equal(reduced.executable, false);
+  assert.equal(reduced.limits.pendingReserved,"1.250000");
+  assert.equal(reduced.blockersByStage[0].code,"account_capacity");
+  assert.deepEqual(reduced.alternatives.map((a:{requests:number;maxCommentPosts?:number})=>[a.requests,a.maxCommentPosts]), [[2,25],[1,undefined]]);
+  await db.pool.query("UPDATE source_billing_account SET daily_limit=10000 WHERE account='apify'");
   const batchKey = randomUUID();
   const submit = (maximumStarts: number) => app.inject({ method: "POST", url: path+"approve-once",
     headers: { ...headers, "idempotency-key": batchKey },
@@ -87,6 +98,10 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
     await db.pool.query("UPDATE source_collection_job SET next_run_at=now() WHERE id=$1", [id]);
     assert.equal(await workOnce(db.pool, [kaix]), true);
   };
+  const action = (name: string) => app.inject({ method:"POST",url:"/v1/source-jobs/"+id+"/"+name,headers,payload:{} });
+  assert.equal((await action("pause")).statusCode,200);
+  assert.equal(await workOnce(db.pool,[kaix]),false);
+  assert.equal((await action("resume")).statusCode,200);
   await tick(); await tick(); await tick();
   const resume = (acknowledgePotentialCharge: boolean) => app.inject({ method: "POST", url: "/v1/source-jobs/"+id+"/continue",
     headers, payload: { acknowledgePotentialCharge } });
@@ -101,6 +116,9 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   assert.equal(row.result_summary.stopReason, "bounded_sample");
   assert.equal(row.provider_state.completedRuns[0].runId, "sampleRun2");
   assert.equal(caps.length, 3);
+  await db.pool.query("UPDATE source_purchase_receipt SET actual=0.2,settlement_reference='invoice2' WHERE job_id=$1 AND actual IS NULL",[id]);
+  const receipt = (await app.inject({url:"/v1/source-jobs/recent?jobId="+id,headers})).json().jobs[0];
+  assert.deepEqual(receipt.costPerInsertedEligibleText,{unit:"USD",amount:"0.3000000000"});
 });
 
 test("PG16 stages share one batch, reserve per Run, and do not replay an uncertain hydration", async (t) => {
@@ -194,6 +212,10 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
   const recent = await app.inject({ method: "GET", url: "/v1/source-jobs/recent?jobId=" + jobId, headers });
   const [summary] = recent.json().jobs;
   assert.deepEqual([summary.acceptedPosts, summary.acceptedComments], [251, 2]);
+  assert.equal(summary.insertedEligibleText,253);
+  assert.deepEqual(summary.stages.map((s:{stage:string;accepted:number;repeatedRoots:number}) => [s.stage,s.accepted,s.repeatedRoots]),
+    [["posts",250,0],["fanout",1,0],["comments",2,2]]);
+  assert.equal(summary.costStatus,"pending");
   assert.deepEqual(summary.commentSample, { requested: 2, covered: 2 });
   assert.deepEqual([summary.eligibleText, summary.duplicatesSkipped, summary.uniqueItems], [253, 1, 253]);
   const coverage = await app.inject({ url: "/v1/sources/coverage?days=7&ids="+summary.sourceId, headers });

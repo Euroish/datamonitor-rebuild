@@ -16,6 +16,34 @@ export const SourceCoverageQuery = Type.Object({
   days: Type.Union([Type.Literal("7"), Type.Literal("30"), Type.Literal("90")]),
 }, { additionalProperties: false });
 
+export type CollectionStage = {
+  run: number; stage: "posts" | "comments" | "fanout"; target: number;
+  rawScanned: number; filteredOutOfWindow: number; filteredByCondition: number;
+  repeatedRoots: number; duplicatesSkipped: number; overflowCount: number;
+  accepted: number; inserted: number; updated: number; unchanged: number; insertedEligibleText: number;
+  observedFrom: string | null; observedTo: string | null; stopReason: string;
+};
+
+export type CollectionReceipt = {
+  stages: CollectionStage[] | null; insertedEligibleText: number | null;
+  costPerInsertedEligibleText: { unit: string; amount: string } | null;
+  costStatus: "unavailable" | "pending" | "in_progress" | "no_new_text" | "legacy" | "settled";
+  coverageGaps: string[]; remainingThreads: number; completedGroups: number | null;
+  paused: boolean;
+  resumeAction: "resume" | "reconcile" | "continue_run" | "confirm_next_group" | "wait" | null;
+};
+
+export type CollectionQuote = {
+  quoteId?: string; expiresAt?: string;
+  limits: { personalResources: number | null; personalRequests: number | null;
+    channelResources?: number | null; channelRequests?: number | null;
+    accountRemaining?: string; pendingReserved?: string; unit?: string };
+  blockersByStage: { stage: "personal" | "channel" | "account" | "source"; code: string;
+    nextAction: "use_stock" | "resize" | "reconcile" | "wait" | "contact_owner"; retryAt: string | null }[];
+  alternatives: { limit: number; includeComments: boolean; maxCommentPosts?: number; maxCommentsPerPost?: number;
+    requests: number; personalResources: number; maximum: string; unit: string }[];
+};
+
 export type SourceCoverage = {
   from: string;
   to: string;
@@ -26,7 +54,7 @@ export type SourceCoverage = {
     createdAt: string; lastSuccessAt: string | null; lastInsertedAt: string | null;
     committedAt: string | null; zeroNewRuns: number; nextFrom: string | null;
     inserted: number; updated: number; unchanged: number; duplicatesSkipped: number | null;
-    coverage: string; pendingReconciliation: boolean;
+    coverage: string; pendingReconciliation: boolean; repeatedSample: boolean; nextCheckAt: string | null;
   }[];
   scheduled: { sourceId: string; status: string; nextAttempt: string | null;
     finishedAt: string | null; inserted: number }[];

@@ -58,6 +58,8 @@ export interface CollectedPageDiagnostics {
   /** Distinct threads first requested / first receiving readable replies in this chunk. */
   commentSample?: { requested: number; covered: number };
   /** Connector-local rejections before its page is returned to the worker. */
+  runTarget?: number;
+  repeatedRoots?: number;
   duplicatesSkipped?: number;
   overflowCount?: number;
   timeWindowMode: TimeWindowFilterMode;

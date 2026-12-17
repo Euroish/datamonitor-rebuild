@@ -220,7 +220,7 @@ export async function commitContentBatch(
     )
       fail(422, "Page/source identity mismatch");
   }
-  if (!batch.nodes.length) return { added: 0, updated: 0, contentIds: [] as string[] };
+  if (!batch.nodes.length) return { added: 0, insertedEligibleText: 0, updated: 0, contentIds: [] as string[] };
   const result = await client.query(
     `WITH input AS (SELECT v FROM UNNEST($2::jsonb[]) AS input(v)),
     prior AS MATERIALIZED (
@@ -269,12 +269,12 @@ export async function commitContentBatch(
     WHERE NOT (${sameVersionConflict}) AND NOT (${weakerDiscovery}) AND ((${changed})
       OR EXCLUDED.first_seen_at<content.first_seen_at OR EXCLUDED.last_seen_at>content.last_seen_at+interval '6 hours')
     RETURNING content.*,(xmax=0) AS inserted
-    ) SELECT w.id,w.kind,w.external_id,w.title,w.body_text,w.inserted,
+    ) SELECT w.id,w.kind,w.external_id,w.title,w.body_text,w.inserted,w.eligible_text AND w.availability='available' AS eligible,
         (w.title,w.body_text,w.content_evidence_key,w.content_observed_at,w.content_version_fetched_at,w.content_author,w.availability,w.platform_details,w.content_media,w.content_references,w.url,w.language,w.created_at_source)
         IS DISTINCT FROM
         (p.title,p.body_text,p.content_evidence_key,p.content_observed_at,p.content_version_fetched_at,p.content_author,p.availability,p.platform_details,p.content_media,p.content_references,p.url,p.language,p.created_at_source) AS changed
       FROM written w LEFT JOIN prior p USING(id)
-      UNION ALL SELECT c.id,c.kind,c.external_id,c.title,c.body_text,FALSE,FALSE FROM prior p JOIN content c USING(id)
+      UNION ALL SELECT c.id,c.kind,c.external_id,c.title,c.body_text,FALSE,FALSE,FALSE FROM prior p JOIN content c USING(id)
       WHERE NOT p.conflict AND NOT EXISTS(SELECT 1 FROM written w WHERE w.id=p.id)`,
     [source.platformId, batch.values],
   );
@@ -324,6 +324,7 @@ export async function commitContentBatch(
   const added = result.rows.filter((row) => row.inserted).length;
   return {
     added,
+    insertedEligibleText: result.rows.filter(row => row.inserted && row.eligible).length,
     updated: result.rows.filter((row) => !row.inserted && row.changed).length,
     contentIds: [...identities.values()],
   };

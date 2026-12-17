@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { DatabaseError, type Pool, type PoolClient, type QueryResultRow } from "pg";
+import type { CollectionStage } from "../../../packages/contracts/src/collection";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { CollectedPage, ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { createCpuExecutor, CpuExecutorBusyError, type CpuExecutor } from "../../platform/cpu-executor";
@@ -268,11 +269,13 @@ async function commitCollectedPage(
 
   const committedAt = new Date().toISOString();
   const sourceMeta = { id: source.id, platformId: source.platform_id, platform: source.platform, provider: job.provider, contentKinds: provider.capability.contentKinds };
+  let insertedEligibleText = 0;
   let added = 0;
   let updated = 0;
   const contentIds: string[] = [];
   for (const batch of batches) {
     const part = await commitContentBatch(client, sourceMeta, batch, committedAt);
+    insertedEligibleText += part.insertedEligibleText;
     added += part.added;
     updated += part.updated;
     contentIds.push(...part.contentIds);
@@ -314,14 +317,42 @@ async function commitCollectedPage(
     } : {}),
   });
 
+  // Older in-flight jobs have no per-run baseline. Never attribute previous rows to this chunk.
+  const prior = current.result_summary;
+  const stages: CollectionStage[] | null = job.provider === "kaix" && job.purpose === "collect" && source.content_kind === "post"
+    ? prior?.stages ?? (current.records_processed || prior?.accounting ? null : []) : null;
+  const run = current.pages_committed + 1;
+  const stage = stages && (stages[run - 1] ??= {
+    run, stage: job.checkpoint?.phase === "hydrate_comments" ? "comments" : job.checkpoint?.phase === "fanout" ? "fanout" : "posts",
+    target: diag?.runTarget ?? targetLimit, rawScanned: 0, filteredOutOfWindow: 0, filteredByCondition: 0,
+    repeatedRoots: 0, duplicatesSkipped: 0, overflowCount: 0, accepted: 0, inserted: 0, updated: 0,
+    unchanged: 0, insertedEligibleText: 0, observedFrom: null, observedTo: null, stopReason: "in_progress_chunk",
+  });
+  if (stage) {
+    stage.rawScanned += diag?.rawScanned ?? page.items.length;
+    stage.filteredOutOfWindow += diag?.filteredOutOfWindow ?? 0;
+    stage.duplicatesSkipped += duplicatesSkipped + (diag?.duplicatesSkipped ?? 0);
+    stage.overflowCount += overflowCount + (diag?.overflowCount ?? 0);
+    stage.repeatedRoots += diag?.repeatedRoots ?? 0;
+    stage.accepted += acceptedItems.length;
+    stage.filteredByCondition = stage.rawScanned - stage.filteredOutOfWindow - stage.duplicatesSkipped - stage.overflowCount - stage.repeatedRoots - stage.accepted;
+    stage.inserted += added;
+    stage.updated += updated;
+    stage.unchanged += acceptedItems.length - added - updated;
+    stage.insertedEligibleText += insertedEligibleText;
+  }
   const progress = {
-    committedAt,
+    committedAt, stages, ...(prior?.paused ? { paused: true } : {}),
+    insertedEligibleText: current.records_inserted && prior?.insertedEligibleText == null ? null
+      : (prior?.insertedEligibleText ?? 0) + insertedEligibleText,
     lastInsertedAt: added ? committedAt : current.result_summary?.lastInsertedAt ?? null,
     observedFrom: current.result_summary?.observedFrom ?? null,
     observedTo: current.result_summary?.observedTo ?? null,
   };
   for (const { publishedAt } of acceptedItems) {
     if (!publishedAt) continue;
+    if (stage && (!stage.observedFrom || publishedAt < stage.observedFrom)) stage.observedFrom = publishedAt;
+    if (stage && (!stage.observedTo || publishedAt > stage.observedTo)) stage.observedTo = publishedAt;
     if (!progress.observedFrom || publishedAt < progress.observedFrom) progress.observedFrom = publishedAt;
     if (!progress.observedTo || publishedAt > progress.observedTo) progress.observedTo = publishedAt;
   }
@@ -389,6 +420,7 @@ async function commitCollectedPage(
               ? "source_inactive"
               : "partial_or_unknown";
 
+  if (stage) stage.stopReason = nextPage ? "run_committed" : stopReason;
   const summary = {
     ...progress,
     ...(runFailure || page.warning ? { warning: runFailure ?? page.warning ?? undefined } : {}),
