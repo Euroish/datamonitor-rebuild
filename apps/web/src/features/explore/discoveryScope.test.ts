@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { dailyCounts, discoveryScope, livePlan, liveScope } from "./discoveryScope";
+import { sumRows, dailyCounts, discoveryScope, livePlan, liveScope } from "./discoveryScope";
 
 it("quotes upstream searches and scopes results to the paid batch even for related terms", () => {
   const now = Date.parse("2026-12-17T10:00:00Z");
@@ -18,6 +18,13 @@ it("keeps the community, kind and partial last UTC day aligned across evidence a
   expect(scope.filters).toMatchObject({ community: "claudeai", kind: "comment", platform: "reddit", query: undefined });
   expect(scope.evidence).toEqual({ from: "2026-12-17T00:00:00.000Z", to: "2026-12-17T03:30:00.000Z" });
   expect(scope.report).toMatchObject({ communities: ["claudeai"], filters: { kinds: ["comment"] }, window: scope.evidence });
+});
+
+it("keeps early days of a year-long batch selectable and merges the split UTC date", () => {
+  const scope = liveScope("old","2025-12-17T14:00:00Z","2026-12-17T14:00:00Z","","2025-12-17");
+  expect(scope.evidence.to).toBe("2025-12-18T00:00:00.000Z");
+  expect(sumRows([{key:"2026-09-18",count:6},{key:"2026-09-18",count:17}]))
+    .toEqual([{key:"2026-09-18",count:23}]);
 });
 
 it("preserves dates without matches between observed days and excludes midnight at the right edge", () => {

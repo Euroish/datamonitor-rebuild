@@ -10,12 +10,12 @@ import { Button } from "@/ui/Button";
 import { EditorialBars } from "@/viz/EditorialCharts";
 import { PostReaderDrawer } from "../reading/PostReaderDrawer";
 import { communityName, type Range } from "../reading/community";
-import { dailyCounts, discoveryScope, kinds, platforms } from "./discoveryScope";
+import { sumRows, dailyCounts, discoveryScope, kinds, platforms } from "./discoveryScope";
 import { ReportComposer, ReportHistory } from "./ReportComposer";
 import { moduleInfo, stamp, type ModuleId } from "./reportModel";
 import { LiveExplore } from "./LiveExplore";
 import { Receipt } from "./CollectionReceipt";
-import { pending, type Batch, type Job } from "./collectionModel";
+import { analysisWindows, pending, type Batch, type Job } from "./collectionModel";
 import "./discovery.css";
 
 const ScopeCollection = lazy(() => import("./CollectionPage").then(m => ({ default: m.ScopeCollection })));
@@ -40,9 +40,26 @@ function useCounts(filters: Scope["filters"], range: Range, enabled = true) {
     enabled,
     queryKey: ["discover-counts", authGeneration, query],
     retry: false, staleTime: 60000,
-    queryFn: async ({ signal }) => (await apiRequest<Static<typeof ContentFacets>>("/content/facets", {
-      authGeneration, query, signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
-    })).data,
+    queryFn: async ({ signal }) => {
+      const parts: Static<typeof ContentFacets>[] = [];
+      for (const slice of analysisWindows(Date.parse(range.from),Date.parse(range.to))) {
+        const result = await apiRequest<Static<typeof ContentFacets>>("/content/facets", {
+          authGeneration, query:{...query,...slice}, signal:AbortSignal.any([signal,AbortSignal.timeout(12000)]),
+        });
+        parts.push(result.data);
+      }
+      return {
+        count:parts.reduce((sum,p) => sum+p.count,0),
+        timeline:sumRows(parts.flatMap(p=>p.timeline.map(t=>({key:t.bucket,count:t.count}))))
+          .map(({key,count})=>({bucket:key,count})),
+        distributions:{
+          kinds:sumRows(parts.flatMap(p=>p.distributions.kinds.map(t=>({key:t.kind,count:t.count}))))
+            .map(({key,count})=>({kind:key,count})),
+          platforms:sumRows(parts.flatMap(p=>p.distributions.platforms.map(t=>({key:t.platform,count:t.count}))))
+            .map(({key,count})=>({platform:key,count})),
+        },
+      };
+    },
   });
 }
 
