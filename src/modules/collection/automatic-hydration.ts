@@ -138,7 +138,7 @@ export async function enqueueAutomaticCommunityHydration(
   const actor = {
     userId: input.ownerUserId, role: owner.role, clientKind: "browser", allowedSourceIds: null,
   } as Actor;
-  const candidates = await findCommunityHydrationCandidates(client, source.id, source.target.community, contentVisibility(actor));
+  const candidates = await findCommunityHydrationCandidates(client, source.id, source.target.community, contentVisibility(actor), commentLimit);
   if (!candidates.length) return { status: "consumed" };
 
   await lockSocialDispatchBudget(client);

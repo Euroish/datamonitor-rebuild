@@ -11,6 +11,7 @@ import { workOnce } from "../../src/modules/collection/dispatch";
 import { commitContentBatch, findCommunityHydrationCandidates, prepareContentBatch } from "../../src/modules/content/index";
 import { hydrateHotCommunityPost, startMonitorRefreshWorker } from "../../src/modules/intelligence/index";
 import { getMonitorOverview, listMonitorPosts } from "../../src/modules/intelligence/analytics";
+import { communityReport } from "../../src/modules/intelligence/community-report";
 import { refreshMonitorRollups } from "../../src/modules/intelligence/rollups";
 import { deleteMonitor } from "../../src/modules/intelligence/sql";
 import { forkProject } from "../../src/modules/projects/sql";
@@ -110,6 +111,36 @@ test("automatic selection only ranks posts visible to the monitor owner", async 
     findCommunityHydrationCandidates(client, source.id, "fixture", contentVisibility({ role: "viewer", userId })));
   assert.deepEqual(await visible(randomUUID()), ["t3_refresh0"]);
   assert.deepEqual(await visible(actor.userId), ["t3_refresh2"]);
+});
+
+test("community highlights span threads and only visible replies satisfy the automatic sample", async t => {
+  const { db, actor, source, posts } = await fixture(t, true);
+  const fetchedAt = posts[0].fetchedAt;
+  const replies = Array.from({ length: 16 }, (_, i) => batchItem(source.id, {
+    kind: "comment", externalId: "t1_sample" + i, title: null,
+    text: "Specific measurement and discussion " + i, fetchedAt, publishedAt: fetchedAt,
+    references: [{ kind: "post", relation: "thread_root", externalId: posts[i === 0 ? 0 : 2].externalId }],
+    observation: { ...posts[0].observation, metrics: { "reddit.score": i + 1 }, evidenceKey: randomUUID() },
+  }));
+  await transaction(db.pool, client => commitContentBatch(client, {
+    id: source.id, platformId: source.platform_id, platform: "reddit", provider: "kaix", contentKinds: ["comment"],
+  }, prepareContentBatch(replies), fetchedAt));
+  const range = { from: posts[3].publishedAt!, to: new Date().toISOString() };
+  const report = await communityReport(db.pool, actor, "fixture", range);
+  assert.equal(report.summary.postsWithReplies, 2);
+  assert.deepEqual(report.commentHighlights.map((r: { score: number }) => r.score), [16, 1]);
+  assert.equal(report.commentHighlights[0].sampleCount, 15);
+  const candidates = (user: Actor) => transaction(db.pool, client =>
+    findCommunityHydrationCandidates(client, source.id, "fixture", contentVisibility(user)));
+  assert.deepEqual(await candidates(actor), []);
+  await transaction(db.pool, client => createSnapshotBatch(client, {
+    sourceId: source.id, userId: actor.userId, label: "private", contentIds: [replies[15].id],
+  }));
+  const viewer: Actor = { ...actor, role: "viewer", userId: randomUUID() };
+  assert.deepEqual(await candidates(viewer), ["t3_refresh2"]);
+  const visible = await communityReport(db.pool, viewer, "fixture", range);
+  assert.equal(visible.commentHighlights[0].score, 15);
+  assert.equal(visible.commentHighlights[0].sampleCount, 14);
 });
 
 test("manual hydration cannot duplicate an active automatic hydration", async t => {

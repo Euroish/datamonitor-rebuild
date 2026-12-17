@@ -134,8 +134,9 @@ export async function isWebArticlePullSource(db: Pool | PoolClient, id: string) 
 
 export async function findCommunityHydrationCandidates(
   db: PoolClient, sourceId: string, community: string, visibility: import("./search").BatchMembership,
+  commentLimit = 15,
 ): Promise<string[]> {
-  const values: unknown[] = [sourceId, community];
+  const values: unknown[] = [sourceId, community, commentLimit];
   const visible = visibility.contains((value) => `$${values.push(value)}`, "d.content_id");
   const { rows } = await db.query<{ external_id: string }>(
     `WITH recent_posts AS (
@@ -151,9 +152,19 @@ export async function findCommunityHydrationCandidates(
        SELECT percentile_cont(0.8) WITHIN GROUP (ORDER BY metric_comments) AS p80
        FROM recent_posts
      )
-     SELECT external_id FROM recent_posts CROSS JOIN threshold
-     WHERE metric_comments > p80
-     ORDER BY metric_comments DESC, engagement_score DESC, external_id`,
+     SELECT p.external_id FROM recent_posts p CROSS JOIN threshold
+     CROSS JOIN LATERAL (
+       SELECT count(*) AS sampled FROM (
+         SELECT 1 FROM content r JOIN content_discovery d ON d.content_id=r.id
+         WHERE d.collection_source_id=$1 AND r.community_name=$2 AND r.kind='comment'
+           AND r.availability='available' AND r.has_text AND ${visible}
+           AND r.content_references @> jsonb_build_array(jsonb_build_object(
+             'relation','thread_root','kind','post','externalId',p.external_id))
+         LIMIT $3
+       ) replies
+     ) coverage
+     WHERE p.metric_comments > p80 AND sampled < least(p.metric_comments,$3::int)
+     ORDER BY sampled, p.metric_comments DESC, p.engagement_score DESC, p.external_id`,
     values,
   );
   return rows.map(({ external_id }) => external_id);

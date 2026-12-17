@@ -108,7 +108,7 @@
 - `GET /explore/overview` 读取 baseline30。社区目录支持 search/after/limit。登录后默认按直接采集的社区目标及其可见发现记录列目录。`view=historical` 单列历史提及。匿名目录走公开投影。
 - Worker 维护 180 天日桶、14 天 6h 桶与固定窗快照。内容、discovery 和 ACL 变动持久失效；前后日期分别标脏。回填分批恢复。读请求返回 not_ready/backfill_pending 或 input_changed；GET 保持只读。
 - 固定窗 total/authors/p90/facets/前窗计数覆盖完整授权 Scope。7 天曲线用 6h，30/90 天用日桶。summary、趋势与分面附 evidenceRef；统计证据分页覆盖完整 Scope，输入变更返回 409。主题、情绪与痛点按 500 条分层输入预计算，返回独立覆盖、方法、证据与 analysisFreshness。
-- 自动社区补评论使用已有 P80 与受限 Top 评论。补采活动去重、未决费用锁、已知 Run 续读保持生效；纯读不水合。手动回填保留定时扫描游标。
+- 自动社区补评论选最近 7 天平台评论数高于 P80 的帖子，优先选同源可见评论样本最少的讨论串。已有可读正文样本达到 15 条或平台报数时跳过，单次最多取 Top 15。补采活动去重、未决费用锁、已知 Run 续读保持生效；纯读不水合。手动回填保留定时扫描游标。
 
 ### 社区详情：按实际请求分开读取
 
@@ -136,6 +136,7 @@
 | `summary.avgComments`、`totalComments` | 帖子自带的原生评论指标，查询中缺值按零聚合。使用时说明这一处理 |
 | `trend.postCount`、`commentCount`、`sumComments` | 桶内非评论内容行数、评论内容行数、非评论内容携带的评论计数之和。后两项分别回答「收录了多少条评论」与「这些帖子报了多少条评论」 |
 | `flairs`、`postingHeatmap` | 前 12 个帖子标签。热力按 UTC 星期与小时统计帖数和平均互动。时间取发布时刻，缺失时用首次发现时刻 |
+| `summary.postsWithReplies`、`commentHighlights` | 本窗可见帖子中有本窗可见评论的帖子数，按 thread_root 关联。每帖选一条正分、正文前 240 字符去两端空格后至少 20 字符的最高分评论，排除 AutoModerator，跨帖按得分降序取最多 5 条。附摘录、原帖、评论 ID 和该帖样本数。仅授权报告提供 |
 | `topAuthors`、`topPosts` | 按互动排序取最多 15 名作者，按热度取最多 30 条帖子。仅用于展示代表内容 |
 
 ## 5. 研究、证据与导出

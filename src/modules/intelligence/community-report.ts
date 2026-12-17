@@ -14,7 +14,11 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
   const boundary = `$${scope.values.push(range.from)}::timestamptz`;
   const { rows: [report] } = await pool.query(`
     WITH sample AS MATERIALIZED (
-      SELECT c.id, c.kind, c.title, c.author_handle, c.metric_comments, c.metric_score,
+      SELECT c.id, c.kind, c.external_id, c.title, c.author_handle, c.metric_comments, c.metric_score,
+        CASE WHEN c.kind='comment' AND c.metric_score>0 THEN length(btrim(left(c.body_text,240))) >= 20 END AS substantive,
+        CASE WHEN c.kind='comment' THEN
+          jsonb_path_query_first(c.content_references, '$[*] ? (@.relation == "thread_root" && @.kind == "post").externalId') #>> '{}'
+        END AS root,
         c.engagement_score, c.velocity_score, NULLIF(c.platform_details->>'flair','') flair,
         NULLIF(c.platform_details->>'subredditSubscribers','')::bigint members,
         c.created_at_source IS NULL fallback, ${scope.timeExpression} ts
@@ -22,7 +26,16 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
     ), current_items AS MATERIALIZED (
       SELECT *, (ts AT TIME ZONE 'UTC')::date AS day FROM sample WHERE ts >= ${boundary}
     ), posts AS MATERIALIZED (SELECT * FROM current_items WHERE kind='post'),
-    daily AS (
+    threads AS MATERIALIZED (
+      SELECT p.id, count(*) AS replies
+      FROM posts p JOIN current_items r ON r.root=p.external_id
+      GROUP BY p.id
+    ), highlights AS (
+      SELECT DISTINCT ON (r.root) r.id, r.root, r.metric_score AS score, r.ts, p.id AS "postId", p.title
+      FROM current_items r JOIN posts p ON p.external_id=r.root
+      WHERE r.substantive AND lower(coalesce(r.author_handle,'')) <> 'automoderator'
+      ORDER BY r.root, r.metric_score DESC, r.ts DESC, r.id
+    ), daily AS (
       SELECT day, count(*) FILTER (WHERE kind='post') AS "postCount",
         count(*) FILTER (WHERE kind='comment') AS "commentCount",
         sum(metric_comments) FILTER (WHERE kind='post') AS "sumComments"
@@ -44,6 +57,7 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
     SELECT jsonb_build_object('postCount',count(*),'uniqueAuthors',count(DISTINCT author_handle),
       'subscribers',max(members),'totalComments',sum(metric_comments),'reportedPosts',count(metric_comments),
       'commentCount',(SELECT count(*) FROM current_items WHERE kind='comment'),
+      'postsWithReplies',(SELECT count(*) FROM threads),
       'replyAuthors',(SELECT count(DISTINCT author_handle) FROM current_items WHERE kind='comment'),
       'fallbackCount',(SELECT count(*) FROM current_items WHERE fallback),
       'latestAt',(SELECT max(ts) FROM current_items),
@@ -53,7 +67,12 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
       ARRAY(SELECT to_jsonb(tags) FROM tags ORDER BY count DESC,flair LIMIT 12) flairs,
       ARRAY(SELECT to_jsonb(heat) FROM heat ORDER BY dow,hour) AS "postingHeatmap",
       ARRAY(SELECT to_jsonb(authors) FROM authors) AS "topAuthors",
-      ARRAY(SELECT to_jsonb(hot) FROM hot) AS "topPosts"
+      ARRAY(SELECT to_jsonb(hot) FROM hot) AS "topPosts",
+      ARRAY(SELECT jsonb_build_object('id',h.id,'postId',h."postId",'title',h.title,'score',h.score,
+        'excerpt',left(c.body_text,240),'sampleCount',t.replies)
+        FROM (SELECT * FROM highlights ORDER BY score DESC, ts DESC, id LIMIT 5) h
+        JOIN threads t ON t.id=h."postId" JOIN content c ON c.id=h.id
+        ORDER BY h.score DESC,h.ts DESC,h.id) AS "commentHighlights"
     FROM posts`, scope.values);
   return { subreddit, window: { ...range, previousFrom, timeBasis }, ...report };
 }
