@@ -116,12 +116,12 @@ export default function ExplorePage() {
 
   const [queryInput, setQueryInput] = useState(initialQ);
   const [communityFilter, setCommunityFilter] = useState(initialCommunity);
-  const [facets,setFacets]=useState<FacetFilters>({});
+  const [facets,setFacets]=useState<FacetFilters>(() => searchParams.get("kind") ? { kind: searchParams.get("kind")! } : {});
   const [clauses,setClauses]=useState<Clause[]>([]);
   const [clauseOp,setClauseOp]=useState<Clause["op"]>("and");
   const [clauseText,setClauseText]=useState("");
-  const [windowOpt, setWindowOpt] = useState<WindowOption>("30d");
-  const [platformOpt, setPlatformOpt] = useState<PlatformOption>("all");
+  const [windowOpt, setWindowOpt] = useState<WindowOption>(searchParams.get("days") === "7" ? "7d" : searchParams.get("days") === "90" ? "90d" : "30d");
+  const [platformOpt, setPlatformOpt] = useState<PlatformOption>(() => (["reddit","web","x","bluesky"] as const).find(p => p === searchParams.get("platform")) ?? "all");
   const [composeOpen, setComposeOpen] = useState(false);
 
   const [perspective, setPerspective] = useState<ExplorePerspective>("curiosity");
@@ -153,6 +153,8 @@ export default function ExplorePage() {
     const comm = searchParams.get("community") ?? "";
     if (q !== queryInput) setQueryInput(q);
     if (comm !== communityFilter) setCommunityFilter(comm);
+    setActiveTaskId(null);
+    setSampleMode(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
@@ -176,13 +178,6 @@ export default function ExplorePage() {
     () => tasksListQuery.data?.tasks ?? [],
     [tasksListQuery.data],
   );
-
-  // Auto-select latest completed task if none selected yet and user didn't enter a fresh query
-  useEffect(() => {
-    if (!activeTaskId && !sampleMode && recentTasks.length > 0 && !initialQ) {
-      setActiveTaskId(recentTasks[0]!.id);
-    }
-  }, [activeTaskId, sampleMode, recentTasks, initialQ]);
 
   const taskStatusQuery = useQuery(
     researchTaskStatusQueryOptions(
@@ -285,6 +280,7 @@ export default function ExplorePage() {
 
   const handleSelectScopeMonitor = (nextMonitorId: string | null) => {
     const nextParams = new URLSearchParams(searchParams);
+    nextParams.set("view", "advanced");
     if (nextMonitorId) nextParams.set("monitorId", nextMonitorId);
     else nextParams.delete("monitorId");
     setActiveTaskId(null);
@@ -295,7 +291,7 @@ export default function ExplorePage() {
   const handleNextHopQuery = (nextQuery: string, nextCommunity?: string) => {
     setQueryInput(nextQuery);
     setCommunityFilter(nextCommunity ?? "");
-    const nextParams = new URLSearchParams();
+    const nextParams = new URLSearchParams({ view: "advanced" });
     nextParams.set("q", nextQuery);
     if (nextCommunity) nextParams.set("community", nextCommunity);
     if (monitorIdParam) nextParams.set("monitorId", monitorIdParam);
@@ -391,10 +387,10 @@ export default function ExplorePage() {
             <div>
               <h1 className="flex items-center gap-2 text-[22px] font-semibold tracking-tight text-[var(--color-ink)] sm:text-[25px]">
                 <Compass className="size-5 text-[var(--color-accent)]" />
-                <span>{monitorIdParam ? "探索监测范围内的讨论" : "探索讨论"}</span>
+                <span>{monitorIdParam ? "探索监测范围内的讨论" : "高级研究"}</span>
               </h1>
               <p className="mt-1.5 max-w-[66ch] text-[13.5px] leading-[1.6] text-[var(--color-ink-secondary)]">
-                在已收录的内容里查找关键词，或直接选择分析范围。
+                <Link to="/explore" className="underline">返回探索</Link> · 组合关键词、限定监测范围或查看历史任务。
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -420,7 +416,7 @@ export default function ExplorePage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const nextParams = new URLSearchParams();
+              const nextParams = new URLSearchParams({ view: "advanced" });
               if (queryInput.trim()) nextParams.set("q", queryInput.trim());
               if (communityFilter.trim()) nextParams.set("community", communityFilter.trim());
               if (monitorIdParam) nextParams.set("monitorId", monitorIdParam);
@@ -627,7 +623,7 @@ export default function ExplorePage() {
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-[var(--color-ink-muted)]">
               <Clock className="size-3.5" />
-              <span>最近分析：</span>
+              <span>历史任务（独立范围）：</span>
             </span>
             {recentTasks.slice(0, 8).map((task) => {
               const selected = task.id === activeTaskId;
@@ -651,7 +647,7 @@ export default function ExplorePage() {
                   </span>
                   <span className="opacity-75">
                     {task.status === "succeeded"
-                      ? `${task.sampleCount ?? 0}条`
+                      ? task.sampleCount == null ? "样本量未返回" : `${task.sampleCount}条`
                       : task.status === "running" || task.status === "queued"
                         ? `${task.progressPct}%`
                         : task.status}

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, ChevronRight } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import { apiRequest, createIdempotencyKey } from "@/api/client";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { Drawer } from "@/ui/Drawer";
@@ -123,6 +123,7 @@ export function ReportComposer({
   scope,
   onClose,
   initialModules = ["trends", "facets"],
+  question,
   sourceLabel,
   supplementBatchId,
   windows,
@@ -130,12 +131,14 @@ export function ReportComposer({
   scope: Scope;
   onClose: () => void;
   initialModules?: ModuleId[];
+  question?: string;
   sourceLabel?: string;
   supplementBatchId?: string;
   windows?: { from: string; to: string }[];
 }) {
   const { authGeneration } = useAuthSession(),
     navigate = useNavigate();
+  const location = useLocation();
   const catalog = useQuery({
     queryKey: ["report-catalog", authGeneration],
     queryFn: async ({ signal }) =>
@@ -147,6 +150,7 @@ export function ReportComposer({
       ).data,
   });
   const [selected, setSelected] = useState<ModuleId[]>(initialModules);
+  const [customize, setCustomize] = useState(!question);
   const [part, setPart] = useState(0);
   const window = windows?.[part] ?? scope.window;
   const [busy, setBusy] = useState(false),
@@ -222,7 +226,9 @@ export function ReportComposer({
         body,
         idempotencyKey: last.current.key,
       });
-      navigate("/explore/runs/" + data.runId);
+      navigate("/explore/runs/" + data.runId, {
+        state: question ? { discoverySearch: location.search } : undefined,
+      });
     } catch (err) {
       setBusy(false);
       setError((err as Error).message);
@@ -234,7 +240,7 @@ export function ReportComposer({
       onOpenChange={(v) => {
         if (!v && !busy) onClose();
       }}
-      title="组合分析报告"
+      title={question ?? "组合分析报告"}
       size="wide"
       footer={
         <div className="flex items-center justify-between gap-3">
@@ -299,10 +305,16 @@ export function ReportComposer({
         <p role="status">正在读取可用模块…</p>
       ) : (
         <form id="report-recipe" onSubmit={submit}>
-          {catalog.data.modules.map(({ id, parametersSchema }) => (
+          {question && <>
+            <p className="rf-meta">按发布时段重新核对授权库存。趋势与分布统计整个范围，主题、需求和立场来自抽样文本。仅生成报告。</p>
+            <button type="button" className="my-3 text-sm underline" onClick={() => setCustomize(!customize)}>
+              {customize ? "收起未选模块" : "自定义模块与抽样上限"}
+            </button>
+          </>}
+          {catalog.data.modules.filter(m => customize || selected.includes(m.id)).map(({ id, parametersSchema }) => (
             <section key={id} className="rf-choice">
               <label>
-                <input
+                {customize && <input
                   type="checkbox"
                   checked={selected.includes(id)}
                   onChange={() =>
@@ -310,7 +322,7 @@ export function ReportComposer({
                       v.includes(id) ? v.filter((x) => x !== id) : [...v, id],
                     )
                   }
-                />
+                />}
                 <span>
                   <strong>{moduleInfo[id][0]}</strong>
                   <small>{moduleInfo[id][1]}</small>
@@ -337,7 +349,7 @@ export function ReportComposer({
               )}
             </section>
           ))}
-          <label className="rf-field mt-5">
+          <label className="rf-field mt-5" hidden={!customize}>
             文本抽样上限
             <input
               type="number"
@@ -356,6 +368,7 @@ export function ReportComposer({
 }
 export function ReportHistory() {
   const { authGeneration } = useAuthSession();
+  const location = useLocation();
   const q = useQuery({
     queryKey: ["report-history", authGeneration],
     staleTime: 0,
@@ -377,7 +390,7 @@ export function ReportHistory() {
       ) : q.data.items.length ? (
         <div className="max-h-60 overflow-y-auto">
           {q.data.items.map((r) => (
-            <Link to={"/explore/runs/" + r.runId} key={r.runId}>
+            <Link to={"/explore/runs/" + r.runId} key={r.runId} state={{ discoverySearch: location.search }}>
               <span>
                 {moduleInfo[r.modules[0].moduleId][0]}
                 {r.modules.length > 1 ? `等 ${r.modules.length} 项` : ""}

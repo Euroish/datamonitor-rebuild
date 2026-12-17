@@ -36,6 +36,7 @@ import {
   batchAnalysis,
   batchTitle,
   canStartFree,
+  fitSample,
   analysisWindows,
   dateLabel,
   pending,
@@ -81,6 +82,10 @@ const reasons: Record<string, string> = {
   source_inactive: "来源已暂停",
 };
 function message(value: string) {
+  if (value.includes("account spend budget is exhausted"))
+    return "渠道账户预算已用尽（含待结算预留）。请管理员核对账单和账户预算。";
+  if (value.includes("System channel budget")) return "渠道预算已停用或为零，请管理员检查渠道配置。";
+  if (value.includes("requires an approved tariff")) return "渠道缺少已核准费率或账户预算，请管理员配置后重新报价。";
   if (value.startsWith("Daily user collection resource"))
     return "今天的额度不够采这么多条，可以减少条数或分析已有内容。";
   if (value.startsWith("Daily user collection request"))
@@ -88,12 +93,7 @@ function message(value: string) {
   if (value.includes("preview again"))
     return "来源或报价已经变化，请重新预览。";
   if (value.includes("requires an approved purchase batch"))
-    return "这个来源暂时只支持批量采购。";
-  if (
-    value.includes("requires an approved tariff") ||
-    value.includes("account spend budget")
-  )
-    return "这个渠道暂时无法报价。";
+    return "渠道要求批次授权。请由所有者从已绑定的 Reddit 社区或搜索来源确认本次采购。";
   if (value.includes("unresolved paid request")) return "上次扣费正在核对。";
   if (value.startsWith("Target is not registered"))
     return "暂时找不到这个目标，试试其他账号或关键词。";
@@ -137,8 +137,10 @@ type Allowance = {
     maxBatchLimit: number;
     maxCommentsPerPost: number;
     dailyResources: number | null;
+    dailyRequests: number | null;
   };
-  myUsage: { resourcesReserved: number };
+  resetsAtUtc: string;
+  myUsage: { resourcesReserved: number; requestsReserved: number };
 };
 
 function Coverage({ source }: { source: CollectionSource }) {
@@ -192,6 +194,7 @@ function Coverage({ source }: { source: CollectionSource }) {
 }
 
 function PlanForm({
+  fixed,
   source,
   allowance,
   initialSite,
@@ -200,6 +203,7 @@ function PlanForm({
   onBack,
   onJob,
 }: {
+  fixed?: { from: string; to: string; comments: boolean; target: "community" | "search" };
   source?: CollectionSource;
   allowance: Allowance;
   initialSite: keyof typeof targetTypes;
@@ -211,12 +215,12 @@ function PlanForm({
   const { authGeneration } = useAuthSession();
   const client = useQueryClient();
   const [site, setSite] = useState(initialSite);
-  const [comments, setComments] = useState(false);
+  const [comments, setComments] = useState(!!fixed?.comments && (allowance.bypassPlanLimits || allowance.effectivePolicy.maxCommentsPerPost > 0));
   const targetDefault = (s: keyof typeof targetTypes) =>
     s === "web"
       ? "feed"
       : (parseBackfillTarget(term, s)?.targetType ?? targetTypes[s][0]);
-  const [type, setType] = useState<string>(targetDefault(initialSite));
+  const [type, setType] = useState<string>(fixed?.target ?? targetDefault(initialSite));
   const targetType = source?.target.type ?? type;
   const social = source?.platform ?? site;
   const canFilter =
@@ -252,6 +256,12 @@ function PlanForm({
   const defaultPosts = large ? KAIX_LARGE_SAMPLE.posts : 100;
   const maxDays = policy?.maxLookbackDays ?? 365;
   const maxComments = policy?.maxCommentsPerPost ?? 500;
+  const [posts, setPosts] = useState(Math.min(defaultPosts, cap, remaining || cap));
+  const [threads, setThreads] = useState<number>(large ? KAIX_LARGE_SAMPLE.threads : 25);
+  const [depth, setDepth] = useState(Math.min(large ? KAIX_LARGE_SAMPLE.perThread : 15, maxComments));
+  const threadCap = Math.min(posts, KAIX_COMMENT_POST_CAP);
+  const fit = canSample && remaining !== null && posts > 0 && (!comments || threads > 0 && depth > 0)
+    ? fitSample(targetType, remaining, posts, comments ? threads : 0, depth) : null;
   const preview = useMutation({
     retry: false,
     mutationFn: async ({ body, feedUrl }: { body: Plan; feedUrl?: string }) => {
@@ -355,11 +365,11 @@ function PlanForm({
     e.preventDefault();
     if (plan || busy) return;
     const form = new FormData(e.currentTarget);
-    const to = customRange ? Date.parse(String(form.get("to"))) : Date.now();
-    const from = customRange
+    const to = fixed ? Date.parse(fixed.to) : customRange ? Date.parse(String(form.get("to"))) : Date.now();
+    const from = fixed ? Date.parse(fixed.from) : customRange
       ? Date.parse(String(form.get("from")))
       : to - Number(form.get("days")) * 86400000;
-    const target = String(form.get("target") ?? "").trim();
+    const target = fixed ? term : String(form.get("target") ?? "").trim();
     const queryHints = Object.fromEntries(
       ["minLikes", "minComments", "minCommentScore"]
         .filter((k) => form.get(k))
@@ -373,7 +383,7 @@ function PlanForm({
           ? {}
           : {
               platform: site,
-              targetType: form.get("type") as Plan["targetType"],
+              targetType: fixed?.target ?? form.get("type") as Plan["targetType"],
               targetValue: target,
             }),
       from: new Date(from).toISOString(),
@@ -407,11 +417,17 @@ function PlanForm({
       : undefined;
   return (
     <section className="cl-plan" aria-label="采集设置">
-      <button className="cl-back" onClick={onBack}>
+      {!fixed && <button className="cl-back" onClick={onBack}>
         <ArrowLeft size={16} />
         切换来源
-      </button>
-      <h2>{source?.label ?? "添加采集目标"}</h2>
+      </button>}
+      <h2>{fixed ? (fixed.target === "community" ? "r/" : "关键词 · ") + term : source?.label ?? "添加采集目标"}</h2>
+      {fixed && <p>{fixed.from.slice(0,16).replace("T"," ")} 至 {fixed.to.slice(0,16).replace("T"," ")} UTC</p>}
+      <p className="cl-hint">单次最多 {cap.toLocaleString()} {canSample ? "帖" : "条"}
+        {canSample && (maxComments ? ` · 最多抽 ${Math.min(cap, KAIX_COMMENT_POST_CAP)} 帖，每帖 ${maxComments} 条评论` : " · 当前方案仅支持帖子")}
+        {remaining !== null && ` · 今日剩余 ${remaining.toLocaleString()} 单位`}
+        {policy?.dailyRequests != null && ` · 余 ${Math.max(0,policy.dailyRequests - allowance.myUsage.requestsReserved)} 次`}
+        {policy && allowance.resetsAtUtc && ` · ${allowance.resetsAtUtc.slice(0,10)} 00:00 UTC 重置`}</p>
       {source && (
         <p>
           {platform[source.platform]} · {address(source)}
@@ -451,7 +467,7 @@ function PlanForm({
             }}
           >
             <fieldset disabled={busy}>
-              {!source && (
+              {!source && !fixed && (
                 <>
                   <label className={addingFeed ? "cl-full" : ""}>
                     平台
@@ -507,7 +523,7 @@ function PlanForm({
                   </label>
                 </>
               )}
-              <label>
+              {!fixed && <label>
                 发布时间
                 <select
                   name="days"
@@ -524,7 +540,7 @@ function PlanForm({
                     ))}
                   <option value="custom">自选时段</option>
                 </select>
-              </label>
+              </label>}
               <label>
                 {canSample ? "帖子上限" : "采集条数"}
                 <input
@@ -534,7 +550,8 @@ function PlanForm({
                   required
                   min={1}
                   max={cap}
-                  defaultValue={Math.min(defaultPosts, cap, remaining || defaultPosts)}
+                  value={posts || ""}
+                  onChange={e => setPosts(Number(e.target.value))}
                 />
               </label>
               {customRange && (
@@ -566,12 +583,9 @@ function PlanForm({
                 <>
                   <label>
                     抽样帖子上限
-                    <input name="threads" type="number" min={1} max={KAIX_COMMENT_POST_CAP}
-                      required defaultValue={large ? KAIX_LARGE_SAMPLE.threads : 25} />
+                    <input name="threads" type="number" min={1} max={threadCap}
+                      required value={Math.min(threads, threadCap) || ""} onChange={e => setThreads(Number(e.target.value))} />
                   </label>
-                  <p className="cl-full cl-hint">
-                    优先选讨论多、得分高和近期发布的帖子。每 {KAIX_COMMENT_BATCH_SIZE} 帖一组，按 Top 排序收录回复。
-                  </p>
                 </>
               )}
               {comments && (
@@ -584,9 +598,25 @@ function PlanForm({
                     max={maxComments}
                     required
                     key={String(large)}
-                    defaultValue={Math.min(large ? KAIX_LARGE_SAMPLE.perThread : 15, maxComments)}
+                    value={depth || ""} onChange={e => setDepth(Number(e.target.value))}
                   />
                 </label>
+              )}
+              {comments && canSample && <p className="cl-full cl-hint">
+                评论独立于帖子上限。优先选讨论多、得分高和近期发布的帖子，每 {KAIX_COMMENT_BATCH_SIZE} 帖一组。
+              </p>}
+              {canSample && (
+                <div className="cl-full cl-actions flex-wrap">
+                  <Button type="button" size="sm" onClick={() => {
+                    setPosts(cap); setThreads(KAIX_COMMENT_POST_CAP); setDepth(maxComments);
+                    preview.reset(); collect.reset();
+                  }}>填入单批上限</Button>
+                  {fit && fit.posts > 0 && (fit.posts < posts || comments && fit.threads < Math.min(threads,threadCap)) &&
+                    <Button type="button" size="sm" onClick={() => {
+                      setPosts(fit.posts); setThreads(fit.threads || 1); setComments(fit.threads > 0);
+                      preview.reset(); collect.reset();
+                    }}>按余额调整：{fit.posts} 帖 · {fit.threads ? `抽 ${fit.threads} 帖` : "仅帖子"} · {fit.resources} 单位</Button>}
+                </div>
               )}
               {(canFilter || comments) && (
                 <details className="cl-full cl-more">
@@ -676,8 +706,9 @@ function PlanForm({
                     评论最多占 {result.estimate.commentSample.requests} 次请求，已计入预估。
                   </p>
                 )}
-                {result.executable && (
-                  <dl>
+                {result.blockers.some(b => b.includes("unresolved paid request")) &&
+                  <Link className="cl-link" to={path("jobs")}>查看待对账任务 →</Link>}
+                <dl>
                     <div>
                       <dt>预计请求</dt>
                       <dd>{result.estimate.requests} 次</dd>
@@ -698,7 +729,6 @@ function PlanForm({
                       </div>
                     )}
                   </dl>
-                )}
                 {result.coverage.timeWindowFilterMode === "post_filter" &&
                 result.executable ? (
                   <p>按发布时间筛选来源返回的内容。</p>
@@ -723,7 +753,7 @@ function PlanForm({
                   <Button
                     variant="primary"
                     className="cl-action"
-                    disabled={collect.isSuccess}
+                    disabled={collect.isPending || collect.isSuccess}
                     onClick={() => collect.mutate(plan)}
                   >
                     <Check size={16} />
@@ -738,7 +768,7 @@ function PlanForm({
                   </Button>
                 )}
                 {collect.error && <Trouble error={collect.error} />}
-                {sourceId && result.coverage.existingItemCount > 0 && (
+                {!fixed && sourceId && result.coverage.existingItemCount > 0 && (
                   <Button
                     className="cl-action"
                     onClick={() => setAnalysis(true)}
@@ -752,7 +782,7 @@ function PlanForm({
           )}
         </>
       )}
-      {sourceId && (
+      {!fixed && sourceId && (
         <Link className="cl-link" to={path("batches", { sourceId })}>
           历史批次
           <ArrowRight size={15} />
@@ -776,16 +806,9 @@ function PlanForm({
   );
 }
 
-function Sources({ onJob }: { onJob: (id: string) => void }) {
+function useAllowance() {
   const { authGeneration } = useAuthSession();
-  const { state } = useLocation();
-  const [term, setTerm] = useState<string>(state?.term ?? "");
-  const [filter, setFilter] = useState<string>(state?.platform ?? "");
-  const [monitorOnly, setMonitorOnly] = useState(Boolean(state?.sourceIds));
-  const [selected, select] = useState<string | undefined>(
-    state?.term && state?.platform !== "web" ? "new" : undefined,
-  );
-  const allowance = useQuery({
+  return useQuery({
     queryKey: ["collection", authGeneration, "allowance"],
     queryFn: async ({ signal }) =>
       (
@@ -796,6 +819,31 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
         })
       ).data,
   });
+}
+
+export function ScopeCollection({ target, term, range, comments, onJob, onClose }: {
+  target: "community" | "search"; term: string; range: { from: string; to: string };
+  comments: boolean; onJob: (id: string) => void; onClose: () => void;
+}) {
+  const allowance = useAllowance();
+  return <Drawer open title="补采 Reddit 讨论" onOpenChange={open => { if (!open) onClose(); }}>
+    <p className="text-sm">按下方目标与时段取数，提交的内容按当前分析条件筛选。报价后由你确认。</p>
+    {allowance.isError ? <Trouble error={allowance.error}/> : !allowance.data ? <p role="status">正在读取额度…</p> :
+      <PlanForm fixed={{ ...range, comments, target }} initialSite="reddit" term={term} days={7}
+        allowance={allowance.data} onBack={onClose} onJob={onJob}/>}
+  </Drawer>;
+}
+
+function Sources({ onJob }: { onJob: (id: string) => void }) {
+  const { authGeneration } = useAuthSession();
+  const { state } = useLocation();
+  const [term, setTerm] = useState<string>(state?.term ?? "");
+  const [filter, setFilter] = useState<string>(state?.platform ?? "");
+  const [monitorOnly, setMonitorOnly] = useState(Boolean(state?.sourceIds));
+  const [selected, select] = useState<string | undefined>(
+    state?.term && state?.platform !== "web" ? "new" : undefined,
+  );
+  const allowance = useAllowance();
   const subscriptions = useQuery(
     rssSubscriptionsQueryOptions(authGeneration, true),
   );
@@ -1036,6 +1084,8 @@ function Jobs({ id }: { id?: string }) {
                 </b>
                 <small>
                   新增 {j.recordsInserted} · 更新 {j.recordsUpdated}
+                  {j.unchanged != null && " · 未变化 " + j.unchanged}
+                  {j.eligibleText != null && " · 有效文本 " + j.eligibleText}
                   {j.commentSample && (
                     <> · 有可读评论的帖子 {j.commentSample.covered}/{j.commentSample.requested}</>
                   )}
@@ -1054,8 +1104,11 @@ function Jobs({ id }: { id?: string }) {
                 <span>{pending(j.status) ? "自动更新中" : "暂无批次"}</span>
               )}
               {j.error && <p role="alert">{message(j.error)}</p>}
-              {j.recordsProcessed === 0 &&
-                j.stopReason &&
+              {j.charges?.map(c => <small key={c.unit}>
+                {c.settled != null && "已结算 " + c.settled + " " + c.unit}
+                {c.pending > 0 && " · " + c.pending + " 笔待结算"}
+              </small>)}
+              {j.stopReason &&
                 reasons[j.stopReason] && (
                   <p className="cl-hint">{reasons[j.stopReason]}</p>
                 )}

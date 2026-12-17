@@ -8,7 +8,7 @@ import {
   Clock3,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useLocation, useParams } from "react-router";
 import { apiRequest, getAuthGeneration } from "@/api/client";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { Button } from "@/ui/Button";
@@ -25,11 +25,12 @@ import "./report.css";
 
 export function Component() {
   const { id } = useParams();
+  const search = useLocation().state?.discoverySearch;
   const auth = useAuthSession();
   return (
     <div className="rf-page">
       <main>
-        <Link to="/explore" className="rf-back">
+        <Link to={{ pathname: "/explore", search }} className="rf-back">
           <ArrowLeft size={15} />
           返回探索
         </Link>
