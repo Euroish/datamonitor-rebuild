@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 
-export const automaticProviders: readonly string[] = ["feed", "bluesky_appview"];
+export const automaticProviders: readonly string[] = ["feed"];
 
 export async function readAutomaticCollectionPolicy(db: Pool | PoolClient) {
   return (await db.query<{ active: boolean; automatic_enabled: boolean; automatic_source_ids: string[] | null; enabled_providers: string[] }>(

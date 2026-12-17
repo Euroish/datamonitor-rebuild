@@ -8,7 +8,7 @@ export function collectionDemand(
   input: CollectionOptions & { limit: number },
 ) {
   const pageSize = providerName === "twitterapis" ? Math.min(input.limit, 20)
-    : providerName === "scrapebadger" || providerName === "bluesky_appview" ? Math.min(input.limit, 100)
+    : providerName === "scrapebadger" ? Math.min(input.limit, 100)
     : input.limit;
   const kaix = providerName === "kaix" ? kaixCollectionBudget(targetType, input.limit, input) : undefined;
   const maxPages = kaix?.requests ?? Math.ceil(input.limit / pageSize);

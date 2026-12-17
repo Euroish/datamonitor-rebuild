@@ -34,10 +34,9 @@ import {
 export type ProviderCredentialDiagnostic = "ok" | "missing" | "network_disabled";
 export type CredentialStateResolver = (provider: string) => ProviderCredentialDiagnostic;
 
-const PRIMARY_ON_DEMAND_PROVIDER: Record<"reddit" | "x" | "bluesky", string> = {
+const PRIMARY_ON_DEMAND_PROVIDER: Record<"reddit" | "x", string> = {
   reddit: "kaix",
   x: "twitterapis",
-  bluesky: "bluesky_appview",
 };
 
 function normalizeTargetValue(targetType: string, raw: string): string {
@@ -441,7 +440,7 @@ export async function planRoutes(
         normalizedTarget = normalizeTargetValue(body.targetType, body.targetValue);
         matched = candidateRows.find(
           (r) =>
-            r.platform === body.platform && r.primary_provider !== "reddit_rss" &&
+            r.platform === body.platform && providers.some(p => p.capability.provider === r.primary_provider) &&
             sourceTargetMatches((r.target ?? {}) as Record<string, unknown>, body.targetType!, normalizedTarget!),
         );
       }

@@ -1,5 +1,4 @@
 import type { CredentialVault } from "../../src/modules/collection/index";
-import { BlueskyAppViewContentConnector } from "../../src/connectors/bluesky/bluesky-appview-content.connector";
 import { createApifyFetch } from "../../src/connectors/apify/apify-fetch";
 import { resolveKaixConfig } from "../../src/connectors/reddit/kaix.config";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
@@ -23,8 +22,5 @@ export function createProviders(vault: CredentialVault) {
         },
         apifyFetch,
       ),
-      new BlueskyAppViewContentConnector({
-        networkEnabled: process.env.SOURCE_NETWORK_ENABLED === "true",
-      }),
     ];
 }

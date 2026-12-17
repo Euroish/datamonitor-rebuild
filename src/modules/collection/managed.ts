@@ -180,14 +180,13 @@ export async function enqueueCollectionForSource(
   return { jobId: id, created: true, personalResources };
 }
 
-const ON_DEMAND_PROVIDER: Record<"reddit" | "x" | "bluesky", string> = {
+const ON_DEMAND_PROVIDER: Record<"reddit" | "x", string> = {
   reddit: "kaix",
   x: "twitterapis",
-  bluesky: "bluesky_appview",
 };
 
 function buildOnDemandSourceInput(
-  platform: "reddit" | "x" | "bluesky",
+  platform: "reddit" | "x",
   targetType: "community" | "account" | "search",
   targetValue: string,
 ): Static<typeof SourceInput> {
@@ -223,7 +222,7 @@ export async function enqueueOnDemandCollection(
   providers: ContentProvider[],
   input: Static<typeof Collect> & {
     sourceId?: string;
-    platform?: "reddit" | "x" | "bluesky";
+    platform?: "reddit" | "x";
     targetType?: "community" | "account" | "search";
     targetValue?: string;
     projectVisibility?: "private" | "shared";

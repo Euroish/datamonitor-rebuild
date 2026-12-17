@@ -20,6 +20,14 @@ export type SourceCoverage = {
   from: string;
   to: string;
   daily: { sourceId: string; day: string; posts: number; comments: number; articles: number }[];
+  progress: {
+    sourceId: string; lane: "scheduled" | "discovery" | "comments" | "metrics";
+    jobId: string; status: string; stopReason: string | null; provider: string;
+    createdAt: string; lastSuccessAt: string | null; lastInsertedAt: string | null;
+    committedAt: string | null; zeroNewRuns: number; nextFrom: string | null;
+    inserted: number; updated: number; unchanged: number; duplicatesSkipped: number | null;
+    coverage: string; pendingReconciliation: boolean;
+  }[];
   scheduled: { sourceId: string; status: string; nextAttempt: string | null;
     finishedAt: string | null; inserted: number }[];
 };
@@ -139,7 +147,7 @@ export const SourceInput = Type.Object(
   {
     platform: Platform,
     primaryProvider: Type.Union([
-      Type.Literal("kaix"), Type.Literal("red_crawler"), Type.Literal("bluesky_appview"), Type.Literal("reddit_rss"),
+      Type.Literal("kaix"), Type.Literal("red_crawler"),
       Type.Literal("twitterapis"), Type.Literal("scrapebadger"), Type.Literal("newsnow"),
       Type.Literal("feed"), Type.Literal("external_ingest"),
     ]),
@@ -375,7 +383,7 @@ export const ResearchPlanPreviewInput = Type.Object(
   {
     projectId: Type.Optional(Id),
     sourceId: Type.Optional(Id),
-    platform: Type.Optional(Type.Union([Type.Literal("reddit"), Type.Literal("x"), Type.Literal("bluesky")])),
+    platform: Type.Optional(Type.Union([Type.Literal("reddit"), Type.Literal("x")])),
     targetType: Type.Optional(Type.Union([Type.Literal("community"), Type.Literal("account"), Type.Literal("search")])),
     targetValue: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
     from: DateTime,

@@ -24,13 +24,15 @@ function computeNextScheduleInterval(
 ) {
   const cadence = schedule.cadenceSeconds ?? 3600;
   const previous = schedule.intervalSeconds ?? cadence;
-  // AppView cursors point into account history, even for a quiet recent window.
-  // A bounded snapshot must not halve the interval on every scheduled run.
-  if (!page.exhausted && (job.provider === "feed" || job.provider === "bluesky_appview")) return cadence;
+  if (!page.exhausted && job.provider === "feed") return cadence;
   if (page.warning || job.provider === "newsnow") return cadence;
+  // A bounded paid sample stays partial even when all purchased rows were read.
+  if (job.provider === "kaix") {
+    return job.records_inserted + addedCount ? cadence : Math.min(Math.max(cadence, 86400), Math.ceil(previous * 1.5));
+  }
   if (!page.exhausted) return Math.max(120, Math.floor(previous / 2));
   if (page.notModified || job.records_inserted + addedCount === 0) {
-    if (job.provider === "feed" || job.provider === "bluesky_appview") return Math.min(Math.max(cadence, 86400), Math.ceil(previous * 1.5));
+    if (job.provider === "feed") return Math.min(Math.max(cadence, 86400), Math.ceil(previous * 1.5));
     return Math.min(Math.max(cadence, 14400), Math.ceil(previous * 1.25));
   }
   return cadence;
@@ -312,6 +314,17 @@ async function commitCollectedPage(
     } : {}),
   });
 
+  const progress = {
+    committedAt,
+    lastInsertedAt: added ? committedAt : current.result_summary?.lastInsertedAt ?? null,
+    observedFrom: current.result_summary?.observedFrom ?? null,
+    observedTo: current.result_summary?.observedTo ?? null,
+  };
+  for (const { publishedAt } of acceptedItems) {
+    if (!publishedAt) continue;
+    if (!progress.observedFrom || publishedAt < progress.observedFrom) progress.observedFrom = publishedAt;
+    if (!progress.observedTo || publishedAt > progress.observedTo) progress.observedTo = publishedAt;
+  }
   const chunkState = page.runChunk?.state;
   if (page.runChunk && (!chunkState || typeof chunkState !== "object" || Array.isArray(chunkState)))
     fail(422, "Invalid collection chunk state");
@@ -325,6 +338,7 @@ async function commitCollectedPage(
     : null;
   if (page.runChunk?.hasMore) {
     const chunkSummary = {
+      ...progress,
       ...(page.warning ? { warning: page.warning } : {}),
       ...(page.creditsUsed !== undefined ? { creditsUsed: page.creditsUsed } : {}),
       stopReason: "in_progress_chunk",
@@ -374,6 +388,7 @@ async function commitCollectedPage(
               : "partial_or_unknown";
 
   const summary = {
+    ...progress,
     ...(runFailure || page.warning ? { warning: runFailure ?? page.warning ?? undefined } : {}),
     ...(page.creditsUsed !== undefined ? { creditsUsed: page.creditsUsed } : {}),
     stopReason,
@@ -397,12 +412,13 @@ async function commitCollectedPage(
       committedState ? JSON.stringify(committedState) : null, runFailure],
   );
   const interval = computeNextScheduleInterval(job, finishingSource.schedule, page, counts.added);
-  const advanceCursor = scheduled && job.operation !== "hydrate" &&
-    !runFailure && page.exhausted;
+  // incremental_to tracks the scheduled scan, not upstream completeness.
+  const advanceCursor = scheduled && job.operation !== "hydrate" && !nextPage &&
+    !runFailure && (page.exhausted || job.provider === "kaix");
   const updateSchedule = scheduled && !nextPage && finishingSource.schedule.enabled && finishingSource.state === "active";
   await client.query(
     `UPDATE collection_source SET last_checked_at=now(),coverage='partial',
-      last_success_at=CASE WHEN $13::text IS NOT NULL THEN last_success_at ELSE now() END,
+      last_success_at=CASE WHEN $13::text IS NOT NULL OR $14 THEN last_success_at ELSE now() END,
       incremental_to=CASE WHEN $3 THEN GREATEST(incremental_to,$2) ELSE incremental_to END,
       next_due_at=CASE WHEN $5 THEN now()+make_interval(secs => $6) ELSE next_due_at END,
       schedule=CASE WHEN $5 THEN schedule||jsonb_build_object('intervalSeconds',$6::int) ELSE schedule END,
@@ -420,7 +436,7 @@ async function commitCollectedPage(
     [
       source.id, job.to_at, advanceCursor, page.notModified ?? false, updateSchedule, interval,
       page.httpEtag ?? null, page.httpLastModified ?? null, elapsedMs, !page.exhausted,
-      page.runChunk ? runProcessed : page.items.length, page.runChunk ? runInserted : counts.added, runFailure,
+      page.runChunk ? runProcessed : page.items.length, page.runChunk ? runInserted : counts.added, runFailure, nextPage,
     ],
   );
   if (!nextPage) await notifyChannel(client, "research_tasks_ready");

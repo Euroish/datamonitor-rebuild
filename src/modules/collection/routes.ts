@@ -181,7 +181,7 @@ export async function collectionRoutes(
     for (const id of ids) assertSource(actor, id);
     const to = new Date().toISOString();
     const from = new Date(Date.parse(to.slice(0, 10)) - (Number(request.query.days) - 1) * 86400000).toISOString();
-    const [daily, scheduled] = await Promise.all([
+    const [daily, scheduled, progress] = await Promise.all([
       sourceDiscoveryDays(pool, actor, ids, from, to, contentVisibility(actor)),
       pool.query<SourceCoverage["scheduled"][number]>(
         `SELECT DISTINCT ON (collection_source_id) collection_source_id AS "sourceId", status,
@@ -190,8 +190,45 @@ export async function collectionRoutes(
          FROM source_collection_job WHERE collection_source_id=ANY($1::uuid[])
            AND purpose='scheduled' AND operation='radar'
          ORDER BY collection_source_id,created_at DESC,id DESC`, [ids]),
+      pool.query<SourceCoverage["progress"][number]>(
+        `WITH runs AS (
+          SELECT j.collection_source_id AS source_id,j.id,j.provider,j.created_at,j.finished_at,j.status,
+            j.records_inserted,j.records_updated,j.records_processed,j.result_summary,j.coverage,
+            j.provider_state->>'phase' AS phase,
+            CASE WHEN j.purpose='refresh' THEN 'metrics' WHEN j.operation='hydrate' THEN 'comments'
+              WHEN j.purpose='scheduled' THEN 'scheduled' ELSE 'discovery' END AS lane,
+            CASE WHEN j.operation='radar' AND j.provider=cs.primary_provider AND j.status='succeeded'
+              AND (j.purpose<>'scheduled' OR j.exhausted OR j.provider='kaix')
+              AND NOT (j.request_json ?| ARRAY['queryHints','projectId']) AND j.to_at<=now()
+              THEN j.to_at - make_interval(secs => COALESCE((cs.schedule->>'overlapSeconds')::int,300)) END AS resume_from
+          FROM source_collection_job j JOIN collection_source cs ON cs.id=j.collection_source_id
+          WHERE j.collection_source_id=ANY($1::uuid[]) AND j.purpose<>'ingest'
+            AND ($2 OR j.purpose='scheduled' OR (j.requested_by_user_id=$3 AND j.requested_by_client_kind='browser'))
+        ), ranked AS (
+          SELECT *, row_number() OVER (PARTITION BY source_id,lane ORDER BY created_at DESC,id DESC) AS rn,
+            count(*) FILTER (WHERE status<>'succeeded' OR records_inserted>0)
+              OVER (PARTITION BY source_id,lane ORDER BY created_at DESC,id DESC) AS breaks
+          FROM runs
+        ), history AS (
+          SELECT source_id,lane,max(finished_at) FILTER (WHERE status='succeeded') AS success,
+            max(COALESCE((result_summary->>'lastInsertedAt')::timestamptz,finished_at)) FILTER (WHERE records_inserted>0) AS added,
+            count(*) FILTER (WHERE breaks=0)::int AS zeros,max(resume_from) AS resume,
+            bool_or(phase='unknown') AS unresolved
+          FROM ranked GROUP BY source_id,lane
+        )
+        SELECT source_id AS "sourceId",lane,id AS "jobId",status,provider,created_at AS "createdAt",
+          success AS "lastSuccessAt",added AS "lastInsertedAt",zeros AS "zeroNewRuns",
+          result_summary->>'committedAt' AS "committedAt",coverage,
+          COALESCE(unresolved,false) AS "pendingReconciliation",
+          CASE WHEN phase='unknown' THEN 'reconciliation_required' WHEN status IN ('failed','cancelled') THEN status
+            ELSE result_summary->>'stopReason' END AS "stopReason",
+          CASE WHEN status='succeeded' AND NOT COALESCE(unresolved,false) AND resume_from IS NOT NULL THEN resume END AS "nextFrom",
+          records_inserted AS inserted,records_updated AS updated,records_processed-records_inserted-records_updated AS unchanged,
+          result_summary#>'{accounting,duplicatesSkipped}' AS "duplicatesSkipped"
+        FROM ranked JOIN history USING(source_id,lane) WHERE rn=1 ORDER BY source_id,lane`,
+        [ids, actor.role !== "viewer", actor.userId]),
     ]);
-    return { from, to, daily, scheduled: scheduled.rows };
+    return { from, to, daily, scheduled: scheduled.rows, progress: progress.rows };
   });
   api.get(
     "/v1/sources/budgets",

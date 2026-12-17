@@ -5,7 +5,6 @@ import { buildApp } from "../../apps/api/src/app";
 import { bootstrapOwner } from "../../src/modules/access/sql";
 import { pruneCollectionJobs, startWorker, workOnce } from "../../src/modules/collection/dispatch";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
-import { BlueskyAppViewContentConnector } from "../../src/connectors/bluesky/bluesky-appview-content.connector";
 import { scheduleDueSourcesOnce } from "../../src/modules/collection/schedule";
 import { authorizeScheduledSourceDispatch } from "../../src/modules/intelligence/index";
 import { webSource } from "../../src/connectors/web/sources";
@@ -21,9 +20,11 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
     UPDATE source_billing_price SET fixed_upper=1.25,platform_overhead_upper=0.25,batch_only=true WHERE provider='kaix'`);
   const caps: string[] = [];
   const kaix = new KaixContentConnector({networkEnabled:true,apiToken:"synthetic-token"}, async (url,init) => {
-    if (init?.method !== "POST") return Response.json([]);
+    if (init?.method !== "POST") return Response.json(caps.length === 2 ? [{
+      type: "post", id: "example", subreddit: "space", createdUtc: Date.now()/1000-600, title: "Example", numComments: 3,
+    }] : []);
     caps.push(new URL(String(url)).searchParams.get("maxTotalChargeUsd")!);
-    return Response.json({data:{id:"sampleRun",defaultDatasetId:"sampleData",status:"SUCCEEDED"}});
+    return Response.json({data:{id:"sampleRun"+caps.length,defaultDatasetId:"sampleData",status:"SUCCEEDED"}});
   });
   const app = await buildApp({ pool:db.pool, sessionSecret:"owner-purchase-".repeat(3),origin,secureCookies:false,providers:[kaix] });
   t.after(() => app.close());
@@ -79,6 +80,26 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   assert.deepEqual((await db.pool.query(`SELECT j.max_pages,b.limit_usd FROM source_collection_job j
     JOIN source_purchase_batch b ON b.id=j.purchase_batch_id WHERE j.id=$1`, [accepted.json().jobId])).rows,
     [{ max_pages: 21, limit_usd: "26.250000" }]);
+
+  const id = accepted.json().jobId;
+  await db.pool.query("UPDATE source_billing_account SET daily_limit=2.5 WHERE account='apify'");
+  const tick = async () => {
+    await db.pool.query("UPDATE source_collection_job SET next_run_at=now() WHERE id=$1", [id]);
+    assert.equal(await workOnce(db.pool, [kaix]), true);
+  };
+  await tick(); await tick(); await tick();
+  const resume = (acknowledgePotentialCharge: boolean) => app.inject({ method: "POST", url: "/v1/source-jobs/"+id+"/continue",
+    headers, payload: { acknowledgePotentialCharge } });
+  assert.equal((await resume(true)).statusCode, 409);
+  await db.pool.query("UPDATE source_purchase_receipt SET actual=0.1,settlement_reference='invoice' WHERE job_id IN ($1,$2)", [id,a.json().jobId]);
+  assert.equal((await resume(false)).statusCode, 409);
+  const resumed = await resume(true);
+  assert.equal(resumed.statusCode, 200, resumed.body);
+  await tick(); await tick();
+  const row = (await db.pool.query("SELECT status,provider_state FROM source_collection_job WHERE id=$1", [id])).rows[0];
+  assert.equal(row.status, "succeeded");
+  assert.equal(row.provider_state.completedRuns[0].runId, "sampleRun2");
+  assert.equal(caps.length, 3);
 });
 
 test("PG16 stages share one batch, reserve per Run, and do not replay an uncertain hydration", async (t) => {
@@ -173,6 +194,12 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
   const [summary] = recent.json().jobs;
   assert.deepEqual([summary.acceptedPosts, summary.acceptedComments], [251, 2]);
   assert.deepEqual(summary.commentSample, { requested: 2, covered: 2 });
+  assert.deepEqual([summary.eligibleText, summary.duplicatesSkipped, summary.uniqueItems], [253, 1, 253]);
+  const coverage = await app.inject({ url: "/v1/sources/coverage?days=7&ids="+summary.sourceId, headers });
+  assert.equal(coverage.statusCode, 200, coverage.body);
+  const [progress] = coverage.json().progress;
+  assert.equal(progress.nextFrom, new Date(to.getTime()-300000).toISOString());
+  assert.equal(progress.inserted, 253);
   assert.equal((await job()).result_summary.accounting.duplicatesSkipped, 1);
   assert.equal((await job()).coverage, "partial");
   assert.deepEqual((await job()).provider_state.completedRuns.map((run: { runId: string }) => run.runId), ["run1", "run2"]);
@@ -267,14 +294,6 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
       ]);
     },
   );
-  let safeRequests = 0;
-  const safeProvider = new BlueskyAppViewContentConnector({
-    networkEnabled: true,
-    fetcher: async () => {
-      safeRequests++;
-      return new Response("rate limited", { status: 429 });
-    },
-  });
   const feedUrl = "https://fixture.example/atom";
   const listUrl = "https://fixture.example/releases";
   const jsonUrl = "https://fixture.example/api/releases";
@@ -300,7 +319,7 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
     sessionSecret: "synthetic-secret-".repeat(3),
     origin,
     secureCookies: false,
-    providers: [connector, safeProvider, feed],
+    providers: [connector, feed],
   });
   await app.ready();
   t.after(() => app.close());
@@ -498,104 +517,6 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
   const reconciledCrash = await app.inject({ method: "POST", url: `/v1/source-jobs/${crashedJob}/reconcile`,
     headers, payload: { confirmedRemoteTerminal: true } });
   assert.equal(reconciledCrash.statusCode, 200, reconciledCrash.body);
-  const safeSource = await app.inject({
-    method: "POST",
-    url: "/v1/sources",
-    headers,
-    payload: {
-      platform: "bluesky",
-      primaryProvider: "bluesky_appview",
-      deliveryMode: "pull",
-      label: "Safe reads",
-      contentKind: "post",
-      target: { type: "account", account: "fixture.bsky.social" },
-    },
-  });
-  assert.equal(safeSource.statusCode, 200, safeSource.body);
-  const safeId = safeSource.json().source.id;
-  const safeJob = await app.inject({
-    method: "POST",
-    url: `/v1/sources/${safeId}/collect`,
-    headers: { ...headers, "idempotency-key": randomUUID() },
-    payload: {
-      from: new Date(Date.now() - 86400000).toISOString(),
-      to: now,
-      limit: 5,
-    },
-  });
-  assert.equal(safeJob.statusCode, 200, safeJob.body);
-  for (let i = 0; i < 2; i++) {
-    await wake();
-    await workOnce(db.pool, [safeProvider]);
-  }
-  assert.equal(safeRequests, 0);
-  await db.pool.query(
-    "UPDATE source_provider_budget SET enabled=TRUE,daily_requests=10,monthly_requests=10,daily_resources=100,monthly_resources=100 WHERE provider='bluesky_appview'",
-  );
-  for (let i = 0; i < 4; i++) {
-    await wake();
-    await workOnce(db.pool, [safeProvider]);
-  }
-  assert.equal(
-    safeRequests,
-    3,
-    "Budget deferrals do not consume request attempts and safe transient reads stop at three",
-  );
-  const safeResult = (
-    await db.pool.query(
-      `SELECT j.status,j.page_request_attempts,cs.automatic_collection_blocked
-       FROM source_collection_job j JOIN collection_source cs ON cs.id=j.collection_source_id WHERE j.id=$1`,
-      [safeJob.json().jobId],
-    )
-  ).rows[0];
-  assert.equal(safeResult.status, "failed");
-  assert.equal(safeResult.page_request_attempts, 3);
-  assert.equal(safeResult.automatic_collection_blocked, false);
-  await t.test("AppView pages manual windows without accelerating scheduled history scans", async () => {
-    const paged = new BlueskyAppViewContentConnector({ networkEnabled: true, fetcher: async (url) => {
-      const next = new URL(String(url)).searchParams.get("cursor");
-      const post = { uri: "at://did:plc:fixture/app.bsky.feed.post/abc",
-        author: { did: "did:plc:fixture", handle: "fixture.bsky.social" },
-        record: { $type: "app.bsky.feed.post", text: "Test post", createdAt: new Date(Date.parse(now) - 60000).toISOString() } };
-      return Response.json({ feed: [{ post }], cursor: next ? "older" : "next" });
-    } });
-    await db.pool.query(`UPDATE source_provider_budget SET daily_resources=500,monthly_resources=500,minimum_interval_ms=0
-      WHERE provider='bluesky_appview'`);
-    const payload = { sourceId: safeId, from: new Date(Date.parse(now) - 86400000).toISOString(), to: now, limit: 101 };
-    const preview = await app.inject({ method: "POST", url: "/v1/research/collection-plans/preview", headers, payload });
-    assert.equal(preview.json().estimate.requests, 2, preview.body);
-    const run = await app.inject({ method: "POST", url: "/v1/research/collection-plans/collect",
-      headers: { ...headers, "idempotency-key": randomUUID() }, payload });
-    assert.equal(run.statusCode, 200, run.body);
-    for (let i = 0; i < 2; i++) await workOnce(db.pool, [paged]);
-    const { rows: [manual] } = await db.pool.query("SELECT status,request_count,records_processed FROM source_collection_job WHERE id=$1", [run.json().jobId]);
-    assert.deepEqual(manual, { status: "succeeded", request_count: 2, records_processed: 1 });
-    const job = (await app.inject({ url: '/v1/source-jobs/recent?jobId=' + run.json().jobId, headers })).json().jobs[0];
-    const batch = (await app.inject({ url: '/v1/batches?jobId=' + run.json().jobId, headers })).json().batches[0];
-    assert.equal(job.pagesCommitted, 2);
-    assert.equal(job.rawScanned, 2);
-    assert.equal(batch.jobStatus, 'succeeded');
-    assert.equal(batch.from, payload.from);
-    assert.equal(batch.id, job.batchId);
-    assert.equal(batch.itemCount, 1);
-    await db.pool.query(`UPDATE collection_source SET next_due_at=now(),
-      schedule='{"enabled":true,"cadenceSeconds":14400,"intervalSeconds":120,"maxPages":1}' WHERE id=$1`, [safeId]);
-    const automation = async () => (await app.inject({ url: '/v1/sources', headers })).json()
-      .sources.find((s: { id: string }) => s.id === safeId).automation;
-    await db.pool.query(`INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state,enabled_providers,automatic_enabled,automatic_source_ids)
-      VALUES('unified-collection',now(),now(),'active','{bluesky_appview}',true,'{}')`);
-    assert.deepEqual(await automation(), { status: "excluded", lastSuccessAt: null, lastNonemptyAt: null });
-    assert.equal((await scheduleDueSourcesOnce(db.pool, [paged], [])).enqueuedCount, 0);
-    await db.pool.query("UPDATE source_worker_heartbeat SET automatic_source_ids=ARRAY[$1::uuid]", [safeId]);
-    await scheduleDueSourcesOnce(db.pool, [paged], [safeId]);
-    await workOnce(db.pool, [paged]);
-    const { rows: [after] } = await db.pool.query("SELECT schedule,incremental_to FROM collection_source WHERE id=$1", [safeId]);
-    assert.equal((await automation()).status, "scheduled");
-    assert.ok((await automation()).lastNonemptyAt);
-    await db.pool.query("DELETE FROM source_worker_heartbeat WHERE id='unified-collection'");
-    assert.equal(after.schedule.intervalSeconds, 14400);
-    assert.equal(after.incremental_to, null);
-  });
   await t.test("project hydration queues the selected root and preserves the discovery watermark", async () => {
     const project = await app.inject({
       method: "POST", url: "/v1/projects", headers,
@@ -766,7 +687,7 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
       payload: { from: new Date(Date.now() - 86400000).toISOString(), to: new Date().toISOString(), limit: 2 },
     });
     assert.equal(job.statusCode, 200, job.body);
-    assert.equal(await workOnce(db.pool, [connector, safeProvider, feed]), true);
+    assert.equal(await workOnce(db.pool, [connector, feed]), true);
     const stored = await app.inject({ url: `/v1/content?sourceId=${id}`, headers });
     assert.equal(stored.statusCode, 200, stored.body);
     assert.deepEqual(stored.json().items.map(({ title }: { title: string }) => title), ["开源算力工具", "JSON result"]);

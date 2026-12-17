@@ -80,7 +80,27 @@ export async function jobRoutes(
          j.records_processed AS "recordsProcessed", j.records_inserted AS "recordsInserted",
          j.records_updated AS "recordsUpdated", j.request_count AS "requestCount",
          j.request_duration_ms AS "requestDurationMs", j.error,
-         j.result_summary->>'stopReason' AS "stopReason", j.pages_committed AS "pagesCommitted",
+         CASE WHEN j.provider_state->>'phase'='unknown' THEN 'reconciliation_required'
+              WHEN j.status IN ('failed','cancelled') THEN j.status
+              ELSE j.result_summary->>'stopReason' END AS "stopReason",
+         j.from_at AS "from", j.to_at AS "to", j.exhausted,
+         j.result_summary->>'committedAt' AS "committedAt",
+         j.result_summary->>'observedFrom' AS "observedFrom", j.result_summary->>'observedTo' AS "observedTo",
+         j.provider_state->'datasetOffset' AS "datasetOffset",
+         j.result_summary->'accounting'->'filteredOutOfWindow' AS "filteredOutOfWindow",
+         j.result_summary->'accounting'->'duplicatesSkipped' AS "duplicatesSkipped",
+         j.result_summary->'accounting'->'overflowCount' AS "overflowCount",
+         j.records_processed-j.records_inserted-j.records_updated AS unchanged,
+         CASE WHEN cb.discarded_at IS NULL THEN cb.item_count END AS "uniqueItems",
+         CASE WHEN cb.discarded_at IS NULL AND cb.id IS NOT NULL AND $10::uuid IS NOT NULL THEN (
+           SELECT count(*)::int FROM collection_batch_item i JOIN content c ON c.id=i.content_id
+           WHERE i.batch_id=cb.id AND c.availability='available' AND c.eligible_text
+         ) END AS "eligibleText",
+         CASE WHEN $11 THEN (SELECT jsonb_agg(totals) FROM (
+           SELECT unit, sum(actual)::text AS settled, count(*) FILTER (WHERE actual IS NULL)::int AS pending
+           FROM source_purchase_receipt WHERE job_id=j.id GROUP BY unit ORDER BY unit
+         ) totals) END AS charges,
+         j.pages_committed AS "pagesCommitted",
          j.result_summary->'accounting'->'rawScanned' AS "rawScanned",
          j.result_summary->'accounting'->'commentSample' AS "commentSample",
          CASE WHEN j.provider='kaix' AND j.purpose='collect' AND cs.content_kind='post'
@@ -115,6 +135,7 @@ export async function jobRoutes(
         projectId ?? null,
         batchIds,
         request.query.jobId ?? null,
+        isAdmin && actor.clientKind === "browser",
       ],
     );
     const emails = isAdmin
@@ -290,10 +311,24 @@ export async function jobRoutes(
               )
             )
               fail(409, "Job cannot be resumed in its current state");
-            if (
-              action === "continue" &&
-              !["running", "reading"].includes(phase)
-            )
+            // Between paid pages there is no current Run. Only the original buyer can
+            // explicitly authorize the next unstarted page after settling prior receipts.
+            const actor = request.actor!;
+            const nextStage = action === "continue" && request.body.acknowledgePotentialCharge === true &&
+              job.provider === "kaix" && job.status === "cancelled" && job.purpose === "collect" &&
+              !phase && !job.provider_run_id && !job.provider_state.runId && job.checkpoint?.phase === "hydrate_comments" &&
+              job.pages_committed > 0 && job.pages_committed < job.max_pages &&
+              job.provider_state.completedRuns?.length === job.pages_committed &&
+              actor.userId === job.requested_by_user_id && actor.clientKind === job.requested_by_client_kind &&
+              (actor.clientKind === "machine" ? job.purchase_batch_id === actor.sessionId :
+                actor.role === "owner" && job.purchase_batch_id === job.id && job.request_json.approval?.sourceRevision === source.revision);
+            if (nextStage) {
+              const { rows: [ledger] } = await client.query(
+                `SELECT count(*)::int AS settled FROM source_purchase_receipt
+                 WHERE job_id=$1 AND purchase_batch_id=$2 AND actual IS NOT NULL`, [job.id, job.purchase_batch_id]);
+              if (ledger.settled !== job.request_count) fail(409, "Settle previous purchases before advancing the batch");
+            }
+            if (action === "continue" && !nextStage && !["running", "reading"].includes(phase))
               fail(409, "No persisted run to continue");
             if (unresolved)
               fail(409, "Reconcile the unknown paid run before retrying");
@@ -302,7 +337,7 @@ export async function jobRoutes(
               fail(409, "A hydration for this post is already active or awaiting recovery");
             }
             const resume = ["running", "reading"].includes(phase);
-            if (!resume && (phase === "resolved" || job.provider_run_id || job.provider_state.runId ||
+            if (!resume && !nextStage && (phase === "resolved" || job.provider_run_id || job.provider_state.runId ||
                 (Array.isArray(job.provider_state.completedRuns) && job.provider_state.completedRuns.length)))
               fail(409, "Create a new job for a new paid run; this receipt is retained");
             if (!resume && (await client.query(
@@ -323,7 +358,7 @@ export async function jobRoutes(
           next_run_at=NOW(),lease_token=NULL,lease_until=NULL,finished_at=NULL,error=NULL,page_request_attempts=CASE WHEN $4 THEN page_request_attempts ELSE 0 END WHERE id=$1`,
               [
                 job.id,
-                resume ? job.provider_state : {},
+                resume || nextStage ? job.provider_state : {},
                 resume ? job.provider_run_id : null,
                 resume,
               ],

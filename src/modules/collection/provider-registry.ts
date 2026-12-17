@@ -58,16 +58,6 @@ const BUILTIN_PROVIDER_META: Readonly<Record<string, ProviderExecutionMeta>> = {
     timeWindowFilterMode: "native",
     primaryTargetCapped: true,
   },
-  bluesky_appview: {
-    executionFamily: "http_paged",
-    credentialVendor: null,
-    capacityGroup: null,
-    supportsRunReconcile: false,
-    deferDatasetRead: false,
-    budgetedSocial: false,
-    timeWindowFilterMode: "post_filter",
-    primaryTargetCapped: true,
-  },
   feed: {
     executionFamily: "feed",
     credentialVendor: null,

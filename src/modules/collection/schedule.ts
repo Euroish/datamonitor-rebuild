@@ -40,7 +40,7 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
           now() - make_interval(hours => COALESCE((cs.schedule->>'initialLookbackHours')::int,24))),
           now() - CASE WHEN cs.incremental_to IS NULL
             THEN make_interval(hours => COALESCE((cs.schedule->>'initialLookbackHours')::int,24))
-            WHEN cs.primary_provider='feed' AND cs.schedule->>'maxCatchupHours' IS NULL
+            WHEN cs.primary_provider IN ('feed','kaix') AND cs.schedule->>'maxCatchupHours' IS NULL
             THEN GREATEST(interval '6 hours', make_interval(secs =>
               COALESCE((cs.schedule->>'intervalSeconds')::int,(cs.schedule->>'cadenceSeconds')::int,3600)
               + COALESCE((cs.schedule->>'overlapSeconds')::int,300) + 300))
