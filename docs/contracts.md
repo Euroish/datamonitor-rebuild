@@ -111,6 +111,7 @@
 - overview/posts 支持 days 或成对 from/to，最长 90 天。概览默认 14 天，帖子默认 30 天。Rollup 当前仅约 30/14 天，读时可能补算边界或扫描全窗。
 - KPI 当前 posts 为帖子数、comments 为平台 metric_comments 累计、totalEngagement 为带权热度。已查询前窗但 previous 固定 null，coverage.previousWindowCoverage 固定 unknown。`deltaPct` 算式为比率，消费者需乘 100。
 - `GET /explore/overview` 读取 baseline30。社区目录支持 search/after/limit。登录后默认按直接采集的社区目标及其可见发现记录列目录。`view=historical` 单列历史提及。匿名目录走公开投影。
+- 授权社区目录可传 `summary=true` 读取轻量整页摘要，省略时保留 `overview`。窗口使用 `window=7d|30d|90d`（默认 30d），或互斥的成对 `from/to`（最多 90 天）；`timeBasis=published|published_at_or_first_seen` 默认 published。响应 `window` 固定绝对 UTC 半开窗。各项 `summary` 给出可用去重新帖 `postCount`、可读评论 `commentCount`、分别的 `latestPostPublishedAt/latestCommentPublishedAt`、同窗代表帖 `representativePost:{id,title}|null` 和稀疏 UTC `trend:[{day,postCount}]`；无帖日保留空白。计数、标题与趋势使用同一来源/批次/monitor 权限交集，`collectionState` 和 `nextCursor` 保留。匿名请求继续使用公开投影与原结构。
 - Worker 维护 180 天日桶、14 天 6h 桶与固定窗快照。内容、discovery 和 ACL 变动持久失效；前后日期分别标脏。回填分批恢复。读请求返回 not_ready/backfill_pending 或 input_changed；GET 保持只读。
 - 固定窗 total/authors/p90/facets/前窗计数覆盖完整授权 Scope。7 天曲线用 6h，30/90 天用日桶。summary、趋势与分面附 evidenceRef；统计证据分页覆盖完整 Scope，输入变更返回 409。主题、情绪与痛点按 500 条分层输入预计算，返回独立覆盖、方法、证据与 analysisFreshness。
 - 自动社区补评论选最近 7 天平台评论数高于 P80 的帖子，优先选同源可见评论样本最少的讨论串。已有可读正文样本达到 15 条或平台报数时跳过，单次最多取 Top 15。补采活动去重、未决费用锁、已知 Run 续读保持生效；纯读不水合。手动回填保留定时扫描游标。

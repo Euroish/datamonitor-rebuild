@@ -221,6 +221,10 @@ export const AuthorProfileQuery = Type.Object({
 }, { additionalProperties: false });
 
 export const CommunityListQuery = Type.Object({
+  summary: Type.Optional(Type.Boolean()),
+  from: Type.Optional(Type.String({ format: 'date-time' })),
+  to: Type.Optional(Type.String({ format: 'date-time' })),
+  timeBasis: Type.Optional(Type.Union([Type.Literal('published'), Type.Literal('published_at_or_first_seen')])),
   view: Type.Optional(Type.Union([Type.Literal('direct'),Type.Literal('historical')])),
   search: Type.Optional(Type.String({maxLength:80})),
   after: Type.Optional(Type.String({maxLength:80})),

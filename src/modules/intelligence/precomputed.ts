@@ -2,6 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { Actor } from '../../../packages/contracts/src/access';
 import type { Scope } from '../../../packages/contracts/src/analytics-scope';
+import type { Static } from '@sinclair/typebox';
+import type { CommunityListQuery } from '../../../packages/contracts/src/intelligence';
+import type { CommunityDirectory, CommunityDirectorySummary } from '../../../packages/contracts/src/community';
 import { getUserRoleStatus } from '../access/index';
 import { automaticRestriction, readAutomaticCollectionPolicy, contentVisibility } from '../collection/index';
 import { compileAnalyticsScope, compileContentFilter, contentSourceTables } from '../content/index';
@@ -219,7 +222,23 @@ export async function loadPrecomputedEvidenceScope(db:PoolClient,actor:Actor,sna
   return {principal,scope:snapshot.response_json.resolvedScope};
 }
 
-export async function readCommunityDirectory(pool:Pool,actor:Actor,input:{search?:string;after?:string;limit?:number;days?:number;monitorId?:string;view?:'direct'|'historical'}){
+type DirectoryInput = Static<typeof CommunityListQuery>;
+
+export function communityDirectoryWindow(input: DirectoryInput) {
+  if ((input.from || input.to) && (!input.summary || !input.from || !input.to || input.window || input.days))
+    fail(422,'Use summary=true and from/to alone for an absolute directory window');
+  if (input.timeBasis && !input.summary) fail(422,'Use summary=true with a directory clock');
+  const to = input.to ? new Date(input.to).getTime() : Date.now();
+  const from = input.from ? new Date(input.from).getTime() : to - (input.window ? Number(input.window.slice(0,-1)) : input.days ?? 30)*86400000;
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to-from > 90*86400000)
+    fail(422,'Use a directory window of up to 90 days');
+  return {from:new Date(from).toISOString(),to:new Date(to).toISOString(),timeBasis:input.timeBasis ?? 'published' as const};
+}
+
+export async function readCommunityDirectory(pool:Pool,actor:Actor,input:DirectoryInput & {summary:true}):Promise<CommunityDirectory>;
+export async function readCommunityDirectory(pool:Pool,actor:Actor,input:DirectoryInput):Promise<CommunityDirectory | {items:{subreddit:string;collectionState:string;overview:Record<string,unknown>}[];nextCursor:string|null}>;
+export async function readCommunityDirectory(pool:Pool,actor:Actor,input:DirectoryInput){
+  const range=communityDirectoryWindow(input);
   const monitor=input.monitorId?await loadMonitor(pool,actor,input.monitorId):undefined;
   const sourceIds=monitor?.sourceIds;
   const filter=monitor?.monitor.config.bindingMode==='bind_existing'?{communities:monitor.monitor.config.subreddits}:{};
@@ -249,7 +268,52 @@ export async function readCommunityDirectory(pool:Pool,actor:Actor,input:{search
       ORDER BY subreddit LIMIT $${values.length}`,values);
   const selected=rows.slice(0,input.limit??100);
   const states=await communityCollectionStates(pool,actor,selected.map(r=>r.subreddit));
-  return {items:await Promise.all(selected.map(async r=>({subreddit:r.subreddit,collectionState:states.get(r.subreddit)??'historical',overview:await readPrecomputedOverview(pool,actor,'community',r.subreddit,input.days??30)}))),nextCursor:rows.length>selected.length?selected.at(-1)!.subreddit:null};
+  const nextCursor=rows.length>selected.length?selected.at(-1)!.subreddit:null;
+  if(input.summary){
+    const scope=compileContentFilter(actor,{...filter,platform:'reddit',kinds:['post','comment'],availableOnly:true,timeBasis:range.timeBasis},sourceIds,{},false,contentVisibility(actor));
+    const bind=(value:unknown)=>'$'+scope.values.push(value);
+    const names=bind(selected.map(r=>r.subreddit)),from=bind(range.from),to=bind(range.to);
+    const {rows:summaries}=await pool.query<{subreddit:string;summary:CommunityDirectorySummary}>(`WITH sample AS MATERIALIZED (
+      SELECT c.id,lower(c.community_name) subreddit,c.kind,c.title,c.created_at_source,${scope.timeExpression} ts,c.engagement_score,c.velocity_score
+      FROM ${contentSourceTables} WHERE ${scope.text} AND lower(c.community_name)=ANY(${names}::text[])
+        AND ${scope.timeExpression}>=${from}::timestamptz AND ${scope.timeExpression}<${to}::timestamptz
+    ), daily AS (
+      SELECT subreddit,(ts AT TIME ZONE 'UTC')::date AS day,count(*)::int count FROM sample WHERE kind='post' GROUP BY 1,2
+    ), ranked AS (
+      SELECT *,row_number() OVER(PARTITION BY subreddit ORDER BY engagement_score+0.5*velocity_score DESC,ts DESC,id) pos
+      FROM sample WHERE kind='post'
+    ) SELECT subreddit,jsonb_build_object('postCount',count(*) FILTER(WHERE kind='post'),
+      'commentCount',count(*) FILTER(WHERE kind='comment'),
+      'latestPostPublishedAt',max(created_at_source) FILTER(WHERE kind='post'),
+      'latestCommentPublishedAt',max(created_at_source) FILTER(WHERE kind='comment'),
+      'representativePost',(SELECT jsonb_build_object('id',r.id,'title',r.title) FROM ranked r WHERE r.subreddit=s.subreddit AND pos=1),
+      'trend',ARRAY(SELECT jsonb_build_object('day',day,'postCount',count) FROM daily d WHERE d.subreddit=s.subreddit ORDER BY day)) summary
+      FROM sample s GROUP BY subreddit`,scope.values);
+    const byName=new Map(summaries.map(r=>[r.subreddit,r.summary]));
+    return {window:range,items:selected.map(r=>({subreddit:r.subreddit,collectionState:states.get(r.subreddit)??'historical',
+      summary:byName.get(r.subreddit)??{postCount:0,commentCount:0,latestPostPublishedAt:null,latestCommentPublishedAt:null,representativePost:null,trend:[]}})),nextCursor};
+  }
+  const days=input.window?Number(input.window.slice(0,-1)):input.days??30;
+  if(![7,30,90].includes(days))fail(422,'Precomputed windows are 7, 30 or 90 days');
+  // Fetch all snapshots in one query. Authenticated readers retain their audience/restriction response.
+  const overviews=new Map<string,Record<string,unknown>>();
+  if(actor.allowedSourceIds===null && actor.userId===GUEST && selected.length){
+    const {rows:snapshots}=await pool.query<{subject:string;response_json:Record<string,unknown>;safe_revision:boolean;acl_revision:string;current_acl:string;revision:string;current_revision:string}>(`
+      SELECT s.subject,i.response_json,i.revision,i.acl_revision,s.revision current_revision,
+        i.revision>=s.minimum_read_revision safe_revision,a.revision current_acl
+      FROM intel_precompute_scope s JOIN intel_insight_snapshot i ON i.scope_key=s.key CROSS JOIN intel_precompute_acl a
+      WHERE s.audience_id IS NULL AND s.kind='community' AND s.subject=ANY($1::text[]) AND i.window_days=$2`,[selected.map(r=>r.subreddit),days]);
+    for(const s of snapshots){
+      const key=scopeKey(null,'community',s.subject);
+      overviews.set(s.subject,String(s.acl_revision)!==String(s.current_acl)||!s.safe_revision
+        ? {schemaVersion:'analytics-v3',scopeKey:key,scopeCoverage:{state:'not_ready',counts:null,reasonCode:'input_changed'},freshness:{state:'not_ready',generatedAt:null},modules:[]}
+        : String(s.revision)!==String(s.current_revision)?{...s.response_json,freshness:{...(s.response_json.freshness as object),state:'stale'}}:s.response_json);
+    }
+  }
+  return {items:selected.map(r=>({subreddit:r.subreddit,collectionState:states.get(r.subreddit)??'historical',overview:overviews.get(r.subreddit)??{
+    schemaVersion:'analytics-v3',...(actor.allowedSourceIds===null&&actor.userId===GUEST?{scopeKey:scopeKey(null,'community',r.subreddit)}:{}),
+    scopeCoverage:{state:actor.allowedSourceIds!==null?'restricted':'not_ready',counts:null,reasonCode:actor.allowedSourceIds!==null?'custom_source_scope':actor.userId!==GUEST?'public_snapshot_audience':'backfill_pending'},
+    freshness:{state:'not_ready',generatedAt:null},modules:[]}})),nextCursor};
 }
 export async function bindExistingCommunity(pool:Pool,actor:Actor,raw:string){
   const subreddit=raw.replace(/^r\//i,'').toLowerCase();

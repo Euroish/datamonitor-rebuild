@@ -1,5 +1,5 @@
 import { communityReport } from './community-report';
-import { readPrecomputedOverview, readCommunityDirectory, communityCollectionStates, bindExistingCommunity } from './precomputed';
+import { readPrecomputedOverview, readCommunityDirectory, communityDirectoryWindow, communityCollectionStates, bindExistingCommunity } from './precomputed';
 import { BASELINE30 } from '../../shared/analytics-scope';
 import { fail } from '../../shared/errors';
 import { Type } from "@sinclair/typebox";
@@ -104,9 +104,13 @@ export async function intelligenceRoutes(
     (request) => getTrackedAuthorProfile(pool, request.actor!, request.params.platform, request.params.handle, request.query));
   api.get("/v1/intelligence/communities",
     { config: {auth:{access:'public_read',machineScope:'read'}}, schema: { querystring: CommunityListQuery } },
-    (request) => request.actor!.userId==='00000000-0000-0000-0000-000000000000'
-      ? readOpenCommunities(pool,request.query)
-      : readCommunityDirectory(pool,request.actor!,{...request.query,days:Number((request.query.window??'30d').slice(0,-1))}));
+    (request) => {
+      const range=communityDirectoryWindow(request.query);
+      return request.actor!.userId==='00000000-0000-0000-0000-000000000000'
+        ? readOpenCommunities(pool,{...request.query,...(request.query.summary?{range}: {})})
+        : readCommunityDirectory(pool,request.actor!,request.query.summary ? request.query
+          : {...request.query,days:Number((request.query.window??'30d').slice(0,-1))});
+    });
   api.get("/v1/intelligence/communities/:subreddit",
     { config: {auth:{access:'public_read',machineScope:'read'}}, schema: { params: CommunityParams, querystring: CommunityDeepDiveQuery } },
     (request) => {

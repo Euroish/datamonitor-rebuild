@@ -98,3 +98,22 @@ export type Published = {
   }[];
 };
 export type Report = Stored | Published;
+
+export type CommunityDirectorySummary = {
+  postCount: number;
+  commentCount: number;
+  latestPostPublishedAt: string | null;
+  latestCommentPublishedAt: string | null;
+  representativePost: { id: string; title: string | null } | null;
+  // Sparse UTC publication buckets: omitted days are unobserved.
+  trend: { day: string; postCount: number }[];
+};
+export type CommunityDirectory = {
+  window: Range & { timeBasis: CommunityClock };
+  items: {
+    subreddit: string;
+    collectionState: Stored['collectionState'];
+    summary: CommunityDirectorySummary;
+  }[];
+  nextCursor: string | null;
+};
