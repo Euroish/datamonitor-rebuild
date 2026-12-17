@@ -77,6 +77,7 @@ const reasons: Record<string, string> = {
   post_filter_zero: "时间范围内没有匹配内容",
   upstream_empty: "来源返回空列表",
   partial_or_unknown: "仅取得部分快照",
+  bounded_sample: "已读完本次采购返回的样本",
   source_inactive: "来源已暂停",
 };
 function message(value: string) {
