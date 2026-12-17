@@ -1,5 +1,6 @@
 import { BarChart, LineChart } from "echarts/charts";
 import {
+  DataZoomComponent,
   GridComponent,
   MarkAreaComponent,
   TooltipComponent,
@@ -12,6 +13,7 @@ import type { EChartsCoreOption } from "echarts/core";
 echarts.use([
   LineChart,
   BarChart,
+  DataZoomComponent,
   GridComponent,
   TooltipComponent,
   MarkAreaComponent,
@@ -28,6 +30,7 @@ interface EChartClickEvent {
 interface EChartViewProps {
   option: EChartsCoreOption;
   height?: number;
+  preserveZoom?: boolean;
   ariaLabel: string;
   onPointClick?: (event: EChartClickEvent) => void;
 }
@@ -41,6 +44,7 @@ interface EChartViewProps {
 export function EChartView({
   option,
   height = 272,
+  preserveZoom = false,
   ariaLabel,
   onPointClick,
 }: EChartViewProps) {
@@ -91,12 +95,12 @@ export function EChartView({
     const draw = () =>
       chartRef.current?.setOption(
         motion.matches ? { ...option, animation: false } : option,
-        { notMerge: true, lazyUpdate: true },
+        { notMerge: !preserveZoom, lazyUpdate: true },
       );
     draw();
     motion.addEventListener("change", draw);
     return () => motion.removeEventListener("change", draw);
-  }, [option]);
+  }, [option, preserveZoom]);
 
   return (
     <div

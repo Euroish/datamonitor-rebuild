@@ -277,6 +277,12 @@ export function useCommunityUpdate(
         >
           批量采集与评论抽样
         </Link>
+      </div>
+    </section>
+  );
+  return {
+    controls,
+    following: <div className="flex items-center gap-2 text-sm">
         {follow.data ? (
           <Link
             className="underline"
@@ -294,11 +300,9 @@ export function useCommunityUpdate(
           </Button>
         )}
         {follow.isError && <span>保存失败，请检查可绑定的库存来源</span>}
-      </div>
-    </section>
-  );
-  return {
-    controls,
+
+    </div>,
+    hasJob: !!jobId,
     busy,
     version:
       j && (j.pagesCommitted || !pending(j.status))

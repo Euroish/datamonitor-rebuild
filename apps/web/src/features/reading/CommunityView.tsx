@@ -5,7 +5,10 @@ import type { CommunityPage, CommunityClock } from "@contracts/community";
 import type { ContentListResponse } from "@/api/contracts";
 import { apiRequest, ApiError } from "@/api/client";
 import { useAuthSession } from "@/app/AuthSessionProvider";
-import { EditorialBars } from "@/viz/EditorialCharts";
+import { ArrowDown, PanelLeft, RefreshCw } from "lucide-react";
+import { CommunityRail } from "./CommunityRail";
+import { CommunityChart } from "./CommunityChart";
+import "./workspace.css";
 import { Button } from "@/ui/Button";
 import {
   DAY,
@@ -35,6 +38,7 @@ export function CommunityView({ subreddit }: { subreddit: string }) {
   const [params, set] = useSearchParams();
   const { authGeneration, status } = useAuthSession();
   const [now] = useState(Date.now);
+  const [rail, setRail] = useState(() => window.matchMedia("(min-width: 1120px)").matches);
   const at = Number(params.get("at"));
   const end = at >= DAY * 91 && at <= now + DAY ? at : now;
   const days = [7, 90].includes(Number(params.get("days")))
@@ -56,26 +60,32 @@ export function CommunityView({ subreddit }: { subreddit: string }) {
   }, [params, set, now]);
   if (status === "loading") return <p role="status">正在确认可见范围…</p>;
   return (
-    <Workspace
+    <div className="community-desk">
+      {rail && <CommunityRail name={subreddit.toLowerCase()} />}
+      <Workspace rail={rail} toggleRail={() => setRail(!rail)}
       key={[subreddit, authGeneration, from, to].join(":")}
       name={subreddit.toLowerCase()}
       range={{ from, to }}
       live={!custom}
     />
+    </div>
   );
 }
 
 function Workspace({
   name,
   range,
-  live,
+  live, rail, toggleRail,
 }: {
+  rail: boolean;
+  toggleRail: () => void;
   name: string;
   range: Range;
   live: boolean;
 }) {
   const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
   const [params, set] = useSearchParams();
+  const [showUpdate, setShowUpdate] = useState<boolean>();
   function change(fields: Record<string, string | null>) {
     const next = new URLSearchParams(params);
     for (const [k, v] of Object.entries(fields))
@@ -97,6 +107,7 @@ function Workspace({
     Date.parse(selected) < Date.parse(range.to) &&
     Date.parse(selected) + DAY > Date.parse(range.from) ? selected : undefined;
   const update = useCommunityUpdate(name, range, day, params.get("kind") === "comment");
+  const updateOpen = showUpdate ?? update.hasJob;
   const timeBasis: CommunityClock = params.get("timeBasis") === "published_at_or_first_seen"
     ? "published_at_or_first_seen" : "published";
   const reports = useQueries({
@@ -160,6 +171,7 @@ function Workspace({
   }, [report, params]);
   const stored = available.filter((r): r is Stored => !("public" in r));
   const matrix = stored.length > 1 ? compareTags(stored) : null;
+  const channel = report && !("public" in report) ? report.supply[kind === "post" ? "posts" : "comments"] : null;
   const activity = report && !("public" in report)
     ? day ? trend.find(p => p.day === day)?.activity : report.activity : undefined;
   const thread = kind === "comment" ? activity?.top.find(t => t.postId === params.get("thread")) : undefined;
@@ -167,35 +179,38 @@ function Workspace({
   const refresh = (days: string) =>
     change({ ...selection, from: null, days, at: String(Date.now()) });
   return (
-    <section ref={view} className="space-y-5">
-      <div className="flex flex-wrap items-center gap-2">
-        <label className="text-sm">
-          统计窗口{" "}
-          <select
-            className={field}
-            value={live ? (params.get("days") ?? "30") : "custom"}
-            onChange={(e) => refresh(e.target.value)}
-          >
-            {!live && <option value="custom">自定义</option>}
-            {[7, 30, 90].map((d) => (
-              <option key={d} value={d}>
-                近 {d} 天
-              </option>
-            ))}
-          </select>
-        </label>
-        <Button
-          size="sm"
-          disabled={update.busy}
-          onClick={() => refresh(params.get("days") ?? "30")}
-        >
-          {live ? "刷新库存" : "回到最近"}
-        </Button>
-        <a className="text-sm underline" href="#originals">
-          看原文
-        </a>
+    <section ref={view} className="desk-content">
+      <header className="desk-head">
+        <button className="desk-icon" onClick={toggleRail} aria-label="切换社区列表" aria-expanded={rail}><PanelLeft size={18}/></button>
+        <h1><span>r/</span>{name}</h1>
+        {report && !("public" in report) && <Link className="desk-state" to={"/monitors?community=" + encodeURIComponent(name)}>{supplyLabel[report.collectionState]} ↗</Link>}
+        <div className="desk-actions">
+          <button className="desk-icon" aria-label="刷新可见库存" title="刷新可见库存" disabled={main.isFetching}
+            onClick={() => live ? refresh(params.get("days") ?? "30") : refreshReport()}>
+            <RefreshCw size={16} className={main.isFetching ? "animate-spin" : ""}/>
+          </button>
+          {isAuthenticated && <>
+            <button className="desk-update" aria-expanded={updateOpen}
+              onClick={() => setShowUpdate(!updateOpen)}>{update.hasJob ? "采集进度" : "补采"}</button>
+            {update.following}
+          </>}
+        </div>
+      </header>
+      {isAuthenticated && updateOpen && <div className="desk-offer">{update.controls}</div>}
+      <div className="desk-toolbar">
+        <div className="desk-tabs" role="group" aria-label="统计窗口">
+          {[7,30,90].map(n => <button key={n} aria-pressed={live && (params.get("days") ?? "30") === String(n)}
+            onClick={() => refresh(String(n))}>{n} 天</button>)}
+        </div>
         <details>
-          <summary className="cursor-pointer text-sm">指定日期</summary>
+          <summary>{!live ? range.from.slice(5,10) + " — " + new Date(Date.parse(range.to)-1).toISOString().slice(5,10) : "自定义"}</summary>
+          <label className="mt-3 flex items-center gap-2">时间依据
+            <select aria-label="时间依据" className={field} value={timeBasis}
+              onChange={e => change({ timeBasis: e.target.value, thread: null })}>
+              <option value="published">按发布时间</option>
+              <option value="published_at_or_first_seen">发布优先，缺失按首次发现</option>
+            </select>
+          </label>
           <form
             className="mt-2 flex flex-wrap gap-2"
             onSubmit={(e) => {
@@ -247,16 +262,11 @@ function Workspace({
             </Button>
           </form>
         </details>
+        <span className="desk-window" title={utc(range.from) + " 至 " + utc(range.to) + "（右端不含）"}>
+          {range.from.slice(0,10)} — {range.to.slice(0,10)} UTC
+        </span>
+        <a className="desk-jump" href="#originals">原文 <ArrowDown size={13}/></a>
       </div>
-      <p className={muted}>
-        {range.from.slice(0, 16).replace("T", " ")} 至{" "}
-        {range.to.slice(0, 16).replace("T", " ")}（右端不含）UTC ·
-        <select aria-label="时间依据" className={field} value={timeBasis}
-          onChange={e => change({ timeBasis: e.target.value, thread: null })}>
-          <option value="published">按发布时间</option>
-          <option value="published_at_or_first_seen">发布优先，缺失按首次发现</option>
-        </select>
-      </p>
       {!isAuthenticated && (
         <p className={muted}>
           公开可读帖子 · <button className="underline" onClick={() => openAuthPrompt("登录后查看授权评论和保存关注")}>登录查看完整概览与评论</button>
@@ -277,73 +287,49 @@ function Workspace({
       ) : null}
       {report && scope && (
         <>
-          <p className={muted}>
-            最近有样本：{scope.last ?? "本窗无记录"} · 完整 0 天 · 部分{" "}
-            {scope.partial} 天 · 未观测 {scope.missing} 天（按涉及的 UTC 日期）
-          </p>
           {"public" in report ? (
-            <h2 className="text-xl">
-              公开样本 · {trend.reduce((n, p) => n + p.postCount, 0)} 帖
-            </h2>
+            <h2 className="text-xl">公开样本 · {trend.reduce((n, p) => n + p.postCount, 0)} 帖</h2>
           ) : (
-            <>
-              <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-sm">
-                <Link className="font-semibold underline" to={"/monitors?community=" + encodeURIComponent(name)}>自动采集 · {supplyLabel[report.collectionState]}</Link>
-                <span>最近发帖 {trend.filter(p => p.postCount).at(-1)?.day ?? "本窗未收录"}</span>
-                <span>最近回复 {trend.filter(p => p.commentCount).at(-1)?.day ?? "本窗未收录"}</span>
-              </div>
-              <Summary report={report} />
-            </>
+            <Metrics report={report} kind={kind} select={k => change({ kind: k, tag: null })}/>
           )}
-          <p className={muted}>
-            首次发现回退 {"public" in report ? report.fallbackCount : report.summary.fallbackCount} 条 ·
-            可见库存版本 <code title={report.version}>{report.version.slice(0, 10)}</code>
-            {" "}· 每日按 UTC 截取，空白为未观测，零为当日样本内零条
-          </p>
           {trend.length > 0 && (
             <>
-              <div className={activity ? "grid gap-6 xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]" : ""}>
-              <div className="min-w-0 space-y-3">
-              <div className="flex flex-wrap gap-3">
-                {(isAuthenticated ? ["post", "comment"] : ["post"]).map((k) => (
-                  <Button
-                    key={k}
-                    size="sm"
-                    variant={kind === k ? "primary" : "secondary"}
-                    aria-pressed={kind === k}
-                    onClick={() => change({ kind: k, tag: null })}
-                  >
-                    {k === "post" ? "帖子" : "评论"}
-                  </Button>
-                ))}
+              <div className={isAuthenticated ? "desk-center" : ""}>
+              <div className="min-w-0">
+                <div className="desk-plot-head">
+                  <h2>{kind === "post" ? "发帖趋势" : "回复趋势"}</h2>
+                  <span>{timeBasis === "published" ? "按发布时间" : "发布优先"} · UTC</span>
+                  <select aria-label="选日查证" value={day ?? ""} onChange={e => change({ day: e.target.value || null, tag: null })}>
+                    <option value="">全部日期</option>
+                    {trend.map(p => <option key={p.day} value={p.day}>{p.day} · {(kind === "post" ? p.postCount : p.commentCount) || "无样本"}</option>)}
+                  </select>
+                </div>
+                {channel?.observedDays === 0 ? (
+                  <div className="desk-empty">
+                    <strong>本窗尚未收录{kind === "comment" ? "评论" : "帖子"}</strong>
+                    <p>可以切换时间范围，或先核对采集规模和费用。</p>
+                    <Button size="sm" onClick={() => setShowUpdate(true)}>{update.hasJob ? "查看采集进度" : "查看补采方案"}</Button>
+                  </div>
+                ) : <CommunityChart buckets={trend} comments={kind === "comment"} selected={day}
+                  select={d => change({ day: day === d ? null : d, tag: null })}/>}
+                <div className="desk-caption">
+                  <span>空白为无样本{channel?.lateCount ? " · 跨日收录 " + format(channel.lateCount) + " 条" : ""}</span>
+                  <a href="#originals">{day ?? "本窗"}{kind === "post" ? "原帖" : "评论"} ↓</a>
+                </div>
               </div>
-              <EditorialBars
-                height={300}
-                title={
-                  kind === "post"
-                    ? "每日可见帖子 · UTC"
-                    : "每日可读评论 · UTC"
-                }
-                items={trend.map((p) => ({
-                  key: p.day,
-                  label: p.day,
-                  missing: p.coverage === "unobserved",
-                  canSelect: p.coverage !== "unobserved",
-                  value: kind === "post" ? p.postCount : p.commentCount,
-                }))}
-                selected={day ?? null}
-                onSelect={(d) =>
-                  change({ day: day === d ? null : d, tag: null })
-                }
-              />
-              </div>
-              {activity && (
-                <section aria-label="活跃讨论" className="min-w-0 space-y-2 xl:border-l xl:border-[var(--color-border-subtle)] xl:pl-6">
+              {day && kind === "post" && !("public" in report) ? (
+                <aside className="desk-evidence" aria-label="选日帖子">
+                  <h3>{day} · 收录帖子</h3>
+                  <Originals report={report} kind="post" day={day} tag={null} refresh={refreshReport} preview/>
+                </aside>
+              ) : activity && activity.threadCount > 0 ? (
+                <section aria-label="活跃讨论" className="desk-evidence space-y-2">
                   <h3 className="font-semibold">{day ?? "本窗"} · {activity.threadCount} 个活跃讨论串</h3>
                   <p className={muted}>
-                    按回复时间统计，含旧帖 · 前 {activity.top.length} 串 {activity.top.reduce((n,t) => n + t.replies,0)} 条
-                    {" "}· 其余串 {activity.otherReplies} 条 · 根帖缺失或受限，未归组 {activity.ungrouped} 条
+                    按回复时间，含旧帖 · 前 {activity.top.length} 串 {activity.top.reduce((n,t) => n + t.replies,0)} 条
+                    {" "}· 其余 {activity.otherReplies} 条{activity.ungrouped > 0 && ` · 未归组 ${activity.ungrouped} 条`}
                   </p>
+                  {!activity.top.length && <p className={muted}>该范围没有已归组的评论样本。</p>}
                   {activity.top.map(t => (
                     <article key={t.postId} className="border-t border-[var(--color-border-subtle)] py-2">
                       <button className="text-left font-medium hover:underline" aria-pressed={thread === t}
@@ -351,19 +337,33 @@ function Workspace({
                           change({ kind: "comment", thread: t.postId, tag: null });
                           requestAnimationFrame(() => document.getElementById("originals")?.focus());
                         }}>
-                        {t.title || "查看讨论"} · {t.replies} 条回复 ↓
+                        {t.title || "查看讨论"} <span className="desk-replies">{t.replies} 条回复 ↓</span>
                       </button>
-                      <ReadingLink className="block break-words text-sm hover:underline" to={"/read?item=" + t.replyId}>
-                        {t.excerpt} · 查看楼层与上下文 ↗
+                      <ReadingLink className="desk-excerpt hover:underline" to={"/read?item=" + t.replyId}>
+                        {t.excerpt || "查看楼层与上下文"} ↗
                       </ReadingLink>
                     </article>
                   ))}
                 </section>
+              ) : !("public" in report) && (
+                <aside className="desk-evidence space-y-3">
+                  <h3>{day ?? "本窗"} · 讨论</h3>
+                  <p>{activity?.ungrouped ? `${activity.ungrouped} 条回复未能关联可见根帖` : "没有可读评论样本"}</p>
+                  <h3>收录帖子</h3>
+                  <Originals report={report} kind="post" day={day} tag={null} refresh={refreshReport} preview/>
+                </aside>
               )}
               </div>
-              <a className="inline-block text-sm font-medium underline" href="#originals">
-                查看{day ?? "本窗"}的{kind === "post" ? "帖子" : "评论"} ↓
-              </a>
+              <div className="desk-inspector">
+              <details className="desk-method">
+                <summary>数据范围与收录时间</summary>
+                <p>{utc(range.from)} 至 {utc(range.to)}（右端不含）· 涉及 {scope.partial + scope.missing} 个 UTC 日期 · 版本 {report.version.slice(0,10)}</p>
+                <p>首次发现回退 {"public" in report ? report.fallbackCount : report.summary.fallbackCount} 条。跨日收录指首次入库日期晚于发布日期。</p>
+                {!("public" in report) && <>{(["posts","comments"] as const).map(k => {
+                  const channel = report.supply[k];
+                  return <p key={k}>{k === "posts" ? "帖子" : "评论"} · 最新发布 {channel.latestPublishedAt ? utc(channel.latestPublishedAt) : "缺测"} · 最近入库 {channel.latestFirstSeenAt ? utc(channel.latestFirstSeenAt) : "缺测"} · 跨日收录 {format(channel.lateCount)} 条</p>;
+                })}</>}
+              </details>
               <details>
                 <summary className="cursor-pointer text-sm">
                   逐日明细 · UTC
@@ -386,7 +386,7 @@ function Workspace({
                       <tr key={p.day}><td>{p.day}</td><td colSpan={3}>未观测</td></tr>
                     ) : (
                       <tr key={p.day}>
-                        <td>{p.day}{p.lateCount > 0 && <span className="block">跨日补录 {p.lateCount} 条</span>}</td>
+                        <td>{p.day}</td>
                         <td>
                           <button
                             className="py-2 underline"
@@ -394,7 +394,8 @@ function Workspace({
                               change({ day: p.day, kind: "post", tag: null })
                             }
                           >
-                            {p.postCount}
+                            {p.postCount || "无样本"}
+                            {!!p.postLateCount && <small className="block">跨日 {p.postLateCount}</small>}
                           </button>
                         </td>
                         {isAuthenticated && (
@@ -410,7 +411,8 @@ function Workspace({
                                   })
                                 }
                               >
-                                {p.commentCount}
+                                {p.commentCount || "无样本"}
+                                {!!p.commentLateCount && <small className="block">跨日 {p.commentLateCount}</small>}
                               </button>
                             </td>
                             <td>{format(p.sumComments)}</td>
@@ -421,25 +423,29 @@ function Workspace({
                   </tbody>
                 </table>
               </details>
+              {!("public" in report) && <Summary report={report}/>}
+              </div>
             </>
           )}
         </>
       )}
-      {report && !("public" in report) && report.topPosts.length > 0 && (
+      {report && !("public" in report) && !day && !tag && report.topPosts.length > 0 && (
         <section className="space-y-2">
-          <h2 className="text-lg font-semibold">本窗热门帖子</h2>
-          <p className={muted}>按互动与增速排序 · 平台评论为观测时累计值，最新发布见下方原文</p>
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+            <h2 className="text-lg font-semibold">本窗热门帖子</h2>
+            <span className="text-xs text-[var(--color-ink-secondary)]">按互动与增速排序 · 评论为平台累计报数</span>
+          </div>
           {report.topPosts.slice(0,5).map(p => (
             <ReadingLink key={p.id} to={"/read?item=" + p.id}
-              className="grid items-baseline gap-1 border-t border-[var(--color-border-subtle)] py-3 hover:underline md:grid-cols-[1fr_auto] md:gap-6">
+              className="desk-hot-row">
               <span>{p.title ?? "阅读原帖"}</span>
-              <span className="text-sm tabular-nums">{format(p.metricScore)} 分 · 平台评论 {format(p.metricComments)}</span>
-              <span className={muted}>归档 {utc(p.eventAt)}{p.metricsUpdatedAt && " · 互动观测 " + utc(p.metricsUpdatedAt)}</span>
+              <span>{format(p.metricScore)} 分</span>
+              <span>{format(p.metricComments)} 评论</span>
+              <time dateTime={p.eventAt} title={utc(p.eventAt) + (p.metricsUpdatedAt ? " · 互动观测 " + utc(p.metricsUpdatedAt) : "")}>{p.eventAt.slice(5,10)}</time>
             </ReadingLink>
           ))}
         </section>
       )}
-      {isAuthenticated && update.controls}
       <details open={peers.length > 0 || undefined}>
         <summary className="cursor-pointer text-sm">与其他社区对比</summary>
       <form
@@ -633,45 +639,31 @@ function Workspace({
   );
 }
 
+function Metrics({report,kind,select}: {report: Stored; kind: Kind; select: (k:Kind) => void}) {
+  const s = report.summary;
+  return <div className="desk-metrics">
+    {(["post","comment"] as const).map(k => {
+      const channel = k === "post" ? report.supply.posts : report.supply.comments;
+      return <button key={k} aria-pressed={kind === k} onClick={() => select(k)}>
+        <span>{k === "post" ? "收录帖子" : "可读评论"}</span>
+        <strong>{format(k === "post" ? s.postCount : s.commentCount)}</strong>
+        <small>{channel.observedDays} 天有样本 · {channel.latestPublishedAt ? "最新 " + channel.latestPublishedAt.slice(5,10) : "无发布日期"}</small>
+        <span aria-hidden="true" className="desk-strip">
+          {report.buckets.map(p => <i key={p.day} className={(k === "post" ? p.postCount : p.commentCount) ? "seen" : ""}/>)}
+        </span>
+      </button>;
+    })}
+    <div><span>发帖者</span><strong>{format(s.uniqueAuthors)}</strong><small>可识别账号去重</small></div>
+    <div><span>活跃讨论串</span><strong>{format(report.activity.threadCount)}</strong><small>{format(s.replyAuthors)} 位可识别回复者</small></div>
+  </div>;
+}
+
 function Summary({ report: r }: { report: Stored }) {
   const s = r.summary;
-  const topics = r.discussion?.topics.slice(0, 3) ?? [];
-  const tags = r.flairs.slice(0, 3).map((t) => t.flair);
-  const delta = (n: number) => n === 0 ? "持平" : (n > 0 ? "增加 " : "减少 ") + format(Math.abs(n));
   return (
     <div className="space-y-3">
-      <h2 className="text-xl font-semibold">
-        {topics.length ? "近期围绕这些话题讨论：" + topics.map(t => t.term).join("、")
-          : tags.length ? "主要标签：" + tags.join("、")
-          : r.topPosts[0]?.title ?? (s.commentCount ? "本窗仅收录评论" : "本窗暂无样本")}
-      </h2>
-      {topics.length > 0 && <p className={muted}>
-        最近 {r.discussion?.sampled} 个可读标题中，{topics[0]!.count} 个提到「{topics[0]!.term}」
-        {tags.length > 0 && " · 主要标签：" + tags.join("、")}
-      </p>}
-      {r.topPosts[0]?.title && (topics.length > 0 || tags.length > 0) && (
-        <ReadingLink className="block underline" to={"/read?item=" + r.topPosts[0].id}>
-          代表帖 · {r.topPosts[0].title}
-        </ReadingLink>
-      )}
-      <p className="text-sm">
-        较前一等长窗口，收录帖数{delta(s.postCount - s.previousPosts)}，评论数{delta(s.commentCount - s.previousComments)}。
-      </p>
-      <dl className="grid grid-cols-2 gap-4 border-y border-[var(--color-border-subtle)] py-4 sm:grid-cols-4">
-        {Object.entries({
-          收录帖子: s.postCount,
-          收录评论: s.commentCount,
-          可识别发帖者: s.uniqueAuthors,
-          可识别回复者: s.replyAuthors,
-        }).map(([label, n]) => (
-          <div key={label}>
-            <dt className={muted}>{label}</dt>
-            <dd className="text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">{format(n)}</dd>
-          </div>
-        ))}
-      </dl>
       <details>
-        <summary className="cursor-pointer py-1 text-sm underline">样本口径、话题与代表回复</summary>
+        <summary>标题话题与代表回复</summary>
         <div className="space-y-3 py-3">
           <p className={muted}>
             前一等长窗口收录 {s.previousPosts} 帖、{s.previousComments} 条评论 ·
@@ -818,7 +810,8 @@ function Breakdown({
   );
 }
 
-function Originals({ report, kind, tag, days, day, thread, refresh }: {
+function Originals({ report, kind, tag, days, day, thread, refresh, preview }: {
+  preview?: boolean;
   report: Stored; kind: Kind; tag: string | null; days?: string[];
   day?: string; thread?: string; refresh: () => void;
 }) {
@@ -852,7 +845,7 @@ function Originals({ report, kind, tag, days, day, thread, refresh }: {
         tag ? "所选范围暂无该标签的可读记录" : <EarlierContent name={name} kind={kind} timeBasis={timeBasis} before={day ? withinDay(report.window, day).from : from} />
       ) : (
         <ul className="divide-y divide-[var(--color-border-subtle)]">
-          {items.map((i) => (
+          {(preview ? items.slice(0, 4) : items).map((i) => (
             <li className="py-3" key={i.id}>
               <ReadingLink
                 className="line-clamp-3 break-words hover:underline"
@@ -861,18 +854,19 @@ function Originals({ report, kind, tag, days, day, thread, refresh }: {
                 {(kind === "comment" ? i.text : i.title) ?? "打开原文"}
               </ReadingLink>
               <p className={muted}>
-                {i.handle} ·{" "}
+                {preview ? <>{format(i.metricScore)} 分 · 平台评论 {format(i.metricComments)}</> : <>{i.handle} ·{" "}
                 {i.publishedAt ? "发布 " + utc(i.publishedAt) : "按首次发现归档"}
                 {" · 评分 "}{format(i.metricScore)}
                 {kind === "post" && " · 平台评论 " + format(i.metricComments)}
-                {i.metricsUpdatedAt && " · 互动观测 " + utc(i.metricsUpdatedAt)}
+                {i.metricsUpdatedAt && " · 互动观测 " + utc(i.metricsUpdatedAt)}</>}
               </p>
             </li>
           ))}
         </ul>
       )}
       {q.isError && items.length > 0 && <p role="alert">更新失败，已保留加载的原文</p>}
-      {q.hasNextPage && (
+      {preview && <a href="#originals" className="text-sm underline">全部原帖 ↓</a>}
+      {!preview && q.hasNextPage && (
         <Button
           disabled={q.isFetchingNextPage}
           onClick={() => void q.fetchNextPage()}
