@@ -236,6 +236,14 @@ export const CommunityParams = Type.Object({
 }, { additionalProperties: false });
 
 export const CommunityDeepDiveQuery = Type.Object({
+  timeBasis: Type.Optional(Type.Union([Type.Literal('published'), Type.Literal('published_at_or_first_seen')])),
+  evidenceKind: Type.Optional(Type.Union([Type.Literal('post'), Type.Literal('comment')])),
+  version: Type.Optional(Type.String({ pattern: '^[a-f0-9]{32}$' })),
+  offset: Type.Optional(Type.Integer({minimum: 0, maximum: 2147483647})),
+  day: Type.Optional(Type.String({format:'date'})),
+  thread: Type.Optional(Id),
+  flair: Type.Optional(Type.String({maxLength: 512})),
+  utcDays: Type.Optional(Type.String({pattern:'^[0-9]{4}-[0-9]{2}-[0-9]{2}(,[0-9]{4}-[0-9]{2}-[0-9]{2}){0,90}$'})),
   from: Type.Optional(DateTime),
   to: Type.Optional(DateTime),
   window: Type.Optional(Type.Union([Type.Literal('7d'),Type.Literal('30d'),Type.Literal('90d')])),
