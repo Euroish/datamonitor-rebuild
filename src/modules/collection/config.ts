@@ -64,6 +64,8 @@ export function providerFilterCapabilities(provider: string, targetType: string)
 
 export function queryHintsRestriction(provider: string, targetType: string, hints?: QueryHintsValue): string | undefined {
   if (!hints) return undefined;
+  if (hints.replaceEngagementFilters && (targetType !== "community" || !["kaix", "red_crawler"].includes(provider)))
+    return "Replacing engagement filters requires a Reddit community";
   const cap = providerFilterCapabilities(provider, targetType);
   if (hints.sort && !cap.sortOptions.includes(hints.sort)) return `Provider ${provider} does not support sort=${hints.sort}`;
   if (hints.timeRange && !cap.supportsTimeRange) return `Provider ${provider} does not support timeRange for ${targetType}`;

@@ -182,7 +182,14 @@ export async function fetchProviderPage(
   };
   const hints = job.request_json?.queryHints;
   if (hints && typeof hints === "object" && !Array.isArray(hints) && collectionSource.target.type !== "feed") {
-    collectionSource.target = { ...collectionSource.target, ...hints };
+    const { replaceEngagementFilters, ...overrides } = hints;
+    const target = { ...collectionSource.target };
+    if (replaceEngagementFilters && target.type === "community") {
+      delete target.minLikes;
+      delete target.minComments;
+      delete target.minCommentScore;
+    }
+    collectionSource.target = { ...target, ...overrides };
   }
   const externalIds = job.request_json.externalIds;
   if (job.operation === "hydrate" && !externalIds) {

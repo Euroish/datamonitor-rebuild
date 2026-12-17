@@ -51,6 +51,26 @@ test("comment filters reach monitor sources and automatic hydration without a da
   }
 });
 
+test("manual Reddit discovery replaces monitor thresholds without changing the source", async () => {
+  const kaix = new KaixContentConnector({ networkEnabled: true, apiToken: "fixture" });
+  const target = { type: "community", community: "books", sort: "new", timeRange: "week",
+    minLikes: 100, minComments: 5, minCommentScore: 10 };
+  const date = new Date("2026-12-17T00:00:00Z");
+  await fetchProviderPage({} as Pool, {
+    provider: "kaix", purpose: "collect", operation: "radar",
+    request_json: { queryHints: { timeRange: "all", replaceEngagementFilters: true, minComments: 1 } },
+    from_at: date, to_at: date, page_size: 50, max_pages: 1, provider_state: {},
+  }, { id: "fixture", target, content_kind: "post", created_at: date, updated_at: date }, {
+    ...kaix, capability: kaix.capability, normalizeTarget: kaix.normalizeTarget.bind(kaix),
+    collectPage: async request => {
+      assert.deepEqual(request.source.target, { type: "community", community: "books", sort: "new", timeRange: "all", minComments: 1 });
+      return { items: [], nextCheckpoint: null, exhausted: false, coverage: "partial", warning: null };
+    },
+  }, async () => {}, [kaix]);
+  assert.equal(target.minLikes, 100);
+  assert.equal(target.minCommentScore, 10);
+});
+
 test("community search target identities retain both community and query", () => {
   const id = (query: string) => deriveTargetIdentity({ id: "1", label: "fixture", target: { type: "community", community: "LocalLLaMA", query } });
   assert.notEqual(id("llama").key, id("ollama").key);

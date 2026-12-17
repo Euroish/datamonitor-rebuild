@@ -334,7 +334,10 @@ export const UserQuotaOverrideInput = Type.Object(
 
 export type UserQuotaOverride = Static<typeof UserQuotaOverrideInput>;
 
-export const QueryHints = Type.Object(optionalQueryHints, { additionalProperties: false });
+export const QueryHints = Type.Object({
+  ...optionalQueryHints,
+  replaceEngagementFilters: Type.Optional(Type.Boolean()),
+}, { additionalProperties: false });
 export type QueryHintsValue = Static<typeof QueryHints>;
 
 export const ProviderCredentialInput = Type.Object(
