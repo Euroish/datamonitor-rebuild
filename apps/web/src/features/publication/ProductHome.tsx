@@ -1,20 +1,139 @@
-import { useEffect, useState } from 'react';
-import * as m from 'motion/react-m';
-import { Activity, ArrowDown, ArrowRight, ArrowUpRight, BookOpen, Check, Compass, ExternalLink, FileText, Hash, Layers3, Pause, Play, Quote, Radio, Search } from 'lucide-react';
-import { Button } from '../../ui/Button';
-import { Badge } from '../../ui/Badge';
-import { CossTabs } from '../../ui/Tabs';
-import {EditorialBars} from '../../viz/EditorialCharts';
-import { OpenfieldMark } from '../../ui/OpenfieldMark';
-import { EASE_EDITORIAL } from '../../ui/MotionShell';
+import { useEffect, useState } from "react";
+import { ArrowRight, Search } from "lucide-react";
+import type { ContentListResponse, ContentRecordDto } from "../../api/contracts";
+import { DAY, communityName, type Range } from "../reading/community";
 
-const scenes=[{value:'read',label:'阅读',icon:<BookOpen size={15}/>},{value:'explore',label:'探索',icon:<Compass size={15}/>},{value:'monitor',label:'监测',icon:<Activity size={15}/>} ] as const;
-type Scene=typeof scenes[number]['value'];
-const showers=[{name:'英仙座流星雨',peak:'8 月中旬',tip:'在北半球，黎明前最适合观赏。',quote:'The Perseids are best viewed in the Northern Hemisphere during the pre-dawn hours',href:'https://science.nasa.gov/solar-system/meteors-meteorites/perseids/'},{name:'双子座流星雨',peak:'12 月中旬',tip:'选个远离路灯的地方，夜里就能开始看。',quote:'To view the Geminids, find an area well away from the city lights or street lights.',href:'https://science.nasa.gov/solar-system/meteors-meteorites/geminids/'}];
-function Reading(){const [selected,select]=useState(1);const item=showers[selected]!;return <><div className="stage-head"><Badge variant="accent">阅读示例</Badge><h2>想看流星雨，什么时候去？</h2></div><div className="reader-split"><div className="inbox"><span className="caption">每年高峰期</span>{showers.map((row,i)=><button key={row.name} aria-pressed={selected===i} onClick={()=>select(i)}><FileText size={18}/><span><b>{row.name}</b><small>{row.peak}</small></span></button>)}</div><div className="excerpt" key={item.name}><span className="caption"><Quote size={14}/> NASA 观星指南</span><h3>{item.tip}</h3><blockquote lang="en">{item.quote}</blockquote><a href={item.href}>读 NASA 原文 <ExternalLink size={13}/></a></div></div></>}
-type Overview={window:{from:string;to:string};scopeCoverage:{state:string;totalScopedCount:number;storedPosts:number;storedComments:number;storedArticles:number};freshness:{state:string}};
-function Explore(){const [result,setResult]=useState<Overview|null>(null),[failed,setFailed]=useState(false),[focus,setFocus]=useState('posts');useEffect(()=>{const c=new AbortController();fetch('/api/v1/explore/overview?window=7d',{credentials:'omit',cache:'no-store',signal:c.signal}).then(async r=>{if(!r.ok)throw Error();const v:Overview=await r.json();if(v.scopeCoverage.state!=='ready')throw Error();setResult(v)}).catch(()=>{if(!c.signal.aborted)setFailed(true)});return ()=>c.abort()},[]);const coverage=result?.scopeCoverage;const rows=coverage?[['posts','帖子',coverage.storedPosts],['comments','评论',coverage.storedComments],['articles','文章',coverage.storedArticles]].map(([key,label,v])=>({key:String(key),label:String(label),value:Number(v),sharePct:coverage.totalScopedCount?100*Number(v)/coverage.totalScopedCount:0})):[];const row=rows.find(x=>x.key===focus);return <><div className="stage-head"><Badge variant="positive">公开统计</Badge><h2>这周收录了多少帖子和评论？</h2></div><div className="reader-split"><div className="explore-count"><span className="caption">30 个社区 · 最近七天</span><strong>{coverage?.totalScopedCount.toLocaleString()??'—'}<small> 条</small></strong>{result&&<small>{result.window.from.slice(0,10)} — {result.window.to.slice(0,10)} UTC{result.freshness.state==='stale'?' · 上次统计':''}</small>}</div><div className="distribution">{coverage?<><EditorialBars title="按内容类型统计" height={170} items={rows} selected={focus} onSelect={setFocus}/><small aria-live="polite">{row?.label}占这七天收录总数的 {row?.sharePct.toFixed(1)}%。</small></>:<p role="status">{failed?'暂时读不到统计数据。':'正在读取公开统计…'}</p>}</div></div></>}
-function Monitor(){const [community,setCommunity]=useState('books');return <><div className="stage-head"><Badge variant="neutral">关注示例</Badge><h2>你想关注哪个社区？</h2></div><div className="reader-split"><div className="inbox"><span className="caption">选择社区</span>{['books','cooking'].map(name=><button key={name} aria-pressed={name===community} onClick={()=>setCommunity(name)}><Hash size={16}/><b>r/{name}</b></button>)}</div><div className="excerpt" key={community}><span className="caption"><Radio size={14}/> 关注预览</span><h3>r/{community}</h3><p>{community==='books'?'读完一本书，看看别人怎么读。':'从一道家常菜开始，看大家怎么选食材、改做法。'}</p><a href={'/explore?community='+encodeURIComponent(community)}>查看已收录的讨论 <ArrowRight size={14}/></a><small className="caption"><Check size={13}/> 示例预览，不会启动采集</small></div></div></>}
-const sceneLinks:Record<Scene,[string,string]>={read:['/read','进入阅读'],explore:['/explore','在探索中打开'],monitor:['/monitors','查看我的监测']};
-function Preview(){const [scene,setScene]=useState<Scene>('read'),[playing,setPlaying]=useState(false);const index=scenes.findIndex(s=>s.value===scene);useEffect(()=>{if(!playing)return;const timer=window.setTimeout(()=>{const next=scenes[index+1];if(next)setScene(next.value);else setPlaying(false)},5500);return ()=>window.clearTimeout(timer)},[index,playing]);return <section id="preview" aria-label="交互式工作区预览" className="showcase"><div className="preview-frame"><div className="preview-top"><div className="preview-title"><OpenfieldMark/><b>试用示例</b></div><CossTabs options={scenes} value={scene} onChange={v=>{setPlaying(false);setScene(v)}} ariaLabel="体验场景"/><Button size="sm" variant="ghost" className="play" icon={playing?<Pause size={14}/>:<Play size={14}/>} onClick={()=>{if(!playing&&index===2)setScene('read');setPlaying(!playing)}}>{playing?'暂停':'连播'}</Button></div><m.div className="stage" key={scene} initial={{opacity:.75,y:5}} animate={{opacity:1,y:0}} transition={{duration:.24,ease:EASE_EDITORIAL}}>{scene==='read'?<Reading/>:scene==='explore'?<Explore/>:<Monitor/>}</m.div><div className="preview-foot"><span aria-label={`场景 ${index+1}，共 3 个`}><i/><b>0{index+1}</b> / 03</span><Button variant="ghost" size="sm" render={<a href={sceneLinks[scene][0]}/>}>{sceneLinks[scene][1]} <ArrowUpRight size={14}/></Button></div></div></section>}
-export function ProductHome(){return <main id="main" className="product-home"><div className="spotlight"><div className="of-wrap"><div className="hero"><p className="hero-kicker"><Layers3 size={15}/> 社区阅读与探索</p><h1>大家最近<em>在聊什么？</em></h1><p>读原帖，找讨论，关注感兴趣的社区。</p><div className="hero-actions"><Button variant="primary" render={<a href="/read"/>}>开始阅读 <ArrowRight size={15}/></Button><Button variant="outline" render={<a href="#preview"/>}>看看示例 <ArrowDown size={14}/></Button></div></div><Preview/></div></div><section className="quickstart of-wrap"><div className="quick-heading"><h2>从一个问题开始</h2><a href="/topics">公开话题 <ArrowRight size={14}/></a></div><div className="starts">{[{icon:<Search/>,label:'搜关键词',title:'大家怎么做酸面包？',href:'/explore?q=sourdough&community=cooking'},{icon:<Hash/>,label:'逛社区',title:'最近都在读什么书？',href:'/explore?community=books'},{icon:<BookOpen/>,label:'研究指南',title:'GET 的「安全」指什么？',href:'/guides/community-research'}].map(s=><a key={s.href} href={s.href}><i>{s.icon}</i><small>{s.label}</small><strong>{s.title}</strong><ArrowUpRight size={16}/></a>)}</div></section></main>}
+const stamp = (iso: string) => iso.slice(0, 16).replace("T", " ");
+const dateOf = (item: ContentRecordDto) => item.publishedAt ?? item.firstFetchedAt;
+
+function communityHref(name: string, range: Range) {
+  const end = Date.parse(range.to);
+  const days = (end - Date.parse(range.from)) / DAY;
+  const query = new URLSearchParams({ at: String(end) });
+  if (days === 1) query.set("from", range.from);
+  else query.set("days", String(days));
+  return "/communities/" + encodeURIComponent(name) + "?" + query;
+}
+
+function HomeColumn({ posts, range }: { posts: boolean; range: Range }) {
+  const [items, setItems] = useState<ContentRecordDto[]>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+    async function read(params: Record<string, string>) {
+      const query = new URLSearchParams({
+        platform: posts ? "reddit" : "web", kind: posts ? "post" : "article",
+        availableOnly: "true", timeBasis: "published_at_or_first_seen", ...params,
+      });
+      const response = await fetch("/api/v1/content?" + query, { credentials: "omit", cache: "no-store", signal });
+      if (!response.ok) throw Error(response.statusText);
+      const data: ContentListResponse = await response.json();
+      return data.items;
+    }
+    read({ ...range, limit: posts ? "12" : "8" })
+      .then(rows => rows.length ? rows : read({ to: range.from, limit: "1" }))
+      .then(setItems)
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [posts, range, attempt]);
+
+  const recent = items?.filter(i => Date.parse(dateOf(i)) >= Date.parse(range.from)) ?? [];
+  // Give the lead to a story with a readable excerpt, ahead of bare release tags.
+  const lead = posts ? recent[0] : recent.find(item => (item.text?.trim().length ?? 0) >= 100) ?? recent[0];
+  const stories = lead ? [lead, ...recent.filter(item => item !== lead)] : [];
+  const latest = items?.[0];
+  const counts = new Map<string, number>();
+  for (const { platformDetails: p } of recent) {
+    if (p.platform === "reddit") {
+      const name = p.community.replace(/^r\//i, "");
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  }
+  const fetched = recent.map(i => i.lastFetchedAt).sort().at(-1);
+  return (
+    <section className="edition-column">
+      <header>
+        <h2>{posts ? "社区讨论" : "公开报道"}</h2>
+        {fetched && <small>本组最近收录 {stamp(fetched)} UTC</small>}
+      </header>
+      {failed ? (
+        <button className="underline" onClick={() => { setFailed(false); retry(n => n + 1); }}>读取超时或失败 · 重试</button>
+      ) : !items ? <p role="status">正在读取{posts ? "讨论" : "报道"}…</p>
+        : !latest ? <p>截至所选时间，暂无公开{posts ? "讨论" : "报道"}。</p>
+        : !lead ? (
+          <p>这段时间暂无{posts ? "新帖" : "报道"}。最近有内容的日期是 {dateOf(latest).slice(0, 10)}。{" "}
+            <a className="underline" href={"/?date=" + dateOf(latest).slice(0, 10)}>回看当天 →</a>
+          </p>
+        ) : (
+          <>
+            {posts && <div className="edition-chart">
+              <p>最近 {recent.length} 帖的社区分布</p>
+              {[...counts].sort((a,b) => b[1] - a[1]).slice(0, 4).map(([name, n]) => (
+                <a key={name} href={communityHref(name, range)}>
+                  <span>r/{name}</span>
+                  <span aria-hidden="true"><i style={{width: (100 * n / recent.length) + "%"}} /></span>
+                  <b>{n} 帖</b>
+                </a>
+              ))}
+            </div>}
+            {stories.slice(0, 5).map((item, index) => {
+              const p = item.platformDetails;
+              const source = p.platform === "reddit" ? "r/" + p.community.replace(/^r\//i, "")
+                : p.platform === "web" ? p.publisher : null;
+              return (
+                <article key={item.id} className={!posts && index === 0 ? "edition-lead" : ""}>
+                  <small>{source && source + " · "}{stamp(dateOf(item))} {item.publishedAt ? "发布" : "首次收录"}</small>
+                  <h3><a href={"/read?item=" + item.id}>{item.title || item.text?.slice(0, 90) || "阅读原文"}</a></h3>
+                  {!posts && index === 0 && item.text && <p className="line-clamp-4">{item.textState === "summary" ? "摘要" : "摘录"} · {item.text.slice(0, 300)}</p>}
+                </article>
+              );
+            })}
+          </>
+        )}
+    </section>
+  );
+}
+
+export function ProductHome() {
+  const [range, setRange] = useState<Range>();
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const date = params.get("date");
+    const days = Number(params.get("days"));
+    const start = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(date) : NaN;
+    const now = Date.now();
+    const archive = start <= now;
+    setRange({
+      from: new Date(archive ? start : now - ([30, 90].includes(days) ? days : 7) * DAY).toISOString(),
+      to: new Date(archive ? start + DAY : now).toISOString(),
+    });
+  }, []);
+  const days = range && (Date.parse(range.to) - Date.parse(range.from)) / DAY;
+  return (
+    <main id="main" className="of-wrap edition">
+      <div className="edition-tools">
+        <h1>{days === 1 ? "历史回看" : "近期发现"}</h1>
+        <form role="search" onSubmit={e => {
+          e.preventDefault();
+          const input = String(new FormData(e.currentTarget).get("q")).trim();
+          const name = communityName(input);
+          location.assign(name && range ? communityHref(name, range) : "/topics?q=" + encodeURIComponent(input));
+        }}>
+          <Search size={17} />
+          <input required name="q" aria-label="社区名称或链接" placeholder="社区名、r/名称或 Reddit 链接" maxLength={200} />
+          <button disabled={!range}>打开 <ArrowRight size={15}/></button>
+        </form>
+      </div>
+      <div className="edition-range">
+        <nav aria-label="浏览范围">{[7,30,90].map(n =>
+          <a key={n} aria-current={days === n ? "page" : undefined} href={"/?days=" + n}>近 {n} 天</a>)}</nav>
+        <small>公开可读 · {range && (days === 1 ? range.from.slice(0,10) : stamp(range.from) + " — " + stamp(range.to))} UTC</small>
+      </div>
+      <div className="edition-grid">
+        {range ? <><HomeColumn posts={false} range={range}/><HomeColumn posts range={range}/></> : <p role="status">正在读取公开内容…</p>}
+      </div>
+    </main>
+  );
+}

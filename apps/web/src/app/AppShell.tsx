@@ -77,10 +77,24 @@ function useWorkspaceMode(): WorkspaceMode {
   const { pathname, search } = useLocation();
   if (pathname === "/explore" && new URLSearchParams(search).get("view") === "collect") return "collect";
   if (pathname.startsWith("/explore")) return "explore";
-  if (pathname.startsWith("/topics")) return "topics";
+  if (pathname.startsWith("/topics") || pathname.startsWith("/communities")) return "topics";
   if (pathname.startsWith("/monitors")) return "monitors";
   return "reading";
 }
+
+const navItems: Array<{
+  key: WorkspaceMode;
+  to: string;
+  label: string;
+  icon: typeof BookOpen;
+  dot?: boolean;
+}> = [
+  { key: "reading", to: "/read", label: "阅读", icon: BookOpen },
+  { key: "collect", to: "/explore?view=collect", label: "采集", icon: Database },
+  { key: "explore", to: "/explore", label: "探索", icon: Compass },
+  { key: "topics", to: "/topics", label: "社区", icon: Flame },
+  { key: "monitors", to: "/monitors", label: "监测", icon: Activity },
+];
 
 function WorkspaceDock({
   sidebarCollapsed,
@@ -106,20 +120,6 @@ function WorkspaceDock({
       toast.error("退出失败，请重试");
     }
   };
-
-  const navItems: Array<{
-    key: WorkspaceMode;
-    to: string;
-    label: string;
-    icon: typeof BookOpen;
-    dot?: boolean;
-  }> = [
-    { key: "reading", to: "/read", label: "阅读", icon: BookOpen },
-    { key: "collect", to: "/explore?view=collect", label: "采集", icon: Database },
-    { key: "explore", to: "/explore", label: "探索", icon: Compass },
-    { key: "topics", to: "/topics", label: "话题", icon: Flame },
-    { key: "monitors", to: "/monitors", label: "监测", icon: Activity },
-  ];
 
   return (
     <aside
@@ -180,7 +180,7 @@ function WorkspaceDock({
         <button
           type="button"
           onClick={onOpenCommand}
-          title="搜索帖子或跳转 (⌘K)"
+          title="搜索社区、帖子或跳转 (⌘K)"
           aria-label="全局搜索"
           className="tactile-press flex size-9 cursor-pointer items-center justify-center rounded-[10px] text-[var(--color-ink-muted)] transition-colors hover:bg-black/[0.045] hover:text-[var(--color-ink)]"
         >
@@ -318,13 +318,7 @@ export function AppShell() {
             aria-label="移动端模式切换"
             className="flex items-center gap-0.5 rounded-full bg-white/75 p-0.5 shadow-[var(--shadow-xs)]"
           >
-            {[
-              { key: "reading", to: "/read", label: "阅读" },
-              { key: "collect", to: "/explore?view=collect", label: "采集" },
-              { key: "explore", to: "/explore", label: "探索" },
-              { key: "topics", to: "/topics", label: "话题" },
-              { key: "monitors", to: "/monitors", label: "监测" },
-            ].map((tab) => (
+            {navItems.map((tab) => (
               <Link
                 key={tab.key}
                 to={tab.to}

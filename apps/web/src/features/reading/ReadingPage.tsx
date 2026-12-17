@@ -169,7 +169,7 @@ export function ReadingPage() {
   }, [filteredArticles, selectedId]);
 
   const isStandaloneDeepLink = Boolean(
-    deepLinkItemId && (fromLibrary || !articles.some((item) => item.id === deepLinkItemId)),
+    deepLinkItemId && (fromLibrary || !filteredArticles.some((item) => item.id === deepLinkItemId)),
   );
 
   // Automatic and manual selection use the same detail record whenever the reader is visible.
@@ -228,7 +228,7 @@ export function ReadingPage() {
         isStandaloneDeepLink || detailTranslations.hasInvalidSource ? null : listSelectedArticle,
       );
     }
-    if (fromLibrary) return null;
+    if (isStandaloneDeepLink && detailTargetId) return null;
     if (listSelectedArticle && detailTranslationQuery.data && detailTargetId === listSelectedArticle.id) {
       return applyTranslationToReadingItem(listSelectedArticle, detailTranslationQuery.data);
     }
@@ -240,7 +240,6 @@ export function ReadingPage() {
     detailTranslations.hasInvalidSource,
     threadQuery.data?.nodes,
     isStandaloneDeepLink,
-    fromLibrary,
     listSelectedArticle,
   ]);
 
@@ -377,7 +376,7 @@ export function ReadingPage() {
           : "今日阅读";
 
   const backLabel = fromLibrary ? `返回${origin}` : `返回「${viewTitle}」`;
-  if (fromLibrary && !activeArticle) {
+  if (isStandaloneDeepLink && detailTargetId && !activeArticle) {
     return (
       <main className="space-y-4 p-6">
         <button className="underline" onClick={handleBackFromStandalone}>{backLabel}</button>

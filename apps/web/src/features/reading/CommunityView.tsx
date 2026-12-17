@@ -791,7 +791,7 @@ function Originals({
           读取失败 · 重试
         </Button>
       ) : !items.length ? (
-        "所选范围暂无可读记录"
+        tag ? "所选范围暂无该标签的可读记录" : <EarlierContent name={name} kind={kind} before={range.from} />
       ) : (
         <ul className="divide-y divide-[var(--color-border-subtle)]">
           {items.map((i) => (
@@ -820,6 +820,38 @@ function Originals({
         </Button>
       )}
     </div>
+  );
+}
+
+function EarlierContent({ name, kind, before }: { name: string; kind: Kind; before: string }) {
+  const { authGeneration } = useAuthSession();
+  const q = useQuery({
+    queryKey: ["earlier-community-content", authGeneration, name, kind, before],
+    retry: false,
+    queryFn: async ({ signal }) => (await apiRequest<ContentListResponse>("/content", {
+      query: { platform: "reddit", community: name, kind, to: before, availableOnly: true,
+        timeBasis: "published_at_or_first_seen", sort: "recent", limit: 1 },
+      authGeneration, signal,
+    })).data.items[0] ?? null,
+  });
+  const item = q.data;
+  const day = item && new Date(item.publishedAt ?? item.firstFetchedAt).toISOString().slice(0, 10);
+  return (
+    <p className={muted}>
+      所选范围暂无可读{kind === "comment" ? "评论" : "帖子"}。{" "}
+      {q.isPending ? <span role="status">正在查找较早记录…</span>
+        : q.isError ? <button className="underline" onClick={() => void q.refetch()}>历史读取失败 · 重试</button>
+        : day ? (
+          <Link className="underline" to={{
+            pathname: "/communities/" + encodeURIComponent(name),
+            search: new URLSearchParams({
+              from: day, at: String(Date.parse(day) + DAY), kind,
+            }).toString(),
+          }}>
+            回看最近有记录的一天 · {day} UTC{item.publishedAt ? "" : "（首次收录）"}
+          </Link>
+        ) : "此前也没有可读记录。"}
+    </p>
   );
 }
 
