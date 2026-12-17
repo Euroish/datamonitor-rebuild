@@ -144,7 +144,7 @@ test("PG16 upgrades from schema 060 without changing historical checksums or bat
        'article','pull',fixture.source_group,'{"enabled":true,"cadenceSeconds":3600}',now(),now(),now()
      FROM source s CROSS JOIN (VALUES
        ($1::uuid,'Media fixture','https://example.com/legacy-media.xml','tech-media'),
-       ($2::uuid,'V2EX-named official fixture','https://example.com/official.xml','ai-firsthand')
+       ($2::uuid,'V2EX-named official fixture','https://example.com/releases.xml','ai-firsthand')
      ) AS fixture(id,label,url,source_group) WHERE s.code='web'`, [mediaId, officialId],
   );
   await db.pool.query("INSERT INTO ai_vendor_source(vendor_id,source_id) SELECT id,$1 FROM ai_vendor WHERE slug='openai'", [officialId]);
@@ -167,12 +167,12 @@ test("PG16 upgrades from schema 060 without changing historical checksums or bat
   ]);
   const planLimits = (await db.pool.query("SELECT plan_tier, max_batch_limit FROM plan_collection_policy ORDER BY plan_tier")).rows;
   assert.deepEqual(planLimits, [
-    { plan_tier: "free", max_batch_limit: 2000 },
-    { plan_tier: "pro", max_batch_limit: 5000 },
+    { plan_tier: "free", max_batch_limit: 5000 },
+    { plan_tier: "pro", max_batch_limit: 10000 },
   ]);
   assert.deepEqual(await snapshot(), existing);
   assert.equal((await db.pool.query("SELECT visibility FROM monitor_project WHERE id=$1", [projectId])).rows[0].visibility, "shared");
-  assert.equal((await db.pool.query("SELECT daily_social_item_ceiling FROM source_global_budget WHERE id='default'")).rows[0].daily_social_item_ceiling, 20000);
+  assert.equal((await db.pool.query("SELECT daily_social_item_ceiling FROM source_global_budget WHERE id='default'")).rows[0].daily_social_item_ceiling, null);
   assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, before.length), before);
   assert.equal((await db.pool.query("SELECT feed_lane,usage_domain FROM collection_source WHERE id=$1", [sourceId])).rows[0].usage_domain, "research");
   assert.equal((await db.pool.query("SELECT monitor_managed FROM collection_source WHERE id=$1", [sourceId])).rows[0].monitor_managed, false);
@@ -183,9 +183,16 @@ test("PG16 upgrades from schema 060 without changing historical checksums or bat
   assert.deepEqual(await readSource(mediaId), { state: "archived", feed_lane: "news", scheduled: false, due: false });
   assert.deepEqual(await readSource(officialId), { state: "active", feed_lane: "release", scheduled: true, due: true });
   assert.deepEqual((await db.pool.query("SELECT enabled,daily_resources FROM source_provider_budget WHERE provider='kaix'")).rows,
-    [{ enabled: false, daily_resources: 10000 }]);
+    [{ enabled: false, daily_resources: null }]);
   assert.deepEqual(await runMigrations({ pool: db.pool }), []);
 });
+
+// Test the 074–089 contract before 090 adds task fields and 092 changes operator quotas.
+async function upgradeThrough089(pool: import("pg").Pool, schema: string, directory: string) {
+  const files = (await readdir(schema)).filter(file => /^0(7[4-9]|8[0-9])_.+\.sql$/.test(file));
+  await Promise.all(files.map(file => copyFile(join(schema, file), join(directory, file))));
+  return runMigrations({ pool, schemaDir: directory });
+}
 
 test("PG16 upgrades the committed 073 migration before adding monitor evidence", async t => {
   const directory = await mkdtemp(join(tmpdir(), "monitor-schema073-"));
@@ -197,7 +204,7 @@ test("PG16 upgrades the committed 073 migration before adding monitor evidence",
   t.after(db.close);
   const before = (await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows;
   assert.match(before.at(-1).filename, /^073_/);
-  assert.deepEqual(await runMigrations({ pool: db.pool }), [
+  assert.deepEqual(await upgradeThrough089(db.pool, schema, directory), [
     "074_monitor_evidence_refresh.sql",
     "075_collection_raw_retention.sql",
     "076_user_custom_rss_subscriptions.sql",
@@ -217,6 +224,7 @@ test("PG16 upgrades the committed 073 migration before adding monitor evidence",
   ]);
   assert.equal((await db.pool.query("SELECT count(*)::int AS count FROM intel_open_topic")).rows[0].count, 0);
   assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, before.length), before);
+  await runMigrations({ pool: db.pool });
   assert.deepEqual(await runMigrations({ pool: db.pool }), []);
 });
 
@@ -260,7 +268,7 @@ test("PG16 self-service defaults upgrade untouched seeds without reopening opera
   await db.pool.query(`INSERT INTO content_annotation(user_id,content_id,favorite,note,revision,created_at,updated_at)
     VALUES($1,$2,false,'keep',3,NOW(),NOW())`, [ownerId, cancelled.id]);
 
-  assert.deepEqual(await runMigrations({ pool: db.pool }), ["080_self_service_plan_defaults.sql", "081_workspace_favorite_backfill.sql", "082_research_task_input_fingerprint.sql", "083_research_task_recovery.sql", "084_research_analysis_results.sql", "085_research_runtime_foundation.sql", "086_monitor_research_tasks.sql", "087_unified_research_discovery.sql", "088_registration_email_codes.sql", "089_translation_fragments.sql"]);
+  assert.deepEqual(await upgradeThrough089(db.pool, schema, directory), ["080_self_service_plan_defaults.sql", "081_workspace_favorite_backfill.sql", "082_research_task_input_fingerprint.sql", "083_research_task_recovery.sql", "084_research_analysis_results.sql", "085_research_runtime_foundation.sql", "086_monitor_research_tasks.sql", "087_unified_research_discovery.sql", "088_registration_email_codes.sql", "089_translation_fragments.sql"]);
   assert.deepEqual((await db.pool.query("SELECT external_id,has_text,eligible_text FROM content ORDER BY external_id")).rows, [
     { external_id: "t3_blank", has_text: false, eligible_text: false },
     { external_id: "t3_cancelledfav", has_text: true, eligible_text: true },
@@ -281,6 +289,7 @@ test("PG16 self-service defaults upgrade untouched seeds without reopening opera
   assert.deepEqual((await db.pool.query("SELECT * FROM source_provider_budget ORDER BY provider")).rows, budgetsBefore);
   assert.deepEqual((await db.pool.query("SELECT * FROM source_global_budget")).rows, globalBefore);
   assert.deepEqual((await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows.slice(0, ledgerBefore.length), ledgerBefore);
+  await runMigrations({ pool: db.pool });
   assert.deepEqual(await runMigrations({ pool: db.pool }), []);
 });
 
@@ -332,7 +341,7 @@ test("PG16 086–087 preserve project tasks and enforce exactly one task subject
     VALUES($1,$2,$3,'sentiment','succeeded','kept','{}','kept','kept','kept-key','kept-hash','{"sampleCount":0}')`, [taskId, projectId, userId]);
   const before = (await db.pool.query("SELECT * FROM intel_research_task WHERE id=$1", [taskId])).rows[0];
   const ledger = (await db.pool.query("SELECT filename,checksum FROM schema_migration ORDER BY filename")).rows;
-  assert.deepEqual(await runMigrations({ pool: db.pool }), ["086_monitor_research_tasks.sql", "087_unified_research_discovery.sql", "088_registration_email_codes.sql", "089_translation_fragments.sql"]);
+  assert.deepEqual(await upgradeThrough089(db.pool, schema, directory), ["086_monitor_research_tasks.sql", "087_unified_research_discovery.sql", "088_registration_email_codes.sql", "089_translation_fragments.sql"]);
   const { scope_kind, monitor_id, adhoc_owner_id, after_collection_job_id, dependencies_json, ...retained } = (await db.pool.query("SELECT * FROM intel_research_task WHERE id=$1", [taskId])).rows[0];
   assert.equal(scope_kind, "project");
   assert.equal(monitor_id, null);
@@ -346,5 +355,6 @@ test("PG16 086–087 preserve project tasks and enforce exactly one task subject
   await assert.rejects(db.pool.query(insert, [projectId, monitorId, "monitor"]), { code: "23514" });
   await assert.rejects(db.pool.query(insert, [null, null, "project"]), { code: "23514" });
   await db.pool.query(insert, [null, monitorId, "monitor"]);
+  await runMigrations({ pool: db.pool });
   assert.deepEqual(await runMigrations({ pool: db.pool }), []);
 });

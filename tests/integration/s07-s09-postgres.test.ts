@@ -15,6 +15,8 @@ import { transaction } from '../../src/storage/db';
 import { batchItem } from '../helpers/content-batch-fixtures';
 import { testDatabase } from '../helpers/database';
 
+const guest:Actor={userId:'00000000-0000-0000-0000-000000000000',sessionId:'00000000-0000-0000-0000-000000000000',email:'',role:'viewer',clientKind:'browser',scopes:['read'],allowedSourceIds:null};
+
 async function fixture(role:'owner'|'viewer'='owner', visibility:'private'|'shared'='private'){
   const db=await testDatabase(),userId=randomUUID(),sourceId=randomUUID();
   await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'s079@test.local',$2,'active')",[userId,role]);
@@ -36,11 +38,30 @@ async function fixture(role:'owner'|'viewer'='owner', visibility:'private'|'shar
   return {...db,actor,sourceId,items,metadata};
 }
 
+test('a 500-item discovery page invalidates each scope once per statement, including old memberships',async t=>{
+  const db=await fixture();t.after(db.close);
+  await db.pool.query(`INSERT INTO intel_precompute_scope(key,kind,subject,scope_json,priority)
+    SELECT 'scope'||n,'community',CASE WHEN n=1 THEN 'technology' ELSE 'other'||n END,'{}',1
+    FROM generate_series(1,17732) n;
+    INSERT INTO intel_precompute_scope(key,kind,subject,scope_json,priority)
+    VALUES ('new','community','next','{}',1);
+    ANALYZE intel_precompute_scope`);
+  const at=new Date().toISOString();
+  const items=Array.from({length:500},(_,i)=>({...db.items[0],id:randomUUID(),externalId:'t3_page'+i,
+    observation:{...db.items[0].observation,evidenceKey:'page-'+i}}));
+  await transaction(db.pool,client=>commitContentBatch(client,db.metadata,prepareContentBatch(items),at));
+  const read=async()=> (await db.pool.query(`SELECT key,revision::int,minimum_read_revision::int AS floor
+    FROM intel_precompute_scope WHERE revision>1 ORDER BY key`)).rows;
+  assert.deepEqual(await read(),[{key:'scope1',revision:3,floor:3}]);
+  await db.pool.query("UPDATE content SET community_name='next' WHERE external_id LIKE 't3_page%'");
+  assert.deepEqual(await read(),[{key:'new',revision:2,floor:2},{key:'scope1',revision:4,floor:4}]);
+});
+
 test('S10A shared membership stales only the affected snapshot; privacy changes close it',async t=>{
   const db=await fixture();t.after(db.close);await seedPrecomputedScopes(db.pool);
   const {rows}=await db.pool.query<{key:string;subject:string}>("SELECT key,subject FROM intel_precompute_scope WHERE audience_id IS NULL AND kind='community' AND subject IN ('technology','movies')");
   assert.equal(rows.length,2);for(const row of rows)await refreshPrecomputedScope(db.pool,row.key);
-  const state=async(name:string)=>((await readPrecomputedOverview(db.pool,db.actor,'community',name,7)).freshness as {state:string}).state;
+  const state=async(name:string)=>((await readPrecomputedOverview(db.pool,guest,'community',name,7)).freshness as {state:string}).state;
   const {rows:[item]}=await db.pool.query('SELECT content_id FROM collection_batch_item LIMIT 1');
   const {rows:[batch]}=await db.pool.query("INSERT INTO collection_batch(id,collection_source_id,label,visibility) VALUES($1,$2,'shared','shared') RETURNING id",[randomUUID(),db.sourceId]);
   await db.pool.query('INSERT INTO collection_batch_item(batch_id,content_id) VALUES($1,$2)',[batch.id,item.content_id]);
@@ -72,20 +93,22 @@ test('S10B staff reads owner monitor counts and both evidence paths; restricted 
   for(const ref of refs)await assert.rejects(readPrecomputedEvidence(db.pool,viewer,ref),/not found/i);
 });
 
-test('S10C viewer can read community analysis and evidence across a light refresh; privacy changes discard old modules',async t=>{
+test('S10C guest can read public community analysis and evidence across a light refresh; privacy changes discard old modules',async t=>{
   const db=await fixture('viewer','shared');t.after(db.close);await seedPrecomputedScopes(db.pool);
   const {rows:[scope]}=await db.pool.query("SELECT key FROM intel_precompute_scope WHERE audience_id IS NULL AND kind='community' AND subject='technology'");
   const cpu=createCpuExecutor();t.after(()=>cpu.stop());
   await refreshPrecomputedScope(db.pool,scope.key,(pool,actor,scope,key)=>buildPrecomputedAnalysis(pool,actor,scope,key,cpu));
   type Ref=Parameters<typeof readPrecomputedEvidence>[2];
-  const read=async()=>await readPrecomputedOverview(db.pool,db.actor,'community','technology',7) as {summary:{total:number};modules:Array<{moduleId:string;evidenceRefs:Ref[]}>;analysisFreshness:{state:string}};
+  const viewer=await readPrecomputedOverview(db.pool,db.actor,'community','technology',7);
+  assert.equal((viewer.scopeCoverage as {reasonCode:string}).reasonCode,'public_snapshot_audience');
+  const read=async()=>await readPrecomputedOverview(db.pool,guest,'community','technology',7) as {summary:{total:number};modules:Array<{moduleId:string;evidenceRefs:Ref[]}>;analysisFreshness:{state:string}};
   const fresh=await read();assert.equal(fresh.summary.total,24);assert.deepEqual(fresh.modules.map(m=>m.moduleId),['topics','sentiment','pain_points']);
   const ref=fresh.modules[1].evidenceRefs.find(r=>r.nodeId==='sentiment:negative')!;
   const {rows:[item]}=await db.pool.query('SELECT content_id FROM collection_batch_item LIMIT 1');
   const {rows:[batch]}=await db.pool.query("INSERT INTO collection_batch(id,collection_source_id,label,visibility) VALUES($1,$2,'viewer analysis','shared') RETURNING id",[randomUUID(),db.sourceId]);
   await db.pool.query('INSERT INTO collection_batch_item(batch_id,content_id) VALUES($1,$2)',[batch.id,item.content_id]);
   await refreshPrecomputedScope(db.pool,scope.key);const stale=await read();assert.equal(stale.analysisFreshness.state,'stale');assert.deepEqual(stale.modules,fresh.modules);
-  const evidence=await readPrecomputedEvidence(db.pool,db.actor,ref);assert.ok(evidence.items.length);assert.ok(evidence.items.every(i=>i.community==='technology'));
+  const evidence=await readPrecomputedEvidence(db.pool,guest,ref);assert.ok(evidence.items.length);assert.ok(evidence.items.every(i=>i.community==='technology'));
   await db.pool.query("UPDATE collection_batch SET visibility='private' WHERE id=$1",[batch.id]);
   await refreshPrecomputedScope(db.pool,scope.key);assert.deepEqual((await read()).modules,[]);
 });
