@@ -331,8 +331,14 @@ export function pageObservations(
     ) o ON o.content_id=c.id ORDER BY ${orderBy}`;
 }
 
-export function matchingNodes(compiled: ReturnType<typeof compileContentFilter>, threadAware: boolean) {
-  const tables = compiled.needsSearchDocument ? contentTables : contentSourceTables;
+export function matchingNodes(compiled: ReturnType<typeof compileContentFilter>, threadAware: boolean, candidateIds?: string) {
+  // OFFSET 0 keeps the PK lookup parameterized by the bounded candidate set;
+  // the outer predicates still enforce the original discovery/batch ACL.
+  const tables = candidateIds
+    ? `${candidateIds} candidate CROSS JOIN LATERAL (
+        SELECT * FROM content WHERE id=candidate.id OFFSET 0
+      ) c JOIN source p ON p.id=c.source_id${compiled.needsSearchDocument ? ' LEFT JOIN public_content_search_document doc ON doc.content_id=c.id' : ''}`
+    : compiled.needsSearchDocument ? contentTables : contentSourceTables;
   return `SELECT c.id,${compiled.timeExpression} AS created_at_source,c.kind,p.code AS platform,
       ${threadAware ? "COALESCE(root.id,c.id) AS anchor_id,root.id IS NULL AND ref.value IS NOT NULL AS context_missing" : "c.id AS anchor_id,FALSE AS context_missing"}
     FROM ${tables}

@@ -68,6 +68,12 @@ export async function contentFacets(
     project?.batchMembership ?? resolveContentVisibility?.(actor),
   );
   const threadAware = filter.threadAware ?? project?.thread_aware ?? false;
+  // A single batch is an ID-sized scope, not a time-range scan of all content.
+  // Keep compileContentFilter intact: membership is only a candidate bound.
+  const batchCandidates = filter.batchIds?.length === 1
+    ? `batch_candidates AS MATERIALIZED (
+        SELECT content_id AS id FROM collection_batch_item WHERE batch_id=$${compiled.values.push(filter.batchIds[0])}::uuid
+      ),` : '';
   const interval = compiled.values.push(bucket === "day" ? "1 day" : "6 hours");
   // Roll up the small bucket/platform/kind cube once. Thread counts are not
   // additive across buckets, so that path retains distinct anchors at each level.
@@ -75,10 +81,10 @@ export async function contentFacets(
   const counts = threadAware ? "count(DISTINCT anchor_id) AS count, count(*) AS matched"
     : "COALESCE(sum(n),0) AS count, COALESCE(sum(n),0) AS matched";
   const { rows } = await pool.query<FacetRow>(
-    `WITH matches AS (
+    `WITH ${batchCandidates} matches AS (
       SELECT date_bin($${interval}::interval, created_at_source, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket,
         platform, kind, anchor_id
-      FROM (${matchingNodes(compiled, threadAware)}) matched
+      FROM (${matchingNodes(compiled, threadAware, batchCandidates ? 'batch_candidates' : undefined)}) matched
     )
     SELECT bucket, platform, kind, GROUPING(bucket, platform, kind) AS grouping, ${counts}
     FROM ${cells}
