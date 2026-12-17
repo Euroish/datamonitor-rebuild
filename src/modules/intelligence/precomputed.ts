@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { Actor } from '../../../packages/contracts/src/access';
 import type { Scope } from '../../../packages/contracts/src/analytics-scope';
 import { getUserRoleStatus } from '../access/index';
-import { contentVisibility } from '../collection/index';
+import { automaticRestriction, readAutomaticCollectionPolicy, contentVisibility } from '../collection/index';
 import { compileAnalyticsScope, compileContentFilter, contentSourceTables } from '../content/index';
 import { BASELINE30 } from '../../shared/analytics-scope';
 import { extractCooccurringTerms } from './metrics';
@@ -275,11 +275,21 @@ export async function bindExistingCommunity(pool:Pool,actor:Actor,raw:string){
 }
 
 export async function communityCollectionStates(pool:Pool,actor:Actor,names:string[]){
-  const {rows}=await pool.query<{name:string;blocked:boolean;collecting:boolean}>(`SELECT lower(cs.target->>'community') name,bool_or(cs.automatic_collection_blocked) blocked,
-    bool_or(cs.state='active' AND NOT cs.automatic_collection_blocked AND ((cs.schedule->>'enabled')::boolean
-      OR EXISTS(SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id WHERE ms.collection_source_id=cs.id AND m.enabled))) collecting FROM collection_source cs WHERE cs.target->>'type'='community'
+  const worker = await readAutomaticCollectionPolicy(pool);
+  const {rows}=await pool.query<{name:string;id:string;primary_provider:string;blocked:boolean;scheduled:boolean}>(
+    `SELECT lower(cs.target->>'community') name,cs.id,cs.primary_provider,cs.automatic_collection_blocked blocked,
+      cs.state='active' AND cs.delivery_mode='pull' AND cs.schedule @> '{"enabled":true}' AND cs.next_due_at IS NOT NULL AS scheduled
+    FROM collection_source cs WHERE cs.target->>'type'='community'
       AND lower(cs.target->>'community')=ANY($1::text[]) AND ($2::uuid[] IS NULL OR cs.id=ANY($2))
       AND ($3::boolean OR NOT EXISTS(SELECT 1 FROM collection_batch b WHERE b.collection_source_id=cs.id AND b.visibility='private' AND b.created_by_user_id<>$4 AND b.discarded_at IS NULL))
-    GROUP BY 1`,[names,actor.allowedSourceIds,actor.role!=='viewer',actor.userId]);
-  return new Map(rows.map(r=>[r.name,r.collecting?'collecting':r.blocked?'blocked':'paused']));
+    `,[names,actor.allowedSourceIds,actor.role!=='viewer',actor.userId]);
+  const priority = { paused: 0, blocked: 1, offline: 2, provider_disabled: 3, excluded: 4, manual_only: 5, collecting: 6 };
+  const states = new Map<string, keyof typeof priority>();
+  for (const row of rows) {
+    const state = row.blocked ? 'blocked' : !row.scheduled ? 'paused'
+      : automaticRestriction(worker,row.primary_provider,row.id)?.status ?? 'collecting';
+    const prior = states.get(row.name);
+    if (!prior || priority[state] > priority[prior]) states.set(row.name,state);
+  }
+  return states;
 }

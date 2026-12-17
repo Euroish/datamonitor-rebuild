@@ -9,7 +9,8 @@ export type Activity = {
 export type CommunityPage = {
   version: string;
   nextOffset: number | null;
-  items: { id: string; title: string | null; text: string | null; handle: string | null; publishedAt: string | null }[];
+  items: { id: string; title: string | null; text: string | null; handle: string | null; publishedAt: string | null;
+    metricScore: number | null; metricComments: number | null; metricsUpdatedAt: string | null }[];
 };
 export type Point = {
   day: string;
@@ -25,7 +26,7 @@ export type Stored = {
   window: Range & { previousFrom: string; timeBasis: CommunityClock };
   version: string;
   activity: Activity;
-  collectionState: "historical" | "collecting" | "paused" | "blocked";
+  collectionState: "historical" | "collecting" | "paused" | "blocked" | "manual_only" | "offline" | "excluded" | "provider_disabled";
   summary: {
     postCount: number;
     commentCount: number;
@@ -68,6 +69,7 @@ export type Stored = {
     metricScore: number | null;
     metricComments: number | null;
     eventAt: string;
+    metricsUpdatedAt: string | null;
   }[];
 };
 export type Published = {

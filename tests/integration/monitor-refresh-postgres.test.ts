@@ -133,7 +133,12 @@ test("community: cross-window threads, exact evidence, clocks and revoked roots"
   const viewer = {...actor,role:"viewer" as const,userId:randomUUID()};
   const range = {from,to};
   const read = (options = {}) => communityReport(db.pool,viewer,"fixture",range,{timeBasis:"published",...options});
-  const { summary, version, activity, buckets } = await read();
+  await db.pool.query(`UPDATE collection_source SET target='{"type":"community","community":"fixture"}',
+    schedule='{"enabled":true}',next_due_at=now() WHERE id=$1`,[source.id]);
+  await db.pool.query(`INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state,enabled_providers,automatic_enabled,automatic_source_ids)
+    VALUES('unified-collection',now(),now(),'active','{kaix}',true,'{}')`);
+  const { summary, version, activity, buckets, collectionState } = await read();
+  assert.equal(collectionState, "manual_only");
   assert.deepEqual([summary.postCount,summary.commentCount,summary.postsWithReplies],[112,190,0]);
   assert.deepEqual(buckets.map((b:{lateCount:number})=>b.lateCount),[112,190]);
   assert.deepEqual(activity.top.map((p:{replies:number})=>p.replies),[50,34,24]);
@@ -142,6 +147,7 @@ test("community: cross-window threads, exact evidence, clocks and revoked roots"
   const ids:string[] = [];
   do {
     const page = await read({...query,offset:ids.length});
+    assert.ok("metricsUpdatedAt" in page.items[0] && "metricScore" in page.items[0]);
     ids.push(...page.items.map((p:{id:string})=>p.id));
     if (page.nextOffset===null) break;
   } while (ids.length<200);

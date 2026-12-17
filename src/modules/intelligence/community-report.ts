@@ -56,7 +56,7 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
   const end = bind(range.to);
   const base = `
     WITH sample AS MATERIALIZED (
-      SELECT c.id, c.kind, c.external_id, c.title, c.author_handle, c.metric_comments, c.metric_score,
+      SELECT c.id, c.kind, c.external_id, c.title, c.author_handle, c.metric_comments, c.metric_score, c.metrics_updated_at,
         md5(c.body_text) body_hash, c.created_at_source, ${scope.firstSeenExpression} seen,
         CASE WHEN c.kind='comment' AND c.metric_score>0 THEN length(btrim(left(c.body_text,240))) >= 20 END AS substantive,
         CASE WHEN c.kind='comment' THEN
@@ -81,7 +81,8 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
     const offset = query.offset ?? 0;
     const { rows: [page] } = await pool.query<CommunityPage>(`${base}
       SELECT version, ARRAY(SELECT jsonb_build_object('id',s.id,'title',s.title,'text',left(c.body_text,500),
-        'handle',s.author_handle,'publishedAt',s.created_at_source)
+        'handle',s.author_handle,'publishedAt',s.created_at_source,'metricScore',s.metric_score,
+        'metricComments',s.metric_comments,'metricsUpdatedAt',s.metrics_updated_at)
         FROM current_items s JOIN content c ON c.id=s.id
         WHERE s.kind=${bind(query.evidenceKind)}
           ${query.day ? `AND s.day=${bind(query.day)}::date` : ''}
@@ -135,7 +136,7 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
       SELECT author_handle handle, count(*) AS "postCount", sum(engagement_score) engagement
       FROM posts WHERE author_handle IS NOT NULL GROUP BY author_handle ORDER BY engagement DESC, handle LIMIT 15
     ), hot AS (
-      SELECT id,title,flair,metric_score AS "metricScore",metric_comments AS "metricComments",ts AS "eventAt"
+      SELECT id,title,flair,metric_score AS "metricScore",metric_comments AS "metricComments",ts AS "eventAt",metrics_updated_at AS "metricsUpdatedAt"
       FROM posts ORDER BY engagement_score + 0.5 * velocity_score DESC, ts DESC, id LIMIT 30
     )
     SELECT jsonb_build_object('postCount',count(*),'uniqueAuthors',count(DISTINCT author_handle),
