@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import type { ContentTranslationDto, FeedModeValue } from "@/api/contracts";
 import {
@@ -44,6 +44,9 @@ export function ReadingPage() {
 
   const modeParam = searchParams.get("mode");
   const deepLinkItemId = searchParams.get("item");
+  const navigate = useNavigate();
+  const origin = useLocation().state?.readingOrigin;
+  const fromLibrary = Boolean(deepLinkItemId && origin);
   const mode: FeedModeValue =
     modeParam === "following" || modeParam === "hot" || modeParam === "explore"
       ? modeParam
@@ -166,7 +169,7 @@ export function ReadingPage() {
   }, [filteredArticles, selectedId]);
 
   const isStandaloneDeepLink = Boolean(
-    deepLinkItemId && !articles.some((item) => item.id === deepLinkItemId),
+    deepLinkItemId && (fromLibrary || !articles.some((item) => item.id === deepLinkItemId)),
   );
 
   // Automatic and manual selection use the same detail record whenever the reader is visible.
@@ -225,6 +228,7 @@ export function ReadingPage() {
         isStandaloneDeepLink || detailTranslations.hasInvalidSource ? null : listSelectedArticle,
       );
     }
+    if (fromLibrary) return null;
     if (listSelectedArticle && detailTranslationQuery.data && detailTargetId === listSelectedArticle.id) {
       return applyTranslationToReadingItem(listSelectedArticle, detailTranslationQuery.data);
     }
@@ -236,6 +240,7 @@ export function ReadingPage() {
     detailTranslations.hasInvalidSource,
     threadQuery.data?.nodes,
     isStandaloneDeepLink,
+    fromLibrary,
     listSelectedArticle,
   ]);
 
@@ -305,13 +310,14 @@ export function ReadingPage() {
   );
 
   const handleBackFromStandalone = useCallback(() => {
+    if (fromLibrary) { void navigate(-1); return; }
     const nextParams = new URLSearchParams(searchParams);
     nextParams.delete("item");
     setSearchParams(nextParams, { replace: true });
     if (filteredArticles[0]) {
       setSelectedId(filteredArticles[0].id);
     }
-  }, [searchParams, setSearchParams, filteredArticles]);
+  }, [searchParams, setSearchParams, filteredArticles, fromLibrary, navigate]);
 
   const handleLoadMore = () => {
     if (streamQuery.hasNextPage && !streamQuery.isFetching) void streamQuery.fetchNextPage({ cancelRefetch: false });
@@ -369,6 +375,18 @@ export function ReadingPage() {
         : mode === "explore"
           ? "探索发现"
           : "今日阅读";
+
+  const backLabel = fromLibrary ? `返回${origin}` : `返回「${viewTitle}」`;
+  if (fromLibrary && !activeArticle) {
+    return (
+      <main className="space-y-4 p-6">
+        <button className="underline" onClick={handleBackFromStandalone}>{backLabel}</button>
+        {detailQuery.isError ? (
+          <p role="alert">原文暂不可读 · <button className="underline" onClick={() => void detailQuery.refetch()}>重试</button></p>
+        ) : <p role="status">正在读取原文…</p>}
+      </main>
+    );
+  }
 
   const errorMessage =
     isSavedFilter && savedQuery.error instanceof Error ? savedQuery.error.message :
@@ -448,7 +466,7 @@ export function ReadingPage() {
               setManualDetailTranslateId(activeArticle.id);
               if (!preferChinese) toggleMode();
             }}
-            backBannerLabel={isStandaloneDeepLink ? `返回「${viewTitle}」` : null}
+            backBannerLabel={isStandaloneDeepLink ? backLabel : null}
             onBackFromItem={isStandaloneDeepLink ? handleBackFromStandalone : undefined}
             commentTranslations={commentTranslations.map}
             commentLimit={commentLimit}
@@ -497,6 +515,8 @@ export function ReadingPage() {
           <ReaderPane
             article={activeArticle}
             compact
+            backBannerLabel={fromLibrary ? backLabel : null}
+            onBackFromItem={fromLibrary ? handleBackFromStandalone : undefined}
             detailError={detailQuery.isError ? detailQuery.error.message : null}
             onRetryDetail={() => void detailQuery.refetch()}
             isBookmarked={favorite.favorite}

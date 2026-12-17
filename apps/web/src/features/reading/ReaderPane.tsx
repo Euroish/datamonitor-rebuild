@@ -167,7 +167,7 @@ export function ReaderPane({
             <ArrowLeft className="size-3.5" />
             <span>{backBannerLabel}</span>
           </button>
-          <span className="text-[11.5px] text-[var(--color-ink-muted)]">独立打开的帖子</span>
+          <span className="text-[11.5px] text-[var(--color-ink-muted)]">独立阅读</span>
         </div>
       ) : null}
 

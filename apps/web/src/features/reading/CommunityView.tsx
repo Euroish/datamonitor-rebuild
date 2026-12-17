@@ -18,6 +18,7 @@ import {
   type Range,
   type Report,
 } from "./community";
+import { ReadingLink } from "./ReadingLink";
 import { useCommunityUpdate } from "./CommunityUpdate";
 
 const muted = "text-sm text-[var(--color-ink-muted)]";
@@ -118,8 +119,11 @@ function Workspace({
   const kind: Kind =
     isAuthenticated && params.get("kind") === "comment" ? "comment" : "post";
   const trend = report ? points(report) : [];
-  const day = trend.find((p) => p.day === params.get("day"))?.day;
-  const tag = kind === "post" && !day ? params.get("tag") : null;
+  const selected = params.get("day");
+  const day = selected && /^\d{4}-\d{2}-\d{2}$/.test(selected) &&
+    Date.parse(selected) < Date.parse(range.to) &&
+    Date.parse(selected) + DAY > Date.parse(range.from) ? selected : undefined;
+  const tag = isAuthenticated && kind === "post" && !day ? params.get("tag") : null;
   const selection = { day: null, tag: null };
   const scope = report ? coverage(report) : null;
   const stored = available.filter((r): r is Stored => !("public" in r));
@@ -214,26 +218,17 @@ function Workspace({
         {range.to.slice(0, 16).replace("T", " ")}（右端不含）UTC ·
         发布优先，缺失按首次发现
       </p>
-      {isAuthenticated ? (
-        update.controls
-      ) : (
+      {!isAuthenticated && (
         <p className={muted}>
-          公开发布样本 · 仅展示获准帖子 ·{" "}
-          <button
-            className="underline"
-            onClick={() => openAuthPrompt("登录后查看授权评论和保存关注")}
-          >
-            登录查看评论
-          </button>
+          公开可读帖子 · <button className="underline" onClick={() => openAuthPrompt("登录后查看授权评论和保存关注")}>登录查看完整概览与评论</button>
         </p>
       )}
-      <a className="text-sm underline" href={"https://www.reddit.com/r/" + encodeURIComponent(name) + "/new/"} target="_blank" rel="noreferrer">在 Reddit 查看最新帖子 ↗</a>
       {main.isPending ? (
         <p role="status">正在读取样本…</p>
       ) : main.isError ? (
         <p role="alert">
           {main.error instanceof ApiError && main.error.status === 404
-            ? "统计窗口内暂无已上架样本"
+            ? "本窗暂无已发布统计，可浏览下方公开帖子"
             : "社区统计读取失败"}{" "}
           ·{" "}
           <button className="underline" onClick={() => void main.refetch()}>
@@ -285,6 +280,9 @@ function Workspace({
                   change({ day: day === d ? null : d, tag: null })
                 }
               />
+              <a className="inline-block text-sm font-medium underline" href="#originals">
+                查看{day ?? "本窗"}的{kind === "post" ? "帖子" : "评论"} ↓
+              </a>
               <details>
                 <summary className="cursor-pointer text-sm">
                   逐日明细 · UTC
@@ -344,6 +342,7 @@ function Workspace({
           )}
         </>
       )}
+      {isAuthenticated && update.controls}
       <form
         className="flex flex-wrap gap-2"
         onSubmit={(e) => {
@@ -501,7 +500,7 @@ function Workspace({
           )}
         </>
       )}
-      <section id="originals" className="space-y-3">
+      <section id="originals" className="space-y-3 scroll-mt-4" tabIndex={-1}>
         <h2 className="text-lg font-semibold">
           {kind === "post" ? "原帖" : "收录评论"} {day ?? tag}{" "}
           {(day || tag) && (
@@ -513,7 +512,7 @@ function Workspace({
             </button>
           )}
         </h2>
-        {isAuthenticated
+        {isAuthenticated || (main.isError && !report && !day)
           ? (tag ? stored.map((r) => r.subreddit) : [name]).map((s) => (
               <Originals
                 key={s}
@@ -530,6 +529,7 @@ function Workspace({
               <PublicEvidence report={report} range={current} day={day} />
             )}
       </section>
+      <a className="text-sm underline" href={"https://www.reddit.com/r/" + encodeURIComponent(name) + "/new/"} target="_blank" rel="noreferrer">在 Reddit 查看最新帖子 ↗</a>
       {report && !("public" in report) && (
         <Breakdown
           report={report}
@@ -542,15 +542,28 @@ function Workspace({
 
 function Summary({ report: r }: { report: Stored }) {
   const s = r.summary;
+  const topics = r.discussion?.topics.slice(0, 3) ?? [];
   const tags = r.flairs.slice(0, 3).map((t) => t.flair);
+  const delta = (n: number) => n === 0 ? "持平" : (n > 0 ? "增加 " : "减少 ") + format(Math.abs(n));
   return (
     <div className="space-y-3">
       <h2 className="text-xl font-semibold">
-        {tags.length
-          ? "样本主要标签：" + tags.join("、")
-          : (r.topPosts[0]?.title ??
-            (s.commentCount ? "本窗仅收录评论" : "本窗暂无样本"))}
+        {topics.length ? "近期围绕这些话题讨论：" + topics.map(t => t.term).join("、")
+          : tags.length ? "主要标签：" + tags.join("、")
+          : r.topPosts[0]?.title ?? (s.commentCount ? "本窗仅收录评论" : "本窗暂无样本")}
       </h2>
+      {topics.length > 0 && <p className={muted}>
+        最近 {r.discussion?.sampled} 个可读标题中，{topics[0]!.count} 个提到「{topics[0]!.term}」
+        {tags.length > 0 && " · 主要标签：" + tags.join("、")}
+      </p>}
+      {r.topPosts[0]?.title && (topics.length > 0 || tags.length > 0) && (
+        <ReadingLink className="block underline" to={"/read?item=" + r.topPosts[0].id}>
+          代表帖 · {r.topPosts[0].title}
+        </ReadingLink>
+      )}
+      <p className="text-sm">
+        较前一等长窗口，收录帖数{delta(s.postCount - s.previousPosts)}，评论数{delta(s.commentCount - s.previousComments)}。
+      </p>
       <dl className="grid grid-cols-2 gap-4 border-y border-[var(--color-border-subtle)] py-4 sm:grid-cols-4">
         {Object.entries({
           收录帖子: s.postCount,
@@ -564,65 +577,70 @@ function Summary({ report: r }: { report: Stored }) {
           </div>
         ))}
       </dl>
-      <p className={muted}>
-        前一等长窗口收录 {s.previousPosts} 帖、{s.previousComments} 条评论 ·
-        本窗首次发现回退 {s.fallbackCount} 条
-      </p>
-      <p className={muted}>
-        样本成员峰值 {format(s.subscribers)} · 平台评论报数{" "}
-        {format(s.totalComments)}（{s.reportedPosts} 帖有报数）
-        {s.totalComments && !s.commentCount ? " · 暂无可读评论" : ""}
-      </p>
-      {!!r.discussion?.topics.length && (
-        <section>
-          <h3 className="font-semibold">反复出现的话题</h3>
-          <p className={muted}>按最近 {r.discussion.sampled} 个可读标题统计，展开查看原帖</p>
-          {r.discussion.topics.map(t => (
-            <details key={t.term}>
-              <summary className="cursor-pointer py-1">{t.term} · {t.count} 帖</summary>
-              {t.examples.map(p => <Link key={p.id} className="block py-1 pl-4 hover:underline" to={"/read?item=" + p.id}>{p.title}</Link>)}
+      <details>
+        <summary className="cursor-pointer py-1 text-sm underline">样本口径、话题与热门讨论</summary>
+        <div className="space-y-3 py-3">
+          <p className={muted}>
+            前一等长窗口收录 {s.previousPosts} 帖、{s.previousComments} 条评论 ·
+            本窗首次发现回退 {s.fallbackCount} 条
+          </p>
+          <p className={muted}>
+            样本成员峰值 {format(s.subscribers)} · 平台评论报数{" "}
+            {format(s.totalComments)}（{s.reportedPosts} 帖有报数）
+            {s.totalComments && !s.commentCount ? " · 暂无可读评论" : ""}
+          </p>
+          {!!r.discussion?.topics.length && (
+            <section>
+              <h3 className="font-semibold">反复出现的话题</h3>
+              <p className={muted}>按最近 {r.discussion.sampled} 个可读标题统计，展开查看原帖</p>
+              {r.discussion.topics.map(t => (
+                <details key={t.term}>
+                  <summary className="cursor-pointer py-1">{t.term} · {t.count} 帖</summary>
+                  {t.examples.map(p => <ReadingLink key={p.id} className="block py-1 pl-4 hover:underline" to={"/read?item=" + p.id}>{p.title}</ReadingLink>)}
+                </details>
+              ))}
+            </section>
+          )}
+          {r.topPosts.length > 0 && <h3 className="font-semibold">热门帖子</h3>}
+          {r.topPosts.slice(0, 3).map((p) => (
+            <ReadingLink
+              className="block hover:underline"
+              key={p.id}
+              to={"/read?item=" + p.id}
+            >
+              {p.title ?? "阅读原帖"}{" "}
+              <span className={muted}>
+                {format(p.metricScore)} 分 · 平台报 {format(p.metricComments)}{" "}
+                条评论
+              </span>
+            </ReadingLink>
+          ))}
+          <p className={muted}>
+            本窗 {format(s.postCount)} 个帖子中，{format(s.postsWithReplies)} 个有同期评论样本。
+            评论按讨论串抽样，优先收录热门帖的高分回复。
+          </p>
+          {r.commentHighlights.length > 0 && (
+            <details>
+              <summary className="cursor-pointer font-medium">
+                看看大家怎么说 · {r.commentHighlights.length} 个讨论串
+              </summary>
+              <p className={muted}>每帖选一条有正文的高分评论，按得分排序。</p>
+              {r.commentHighlights.map((reply) => (
+                <article key={reply.id} className="space-y-1 border-b border-[var(--color-border-subtle)] py-3">
+                  <ReadingLink className="font-medium hover:underline" to={"/read?item=" + reply.postId}>
+                    {reply.title ?? "阅读原帖"}
+                  </ReadingLink>
+                  <blockquote className="break-words leading-relaxed">{reply.excerpt}</blockquote>
+                  <ReadingLink className="text-sm underline" to={"/read?item=" + reply.id}>
+                    查看评论 · {format(reply.score)} 分
+                  </ReadingLink>
+                  <span className={muted}> · 本帖收录 {format(reply.sampleCount)} 条回复</span>
+                </article>
+              ))}
             </details>
-          ))}
-        </section>
-      )}
-      {r.topPosts.length > 0 && <h3 className="font-semibold">热门帖子</h3>}
-      {r.topPosts.slice(0, 3).map((p) => (
-        <Link
-          className="block hover:underline"
-          key={p.id}
-          to={"/read?item=" + p.id}
-        >
-          {p.title ?? "阅读原帖"}{" "}
-          <span className={muted}>
-            {format(p.metricScore)} 分 · 平台报 {format(p.metricComments)}{" "}
-            条评论
-          </span>
-        </Link>
-      ))}
-      <p className={muted}>
-        本窗 {format(s.postCount)} 个帖子中，{format(s.postsWithReplies)} 个有同期评论样本。
-        评论按讨论串抽样，优先收录热门帖的高分回复。
-      </p>
-      {r.commentHighlights.length > 0 && (
-        <details>
-          <summary className="cursor-pointer font-medium">
-            看看大家怎么说 · {r.commentHighlights.length} 个讨论串
-          </summary>
-          <p className={muted}>每帖选一条有正文的高分评论，按得分排序。</p>
-          {r.commentHighlights.map((reply) => (
-            <article key={reply.id} className="space-y-1 border-b border-[var(--color-border-subtle)] py-3">
-              <Link className="font-medium hover:underline" to={"/read?item=" + reply.postId}>
-                {reply.title ?? "阅读原帖"}
-              </Link>
-              <blockquote className="break-words leading-relaxed">{reply.excerpt}</blockquote>
-              <Link className="text-sm underline" to={"/read?item=" + reply.id}>
-                查看评论 · {format(reply.score)} 分
-              </Link>
-              <span className={muted}> · 本帖收录 {format(reply.sampleCount)} 条回复</span>
-            </article>
-          ))}
-        </details>
-      )}
+          )}
+        </div>
+      </details>
     </div>
   );
 }
@@ -708,13 +726,13 @@ function Breakdown({
       <details>
         <summary className="cursor-pointer">热帖 · 本站排序</summary>
         {r.topPosts.map((p) => (
-          <Link
+          <ReadingLink
             key={p.id}
             className="block py-2 hover:underline"
             to={"/read?item=" + p.id}
           >
             {p.title ?? "阅读原帖"}
-          </Link>
+          </ReadingLink>
         ))}
       </details>
     </section>
@@ -749,6 +767,7 @@ function Originals({
   };
   const q = useInfiniteQuery({
     queryKey: ["community-originals", filter, authGeneration, version],
+    staleTime: 60_000,
     initialPageParam: null as string | null,
     retry: false,
     queryFn: async ({ signal, pageParam }) =>
@@ -767,7 +786,7 @@ function Originals({
       {tag && <h3>r/{name}</h3>}
       {q.isPending ? (
         "正在读取原文…"
-      ) : q.isError ? (
+      ) : q.isError && !items.length ? (
         <Button size="sm" onClick={() => void q.refetch()}>
           读取失败 · 重试
         </Button>
@@ -777,12 +796,12 @@ function Originals({
         <ul className="divide-y divide-[var(--color-border-subtle)]">
           {items.map((i) => (
             <li className="py-3" key={i.id}>
-              <Link
-                className="line-clamp-3 hover:underline"
+              <ReadingLink
+                className="line-clamp-3 break-words hover:underline"
                 to={"/read?item=" + i.id}
               >
                 {(kind === "comment" ? i.text : i.title) ?? "打开原文"}
-              </Link>
+              </ReadingLink>
               <p className={muted}>
                 {i.author?.handle} ·{" "}
                 {i.publishedAt?.slice(0, 10) ?? "按首次发现归档"}
@@ -791,6 +810,7 @@ function Originals({
           ))}
         </ul>
       )}
+      {q.isError && items.length > 0 && <p role="alert">更新失败，已保留加载的原文</p>}
       {q.hasNextPage && (
         <Button
           disabled={q.isFetchingNextPage}

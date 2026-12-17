@@ -3,26 +3,14 @@ import { Link } from "react-router";
 import { apiRequest } from "@/api/client";
 import type { ContentListResponse } from "@/api/contracts";
 import { useAuthSession } from "@/app/AuthSessionProvider";
-import type { Published } from "./community";
+import { ReadingLink } from "./ReadingLink";
 
-export function Plaza({ first }: { first?: string }) {
+export function Plaza() {
   const { authGeneration, isAuthenticated } = useAuthSession();
   const q = useQuery({
-    queryKey: ["community-plaza", authGeneration, first],
-    enabled: !!first,
+    queryKey: ["community-plaza", authGeneration],
     retry: false,
     queryFn: async ({ signal }) => {
-      if (!isAuthenticated) {
-        const { data } = await apiRequest<Published>(
-          "/intelligence/communities/" +
-            encodeURIComponent(first!) +
-            "?window=90d",
-          { authGeneration, signal },
-        );
-        return data.evidence
-          .slice(0, 5)
-          .map((i) => ({ ...i, to: null, subreddit: first! }));
-      }
       const { data } = await apiRequest<ContentListResponse>("/content", {
         authGeneration,
         signal,
@@ -39,7 +27,6 @@ export function Plaza({ first }: { first?: string }) {
               {
                 id: i.id,
                 title: i.title,
-                url: null,
                 to: "/read?item=" + i.id,
                 subreddit: i.platformDetails.community.replace(/^r\//i, ""),
                 eventAt: i.publishedAt,
@@ -49,7 +36,9 @@ export function Plaza({ first }: { first?: string }) {
       );
     },
   });
-  if (!q.data?.length) return null;
+  if (q.isPending) return <p role="status">正在读取讨论…</p>;
+  if (q.isError) return <button className="underline" onClick={() => void q.refetch()}>讨论读取失败 · 重试</button>;
+  if (!q.data.length) return null;
   return (
     <section className="space-y-2 border-y border-[var(--color-border-subtle)] py-4">
       <h2 className="font-semibold">
@@ -66,22 +55,9 @@ export function Plaza({ first }: { first?: string }) {
             </Link>{" "}
             · {i.eventAt?.slice(0, 10) ?? "发布日期缺失"}
           </p>
-          {i.to ? (
-            <Link className="hover:underline" to={i.to}>
-              {i.title ?? "打开原帖"}
-            </Link>
-          ) : i.url ? (
-            <a
-              href={i.url}
-              className="hover:underline"
-              target="_blank"
-              rel="noreferrer"
-            >
-              {i.title ?? "打开原帖"}
-            </a>
-          ) : (
-            i.title
-          )}
+          <ReadingLink className="hover:underline" to={i.to}>
+            {i.title ?? "打开原帖"}
+          </ReadingLink>
         </article>
       ))}
     </section>

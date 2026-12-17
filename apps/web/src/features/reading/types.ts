@@ -275,7 +275,7 @@ export function mapContentDetailToReadingItem(
     publishedLabel: timeInfo.label,
     isFetchedTimeOnly: timeInfo.isFetchedOnly,
     completeness,
-    headline: content.title ?? fallback?.originalHeadline ?? fallback?.headline ?? "无标题内容",
+    headline: content.title ?? fallback?.originalHeadline ?? fallback?.headline ?? (content.kind === "comment" ? `${community ?? sourceLabel} 的评论` : "无标题内容"),
     originalHeadline: null,
     tldr: paragraphs[0]?.slice(0, 220) ?? fallback?.originalTldr ?? fallback?.tldr ?? "",
     originalTldr: null,
