@@ -13,7 +13,7 @@ Openfield 让用户自由浏览社媒内容、了解社区和话题全貌、比�
 | 运行、测试、发布 | [开发](docs/development.md) · [运维](docs/plans/production-readiness.md) |
 | 查模块、权限和文档归属 | [文档索引](docs/README.md) |
 
-本分支维护 API、Worker、PG16 迁移、契约和部署配置。Web 在 `feat/r7-web:apps/web`，用 `git worktree list` 定位。根目录安装依赖后，按开发手册配置主题求解器，再运行检查。
+`main` 统一维护 API、Worker、Web、PG16 迁移和契约。根目录执行 `npm ci` 与 `npm --prefix apps/web ci`，按开发手册配置主题求解器。`npm run check:release` 检查两端，`npm run build:release` 从同一提交生成 `dist` 与 `apps/web/dist`。
 
 ```sh
 npm ci --ignore-scripts

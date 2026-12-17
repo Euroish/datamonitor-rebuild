@@ -11,4 +11,4 @@
 | 如何验证、发布、恢复？ | [开发手册](development.md) · [运行手册](plans/production-readiness.md) |
 | 如何找旧方案与发布记录？ | [Git 归档入口](archive/README.md) |
 
-Web 本地导航在 `feat/r7-web:apps/web/MAP.md`，视觉与交互规范在同目录 `DESIGN.md`。产品决策回写本分支。交付后把真实行为移入契约，实测移入状态，移除已完成计划。
+Web 本地导航在 [apps/web/MAP.md](../apps/web/MAP.md)，视觉与交互规范在同目录 `DESIGN.md`。产品决策回写本分支。交付后把真实行为移入契约，实测移入状态，移除已完成计划。
