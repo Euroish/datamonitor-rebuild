@@ -175,6 +175,47 @@ test("community: cross-window threads, exact evidence, clocks and revoked roots"
   assert.equal((await communityReport(db.pool,actor,"fixture",late,{timeBasis:"published"})).summary.postCount,0);
 });
 
+test('community evidence searches literal title/body substrings and pages stable metric rankings in one version',async t=>{
+  const {db,actor,source}=await fixture(t);
+  const range={from:'2025-05-01T00:00:00Z',to:'2025-05-02T00:00:00Z'};
+  const items=Array.from({length:57},(_,i)=>batchItem(source.id,{
+    externalId:'t3_evidencesort'+i,publishedAt:'2025-05-01T12:00:00Z',fetchedAt:range.to,
+    title:i<55 && i%2===0?'Needle%_ in title':'Different title',
+    text:i<55 && i%2===1?'body has NEEDLE%_ here':'Different body',
+    observation:{sourceId:source.id,provider:'kaix',sourceObservedAt:range.to,fetchedAt:range.to,timeBasis:'provider_snapshot',maturity:'initial',
+      metrics:{...(i%5===0?{}:{'reddit.score':i%3-1}),...(i%7===0?{}:{'reddit.num_comments':i%4})},evidenceKey:'evidence-sort-'+i},
+  }));
+  await transaction(db.pool,client=>commitContentBatch(client,{
+    id:source.id,platformId:source.platform_id,platform:'reddit',provider:'kaix',contentKinds:['post'],
+  },prepareContentBatch(items),range.to));
+  const read=(query:Parameters<typeof communityReport>[4]={})=>communityReport(db.pool,actor,'fixture',range,{timeBasis:'published',...query});
+  const report=await read();
+  const legacy=await read({evidenceKind:'post',version:report.version});
+  assert.equal(legacy.version,report.version);assert.equal(legacy.total,57);
+  assert.equal((await read({evidenceKind:'post',version:report.version,evidenceQuery:'   '})).version,report.version);
+  for(const sort of ['recent','score','comments'] as const){
+    const options={evidenceKind:'post' as const,evidenceQuery:'needle%_',evidenceSort:sort};
+    const first=await read({...options,version:report.version});
+    assert.equal(first.total,55);assert.equal(first.items.length,50);assert.equal(first.nextOffset,50);
+    const next=await read({...options,version:first.version,offset:first.nextOffset});
+    assert.equal(next.total,55);assert.equal(next.items.length,5);assert.equal(next.nextOffset,null);
+    const ids=[...first.items,...next.items].map((p:{id:string})=>p.id);
+    assert.equal(new Set(ids).size,55);
+    const metric=sort==='score'?'reddit.score':sort==='comments'?'reddit.num_comments':null;
+    const expected=items.slice(0,55).sort((a,b)=>{
+      const av=metric?a.observation.metrics[metric]:0,bv=metric?b.observation.metrics[metric]:0;
+      return av===undefined?bv===undefined?a.id.localeCompare(b.id):1:bv===undefined?-1:Number(bv)-Number(av)||a.id.localeCompare(b.id);
+    }).map(p=>p.id);
+    assert.deepEqual(ids,expected);
+    await assert.rejects(read({...options,evidenceSort:sort==='score'?'comments':'score',version:first.version,offset:50}),{statusCode:409});
+  }
+  const empty=await read({evidenceKind:'post',version:report.version,evidenceQuery:'missing'});
+  assert.equal(empty.total,0);assert.deepEqual(empty.items,[]);assert.equal(empty.nextOffset,null);
+  const first=await read({evidenceKind:'post',version:report.version,evidenceSort:'score'});
+  await db.pool.query("UPDATE content SET body_text='changed' WHERE id=$1",[items[0].id]);
+  await assert.rejects(read({evidenceKind:'post',version:first.version,evidenceSort:'score',offset:50}),{statusCode:409});
+});
+
 test("community highlights span threads and only visible replies satisfy the automatic sample", async t => {
   const { db, actor, source, posts } = await fixture(t, true);
   const fetchedAt = posts[0].fetchedAt;

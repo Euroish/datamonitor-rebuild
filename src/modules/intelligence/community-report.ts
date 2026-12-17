@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Static } from '@sinclair/typebox';
 import type { CommunityDeepDiveQuery } from '../../../packages/contracts/src/intelligence';
 import type { CommunityPage, Point } from '../../../packages/contracts/src/community';
@@ -81,19 +82,32 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
     )`;
   if (query.evidenceKind) {
     const offset = query.offset ?? 0;
-    const { rows: [page] } = await pool.query<CommunityPage>(`${base}
-      SELECT version, ARRAY(SELECT jsonb_build_object('id',s.id,'title',s.title,'text',left(c.body_text,500),
+    const search = query.evidenceQuery?.trim() || null;
+    const sort = query.evidenceSort ?? 'recent';
+    const term = search ? bind(search) : null;
+    const order = sort==='score' ? 's.metric_score DESC NULLS LAST,' : sort==='comments' ? 's.metric_comments DESC NULLS LAST,' : '';
+    const { rows: [page] } = await pool.query<CommunityPage>(`${base}, evidence AS MATERIALIZED (
+      SELECT s.* FROM current_items s JOIN content c ON c.id=s.id
+      WHERE s.kind=${bind(query.evidenceKind)}
+        ${query.day ? `AND s.day=${bind(query.day)}::date` : ''}
+        ${query.thread ? `AND s.root=(SELECT external_id FROM roots WHERE id=${bind(query.thread)})` : ''}
+        ${query.flair ? `AND s.flair=${bind(query.flair)}` : ''}
+        ${query.utcDays ? `AND s.day::text=ANY(${bind(query.utcDays.split(','))}::text[])` : ''}
+        ${term ? `AND (strpos(lower(s.title),lower(${term}::text))>0 OR strpos(lower(c.body_text),lower(${term}::text))>0)` : ''}
+    ) SELECT version,(SELECT count(*)::int FROM evidence) total,
+      ARRAY(SELECT jsonb_build_object('id',s.id,'title',s.title,'text',left(c.body_text,500),
         'handle',s.author_handle,'publishedAt',s.created_at_source,'metricScore',s.metric_score,
         'metricComments',s.metric_comments,'metricsUpdatedAt',s.metrics_updated_at)
-        FROM current_items s JOIN content c ON c.id=s.id
-        WHERE s.kind=${bind(query.evidenceKind)}
-          ${query.day ? `AND s.day=${bind(query.day)}::date` : ''}
-          ${query.thread ? `AND s.root=(SELECT external_id FROM roots WHERE id=${bind(query.thread)})` : ''}
-          ${query.flair ? `AND s.flair=${bind(query.flair)}` : ''}
-          ${query.utcDays ? `AND s.day::text=ANY(${bind(query.utcDays.split(','))}::text[])` : ''}
-        ORDER BY s.ts DESC,s.id LIMIT 51 OFFSET ${bind(offset)}) items FROM revision`, scope.values);
-    if (page.version !== query.version) fail(409,'Community data changed; refresh the report');
-    return { ...page, nextOffset: page.items.length > 50 ? offset + 50 : null, items: page.items.slice(0,50) };
+        FROM evidence s JOIN content c ON c.id=s.id
+        ORDER BY ${order}s.ts DESC,s.id LIMIT 51 OFFSET ${bind(offset)}) items FROM revision`, scope.values);
+    // Legacy recent pages keep the report version. A searched/ranked page carries
+    // its own scope fingerprint; only its first page accepts the report version.
+    const version = search || sort!=='recent' ? createHash('md5').update(JSON.stringify([
+      page.version,query.evidenceKind,search?.toLowerCase() ?? null,sort,query.day,query.thread,query.flair,query.utcDays,
+    ])).digest('hex') : page.version;
+    if (query.version!==version && !(offset===0 && query.version===page.version))
+      fail(409,'Community data or evidence scope changed; refresh the report');
+    return { ...page, version, nextOffset: page.items.length > 50 ? offset + 50 : null, items: page.items.slice(0,50) };
   }
   const { rows: [report] } = await pool.query(`${base},
     counts AS (

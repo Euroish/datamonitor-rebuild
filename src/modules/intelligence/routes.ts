@@ -114,11 +114,11 @@ export async function intelligenceRoutes(
   api.get("/v1/intelligence/communities/:subreddit",
     { config: {auth:{access:'public_read',machineScope:'read'}}, schema: { params: CommunityParams, querystring: CommunityDeepDiveQuery } },
     (request) => {
-      const {from,to,window,days,monitorId,timeBasis,evidenceKind,version,day,thread,flair,utcDays,offset}=request.query;
+      const {from,to,window,days,monitorId,timeBasis,evidenceKind,evidenceQuery,evidenceSort,version,day,thread,flair,utcDays,offset}=request.query;
       const guest=request.actor!.userId==='00000000-0000-0000-0000-000000000000';
       if ((timeBasis && !from) || Boolean(evidenceKind)!==Boolean(version) ||
-          ((day || thread || flair || utcDays || offset!==undefined) && !evidenceKind) ||
-          (evidenceKind && (!from || (guest && (evidenceKind!=='post' || flair || utcDays)))) ||
+          ((day || thread || flair || utcDays || offset!==undefined || evidenceQuery!==undefined || evidenceSort) && !evidenceKind) ||
+          (evidenceKind && (!from || (guest && (evidenceKind!=='post' || flair || utcDays || evidenceQuery!==undefined || evidenceSort)))) ||
           (thread && evidenceKind!=='comment') || ((flair || utcDays) && evidenceKind!=='post'))
         fail(422,'Use an absolute community window and matching evidence filters');
       if(from || to){

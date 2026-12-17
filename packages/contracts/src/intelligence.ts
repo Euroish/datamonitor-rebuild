@@ -242,6 +242,8 @@ export const CommunityParams = Type.Object({
 export const CommunityDeepDiveQuery = Type.Object({
   timeBasis: Type.Optional(Type.Union([Type.Literal('published'), Type.Literal('published_at_or_first_seen')])),
   evidenceKind: Type.Optional(Type.Union([Type.Literal('post'), Type.Literal('comment')])),
+  evidenceQuery: Type.Optional(Type.String({maxLength:120})),
+  evidenceSort: Type.Optional(Type.Union([Type.Literal('recent'),Type.Literal('score'),Type.Literal('comments')])),
   version: Type.Optional(Type.String({ pattern: '^[a-f0-9]{32}$' })),
   offset: Type.Optional(Type.Integer({minimum: 0, maximum: 2147483647})),
   day: Type.Optional(Type.String({format:'date'})),

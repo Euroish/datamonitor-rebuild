@@ -8,6 +8,7 @@ export type Activity = {
 };
 export type CommunityPage = {
   version: string;
+  total: number;
   nextOffset: number | null;
   items: { id: string; title: string | null; text: string | null; handle: string | null; publishedAt: string | null;
     metricScore: number | null; metricComments: number | null; metricsUpdatedAt: string | null }[];

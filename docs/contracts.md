@@ -133,6 +133,8 @@
 
 向同一接口传回生效的 from、to、timeBasis、version，加 evidenceKind=post 或 comment、可选 day、thread（根帖内部 ID）、flair、utcDays，按 nextOffset 续传 offset。授权每页 50 条 items；匿名只读公开帖子，每页 30 条 evidence。逐页重验权限和结果版本，变化返回 409，刷新整窗。版本指纹用于实时对账。
 
+授权原文分页支持 `evidenceQuery`（最多 120 字符，trim 后为空时省略；标题或正文的大小写不敏感字面子串）与 `evidenceSort=recent|score|comments`（默认 recent）。score/comments 按当前快照原生指标降序、nulls last，再按事件时间降序和 ID 升序稳定分页；recent 保留时间降序、ID 升序。`CommunityPage.total` 为应用全部条件后的匹配总数，空页也返回。搜索或非 recent 排序首次以报告 version 请求 offset=0，响应 version 绑定内容版本、类型、搜索、排序和证据条件；后续分页传该页 version，改变条件或内容返回 409。默认无搜索 recent 沿用原报告 version 与分页方式。
+
 仅计可用的 Reddit 帖与评论。非空 UTC 日算部分观测，空白日期标为未观测。平台报数只加总有指标的帖子，样本数见 `reportedPosts`，全部缺失返回 null。发帖者与回复者分别按 handle 去重。标签排除未标注，前 12 项带逐日计数；同行按共同有帖日比较，缺榜标明未入榜。下钻 `GET /content` 复用窗口、timeBasis、community、kind 和 `availableOnly=true`，可传精确 `flair` 和逗号分隔的 `utcDays`。
 
 Reddit 社区页按权限读取库存，最近窗口只预览付费方案。快速更新最多 100 帖，批量采集在采集中心配置，均须确认。原生 RSS 入口和调度已移除。discussion 统计窗口内最近 200 个非空标题的重复词组（至少两帖），每组带最多三个原帖入口。
