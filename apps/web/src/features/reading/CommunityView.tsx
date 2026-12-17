@@ -288,7 +288,7 @@ function Workspace({
           ) : (
             <>
               <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-sm">
-                <Link className="font-semibold underline" to="/monitors">自动采集 · {supplyLabel[report.collectionState]}</Link>
+                <Link className="font-semibold underline" to={"/monitors?community=" + encodeURIComponent(name)}>自动采集 · {supplyLabel[report.collectionState]}</Link>
                 <span>最近发帖 {trend.filter(p => p.postCount).at(-1)?.day ?? "本窗未收录"}</span>
                 <span>最近回复 {trend.filter(p => p.commentCount).at(-1)?.day ?? "本窗未收录"}</span>
               </div>

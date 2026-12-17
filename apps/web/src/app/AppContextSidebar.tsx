@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Link, useLocation } from "react-router";
+import { scheduleLabel, scheduleStatus } from "@/features/monitors/supply";
 import { monitorsListQueryOptions, rssSubscriptionsQueryOptions } from "@/api/queries";
 import { useAuthSession } from "./AuthSessionProvider";
 
@@ -146,7 +147,7 @@ export function AppContextSidebar({
             ) : (
               liveMonitors.map((item) => {
                 const selected = currentMonitor === item.id;
-                const isActive = item.enabled && !item.pausedReason;
+                const dispatch = scheduleStatus(item);
                 return (
                   <Link
                     key={item.id}
@@ -161,7 +162,7 @@ export function AppContextSidebar({
                     <div className="flex items-center gap-2">
                       <span
                         className={`size-1.5 shrink-0 rounded-full ${
-                          isActive ? "bg-[var(--color-positive)]" : "bg-[var(--color-ink-subtle)]"
+                          dispatch === "overdue" ? "bg-amber-600" : "bg-[var(--color-ink-subtle)]"
                         }`}
                       />
                       <span
@@ -175,8 +176,8 @@ export function AppContextSidebar({
                       </span>
                     </div>
                     <div className="mt-1 flex items-center justify-between pl-3.5 text-[11.5px] text-[var(--color-ink-muted)]">
-                      <span className="truncate">{item.kind}</span>
-                      <span>{isActive ? "已配置自动采集" : "手动监测"}</span>
+                      <span className="truncate">{item.sourceCount} 来源</span>
+                      <span>{scheduleLabel[dispatch]}</span>
                     </div>
                   </Link>
                 );

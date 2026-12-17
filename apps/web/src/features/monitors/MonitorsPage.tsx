@@ -6,7 +6,8 @@ import type { MonitorEstimate } from "@contracts/intelligence";
 import { apiRequest } from "@/api/client";
 import { monitorsListQueryOptions } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
-import { Pulse } from "../reading/ReadingLibrary";
+import { scheduleLabel, scheduleStatus } from "./supply";
+import { MonitorSupply } from "./MonitorSupply";
 import { monitorBlocker } from "./parseMonitorPrompt";
 import { MonitorTrend } from "./MonitorTrend";
 import { EditorialBars } from "@/viz/EditorialCharts";
@@ -283,16 +284,20 @@ export default function MonitorsPage() {
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const [wizard, setWizard] = useState(false);
-  const q = useQuery(monitorsListQueryOptions(authGeneration, isAuthenticated));
+  const q = useQuery({ ...monitorsListQueryOptions(authGeneration, isAuthenticated), refetchInterval: 60_000 });
   const monitors = q.data?.monitors ?? [];
   const id = params.get("m") ?? params.get("id");
-  const monitor = id ? monitors.find((m) => m.id === id) : monitors[0];
+  const community = params.get("community")?.toLowerCase();
+  const matching = community ? monitors.filter(m => m.config.subreddits?.some(s => s.toLowerCase() === community)) : [];
+  const monitor = id ? monitors.find((m) => m.id === id) :
+    matching.find(m => m.config.subreddits?.length === 1) ?? matching[0] ?? monitors[0];
   const compare = params.get("view") === "compare";
   const rawWindow = params.get("window");
   const days = rawWindow === "7d" ? 7 : rawWindow === "90d" ? 90 : 30;
   const patch = (values: Record<string, string>) => {
     const next = new URLSearchParams(params);
     next.delete("evidence");
+    if (values.m) next.delete("community");
     for (const [k, v] of Object.entries(values)) next.set(k, v);
     setParams(next);
   };
@@ -305,6 +310,7 @@ export default function MonitorsPage() {
       authGeneration,
     ],
     enabled: !!monitor && isAuthenticated,
+    refetchInterval: 60_000,
     retry: false,
     queryFn: async ({ signal }) =>
       (
@@ -379,35 +385,22 @@ export default function MonitorsPage() {
           <p>当前没有可读监测，可先创建存量关注。</p>
         ) : (
           <>
+            {community && !matching.length && <p role="status">r/{community} 暂未匹配到直接绑定的任务，以下展示全部监测。</p>}
             <section aria-label="全部监测派发记录" className="divide-y divide-[var(--color-border-subtle)]">
               <h2 className="pb-2 font-semibold">监测任务 · {monitors.length} <span className={note}>最近自动派发（UTC）</span></h2>
               {monitors.map(m => (
                 <button key={m.id} aria-pressed={m.id === monitor.id} onClick={() => patch({ m: m.id })}
                   className="flex w-full flex-wrap items-baseline justify-between gap-2 py-3 text-left aria-pressed:font-semibold hover:underline">
-                  <span>{m.name}</span>
+                  <span>{m.name} · {m.sourceCount} 来源</span>
                   <span className="text-sm tabular-nums">
-                    {!m.enabled ? "已暂停" : m.nextDueAt && Date.parse(m.nextDueAt) < Date.now() - 300000 ? "已过计划时间" : "已配置"}
+                    {scheduleLabel[scheduleStatus(m)]}
                     {" · "}{m.lastDispatchedAt?.slice(0,16).replace("T"," ") ?? "尚未派发"}
                   </span>
                 </button>
               ))}
             </section>
             <div className="flex flex-wrap items-center gap-3">
-              <label className="text-sm">
-                监测目标{" "}
-                <select
-                  aria-label="监测目标"
-                  value={monitor.id}
-                  onChange={(e) => patch({ m: e.target.value })}
-                  className="max-w-full rounded-lg bg-[var(--color-inset)] p-2"
-                >
-                  {monitors.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <h2 className="mr-auto text-lg font-semibold">{monitor.name}</h2>
               <label className="text-sm">
                 窗口{" "}
                 <select
@@ -508,17 +501,9 @@ export default function MonitorsPage() {
                   ))}
                 </div>
               )}
-              {!!config?.subreddits?.length && (
-                <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
-                  <strong>已绑定 {config.subreddits.length} 个社区</strong>
-                  {config.subreddits.map(name => <Link key={name} className="underline" to={"/communities/" + name}>r/{name}</Link>)}
-                </div>
-              )}
             </section>
-            <details>
-              <summary className="cursor-pointer py-2 font-medium">30 个基准社区 · 逐个查看调度与收录</summary>
-              <Pulse path="/explore/overview?window=7d"/>
-            </details>
+            {sources.length > 0 && <MonitorSupply sources={sources} enabled={monitor.enabled}
+              days={days} communityBundle={monitor.kind === "community_bundle"}/>}
             <MonitorTrend
               key={monitor.id + "-" + days}
               id={monitor.id}

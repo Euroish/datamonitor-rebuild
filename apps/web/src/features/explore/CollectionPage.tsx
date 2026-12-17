@@ -764,7 +764,8 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
   const [filter, setFilter] = useState<string>(state?.platform ?? "");
   const [monitorOnly, setMonitorOnly] = useState(Boolean(state?.sourceIds));
   const [selected, select] = useState<string | undefined>(
-    state?.term && state?.platform !== "web" ? "new" : undefined,
+    state?.sourceIds?.length === 1 ? state.sourceIds[0] :
+      state?.term && state?.platform !== "web" ? "new" : undefined,
   );
   const allowance = useAllowance();
   const subscriptions = useQuery(
@@ -814,6 +815,8 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
         .toLowerCase()
         .includes(term.trim().toLowerCase()),
   );
+  if (monitorOnly && state.sourceIds.length === 1 && !matching.length && !term && !filter)
+    return <p role="status">此来源已停用或不可访问。<Link className="underline" to="/monitors">返回监测</Link></p>;
   const issues = matching.filter(scheduleIssue);
   const available = issuesOnly ? issues : matching;
   const initialSite =
