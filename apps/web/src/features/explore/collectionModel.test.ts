@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { batchAnalysis, canStartFree, type Batch } from "./collectionModel";
+import { batchAnalysis, canStartFree, fitSample, type Batch } from "./collectionModel";
+it("fits the post pool and sampled roots into remaining resources, including search fanout", () => {
+  expect(fitSample("community", 1800, 10000, 1000, 500)).toEqual({ posts: 297, threads: 3, resources: 1800 });
+  expect(fitSample("search", 500, 500, 0, 15)).toEqual({ posts: 250, threads: 0, resources: 250 });
+});
+
 const batch: Batch = {
   id: "one",
   sourceId: "feed",

@@ -1,8 +1,28 @@
+import { kaixCollectionBudget, KAIX_COMMENT_POST_CAP } from "@contracts/collection-budget";
 import type { CollectionSource } from "@contracts/collection";
 import type {
   ResearchPlanPreviewRequest as Plan,
   ResearchPlanPreviewResponse as Preview,
 } from "@/api/contracts";
+
+// Keep the requested depth and as many sampled threads as possible before widening the post pool.
+export function fitSample(target: string, remaining: number, posts: number, threads: number, depth: number) {
+  const cost = (limit: number, count: number) => kaixCollectionBudget(target, limit, {
+    includeComments: count > 0, maxCommentPosts: count, maxCommentsPerPost: depth,
+  }).personalResources;
+  function largest(max: number, fits: (n: number) => boolean) {
+    let lo = 0, hi = max;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (fits(mid)) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  }
+  const sample = largest(Math.min(posts, threads, KAIX_COMMENT_POST_CAP), n => cost(n, n) <= remaining);
+  const limit = largest(posts, n => cost(n, sample) <= remaining);
+  return { posts: limit, threads: sample, resources: cost(limit, sample) };
+}
 
 export function canStartFree(
   plan: Pick<
@@ -43,6 +63,10 @@ export type Job = {
   batchId: string | null;
   requestCount: number;
   pagesCommitted: number;
+  unchanged: number;
+  eligibleText: number | null;
+  uniqueItems: number | null;
+  charges: { unit: string; settled: string | null; pending: number }[] | null;
   rawScanned: number | null;
   commentSample: { requested: number; covered: number } | null;
   acceptedPosts: number | null;

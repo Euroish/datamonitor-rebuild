@@ -1,0 +1,46 @@
+import { communityName, DAY, withinDay } from "../reading/community";
+
+export const platforms = { reddit: "Reddit", web: "网页", x: "X", bluesky: "Bluesky" };
+export const kinds = { post: "帖子", comment: "评论", article: "文章" };
+
+export function discoveryScope(params: URLSearchParams, now: number) {
+  const days = [30, 90].includes(Number(params.get("days"))) ? Number(params.get("days")) : 7;
+  const at = Number(params.get("at"));
+  const end = at > DAY * 180 && at <= now ? at : now;
+  const start = end - days * DAY;
+  const window = { from: new Date(start).toISOString(), to: new Date(end).toISOString() };
+  const previous = { from: new Date(start - days * DAY).toISOString(), to: window.from };
+  const input = params.get("q")?.trim() || undefined;
+  const named = input?.includes("/") && communityName(input);
+  const community = communityName(params.get("community") ?? "") || named || undefined;
+  const platform = community ? "reddit" : Object.keys(platforms).find(k => k === params.get("platform"));
+  const kind = Object.keys(kinds).find(k => k === params.get("kind"));
+  const query = named ? undefined : input;
+  const day = params.get("day") ?? "";
+  const date = Date.parse(day);
+  const selected = /^\d{4}-\d{2}-\d{2}$/.test(day) && date < end && date + DAY > start &&
+    new Date(date).toISOString().startsWith(day) ? day : undefined;
+  const evidence = selected ? withinDay(window, selected) : window;
+  return {
+    days, window, previous, selected, evidence,
+    filters: { platform, kind, community, query, timeBasis: "published" as const, availableOnly: true },
+    report: {
+      universe: "authorized", timeBasis: "published", window: evidence,
+      communities: community ? [community] : undefined,
+      platforms: platform ? [platform] : undefined,
+      query: query ? { op: "term", value: query } : undefined,
+      filters: { kinds: kind ? [kind] : undefined },
+    },
+  };
+}
+
+// Render every UTC date, including gaps and the two clipped boundary days.
+export function dailyCounts(window: { from: string; to: string }, timeline: { bucket: string; count: number }[]) {
+  const counts = new Map(timeline.map(p => [p.bucket.slice(0, 10), p.count]));
+  const rows = [];
+  for (let t = Date.parse(window.from.slice(0, 10)); t < Date.parse(window.to); t += DAY) {
+    const day = new Date(t).toISOString().slice(0, 10);
+    rows.push({ key: day, label: day, value: counts.get(day) ?? 0 });
+  }
+  return rows;
+}
