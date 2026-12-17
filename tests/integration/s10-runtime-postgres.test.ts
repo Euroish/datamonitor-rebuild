@@ -34,9 +34,12 @@ test("publication row locks do not cancel a valid research lease; stale tokens a
 
 test("precompute serves pending monitors before communities and schedules deep work after light publication", async t => {
   const db=await testDatabase();t.after(db.close);
+  const owner=randomUUID(),monitor=randomUUID();
+  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'precompute@test.local','owner','active')",[owner]);
+  await db.pool.query(`INSERT INTO intel_monitor(id,owner_user_id,kind,name,config,enabled) VALUES($1,$2,'keyword','test','{}',true)`,[monitor,owner]);
   for(const [key,kind,priority,ready] of [["monitor","monitor",0,false],["core","community",2,false],["tail","community",3,false],["baseline","baseline30",1,true]] as const){
-    await db.pool.query(`INSERT INTO intel_precompute_scope(key,kind,subject,scope_json,priority,deep,seeded,acl_revision,light_refreshed_at)
-      VALUES($1,$2,$1,'{}',$3,true,true,(SELECT revision FROM intel_precompute_acl),CASE WHEN $4 THEN now() END)`,[key,kind,priority,ready]);
+    await db.pool.query(`INSERT INTO intel_precompute_scope(key,kind,subject,scope_json,priority,deep,seeded,acl_revision,light_refreshed_at,audience_id)
+      VALUES($1,$2,$5,'{}',$3,true,true,(SELECT revision FROM intel_precompute_acl),CASE WHEN $4 THEN now() END,$6)`,[key,kind,priority,ready,key==='monitor'?monitor:key==='core'?'space':key==='tail'?'books':key,key==='monitor'?owner:null]);
   }
   assert.equal((await nextPrecomputedScope(db.pool))?.key,"monitor");
   assert.equal((await nextPrecomputedScope(db.pool,'analysis'))?.key,"baseline");

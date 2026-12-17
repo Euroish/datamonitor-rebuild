@@ -14,7 +14,8 @@ import { readResearchTranslations, submitResearchTranslations, validateResearchT
 
 test("R6 stratifies a bounded sample across platforms, time and engagement and enforces the byte budget", async (t) => {
   const db = await testDatabase();
-  t.after(db.close);
+  const cleanup: { worker?: ReturnType<typeof startContentTranslationWorker> } = {};
+  t.after(async () => { await cleanup.worker?.stop(); await db.close(); });
   await bootstrapOwner(db.pool, "fixture-password-123", "r6-sample@example.test");
   const { rows: [owner] } = await db.pool.query<{ id: string }>("SELECT id FROM app_user WHERE email='r6-sample@example.test'");
   const { rows: platforms } = await db.pool.query<{ id: string; code: string }>("SELECT id,code FROM source WHERE code IN ('reddit','x')");
@@ -83,8 +84,7 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
   const later = second.cells[0].evidence[0];
   const translations = createContentTranslationRuntime({ provider: "fixture", enabled: true,
     async translateTexts(input) { return input.texts.map(text => `中文:${text}`); } }, refreshBrowserActor,undefined,{visibility:contentVisibility,validateResearch:validateResearchTranslationReference});
-  const translationWorker=startContentTranslationWorker(db.pool,translations,error=>{throw error;});
-  t.after(()=>translationWorker.stop());
+  cleanup.worker = startContentTranslationWorker(db.pool,translations,error=>{throw error;});
   const translationTarget = { source: projectId, id: first.resultId, result: true };
   const translationQuery = { kind: "mention_matrix" as const, fingerprint: first.analysisFingerprint,
     section: "evidence" as const, bucket: 0, offset: 4, evidenceLimit: 1 };

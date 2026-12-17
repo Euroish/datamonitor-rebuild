@@ -130,11 +130,12 @@ test("source and budget controls enforce MFA, global limits and cancellation bef
 
   // Step up MFA (advance counter so code differs or reuse next step? In test, update mfa_step_up_at directly)
   await db.pool.query("UPDATE app_session SET mfa_step_up_at = NOW() WHERE user_id = $1", [ownerId]);
+  const globalBudget = await app.inject({url:"/v1/sources/budgets/global",headers:{cookie:ownerCookie}});
   const okGlobal = await app.inject({
     method: "PUT",
     url: "/v1/sources/budgets/global",
     headers: { cookie: ownerCookie, origin: ORIGIN },
-    payload: { dailySocialItemCeiling: 10, autoHydrationEnabled: false, revision: 1 },
+    payload: { dailySocialItemCeiling: 10, autoHydrationEnabled: false, revision: globalBudget.json().revision },
   });
   assert.equal(okGlobal.statusCode, 200, okGlobal.body);
   assert.equal(okGlobal.json().dailySocialItemCeiling, 10);

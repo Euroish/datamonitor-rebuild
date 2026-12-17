@@ -30,8 +30,15 @@ test("R6 counts the complete scope above 100,000 records with bounded text input
       CASE WHEN i % 20 = 0 THEN repeat('Portable grinder battery works. ',180) ELSE 'Portable grinder battery works' END,
       TIMESTAMPTZ '2026-01-01' + (i % 90) * INTERVAL '1 day',NOW(),NOW(),'available',i % 100,'fixture',NOW(),true,true
     FROM generate_series(1,50001) i`, [platform.id]);
-  await db.pool.query(`INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
-    SELECT $1,id,NOW(),NOW() FROM content WHERE external_id LIKE 'r6-large-%'`, [sourceId]);
+  async function discover(prefix: string, count: number) {
+    for (let first = 1; first <= count; first += 5000) {
+      await db.pool.query(`INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
+        SELECT $1,c.id,NOW(),NOW() FROM generate_series($3::int,$4::int) n
+        JOIN content c ON c.external_id=$2::text||n::text AND c.source_id=$5 AND c.kind='post'`,
+      [sourceId, prefix, first, Math.min(first + 4999, count), platform.id]);
+    }
+  }
+  await discover('r6-large-', 50001);
   await db.pool.query(`INSERT INTO content(id,source_id,kind,external_id,body_text,created_at_source,first_seen_at,last_seen_at,
     availability,engagement_score,content_evidence_key,content_version_fetched_at,has_text,eligible_text)
     VALUES(gen_random_uuid(),$1,'post','r6-outside','replacement',NOW(),NOW(),NOW(),'available',0,'fixture',NOW(),true,true)`, [platform.id]);
@@ -48,7 +55,7 @@ test("R6 counts the complete scope above 100,000 records with bounded text input
   const result = await runMonitorResearchDiscovery(db.pool, actor, monitorId, {}, executor());
   assert.equal(result.sampling.totalInScope, 50001);
   assert.equal(result.sampling.sampledCount, 5000);
-  assert.equal(result.sampling.methodVersion, "platform-time-engagement-text-v2");
+  assert.equal(result.sampling.methodVersion, "utc-day-community-engagement-v3");
   assert.ok(result.sampling.bodyTruncatedCount > 0, "long bodies remain bounded after full-range text eligibility checks");
   assert.equal(result.sampling.scopeLimit, null);
   assert.equal(result.statistics.totalCount, 50001);
@@ -74,8 +81,7 @@ test("R6 counts the complete scope above 100,000 records with bounded text input
     SELECT gen_random_uuid(),$1,'post','r6-boundary-' || i,'Solar battery charging',
       TIMESTAMPTZ '2026-01-01' + (i % 90) * INTERVAL '1 day',NOW(),NOW(),'available',i % 100,'fixture',NOW(),true,true
     FROM generate_series(1,50000) i`, [platform.id]);
-  await db.pool.query(`INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at)
-    SELECT $1,id,NOW(),NOW() FROM content WHERE external_id LIKE 'r6-boundary-%' AND external_id <> 'r6-boundary-50000'`, [sourceId]);
+  await discover('r6-boundary-', 49999);
   const atLimit = await runMonitorResearchDiscovery(db.pool, actor, monitorId, {}, executor());
   assert.equal(atLimit.sampling.totalInScope, 100000);
   assert.equal(atLimit.sampling.sampledCount, 5000);

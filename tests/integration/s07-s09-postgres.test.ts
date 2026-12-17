@@ -144,8 +144,8 @@ test('S07 fixed windows, exact union/authors/p90, persisted modules/evidence, ol
   assert.equal((await db.pool.query('SELECT 1 FROM intel_precompute_scope WHERE audience_id IS NOT NULL')).rowCount,0);
 });
 
-test('S08 authorized monitor-only recall, stable cursor pages, changed round, tamper rejection and actual sparse hot window',async t=>{
-  const db=await fixture();t.after(db.close);
+test('S08 shared recall, stable cursor pages, changed round, tamper rejection and actual sparse hot window',async t=>{
+  const db=await fixture('owner','shared');t.after(db.close);
   const query={channelScope:'social' as const,window:'90d' as const,limit:4,seed:'first'};
   const first=await readFeedStream(db.pool,db.actor,query,[],contentVisibility);assert.equal(first.items.length,4);assert.ok(first.meta.nextCursor);
   const next=await readFeedStream(db.pool,db.actor,{...query,cursor:first.meta.nextCursor!},[],contentVisibility);
@@ -154,7 +154,9 @@ test('S08 authorized monitor-only recall, stable cursor pages, changed round, ta
   const changed=await readFeedStream(db.pool,db.actor,{...query,seed:'second'},first.items.map(i=>i.id),contentVisibility);assert.ok(changed.items.every(i=>!first.items.some(old=>old.id===i.id)));
   await assert.rejects(readFeedStream(db.pool,db.actor,{...query,cursor:first.meta.nextCursor!+'x'},[],contentVisibility),{statusCode:422});
   const hot=await readFeedHotBoard(db.pool,db.actor,{channelScope:'social',window:'6h',limit:5},contentVisibility);assert.equal(hot.effectiveWindow,'72h');assert.equal(hot.items.length,5);
-  const guest={...db.actor,userId:'00000000-0000-0000-0000-000000000000',role:'viewer' as const};assert.equal((await readFeedStream(db.pool,guest,query,[],contentVisibility)).items.length,0);
+  const guest={...db.actor,userId:'00000000-0000-0000-0000-000000000000',role:'viewer' as const};assert.equal((await readFeedStream(db.pool,guest,query,[],contentVisibility)).items.length,4);
+  await db.pool.query("UPDATE collection_batch SET visibility='private' WHERE collection_source_id=$1",[db.sourceId]);
+  assert.equal((await readFeedStream(db.pool,db.actor,query,[],contentVisibility)).items.length,0);
 });
 
 test('MTran worker admits eight simultaneous requests and holds the ninth until a slot opens',async t=>{

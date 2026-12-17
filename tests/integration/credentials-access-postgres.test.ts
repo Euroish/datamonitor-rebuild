@@ -143,12 +143,12 @@ test("PG16 provider credentials, Apify aggregation, dynamic Free/Pro policies, q
      FROM plan_collection_policy ORDER BY plan_tier`,
   )).rows;
   assert.deepEqual(defaultPlans, [
-    { plan_tier: "free", manual_collect_enabled: true, daily_requests: 20, daily_resources: 5000,
-      max_batch_limit: 2000, max_comments_per_post: 50, max_projects: 10, max_lookback_days: 30,
+    { plan_tier: "free", manual_collect_enabled: true, daily_requests: null, daily_resources: 5000,
+      max_batch_limit: 5000, max_comments_per_post: 50, max_projects: 10, max_lookback_days: 90,
       allow_provider_choice: true, export_enabled: true, allow_auto_schedule: true,
       max_scheduled_tasks: 2, min_schedule_interval_hours: 24 },
-    { plan_tier: "pro", manual_collect_enabled: true, daily_requests: 100, daily_resources: 10000,
-      max_batch_limit: 5000, max_comments_per_post: 200, max_projects: 50, max_lookback_days: 180,
+    { plan_tier: "pro", manual_collect_enabled: true, daily_requests: null, daily_resources: 10000,
+      max_batch_limit: 10000, max_comments_per_post: 200, max_projects: 50, max_lookback_days: 180,
       allow_provider_choice: true, export_enabled: true, allow_auto_schedule: true,
       max_scheduled_tasks: 10, min_schedule_interval_hours: 6 },
   ]);

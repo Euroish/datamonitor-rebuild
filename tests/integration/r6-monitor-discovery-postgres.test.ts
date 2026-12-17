@@ -6,7 +6,7 @@ import type { Actor } from "../../packages/contracts/src/access";
 import { createSession } from "../../src/modules/access/sql";
 import { analyzeResearchDiscovery, type DiscoveryAnalysisJob } from "../../src/modules/research/discovery-analysis";
 import { runMonitorResearchDiscovery } from "../../src/modules/research/discovery";
-import { analyzeMentionMatrix, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
+import { runCpuJob as analyzeMentionMatrix, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
 import { runMonitorMentionMatrix } from "../../src/modules/research/mention-matrix";
 import type { CpuExecutor } from "../../src/platform/cpu-executor";
 import { testDatabase } from "../helpers/database";
@@ -60,7 +60,7 @@ test("monitor discovery and matrix use the authorized stored scope without creat
     [id, platform.id, `r6-monitor-${index}`, texts[index], index === 5 ? null : `2026-01-0${index + 1}T00:00:00Z`,
       index === 5 ? "2026-01-03T12:00:00Z" : "2026-01-10T00:00:00Z"]);
     const sourceId = index === 3 ? sources[1] : index === 4 ? sources[2] : sources[0];
-    await db.pool.query("INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at) VALUES($1,$2,NOW(),NOW())",
+    await db.pool.query("INSERT INTO content_discovery(collection_source_id,content_id,first_fetched_at,last_fetched_at) VALUES($1,$2,(SELECT first_seen_at FROM content WHERE id=$2),NOW())",
       [sourceId, id]);
   }
   // The first content is discovered on both monitor sources but still counts once.

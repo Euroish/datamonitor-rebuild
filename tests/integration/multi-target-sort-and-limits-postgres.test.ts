@@ -11,7 +11,7 @@ import { testDatabase } from "../helpers/database";
 
 const ORIGIN = "https://limits-and-sort.test";
 
-test("tier limits (free=2000, pro=5000, admin=10000/500 comments), X multi-page on-demand collect, and engagement sorting", async (t) => {
+test("tier limits (free=5000, pro=10000, admin=10000/500 comments), X multi-page on-demand collect, and engagement sorting", async (t) => {
   const db = await testDatabase();
 
   const password = "fixture-password-123";
@@ -192,10 +192,10 @@ test("tier limits (free=2000, pro=5000, admin=10000/500 comments), X multi-page 
   assert.equal(body2.items[1].externalId, "9000043");
   assert.equal(body2.items[2].externalId, "9000042");
 
-  // 5. Verify free=2000 and pro=5000 plan defaults from migration 067
+  // 5. Verify plan defaults after quota migration 092
   const plans = (await db.pool.query("SELECT plan_tier, max_batch_limit FROM plan_collection_policy ORDER BY plan_tier")).rows;
   assert.deepEqual(plans, [
-    { plan_tier: "free", max_batch_limit: 2000 },
-    { plan_tier: "pro", max_batch_limit: 5000 },
+    { plan_tier: "free", max_batch_limit: 5000 },
+    { plan_tier: "pro", max_batch_limit: 10000 },
   ]);
 });

@@ -394,7 +394,7 @@ test("PG16 HTTP workbench: auth, mixed ingest, permissions, replay, NULL cursors
       assert.deepEqual(byPlatform.json(), facets.json());
       const defaultFacets = await app.inject({ url: facetPath, headers: machine });
       assert.equal(defaultFacets.statusCode, 200, defaultFacets.body);
-      assert.equal(defaultFacets.json().count, 0);
+      assert.deepEqual(defaultFacets.json(), facets.json());
       const emptyFacets = await app.inject({ url: `${facetPath}&deliveryMode=push&sourceId=${b.id}`, headers: machine });
       assert.equal(emptyFacets.statusCode, 200, emptyFacets.body);
       assert.deepEqual(emptyFacets.json(), {

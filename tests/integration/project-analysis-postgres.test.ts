@@ -3,7 +3,7 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { buildApp } from "../../apps/api/src/app";
 import { bootstrapOwner, createSession } from "../../src/modules/access/sql";
-import { analyzeMentionMatrix, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
+import { runCpuJob as analyzeMentionMatrix, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
 import { runMentionMatrix } from "../../src/modules/research/mention-matrix";
 import { analyzeResearchDiscovery, type DiscoveryAnalysisJob } from "../../src/modules/research/discovery-analysis";
 import { runResearchDiscovery } from "../../src/modules/research/discovery";
@@ -670,7 +670,12 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
   retryRuntime.start();
   changedDuringEvidence = false;
   interleave = async () => {
+    // The retry shares the evidence reader's SQL slot. Wait for publication after the reader releases it.
     await retryResearchTask(db.pool, raceActor, projectId, createdId, retryRuntime);
+  };
+  try {
+    await assert.rejects(getResearchTaskEvidence(intercept(db.pool), raceActor, projectId, createdId, {}), { statusCode: 409 });
+    assert.equal(changedDuringEvidence, true);
     const deadline = Date.now() + 10_000;
     let state = "";
     while (Date.now() < deadline) {
@@ -679,10 +684,6 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
       await new Promise((resolve) => setTimeout(resolve, 30));
     }
     assert.equal(state, "succeeded");
-  };
-  try {
-    await assert.rejects(getResearchTaskEvidence(intercept(db.pool), raceActor, projectId, createdId, {}), { statusCode: 409 });
-    assert.equal(changedDuringEvidence, true);
   } finally {
     await retryRuntime.stop();
     await retryCpu.stop();

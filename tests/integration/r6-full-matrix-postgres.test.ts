@@ -4,7 +4,7 @@ import test from "node:test";
 import { buildApp } from "../../apps/api/src/app";
 import type { Actor } from "../../packages/contracts/src/access";
 import { createSession } from "../../src/modules/access/sql";
-import { analyzeMentionMatrix, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
+import { runCpuJob as analyzeMentionMatrix, type MentionAnalysisJob } from "../../src/modules/research/mention-analysis";
 import { runMentionMatrix } from "../../src/modules/research/mention-matrix";
 import { createCpuExecutor, type CpuExecutor } from "../../src/platform/cpu-executor";
 import { afterFirstCommit, testDatabase } from "../helpers/database";
@@ -227,12 +227,12 @@ test("R6 can analyze all records and full stored text within explicit bounds", a
     evidence: { objectLabel: "Jackery", attributeLabel: "support", offset: 0, limit: 5, resultId: result.resultId, expectedFingerprint: result.analysisFingerprint },
   }, cpu), { statusCode: 409 });
 
-  await db.pool.query("DELETE FROM content_discovery WHERE collection_source_id=$1 AND content_id IN (SELECT id FROM content WHERE external_id LIKE 'r6-sample-extra-%')", [sourceId]);
+  await db.pool.query("UPDATE content SET availability='deleted' WHERE external_id LIKE 'r6-sample-extra-%'");
   const captureLarge: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
       const ready = job;
       assert.equal((ready.workerData as MentionAnalysisJob).documents.length, 705);
-      return Object.assign([], { evidenceIndex: [] }) as T;
+      return {cells:[], evidenceIndex:[]} as T;
     },
     async stop() {},
   };

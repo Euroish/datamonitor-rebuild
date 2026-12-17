@@ -12,7 +12,8 @@ import { runCpuJob } from "../../src/modules/research/worker";
 import type { CpuExecutor } from "../../src/platform/cpu-executor";
 import { afterFirstCommit, testDatabase } from "../helpers/database";
 import { transaction } from "../../src/storage/db";
-import { createContentTranslationRuntime } from "../../src/modules/content/index";
+import { validateResearchTranslationReference } from "../../src/modules/research/translations";
+import { createContentTranslationRuntime, startContentTranslationWorker } from "../../src/modules/content/index";
 import { exportResearchEvidence } from "../../src/modules/research/evidence-export";
 import type { ResearchEvidencePack } from "../../packages/contracts/src/research";
 
@@ -20,9 +21,10 @@ async function fixture(t: TestContext, cpuExecutor?: CpuExecutor) {
   const db = await testDatabase();
   const origin = "http://r61-tasks.test", secret = "r61-monitor-task-fixture-secret".repeat(2);
   const translations = createContentTranslationRuntime({ provider: "fixture", enabled: true,
-    async translateTexts(input) { return input.texts.map(text => `中文:${text}`); } }, refreshBrowserActor);
+    async translateTexts(input) { return input.texts.map(text => `中文:${text}`); } }, refreshBrowserActor, undefined, {validateResearch:validateResearchTranslationReference});
   const app = await buildApp({ pool: db.pool, origin, sessionSecret: secret, secureCookies: false, providers: [], cpuExecutor, translationRuntime: translations });
-  t.after(async () => { await app.close(); await db.close(); });
+  const worker = startContentTranslationWorker(db.pool, translations, error => { throw error; });
+  t.after(async () => { await app.close(); await worker.stop(); await db.close(); });
   const userId = randomUUID(), otherId = randomUUID();
   await db.pool.query(`INSERT INTO app_user(id,email,role,status) VALUES
     ($1,'r61-owner@example.test','viewer','active'),($2,'r61-other@example.test','viewer','active')`, [userId, otherId]);
@@ -121,10 +123,12 @@ test("monitor sentiment and NMF tasks reuse the durable lifecycle without projec
   const submittedTranslation = await app.inject({ method: "POST", url: translationUrl, headers: ownHeaders, payload: translationInput });
   assert.equal(submittedTranslation.statusCode, 202, submittedTranslation.body);
   let readyPage = coldPage;
-  for (let i = 0; i < 100; i++) {
-    readyPage = (await app.inject({ url: translationUrl, headers: ownHeaders })).json();
+  for (let i = 0; i < 25; i++) {
+    const response = await app.inject({ url: translationUrl, headers: ownHeaders });
+    assert.equal(response.statusCode, 200, response.body);
+    readyPage = response.json();
     if (readyPage.fragments.some((f: { status: string }) => f.status === "ready")) break;
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setTimeout(resolve, 200));
   }
   assert.ok(readyPage.fragments.some((f: { translation: string | null }) => f.translation?.startsWith("中文:")));
   assert.equal((await app.inject({ url: translationUrl, headers: f.headers(f.other.token) })).statusCode, 404);
@@ -477,7 +481,8 @@ test("evidence export streams a full 5000-record task and requires export rather
   const submitted = await f.app.inject({ method: "POST", url: f.url, headers: { ...f.ownHeaders, "idempotency-key": randomUUID() }, payload: { taskType: "discovery" } });
   assert.equal(submitted.statusCode, 202, submitted.body);
   const id = submitted.json().task.id;
-  assert.equal((await f.poll(id)).status, "succeeded");
+  const completed = await f.poll(id);
+  assert.equal(completed.status, "succeeded", JSON.stringify(completed));
   const url = `${f.url}/${id}/export`;
   assert.equal((await f.app.inject({ url })).statusCode, 401);
   assert.equal((await f.app.inject({ url, headers: { authorization: `Bearer ${f.machine.token}` } })).statusCode, 403);

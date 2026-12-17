@@ -26,7 +26,7 @@ import { contentVisibility } from "../collection/index";
 import { loadProjectAccess } from "../projects/index";
 import { buildScopedSql, loadResearchDataVersion, type ScopedResearchContext } from "./scope";
 import { loadResearchSample, researchSampleDependencies, validateResearchSample, resolveResearchSampleContext,
-  type ResearchSampleDependencies, type ResearchSampleSource } from "./sample-snapshot";
+  type ResearchSampleValidationCache, type ResearchSampleDependencies, type ResearchSampleSource } from "./sample-snapshot";
 import { FINDINGS_METHOD } from "./findings-analysis";
 import { loadFindingsInput, findingsFingerprint } from "./findings-input";
 import type { DeepDiscoverySummary, NeedFinding, NeedBucket } from "../../../packages/contracts/src/research-findings";
@@ -259,13 +259,13 @@ function taskDocument(row: TaskDocumentRow): L3SourceDocument {
 async function verifyTaskInputs(
   db: PoolClient, actor: Actor, source: ResearchSampleSource, scope: NormalizedMonitorResearchScope,
   expected: string | null, contentIds: string[], dependencies?: DiscoveryDependencies | null,
-  machineScope: "read" | "export" = "read",
+  machineScope: "read" | "export" = "read", scopes?: ResearchSampleValidationCache,
 ): Promise<void> {
   if (!expected) fail(409, "Research task input cannot be verified; retry the task");
   if (dependencies) {
     if (createHash("sha256").update(canonical(dependencies)).digest("hex") !== expected ||
         scopeIdentity(dependencies.sample.ctx.scope) !== scopeIdentity(scope)) fail(409, "Discovery dependencies changed; retry");
-    const { ctx, currentActor, documents } = await validateResearchSample(db, actor, source, scopeInputForTask(scope), dependencies.sample, true, undefined, machineScope);
+    const { ctx, currentActor, documents } = await validateResearchSample(db, actor, source, scopeInputForTask(scope), dependencies.sample, true, scopes, machineScope);
     const input = await loadFindingsInput(db, currentActor, ctx, dependencies.sample.documents.map(d => documents.get(d.id)!));
     if (findingsFingerprint(input.documents, input.windows) !== dependencies.auxiliaryFingerprint) fail(409, "Discovery context or observations changed; retry");
     return;
@@ -296,27 +296,14 @@ async function verifyTaskInputs(
   }
 }
 
-async function taskStatusAvailable(db: PoolClient, actor: Actor, row: TaskStatusRow, dataVersion: string): Promise<boolean> {
-  if (row.status !== "succeeded" || !row.input_fingerprint || row.expires_at.getTime() <= Date.now()) return false;
-  if (actor.allowedSourceIds && row.scope_json.selectedSourceIds.some(id => !actor.allowedSourceIds!.includes(id))) return false;
-  if (row.data_version === dataVersion) return true;
-  try {
-    const ctx = await resolveResearchSampleContext(db, actor, taskSource(row), scopeInputForTask(row.scope_json));
-    return scopeIdentity(ctx.scope) === scopeIdentity(row.scope_json);
-  } catch (error) {
-    if ([403, 404, 409, 410, 422].includes(Number((error as { statusCode?: number }).statusCode))) return false;
-    throw error;
-  }
-}
-
 async function taskResultAvailable(db: PoolClient, actor: Actor, row: TaskStatusRow,
-  machineScope: "read" | "export" = "read"): Promise<boolean> {
+  machineScope: "read" | "export" = "read", scopes?: ResearchSampleValidationCache): Promise<boolean> {
   if (row.status !== "succeeded" || !row.input_fingerprint || (row.task_type === "discovery" && !row.dependencies_json) || row.expires_at.getTime() <= Date.now()) return false;
   const { rows } = await db.query<{ content_id: string }>("SELECT content_id FROM intel_research_task_item WHERE task_id=$1", [row.id]);
   if (rows.length !== row.sample_count) return false;
   const contentIds = rows.map(item => item.content_id).sort();
   try {
-    await verifyTaskInputs(db, actor, taskSource(row), row.scope_json, row.input_fingerprint, contentIds, row.dependencies_json, machineScope);
+    await verifyTaskInputs(db, actor, taskSource(row), row.scope_json, row.input_fingerprint, contentIds, row.dependencies_json, machineScope, scopes);
     return true;
   } catch (error) {
     if (typeof error === "object" && error !== null && "statusCode" in error &&
@@ -498,7 +485,8 @@ async function executeClaimedTask(
         const topicIdx = result.items.map((it) => it.topicIndex ?? null);
         const topicScores = result.items.map((it) => it.topicScore ?? null);
         const findings = result.items.map(it => it.findings ? JSON.stringify(it.findings) : null);
-        await client.query(
+        // Bound each JSONB write while keeping the entire publication atomic.
+        for (let start = 0; start < contentIds.length; start += 500) await client.query(
           `INSERT INTO intel_research_task_item(
              task_id, content_id, sentiment_label, sentiment_score, topic_index, topic_score, findings_json
            )
@@ -510,7 +498,7 @@ async function executeClaimedTask(
              sentiment_score = EXCLUDED.sentiment_score,
              topic_index = EXCLUDED.topic_index,
              topic_score = EXCLUDED.topic_score, findings_json = EXCLUDED.findings_json`,
-          [taskId, contentIds, sentLabels, sentScores, topicIdx, topicScores, findings],
+          [taskId, ...[contentIds, sentLabels, sentScores, topicIdx, topicScores, findings].map(values => values.slice(start, start + 500))],
         );
       }
 
@@ -611,7 +599,8 @@ export async function listResearchTasks(
       [taskSourceId(source)],
     );
     const tasks: ResearchTaskStatusRecord[] = [];
-    for (const row of rows) tasks.push(rowToTaskStatus(row, dataVersion, await taskStatusAvailable(client, actor, row, dataVersion)));
+    const scopes: ResearchSampleValidationCache = new Map();
+    for (const row of rows) tasks.push(rowToTaskStatus(row, dataVersion, await taskResultAvailable(client, actor, row, "read", scopes)));
     return { dataVersion, tasks };
   }, readSignal), signal);
 }
@@ -631,7 +620,7 @@ export async function getResearchTask(
       [taskId, taskSourceId(source)],
     );
     if (!row) fail(404, "Research task not found");
-    return rowToTaskStatus(row, dataVersion, await taskStatusAvailable(client, actor, row, dataVersion));
+    return rowToTaskStatus(row, dataVersion, await taskResultAvailable(client, actor, row));
   }, readSignal), signal);
 }
 
@@ -740,6 +729,7 @@ export async function createResearchTask(
   );
   if (previous) {
     if (previous.request_hash !== requestHash) fail(409, "Idempotency key was already used for a different research request");
+    if (previous.status !== "succeeded") return rowToTaskStatus(previous, (await loadTaskDataVersion(pool, actor, source)).dataVersion);
     return getResearchTask(pool, actor, source, previous.id);
   }
   const ctx = await resolveResearchSampleContext(pool, actor, source, input.scope ?? {});
@@ -790,7 +780,7 @@ export async function createResearchTask(
   });
 
   if (inserted.inserted) { await notifyChannel(pool, "research_tasks_ready"); runtime.wake(); }
-  return inserted.inserted ? rowToTaskStatus(inserted.row, ctx.dataVersion) : getResearchTask(pool, actor, source, inserted.row.id);
+  return inserted.row.status !== "succeeded" ? rowToTaskStatus(inserted.row, ctx.dataVersion) : getResearchTask(pool, actor, source, inserted.row.id);
 }
 
 export async function latestDiscoveryTask(
