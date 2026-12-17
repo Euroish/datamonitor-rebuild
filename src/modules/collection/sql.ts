@@ -14,6 +14,15 @@ import { fail } from "../../shared/errors";
 import { writeAuditLog } from "../access/index";
 import { countDiscoveriesBySourceSince, hasSourceDiscoveries } from "../content/index";
 
+// Old Kaix receipts counted replies against the post limit. Report the actual
+// stop condition without rewriting the original receipt.
+export const jobStopReason = `CASE WHEN j.provider_state->>'phase'='unknown' THEN 'reconciliation_required'
+  WHEN j.status IN ('failed','cancelled') THEN j.status
+  WHEN j.status='succeeded' AND j.provider='kaix' AND j.checkpoint IS NULL
+    AND j.result_summary->>'stopReason' IN ('limit_reached','max_pages_reached','partial_or_unknown')
+    AND (j.result_summary#>>'{accounting,acceptedPrimary}')::int < (j.request_json->>'limit')::int THEN 'bounded_sample'
+  ELSE j.result_summary->>'stopReason' END`;
+
 export const sourceSelect =
   "SELECT cs.*,s.code AS platform FROM collection_source cs JOIN source s ON s.id=cs.platform_id";
 

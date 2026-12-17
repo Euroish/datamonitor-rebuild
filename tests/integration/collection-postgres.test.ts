@@ -96,8 +96,9 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   const resumed = await resume(true);
   assert.equal(resumed.statusCode, 200, resumed.body);
   await tick(); await tick();
-  const row = (await db.pool.query("SELECT status,provider_state FROM source_collection_job WHERE id=$1", [id])).rows[0];
+  const row = (await db.pool.query("SELECT status,provider_state,result_summary FROM source_collection_job WHERE id=$1", [id])).rows[0];
   assert.equal(row.status, "succeeded");
+  assert.equal(row.result_summary.stopReason, "bounded_sample");
   assert.equal(row.provider_state.completedRuns[0].runId, "sampleRun2");
   assert.equal(caps.length, 3);
 });

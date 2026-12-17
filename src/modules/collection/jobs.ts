@@ -13,7 +13,7 @@ import { tryReserveHydrationPost } from "./hydrate";
 import { admitViewerCollection, viewerCollectionDemand } from "./policy";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { providerSupportsRunReconcile } from "./provider-registry";
-import { assertSource, audit, lockSource } from "./sql";
+import { assertSource, audit, jobStopReason, lockSource } from "./sql";
 
 const RecentJobsQuery = Type.Object(
   {
@@ -80,9 +80,7 @@ export async function jobRoutes(
          j.records_processed AS "recordsProcessed", j.records_inserted AS "recordsInserted",
          j.records_updated AS "recordsUpdated", j.request_count AS "requestCount",
          j.request_duration_ms AS "requestDurationMs", j.error,
-         CASE WHEN j.provider_state->>'phase'='unknown' THEN 'reconciliation_required'
-              WHEN j.status IN ('failed','cancelled') THEN j.status
-              ELSE j.result_summary->>'stopReason' END AS "stopReason",
+         ${jobStopReason} AS "stopReason",
          j.from_at AS "from", j.to_at AS "to", j.exhausted,
          j.result_summary->>'committedAt' AS "committedAt",
          j.result_summary->>'observedFrom' AS "observedFrom", j.result_summary->>'observedTo' AS "observedTo",

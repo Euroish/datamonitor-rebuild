@@ -357,9 +357,10 @@ async function commitCollectedPage(
   }
   const runFailure = page.runChunk?.failure ?? null;
   const scheduled = job.purpose === "scheduled";
-  const reachedTargetLimit = capsPrimary
-    ? totalJobPrimaryAccepted >= targetLimit
-    : job.records_processed + acceptedItems.length >= targetLimit;
+  const acceptedForLimit = job.provider === "kaix" && source.content_kind === "post"
+    ? accounting.acceptedPrimary
+    : capsPrimary ? totalJobPrimaryAccepted : job.records_processed + acceptedItems.length;
+  const reachedTargetLimit = acceptedForLimit !== null && acceptedForLimit >= targetLimit;
   const nextPage =
     !runFailure && finishingSource.state === "active" &&
     job.provider !== "feed" &&
@@ -375,6 +376,7 @@ async function commitCollectedPage(
       ? "in_progress_page"
       : (job.purpose === "collect" && reachedTargetLimit && !page.continueAfterLimit)
         ? "limit_reached"
+        : job.provider === "kaix" && page.nextCheckpoint === null ? "bounded_sample"
         : page.exhausted
           ? (accounting.inWindowMatched === 0 && accounting.filteredOutOfWindow > 0
               ? "post_filter_zero"

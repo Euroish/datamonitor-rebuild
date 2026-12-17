@@ -36,7 +36,7 @@ import { planRoutes } from "./plans";
 import { sourceImportRoute } from "./import";
 import { subscriptionRoutes } from "./subscriptions";
 import { enqueueCollectionForSource } from "./managed";
-import { assertSource, audit, insertSource, listPublicSources, listSources, lockSource, removeOrArchiveSource, sourceSelect } from "./sql";
+import { assertSource, audit, insertSource, jobStopReason, listPublicSources, listSources, lockSource, removeOrArchiveSource, sourceSelect } from "./sql";
 
 const PatchSourceBody = Type.Object(
   {
@@ -194,7 +194,7 @@ export async function collectionRoutes(
         `WITH runs AS (
           SELECT j.collection_source_id AS source_id,j.id,j.provider,j.created_at,j.finished_at,j.status,
             j.records_inserted,j.records_updated,j.records_processed,j.result_summary,j.coverage,
-            j.provider_state->>'phase' AS phase,
+            j.provider_state->>'phase' AS phase, ${jobStopReason} AS reason,
             CASE WHEN j.purpose='refresh' THEN 'metrics' WHEN j.operation='hydrate' THEN 'comments'
               WHEN j.purpose='scheduled' THEN 'scheduled' ELSE 'discovery' END AS lane,
             CASE WHEN j.operation='radar' AND j.provider=cs.primary_provider AND j.status='succeeded'
@@ -220,8 +220,7 @@ export async function collectionRoutes(
           success AS "lastSuccessAt",added AS "lastInsertedAt",zeros AS "zeroNewRuns",
           result_summary->>'committedAt' AS "committedAt",coverage,
           COALESCE(unresolved,false) AS "pendingReconciliation",
-          CASE WHEN phase='unknown' THEN 'reconciliation_required' WHEN status IN ('failed','cancelled') THEN status
-            ELSE result_summary->>'stopReason' END AS "stopReason",
+          reason AS "stopReason",
           CASE WHEN status='succeeded' AND NOT COALESCE(unresolved,false) AND resume_from IS NOT NULL THEN resume END AS "nextFrom",
           records_inserted AS inserted,records_updated AS updated,records_processed-records_inserted-records_updated AS unchanged,
           result_summary#>'{accounting,duplicatesSkipped}' AS "duplicatesSkipped"
