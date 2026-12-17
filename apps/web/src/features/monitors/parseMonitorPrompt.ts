@@ -1,7 +1,7 @@
 import type { MonitorConfigValue, MonitorCreateRequest, MonitorKindValue } from "@/api/contracts";
 
 export type SocialPlatformChoice = "reddit" | "x";
-type BackfillPlatformChoice = "reddit" | "x" | "bluesky";
+type BackfillPlatformChoice = "reddit" | "x";
 
 export interface ParsedMonitorIntent {
   kind: MonitorKindValue;
@@ -244,7 +244,7 @@ export function parseBackfillTarget(
   const handleMatch = trimmed.match(/^@([a-zA-Z0-9_.-]{1,64})$/);
   if (handleMatch?.[1]) {
     return {
-      platform: fallbackPlatform === "bluesky" ? "bluesky" : "x",
+      platform: "x",
       targetType: "account",
       targetValue: handleMatch[1],
     };

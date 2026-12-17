@@ -112,7 +112,6 @@ function message(value: string) {
 const targetTypes = {
   reddit: ["community", "search", "account"],
   x: ["search", "account"],
-  bluesky: ["account"],
   web: ["feed"],
 } as const;
 const names = {
@@ -215,9 +214,7 @@ function PlanForm({
   const targetDefault = (s: keyof typeof targetTypes) =>
     s === "web"
       ? "feed"
-      : s === "bluesky"
-        ? "account"
-        : (parseBackfillTarget(term, s)?.targetType ?? targetTypes[s][0]);
+      : (parseBackfillTarget(term, s)?.targetType ?? targetTypes[s][0]);
   const [type, setType] = useState<string>(targetDefault(initialSite));
   const targetType = source?.target.type ?? type;
   const social = source?.platform ?? site;
@@ -230,8 +227,8 @@ function PlanForm({
   const isWeb = (source?.platform ?? site) === "web";
   const addingFeed = !source && isWeb;
   const quick = source
-    ? ["feed", "bluesky_appview"].includes(source.primaryProvider)
-    : site === "bluesky" || addingFeed;
+    ? source.primaryProvider === "feed"
+    : addingFeed;
   const policy = allowance.bypassPlanLimits ? null : allowance.effectivePolicy;
   const remaining =
     policy?.dailyResources == null
@@ -503,9 +500,7 @@ function PlanForm({
                       placeholder={
                         addingFeed
                           ? "https://example.org/feed.xml"
-                          : site === "bluesky"
-                            ? "例如 example.bsky.social"
-                            : "输入名称或关键词"
+                          : "输入名称或关键词"
                       }
                     />
                   </label>
@@ -816,7 +811,7 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
         { query: { state: "active" }, authGeneration, signal },
       );
       return res.data.sources
-        .filter((s) => s.deliveryMode === "pull" && s.primaryProvider !== "reddit_rss")
+        .filter((s) => s.deliveryMode === "pull" && ["feed", "newsnow", "kaix", "red_crawler", "twitterapis", "scrapebadger"].includes(s.primaryProvider))
         .sort(
           (a, b) =>
             Number(!!a.automaticCollectionBlocked) -
@@ -853,11 +848,7 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
     /^https:\/\//i.test(term.trim()) || filter === "subscribed"
       ? "web"
       : (filter as keyof typeof targetTypes) ||
-        (term.trim()
-          ? /^(?:@?[\w-]+\.)+[a-z]{2,}$/i.test(term.trim())
-            ? "bluesky"
-            : parseBackfillTarget(term)?.platform
-          : "bluesky") ||
+        parseBackfillTarget(term)?.platform ||
         "reddit";
   const current =
     selected === "new"
@@ -900,7 +891,7 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
         <div className="cl-filters">
           {[
             "",
-            ...Object.keys(platform),
+            ...Object.keys(targetTypes),
             ...(subscribed.size ? ["subscribed"] : []),
           ].map((key) => (
             <button

@@ -13,17 +13,7 @@ export function canStartFree(
 ) {
   if (!plan.executable || plan.purchase !== null) return false;
   const match = plan.matchedSource;
-  if (match)
-    return (
-      (request.sourceId
-        ? match.id === request.sourceId
-        : match.platform === request.platform) &&
-      ["feed", "bluesky_appview"].includes(match.provider)
-    );
-  return (
-    plan.resolutionStatus === "on_demand_available" &&
-    request.platform === "bluesky"
-  );
+  return !!match && match.provider === "feed" && match.id === request.sourceId;
 }
 
 export type Batch = {

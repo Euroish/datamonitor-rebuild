@@ -16,15 +16,16 @@ const batch: Batch = {
 };
 it("starts only a free, executable target on the direct path", () => {
   const request = {
-    platform: "bluesky" as const,
+    sourceId: "feed",
     from: batch.from!,
     to: batch.to!,
     limit: 30,
   };
   const preview = {
-    resolutionStatus: "on_demand_available" as const,
+    resolutionStatus: "matched_source" as const,
     executable: true,
-    matchedSource: null,
+    matchedSource: { id: "feed", label: "News", platform: "web", provider: "feed",
+      target: { type: "feed" as const, url: "https://example.org/feed" }, lastSuccessAt: null },
     purchase: null,
   };
   expect(canStartFree(preview, request)).toBe(true);
