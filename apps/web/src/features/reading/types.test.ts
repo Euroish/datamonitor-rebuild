@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { ContentTranslationDto, FeedCardDto } from "@/api/contracts";
 import { isRealContentUuid } from "@/features/translation/useContentTranslations";
-import { applyTranslationToReadingItem, mapLiveCardToReadingItem } from "./types";
+import { applyTranslationToReadingItem, latestSnapshot, mapLiveCardToReadingItem } from "./types";
+
+it("selects observed metrics by time rather than source ordering or a late backfill", () => {
+  const current = { sourceObservedAt: null, fetchedAt: "2026-12-17T03:00:00Z", score: 0 };
+  const older = { sourceObservedAt: "2026-12-09T00:00:00Z", fetchedAt: "2026-12-17T04:00:00Z", score: 53 };
+  expect(latestSnapshot([current, older])).toEqual(current);
+  expect(latestSnapshot([])).toBeUndefined();
+});
 
 function makeFeedCard(overrides: Partial<FeedCardDto> = {}): FeedCardDto {
   return {

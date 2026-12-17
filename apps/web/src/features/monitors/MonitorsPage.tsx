@@ -6,6 +6,7 @@ import type { MonitorEstimate } from "@contracts/intelligence";
 import { apiRequest } from "@/api/client";
 import { monitorsListQueryOptions } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
+import { Pulse } from "../reading/ReadingLibrary";
 import { monitorBlocker } from "./parseMonitorPrompt";
 import { MonitorTrend } from "./MonitorTrend";
 import { EditorialBars } from "@/viz/EditorialCharts";
@@ -378,6 +379,19 @@ export default function MonitorsPage() {
           <p>当前没有可读监测，可先创建存量关注。</p>
         ) : (
           <>
+            <section aria-label="全部监测派发记录" className="divide-y divide-[var(--color-border-subtle)]">
+              <h2 className="pb-2 font-semibold">监测任务 · {monitors.length} <span className={note}>最近自动派发（UTC）</span></h2>
+              {monitors.map(m => (
+                <button key={m.id} aria-pressed={m.id === monitor.id} onClick={() => patch({ m: m.id })}
+                  className="flex w-full flex-wrap items-baseline justify-between gap-2 py-3 text-left aria-pressed:font-semibold hover:underline">
+                  <span>{m.name}</span>
+                  <span className="text-sm tabular-nums">
+                    {!m.enabled ? "已暂停" : m.nextDueAt && Date.parse(m.nextDueAt) < Date.now() - 300000 ? "已过计划时间" : "已配置"}
+                    {" · "}{m.lastDispatchedAt?.slice(0,16).replace("T"," ") ?? "尚未派发"}
+                  </span>
+                </button>
+              ))}
+            </section>
             <div className="flex flex-wrap items-center gap-3">
               <label className="text-sm">
                 监测目标{" "}
@@ -435,7 +449,7 @@ export default function MonitorsPage() {
                             "/" +
                             sources.length +
                             " 个来源"
-                          : "自动采集暂停"}
+                          : `自动采集受阻 · 0/${sources.length} 个来源可派发`}
                 </p>
                 <Button
                   size="sm"
@@ -488,14 +502,23 @@ export default function MonitorsPage() {
                 </p>
               )}
               {monitor.enabled && blocked.length > 0 && (
-                <details className={note}>
-                  <summary className="cursor-pointer">查看自动采集条件</summary>
+                <div className={note} role="status">
                   {blocked.map((b) => (
                     <p key={b}>{b}</p>
                   ))}
-                </details>
+                </div>
+              )}
+              {!!config?.subreddits?.length && (
+                <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
+                  <strong>已绑定 {config.subreddits.length} 个社区</strong>
+                  {config.subreddits.map(name => <Link key={name} className="underline" to={"/communities/" + name}>r/{name}</Link>)}
+                </div>
               )}
             </section>
+            <details>
+              <summary className="cursor-pointer py-2 font-medium">30 个基准社区 · 逐个查看调度与收录</summary>
+              <Pulse path="/explore/overview?window=7d"/>
+            </details>
             <MonitorTrend
               key={monitor.id + "-" + days}
               id={monitor.id}

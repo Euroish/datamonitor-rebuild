@@ -15,6 +15,10 @@ import { Button } from "@/ui/Button";
 import { resizePlan } from "./collectionModel";
 
 export async function pricePlan(request: Plan, authGeneration: number) {
+  // A registered monitoring source can have a rolling "week" filter even on a year-long request.
+  if (request.platform === "reddit" && request.targetType === "community") {
+    request = { ...request, queryHints: { timeRange: "all", ...request.queryHints } };
+  }
   const data = await previewResearchCollectionPlan(request, authGeneration);
   const {
     from,
@@ -137,6 +141,10 @@ export function QuoteActions({
   const sample = data.estimate.commentSample;
   return (
     <div className="space-y-2 text-sm">
+      {matchedSource?.provider === "kaix" && matchedSource.target.type === "community" && (
+        <p>按上游列表取样，再按所选日期过滤。目标是单批最多请求的帖子数，实际返回可能更少。
+          {sample ? "评论只采抽中的讨论串。" : "当前仅取帖子，平台评论数与可读回复分开统计。"}</p>
+      )}
       {repeated && (
         <p>
           连续两轮样本相同、零新增，建议先读库存。 最近新增{" "}

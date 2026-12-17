@@ -69,13 +69,14 @@ function formatShortTime(iso: string | null | undefined, fallbackIso?: string): 
   const date = new Date(target);
   if (Number.isNaN(date.getTime())) return { label: "时间未知", isFetchedOnly: true };
   const formatted = date.toLocaleString("zh-CN", {
+    timeZone: "UTC",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
   });
   return {
-    label: iso ? formatted : `收录于 ${formatted}`,
+    label: iso ? `${formatted} UTC` : `收录于 ${formatted} UTC`,
     isFetchedOnly: !iso,
   };
 }
@@ -182,7 +183,7 @@ export function mapLiveCardToReadingItem(
     corroborationCount: 1,
     primaryMetric:
       card.discussion.score !== null
-        ? `赞 ${card.discussion.score}`
+        ? `${card.platform === "reddit" ? "评分" : "赞"} ${card.discussion.score}`
         : `热度 ${Math.round(card.discussion.unifiedHeat)}`,
     commentsLabel:
       card.discussion.comments !== null ? `${card.discussion.comments} 评论` : "暂无评论",
@@ -198,6 +199,18 @@ export function mapLiveCardToReadingItem(
   };
 
   return applyTranslationToReadingItem(base, effectiveTranslation);
+}
+
+// Each source provides one snapshot. The API groups by source ID, not by observation time.
+export function latestSnapshot<T extends { sourceObservedAt: string | null; fetchedAt: string }>(rows: readonly T[]) {
+  let best: T | undefined;
+  for (const row of rows) {
+    const time = Date.parse(row.sourceObservedAt ?? row.fetchedAt);
+    const previous = best && Date.parse(best.sourceObservedAt ?? best.fetchedAt);
+    if (previous === undefined || time > previous ||
+        (time === previous && Date.parse(row.fetchedAt) > Date.parse(best!.fetchedAt))) best = row;
+  }
+  return best;
 }
 
 export function mapContentDetailToReadingItem(
@@ -233,7 +246,7 @@ export function mapContentDetailToReadingItem(
         : "RSS 摘要";
 
   const paragraphs = splitParagraphs(content.text);
-  const latestObs = content.observations[content.observations.length - 1]?.metrics ?? {};
+  const latestObs = latestSnapshot(content.observations)?.metrics ?? {};
   const score =
     (typeof latestObs["reddit.score"] === "number" ? latestObs["reddit.score"] : null) ??
     (typeof latestObs["x.likes"] === "number" ? latestObs["x.likes"] : null) ??
@@ -246,7 +259,7 @@ export function mapContentDetailToReadingItem(
   const mappedComments: ReadingComment[] =
     threadNodes
       ? threadNodes.map((node) => {
-          const obs = node.item.observations[node.item.observations.length - 1]?.metrics ?? {};
+          const obs = latestSnapshot(node.item.observations)?.metrics ?? {};
           const nodeScore = obs["reddit.score"] ?? obs["x.likes"] ?? null;
           return {
             id: node.item.id,
@@ -286,7 +299,7 @@ export function mapContentDetailToReadingItem(
     images: mergedImages,
     corroborationCount: fallback?.corroborationCount ?? 1,
     primaryMetric:
-      score !== null ? `赞 ${score}` : (fallback?.primaryMetric ?? content.platform.toUpperCase()),
+      score !== null ? `${content.platform === "reddit" ? "评分" : "赞"} ${score}` : (fallback?.primaryMetric ?? content.platform.toUpperCase()),
     commentsLabel:
       commentsCount !== null
         ? `${commentsCount} 评论`

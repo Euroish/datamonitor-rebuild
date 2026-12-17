@@ -11,6 +11,7 @@ import {
   DAY,
   communityName,
   compareTags,
+  supplyLabel,
   coverage,
   points,
   withinDay,
@@ -28,6 +29,7 @@ const path = (name: string) =>
   "/intelligence/communities/" + encodeURIComponent(name);
 const format = (n: number | null) => (n === null ? "缺测" : n.toLocaleString());
 type Kind = "post" | "comment";
+const utc = (time: string) => time.slice(0,16).replace("T"," ") + " UTC";
 
 export function CommunityView({ subreddit }: { subreddit: string }) {
   const [params, set] = useSearchParams();
@@ -285,11 +287,12 @@ function Workspace({
             </h2>
           ) : (
             <>
+              <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 text-sm">
+                <Link className="font-semibold underline" to="/monitors">自动采集 · {supplyLabel[report.collectionState]}</Link>
+                <span>最近发帖 {trend.filter(p => p.postCount).at(-1)?.day ?? "本窗未收录"}</span>
+                <span>最近回复 {trend.filter(p => p.commentCount).at(-1)?.day ?? "本窗未收录"}</span>
+              </div>
               <Summary report={report} />
-              <p className={muted}>供给状态 · {{
-                historical: "仅有历史库存", collecting: "已安排更新", paused: "已暂停更新",
-                blocked: "更新受阻，等待费用对账",
-              }[report.collectionState]}</p>
             </>
           )}
           <p className={muted}>
@@ -299,6 +302,8 @@ function Workspace({
           </p>
           {trend.length > 0 && (
             <>
+              <div className={activity ? "grid gap-6 xl:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)]" : ""}>
+              <div className="min-w-0 space-y-3">
               <div className="flex flex-wrap gap-3">
                 {(isAuthenticated ? ["post", "comment"] : ["post"]).map((k) => (
                   <Button
@@ -313,6 +318,7 @@ function Workspace({
                 ))}
               </div>
               <EditorialBars
+                height={300}
                 title={
                   kind === "post"
                     ? "每日可见帖子 · UTC"
@@ -330,8 +336,9 @@ function Workspace({
                   change({ day: day === d ? null : d, tag: null })
                 }
               />
+              </div>
               {activity && (
-                <section aria-label="活跃讨论" className="space-y-2">
+                <section aria-label="活跃讨论" className="min-w-0 space-y-2 xl:border-l xl:border-[var(--color-border-subtle)] xl:pl-6">
                   <h3 className="font-semibold">{day ?? "本窗"} · {activity.threadCount} 个活跃讨论串</h3>
                   <p className={muted}>
                     按回复时间统计，含旧帖 · 前 {activity.top.length} 串 {activity.top.reduce((n,t) => n + t.replies,0)} 条
@@ -353,6 +360,7 @@ function Workspace({
                   ))}
                 </section>
               )}
+              </div>
               <a className="inline-block text-sm font-medium underline" href="#originals">
                 查看{day ?? "本窗"}的{kind === "post" ? "帖子" : "评论"} ↓
               </a>
@@ -417,7 +425,23 @@ function Workspace({
           )}
         </>
       )}
+      {report && !("public" in report) && report.topPosts.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="text-lg font-semibold">本窗热门帖子</h2>
+          <p className={muted}>按互动与增速排序 · 平台评论为观测时累计值，最新发布见下方原文</p>
+          {report.topPosts.slice(0,5).map(p => (
+            <ReadingLink key={p.id} to={"/read?item=" + p.id}
+              className="grid items-baseline gap-1 border-t border-[var(--color-border-subtle)] py-3 hover:underline md:grid-cols-[1fr_auto] md:gap-6">
+              <span>{p.title ?? "阅读原帖"}</span>
+              <span className="text-sm tabular-nums">{format(p.metricScore)} 分 · 平台评论 {format(p.metricComments)}</span>
+              <span className={muted}>归档 {utc(p.eventAt)}{p.metricsUpdatedAt && " · 互动观测 " + utc(p.metricsUpdatedAt)}</span>
+            </ReadingLink>
+          ))}
+        </section>
+      )}
       {isAuthenticated && update.controls}
+      <details open={peers.length > 0 || undefined}>
+        <summary className="cursor-pointer text-sm">与其他社区对比</summary>
       <form
         className="flex flex-wrap gap-2"
         onSubmit={(e) => {
@@ -575,6 +599,7 @@ function Workspace({
           )}
         </>
       )}
+      </details>
       <section id="originals" className="space-y-3 scroll-mt-4" tabIndex={-1}>
         <h2 className="text-lg font-semibold">
           {kind === "post" ? "原帖" : "收录评论"} {day ?? tag}{" "}
@@ -641,12 +666,12 @@ function Summary({ report: r }: { report: Stored }) {
         }).map(([label, n]) => (
           <div key={label}>
             <dt className={muted}>{label}</dt>
-            <dd className="text-2xl font-semibold tabular-nums">{format(n)}</dd>
+            <dd className="text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">{format(n)}</dd>
           </div>
         ))}
       </dl>
       <details>
-        <summary className="cursor-pointer py-1 text-sm underline">样本口径、话题与热门讨论</summary>
+        <summary className="cursor-pointer py-1 text-sm underline">样本口径、话题与代表回复</summary>
         <div className="space-y-3 py-3">
           <p className={muted}>
             前一等长窗口收录 {s.previousPosts} 帖、{s.previousComments} 条评论 ·
@@ -669,20 +694,6 @@ function Summary({ report: r }: { report: Stored }) {
               ))}
             </section>
           )}
-          {r.topPosts.length > 0 && <h3 className="font-semibold">热门帖子</h3>}
-          {r.topPosts.slice(0, 3).map((p) => (
-            <ReadingLink
-              className="block hover:underline"
-              key={p.id}
-              to={"/read?item=" + p.id}
-            >
-              {p.title ?? "阅读原帖"}{" "}
-              <span className={muted}>
-                {format(p.metricScore)} 分 · 平台报 {format(p.metricComments)}{" "}
-                条评论
-              </span>
-            </ReadingLink>
-          ))}
           <p className={muted}>
             本窗 {format(s.postCount)} 个帖子中，{format(s.postsWithReplies)} 个有同期评论样本。
             评论按讨论串抽样，优先收录热门帖的高分回复。
@@ -851,7 +862,10 @@ function Originals({ report, kind, tag, days, day, thread, refresh }: {
               </ReadingLink>
               <p className={muted}>
                 {i.handle} ·{" "}
-                {i.publishedAt?.slice(0, 10) ?? "按首次发现归档"}
+                {i.publishedAt ? "发布 " + utc(i.publishedAt) : "按首次发现归档"}
+                {" · 评分 "}{format(i.metricScore)}
+                {kind === "post" && " · 平台评论 " + format(i.metricComments)}
+                {i.metricsUpdatedAt && " · 互动观测 " + utc(i.metricsUpdatedAt)}
               </p>
             </li>
           ))}

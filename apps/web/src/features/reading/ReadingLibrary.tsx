@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { communityName } from './community';
+import { communityName, supplyLabel, type Stored } from './community';
 import { Plaza } from './Plaza';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { useState } from 'react';
@@ -12,7 +12,7 @@ import { CommunityView } from './CommunityView';
 
 const row = 'tactile-press block rounded-[var(--radius-tile)] px-4 py-3 hover:bg-[var(--color-inset)] focus-visible:outline-2';
 const caption = 'text-xs text-[var(--color-ink-muted)]';
-type Overview = {window?:{from:string;to:string};communities?:{subreddit:string;collectionState:string}[];freshness?:{state:string};scopeCoverage:{state:string;totalScopedCount?:number}; trends?:{points:{bucket:string;count:number;evidenceRef:object}[]}};
+type Overview = {window?:{from:string;to:string};communities?:{subreddit:string;collectionState:Stored["collectionState"]}[];freshness?:{state:string};scopeCoverage:{state:string;totalScopedCount?:number}; trends?:{points:{bucket:string;count:number;evidenceRef:object}[]}};
 function useRead<T>(path:string, enabled=true){const {authGeneration}=useAuthSession();return useQuery({queryKey:['library',path,authGeneration],enabled,queryFn:async({signal})=>(await apiRequest<T>(path,{signal,authGeneration})).data});}
 function Articles({items}:{items:{id:string;title:string|null}[]}){return <>{items.map(i=><Link className={row} key={i.id} to={'/read?item='+i.id}>{i.title || '打开原文'} →</Link>)}</>}
 export function Pulse({path}:{path:string}){const q=useRead<Overview>(path);const [params,setParams]=useSearchParams();const ref=params.get('evidence');const evidence=useRead<{items:{contentId:string;title?:string}[]}>('/analytics/evidence?ref='+encodeURIComponent(ref??''),!!ref);
@@ -24,7 +24,13 @@ return <section className="space-y-4 pt-3">
   {points.length>0&&<><EditorialBars title="分时收录量" items={points.map(p=>({key:p.bucket,label:label(p.bucket),value:p.count}))} selected={points.find(p=>JSON.stringify(p.evidenceRef)===ref)?.bucket} onSelect={k=>select(points.find(p=>p.bucket===k)!.evidenceRef)}/>
     <details><summary className="cursor-pointer text-sm">查看同值表 · {points.length} 个时间点</summary><table className="w-full text-left text-sm"><thead><tr><th>时间（UTC）</th><th>收录数</th><th>证据</th></tr></thead><tbody>{points.map(p=><tr key={p.bucket}><td>{label(p.bucket)}</td><td>{p.count}</td><td><button className="tactile-press py-1 underline" onClick={()=>select(p.evidenceRef)}>查看原文</button></td></tr>)}</tbody></table></details></>}
   {ref&&<div aria-live="polite">{evidence.isError?'原文读取失败，请重新选择时间点。':evidence.isPending?'正在打开原文…':<Articles items={evidence.data.items.map(i=>({id:i.contentId,title:i.title??null}))}/>}</div>}
-  {q.data?.communities&&<details><summary className="cursor-pointer text-sm">参与统计的社区 · {q.data.communities.length}</summary><ul className="mt-2 grid grid-cols-2 gap-1 sm:grid-cols-3">{q.data.communities.map(c=><li key={c.subreddit}><Link className={row+' truncate text-xs'} to={'/communities/'+encodeURIComponent(c.subreddit)}>r/{c.subreddit}</Link></li>)}</ul></details>}
+  {q.data?.communities && <section aria-label="社区调度情况">
+    <h3 className="font-semibold">基准社区 {q.data.communities.length} 个 · 调度可用 {q.data.communities.filter(c=>c.collectionState==='collecting').length} 个</h3>
+    <p className={caption}>基准列表用于统计，监测任务按实际绑定来源派发。</p>
+    <ul className="mt-2 grid gap-x-5 sm:grid-cols-2 xl:grid-cols-3">{q.data.communities.map(c=><li key={c.subreddit}>
+      <Link className="flex flex-wrap justify-between gap-1 border-b border-[var(--color-border-subtle)] py-2 text-sm hover:underline" to={'/communities/'+encodeURIComponent(c.subreddit)}>
+        <span>r/{c.subreddit}</span><span className={caption}>{supplyLabel[c.collectionState]}</span>
+      </Link></li>)}</ul></section>}
 </section>}
 function Stories(){
  const [open,setOpen]=useState(false);const {authGeneration}=useAuthSession();
@@ -58,4 +64,4 @@ function Directory(){
     {q.isError?<p role="alert">目录读取失败。<Button size="sm" onClick={()=>void q.refetch()}>重新读取</Button></p>:q.isPending?'正在读取目录…':!q.data.pages[0]?.items.length?search?'没有匹配的社区，可直接打开完整名称':<p>{isAuthenticated?'当前目录还没有可见样本':'公开目录暂无上架社区'} · <Link className="underline" to="/stories">浏览可读报道</Link></p>:<CommunityRows key={view+search} names={q.data.pages.flatMap(p=>p.items.map(i=>i.subreddit))}/>}{q.hasNextPage&&<Button disabled={q.isFetchingNextPage} onClick={()=>void q.fetchNextPage()}>更多社区</Button>}</>;
 }
 function Author({platform,handle}:{platform:string;handle:string}){const q=useRead<{profile:{bio:string|null};topPosts:{id:string;title:string|null}[]}>(`/intelligence/authors/${encodeURIComponent(platform)}/${encodeURIComponent(handle)}?days=30`);return q.isPending?'正在读取作者档案…':q.isError?'当前范围未找到作者':<><p>{q.data.profile.bio}</p><p className={caption}>最近 30 天 · 热门原文</p><Articles items={q.data.topPosts}/></>}
-export function Component(){const {subreddit,platform,handle}=useParams();const stories=useLocation().pathname==='/stories';const {isAuthenticated,openAuthPrompt}=useAuthSession();return <main className="h-full overflow-y-auto bg-[var(--color-canvas)] p-2 sm:p-10"><div className="mx-auto max-w-3xl space-y-5 rounded-[var(--radius-sheet)] bg-[var(--color-paper)] p-4 break-words shadow-[var(--shadow-sheet)] sm:p-8"><Link className={caption} to={subreddit?'/topics':'/read'}>{subreddit?'返回社区广场':'阅读工作区'}</Link><h1 className="text-2xl font-semibold tracking-tight">{stories?'热点故事':handle?'@'+handle:subreddit?'r/'+subreddit:'社区广场'}</h1>{stories?<Stories/>:handle&&platform?isAuthenticated?<Author platform={platform} handle={handle}/>:<Button onClick={()=>openAuthPrompt('登录后查看作者档案')}>登录查看</Button>:subreddit?<CommunityView key={subreddit} subreddit={subreddit}/>:<><p className={caption}>Reddit · {isAuthenticated?'当前授权存量':'公开可读内容'}</p><Directory/><Link className="block text-sm underline" to="/topics/published">浏览已发布专题与示例</Link></>}</div></main>}
+export function Component(){const {subreddit,platform,handle}=useParams();const stories=useLocation().pathname==='/stories';const {isAuthenticated,openAuthPrompt}=useAuthSession();return <main className="h-full overflow-y-auto bg-[var(--color-canvas)] p-2 sm:p-10"><div className={'mx-auto space-y-5 rounded-[var(--radius-sheet)] bg-[var(--color-paper)] p-4 break-words shadow-[var(--shadow-sheet)] sm:p-8 '+(subreddit?'max-w-[1440px]':'max-w-3xl')}><Link className={caption} to={subreddit?'/topics':'/read'}>{subreddit?'返回社区广场':'阅读工作区'}</Link><h1 className="text-2xl font-semibold tracking-tight">{stories?'热点故事':handle?'@'+handle:subreddit?'r/'+subreddit:'社区广场'}</h1>{stories?<Stories/>:handle&&platform?isAuthenticated?<Author platform={platform} handle={handle}/>:<Button onClick={()=>openAuthPrompt('登录后查看作者档案')}>登录查看</Button>:subreddit?<CommunityView key={subreddit} subreddit={subreddit}/>:<><p className={caption}>Reddit · {isAuthenticated?'当前授权存量':'公开可读内容'}</p><Directory/><Link className="block text-sm underline" to="/topics/published">浏览已发布专题与示例</Link></>}</div></main>}

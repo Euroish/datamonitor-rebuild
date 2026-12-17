@@ -1,6 +1,11 @@
 export const DAY = 86400000;
 import type { Point, Range, Report, Stored } from "@contracts/community";
 export type { Range, Report, Stored, Published } from "@contracts/community";
+export const supplyLabel: Record<Stored["collectionState"], string> = {
+  historical: "仅历史库存", collecting: "已配置定时调度", paused: "定时关闭",
+  blocked: "等待费用对账", manual_only: "仅手动采集", offline: "调度服务离线",
+  excluded: "未列入调度名单", provider_disabled: "渠道已停用",
+};
 export function communityName(raw: string) {
   return raw
     .trim()
