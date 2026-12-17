@@ -68,7 +68,9 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
       FROM ${contentSourceTables} WHERE ${scope.text}
         AND ${scope.timeExpression} >= ${bind(previousFrom)}::timestamptz AND ${scope.timeExpression} < ${end}::timestamptz
     ), current_items AS MATERIALIZED (
-      SELECT *, (ts AT TIME ZONE 'UTC')::date AS day FROM sample WHERE ts >= ${boundary}
+      SELECT *, (ts AT TIME ZONE 'UTC')::date AS day,
+        (created_at_source AT TIME ZONE 'UTC')::date < (seen AT TIME ZONE 'UTC')::date AS late
+      FROM sample WHERE ts >= ${boundary}
     ), roots AS MATERIALIZED (
       SELECT c.id,c.external_id,c.title FROM ${contentSourceTables}
       WHERE ${scope.text} AND c.kind='post' AND c.external_id IN (SELECT root FROM current_items WHERE root IS NOT NULL)
@@ -120,7 +122,13 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
       WHERE r.substantive AND lower(coalesce(r.author_handle,'')) <> 'automoderator'
       ORDER BY r.root, r.metric_score DESC, r.ts DESC, r.id
     ), daily AS (
-      SELECT day, count(*) FILTER (WHERE (seen AT TIME ZONE 'UTC')::date>day) AS "lateCount",
+      SELECT day,
+        count(*) FILTER (WHERE kind='post' AND late) AS post_late,
+        count(*) FILTER (WHERE kind='comment' AND late) AS comment_late,
+        max(created_at_source) FILTER (WHERE kind='post') AS post_published,
+        max(created_at_source) FILTER (WHERE kind='comment') AS comment_published,
+        max(seen) FILTER (WHERE kind='post') AS post_seen,
+        max(seen) FILTER (WHERE kind='comment') AS comment_seen,
         count(*) FILTER (WHERE kind='post') AS "postCount",
         count(*) FILTER (WHERE kind='comment') AS "commentCount",
         sum(metric_comments) FILTER (WHERE kind='post') AS "sumComments"
@@ -149,10 +157,17 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
       'previousPosts',(SELECT count(*) FROM sample WHERE kind='post' AND ts < ${boundary}),
       'previousComments',(SELECT count(*) FROM sample WHERE kind='comment' AND ts < ${boundary})) summary,
       (SELECT version FROM revision) version,
+      (SELECT jsonb_build_object(
+        'posts',jsonb_build_object('observedDays',count(*) FILTER (WHERE "postCount">0),
+          'latestPublishedAt',max(post_published),'latestFirstSeenAt',max(post_seen),'lateCount',coalesce(sum(post_late),0)),
+        'comments',jsonb_build_object('observedDays',count(*) FILTER (WHERE "commentCount">0),
+          'latestPublishedAt',max(comment_published),'latestFirstSeenAt',max(comment_seen),'lateCount',coalesce(sum(comment_late),0))
+      ) FROM daily) supply,
       (SELECT result FROM activity WHERE day IS NULL) activity,
       ARRAY(SELECT jsonb_build_object('day',d.day,'coverage',CASE WHEN daily.day IS NULL THEN 'unobserved' ELSE 'partial' END,
         'postCount',coalesce("postCount",0),'commentCount',coalesce("commentCount",0),'sumComments',"sumComments",
-        'lateCount',coalesce("lateCount",0),'activity',result)
+        'lateCount',coalesce(post_late+comment_late,0),'postLateCount',coalesce(post_late,0),
+        'commentLateCount',coalesce(comment_late,0),'activity',result)
         FROM (SELECT generate_series(date_trunc('day',${boundary} AT TIME ZONE 'UTC'),
           (${end}::timestamptz AT TIME ZONE 'UTC') - interval '1 microsecond',interval '1 day')::date AS day) d
         LEFT JOIN daily USING(day) LEFT JOIN activity USING(day) ORDER BY d.day) trend,

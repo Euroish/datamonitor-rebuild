@@ -12,12 +12,20 @@ export type CommunityPage = {
   items: { id: string; title: string | null; text: string | null; handle: string | null; publishedAt: string | null;
     metricScore: number | null; metricComments: number | null; metricsUpdatedAt: string | null }[];
 };
+export type CommunitySupply = {
+  observedDays: number;
+  latestPublishedAt: string | null;
+  latestFirstSeenAt: string | null;
+  lateCount: number;
+};
 export type Point = {
   day: string;
   postCount: number;
   commentCount: number;
   coverage: "partial" | "unobserved";
   lateCount: number;
+  postLateCount?: number;
+  commentLateCount?: number;
   activity?: Activity | null;
   sumComments: number | null;
 };
@@ -26,6 +34,7 @@ export type Stored = {
   window: Range & { previousFrom: string; timeBasis: CommunityClock };
   version: string;
   activity: Activity;
+  supply: { posts: CommunitySupply; comments: CommunitySupply };
   collectionState: "historical" | "collecting" | "paused" | "blocked" | "manual_only" | "offline" | "excluded" | "provider_disabled";
   summary: {
     postCount: number;
@@ -42,7 +51,7 @@ export type Stored = {
     previousComments: number;
   };
   trend: Pick<Point, "day" | "postCount" | "commentCount" | "sumComments">[];
-  buckets: Point[];
+  buckets: (Point & Required<Pick<Point, "postLateCount" | "commentLateCount">>)[];
   flairs: { flair: string; count: number; days: Record<string, number> }[];
   postingHeatmap: {
     dow: number;

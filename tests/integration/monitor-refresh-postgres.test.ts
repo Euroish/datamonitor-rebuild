@@ -137,10 +137,16 @@ test("community: cross-window threads, exact evidence, clocks and revoked roots"
     schedule='{"enabled":true}',next_due_at=now() WHERE id=$1`,[source.id]);
   await db.pool.query(`INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state,enabled_providers,automatic_enabled,automatic_source_ids)
     VALUES('unified-collection',now(),now(),'active','{kaix}',true,'{}')`);
-  const { summary, version, activity, buckets, collectionState } = await read();
+  const { summary, version, activity, buckets, collectionState, supply } = await read();
   assert.equal(collectionState, "excluded");
   assert.deepEqual([summary.postCount,summary.commentCount,summary.postsWithReplies],[112,190,0]);
-  assert.deepEqual(buckets.map((b:{lateCount:number})=>b.lateCount),[112,190]);
+  assert.deepEqual(buckets.map((b:{lateCount:number;postLateCount:number;commentLateCount:number})=>
+    [b.lateCount,b.postLateCount,b.commentLateCount]),[[112,112,0],[190,0,190]]);
+  assert.deepEqual([supply.posts.observedDays,supply.comments.observedDays], [1,1]);
+  assert.deepEqual([supply.posts.lateCount,supply.comments.lateCount], [112,190]);
+  assert.equal(Date.parse(supply.posts.latestPublishedAt),Date.parse(from));
+  assert.equal(Date.parse(supply.comments.latestPublishedAt),Date.parse("2025-04-02T01:00:00Z"));
+  assert.equal(Date.parse(supply.comments.latestFirstSeenAt),Date.parse(fetchedAt));
   assert.deepEqual(activity.top.map((p:{replies:number})=>p.replies),[50,34,24]);
   assert.deepEqual([activity.threadCount,activity.otherReplies,activity.ungrouped],[15,82,0]);
   const query = {version,evidenceKind:"comment",day:"2025-04-02"};
@@ -161,7 +167,11 @@ test("community: cross-window threads, exact evidence, clocks and revoked roots"
   assert.equal(after.activity.ungrouped,50);
   assert.equal(JSON.stringify(after).includes(roots[0].id),false);
   const late = {from:fetchedAt,to:"2025-04-04T00:00:00Z"};
-  assert.equal((await communityReport(db.pool,actor,"fixture",late)).summary.fallbackCount,1);
+  const fallback = await communityReport(db.pool,actor,"fixture",late);
+  assert.equal(fallback.summary.fallbackCount,1);
+  assert.deepEqual(fallback.supply.comments,{observedDays:0,latestPublishedAt:null,latestFirstSeenAt:null,lateCount:0});
+  assert.equal(Date.parse(fallback.supply.posts.latestFirstSeenAt),Date.parse(fetchedAt));
+  assert.deepEqual([fallback.supply.posts.observedDays,fallback.supply.posts.latestPublishedAt,fallback.supply.posts.lateCount],[1,null,0]);
   assert.equal((await communityReport(db.pool,actor,"fixture",late,{timeBasis:"published"})).summary.postCount,0);
 });
 
