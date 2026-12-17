@@ -13,6 +13,7 @@ import { communityName, type Range } from "../reading/community";
 import { dailyCounts, discoveryScope, kinds, platforms } from "./discoveryScope";
 import { ReportComposer, ReportHistory } from "./ReportComposer";
 import { moduleInfo, stamp, type ModuleId } from "./reportModel";
+import { Receipt } from "./CollectionReceipt";
 import { pending, type Batch, type Job } from "./collectionModel";
 import "./discovery.css";
 
@@ -162,7 +163,7 @@ function JobProgress({ id, dismiss, analyze }: { id: string; dismiss: () => void
   return (
     <div className="discovery-meta" role="status">
       {job ? <>
-        <strong>{job.sourceLabel} · {job.phase === "unknown" ? "费用待核对" : running ? "采集中，每 3.5 秒检查进度" :
+        <strong>{job.sourceLabel} · {job.paused ? "已暂停" : job.phase === "unknown" ? "费用待核对" : running ? "采集中，每 3.5 秒检查进度" :
           job.status === "succeeded" ? "采集完成" : job.status === "cancelled" ? "已取消" : "采集失败"}</strong>
         {" · 已提交 "}{job.pagesCommitted} 页 · 新增 {job.recordsInserted} · 更新 {job.recordsUpdated}
         {job.eligibleText != null && " · 批次有效文本 " + job.eligibleText}
@@ -170,6 +171,7 @@ function JobProgress({ id, dismiss, analyze }: { id: string; dismiss: () => void
         {job.commentSample && ` · 有回复的帖子 ${job.commentSample.covered}/${job.commentSample.requested}`}
         {job.charges?.map(c => <span key={c.unit}> · {c.settled !== null && "已结算 " + c.settled + " " + c.unit} {c.pending > 0 && c.pending + " 笔待结算"}</span>)}
         {" · 提交后自动刷新当前筛选结果。"}
+        <Receipt job={job}/>
       </> : jobs.isPending ? "正在读取采集进度…" : "当前账户查不到这次任务。"}
       {jobs.isError && <button className="underline" onClick={() => void jobs.refetch()}>进度读取失败 · 重试</button>}
       <Link className="underline" to={"/explore?view=collect&tab=jobs&jobId=" + encodeURIComponent(id)}>查看任务与批次</Link>

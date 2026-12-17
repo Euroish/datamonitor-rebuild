@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ArrowRight,
-  Check,
   Pencil,
   ChevronRight,
   CircleAlert,
@@ -10,20 +9,18 @@ import {
   RefreshCw,
   Search,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { parseBackfillTarget } from "@/features/monitors/parseMonitorPrompt";
 import type { CollectionSource, SourceCoverage } from "@contracts/collection";
 import { KAIX_COMMENT_BATCH_SIZE, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE } from "@contracts/collection-budget";
-import { apiRequest, createIdempotencyKey } from "@/api/client";
+import { apiRequest, ApiError } from "@/api/client";
+import { pricePlan, confirmPlan, QuoteActions } from "./CollectionQuote";
+import { Receipt } from "./CollectionReceipt";
 import type {
   ResearchPlanPreviewRequest as Plan,
-  ResearchPlanPreviewResponse,
-  ResearchPlanCollectResponse,
 } from "@/api/contracts";
 import {
-  previewResearchCollectionPlan,
-  collectResearchPlan,
   rssSubscriptionsQueryOptions,
   subscribeRssSource,
 } from "@/api/queries";
@@ -37,6 +34,7 @@ import {
   batchTitle,
   canStartFree,
   fitSample,
+  windowYield,
   analysisWindows,
   dateLabel,
   pending,
@@ -181,6 +179,14 @@ function Coverage({ source }: { source: CollectionSource }) {
           })}
         </div>
       </details>
+      {data.progress.map(p => <p key={p.lane}>
+        {{scheduled:"定时更新",discovery:"帖子发现",comments:"补评论",metrics:"互动更新"}[p.lane]}
+        {" · 最近成功 "}{p.lastSuccessAt ? dateLabel(p.lastSuccessAt) : "暂无"}
+        {" · 最近新增 "}{p.lastInsertedAt ? dateLabel(p.lastInsertedAt) : "暂无"}
+        {p.pendingReconciliation ? " · 等待费用对账" : p.repeatedSample
+          ? " · 连续两轮样本相同且零新增，建议 " + (p.nextCheckAt ? dateLabel(p.nextCheckAt) : "稍后") + " 再检查"
+          : p.nextFrom && " · 下次追新起点 " + dateLabel(p.nextFrom)}
+      </p>)}
       {source.schedule?.enabled && <p>最近定时任务：{!job ? "暂无记录"
         : job.status === "succeeded" ? "成功 · 新增 " + job.inserted + " 条"
         : job.status === "retrying" ? "等待重试"
@@ -256,10 +262,19 @@ function PlanForm({
   const defaultPosts = large ? KAIX_LARGE_SAMPLE.posts : 100;
   const maxDays = policy?.maxLookbackDays ?? 365;
   const maxComments = policy?.maxCommentsPerPost ?? 500;
-  const [posts, setPosts] = useState(Math.min(defaultPosts, cap, remaining || cap));
+  const [posts, setPosts] = useState(Math.min(defaultPosts, cap));
+  const [goal,setGoal] = useState(0);
+  const formRef = useRef<HTMLFormElement>(null);
+  const autoOpened = useRef(false);
+  useEffect(() => {
+    if (fixed && !autoOpened.current) {
+      autoOpened.current = true;
+      formRef.current?.requestSubmit();
+    }
+  }, [fixed]);
   const [threads, setThreads] = useState<number>(large ? KAIX_LARGE_SAMPLE.threads : 25);
   const [depth, setDepth] = useState(Math.min(large ? KAIX_LARGE_SAMPLE.perThread : 15, maxComments));
-  const threadCap = Math.min(posts, KAIX_COMMENT_POST_CAP);
+  const threadCap = Math.min(posts, cap, KAIX_COMMENT_POST_CAP);
   const fit = canSample && remaining !== null && posts > 0 && (!comments || threads > 0 && depth > 0)
     ? fitSample(targetType, remaining, posts, comments ? threads : 0, depth) : null;
   const preview = useMutation({
@@ -282,74 +297,12 @@ function PlanForm({
           queryKey: ["collection", authGeneration, "sources"],
         });
       }
-      const data = await previewResearchCollectionPlan(body, authGeneration);
-      const {
-        from,
-        to,
-        limit,
-        includeComments,
-        maxCommentPosts,
-        maxCommentsPerPost,
-        queryHints,
-      } = body;
-      const confirmed = data.matchedSource
-        ? {
-            sourceId: data.matchedSource.id,
-            queryHints,
-            from,
-            to,
-            limit,
-            includeComments,
-            maxCommentPosts,
-            maxCommentsPerPost,
-          }
-        : body;
-      return {
-        data,
-        body: confirmed,
-        idempotencyKey: createIdempotencyKey("collect"),
-      };
+      return pricePlan(body, authGeneration);
     },
   });
   const collect = useMutation({
     retry: false,
-    mutationFn: async ({
-      body,
-      data,
-      idempotencyKey,
-    }: {
-      body: Plan;
-      data: ResearchPlanPreviewResponse;
-      idempotencyKey: string;
-    }) => {
-      if (data.purchase?.approval) {
-        const { sourceId, from, to, limit, queryHints, includeComments, maxCommentPosts, maxCommentsPerPost } = body;
-        return (
-          await apiRequest<ResearchPlanCollectResponse>(
-            "/research/collection-plans/approve-once",
-            {
-              method: "POST",
-              authGeneration,
-              idempotencyKey,
-              body: {
-                sourceId,
-                from,
-                to,
-                limit,
-                queryHints,
-                includeComments,
-                maxCommentPosts,
-                maxCommentsPerPost,
-                maximumStarts: data.purchase.approval === "batch" ? data.estimate.requests : undefined,
-                sourceRevision: data.purchase.sourceRevision,
-                maximumUsd: data.purchase.maximum,
-              },
-            },
-          )
-        ).data;
-      }
-      return collectResearchPlan(body, idempotencyKey, authGeneration);
-    },
+    mutationFn: (plan: Awaited<ReturnType<typeof pricePlan>>) => confirmPlan(plan, authGeneration),
     onSuccess: ({ jobId }) => {
       void client.invalidateQueries({
         queryKey: ["collection", authGeneration],
@@ -361,6 +314,14 @@ function PlanForm({
   const result = plan?.data;
   const sourceId = source?.id ?? result?.matchedSource?.id;
   const busy = preview.isPending || collect.isPending;
+  function reprice(body: Plan) {
+    setPosts(body.limit);
+    setComments(!!body.includeComments);
+    if (body.maxCommentPosts) setThreads(body.maxCommentPosts);
+    if (body.maxCommentsPerPost) setDepth(body.maxCommentsPerPost);
+    collect.reset();
+    preview.mutate({body});
+  }
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (plan || busy) return;
@@ -375,6 +336,7 @@ function PlanForm({
         .filter((k) => form.get(k))
         .map((k) => [k, Number(form.get(k))]),
     );
+    setGoal(posts);
     const body: Plan = {
       ...(Object.keys(queryHints).length ? { queryHints } : {}),
       ...(source
@@ -388,7 +350,7 @@ function PlanForm({
             }),
       from: new Date(from).toISOString(),
       to: new Date(to).toISOString(),
-      limit: Number(form.get("limit")),
+      limit: Math.min(posts,cap),
       ...(comments
         ? {
             includeComments: true,
@@ -459,7 +421,7 @@ function PlanForm({
         </Link>
       ) : (
         <>
-          <form
+          <form ref={formRef}
             onSubmit={submit}
             onChange={() => {
               preview.reset();
@@ -542,18 +504,19 @@ function PlanForm({
                 </select>
               </label>}
               <label>
-                {canSample ? "帖子上限" : "采集条数"}
+                {canSample ? "目标帖子数" : "采集条数"}
                 <input
                   key={cap + ":" + defaultPosts}
                   name="limit"
                   type="number"
                   required
                   min={1}
-                  max={cap}
+                  max={canSample ? Number.MAX_SAFE_INTEGER : cap}
                   value={posts || ""}
                   onChange={e => setPosts(Number(e.target.value))}
                 />
               </label>
+              {canSample && posts > cap && <p>本批最多 {cap} 帖 · 其余 {posts-cap} 帖保留为目标</p>}
               {customRange && (
                 <>
                   <label className="cl-full">
@@ -698,37 +661,9 @@ function PlanForm({
                 {result.matchedSource && !source && (
                   <h3>{result.matchedSource.label}</h3>
                 )}
-                {result.estimate.commentSample && (
-                  <p className="cl-hint">
-                    先采最多 {plan.body.limit} 帖，再从其中最多 {result.estimate.commentSample.threads} 帖
-                    各取前 {result.estimate.commentSample.perThread} 条评论。
-                    最多收录 {(plan.body.limit + result.estimate.commentSample.threads * result.estimate.commentSample.perThread).toLocaleString()} 条内容。
-                    评论最多占 {result.estimate.commentSample.requests} 次请求，已计入预估。
-                  </p>
-                )}
+                {goal > plan.body.limit && <p>目标 {goal} 帖 · 本批 {plan.body.limit} 帖 · 剩余目标 {goal - plan.body.limit} 帖</p>}
                 {result.blockers.some(b => b.includes("unresolved paid request")) &&
                   <Link className="cl-link" to={path("jobs")}>查看待对账任务 →</Link>}
-                <dl>
-                    <div>
-                      <dt>预计请求</dt>
-                      <dd>{result.estimate.requests} 次</dd>
-                    </div>
-                    <div>
-                      <dt>个人用量</dt>
-                      <dd>
-                        {result.estimate.personalResources.toLocaleString()}{" "}
-                        单位
-                      </dd>
-                    </div>
-                    {result.purchase && (
-                      <div>
-                        <dt>费用上限</dt>
-                        <dd>
-                          {result.purchase.maximum} {result.purchase.unit}
-                        </dd>
-                      </div>
-                    )}
-                  </dl>
                 {result.coverage.timeWindowFilterMode === "post_filter" &&
                 result.executable ? (
                   <p>按发布时间筛选来源返回的内容。</p>
@@ -749,24 +684,10 @@ function PlanForm({
                     本次授权一个私有批次，最多发起 {result.estimate.requests} 次付费请求。费用按供应商账单结算。
                   </p>
                 )}
-                {result.executable && (
-                  <Button
-                    variant="primary"
-                    className="cl-action"
-                    disabled={collect.isPending || collect.isSuccess}
-                    onClick={() => collect.mutate(plan)}
-                  >
-                    <Check size={16} />
-                    {collect.isError
-                      ? "核对原提交"
-                      : result.purchase
-                        ? "确认付费 · 最高 " +
-                          result.purchase.maximum +
-                          " " +
-                          result.purchase.unit
-                        : "开始采集"}
-                  </Button>
-                )}
+                {collect.error instanceof ApiError && collect.error.status === 409
+                  ? <Button onClick={() => reprice(plan.body)}>条件已变化 · 重新报价</Button>
+                  : <QuoteActions plan={plan} busy={busy || collect.isSuccess} failed={collect.isError}
+                      reprice={reprice} confirm={() => collect.mutate(plan)} />}
                 {collect.error && <Trouble error={collect.error} />}
                 {!fixed && sourceId && result.coverage.existingItemCount > 0 && (
                   <Button
@@ -1067,13 +988,14 @@ function Jobs({ id }: { id?: string }) {
               </div>
               <div className="cl-main">
                 <strong data-active={pending(j.status)}>
-                  {j.phase === "unknown"
+                  {j.paused ? "已暂停" : j.phase === "unknown"
                     ? "收费待核对"
                     : (titles[j.status] ?? j.status)}
                 </strong>
                 <small>
                   {j.requestCount} 次请求 · {j.pagesCommitted} 页
-                  {j.rawScanned != null && ` · 扫描 ${j.rawScanned} 条`}
+                  {j.rawScanned != null && ` · 扫描 ${j.rawScanned} 行`}
+                  {windowYield(j) && " · 扣除窗外后占 " + windowYield(j)}
                 </small>
               </div>
               <div className="cl-main">
@@ -1103,6 +1025,9 @@ function Jobs({ id }: { id?: string }) {
               ) : (
                 <span>{pending(j.status) ? "自动更新中" : "暂无批次"}</span>
               )}
+              {id ? <Receipt job={j}/> : <Link className="cl-link" to={path("jobs",{jobId:j.id})}>
+                查看回执{j.costPerInsertedEligibleText && " · 每条新增有效文本 " + j.costPerInsertedEligibleText.amount + " " + j.costPerInsertedEligibleText.unit}
+              </Link>}
               {j.error && <p role="alert">{message(j.error)}</p>}
               {j.charges?.map(c => <small key={c.unit}>
                 {c.settled != null && "已结算 " + c.settled + " " + c.unit}

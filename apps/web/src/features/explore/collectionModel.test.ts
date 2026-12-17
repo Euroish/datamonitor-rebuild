@@ -1,8 +1,23 @@
 import { expect, it } from "vitest";
-import { batchAnalysis, canStartFree, fitSample, type Batch } from "./collectionModel";
+import { batchAnalysis, canStartFree, fitSample, resizePlan, windowYield, type Batch } from "./collectionModel";
 it("fits the post pool and sampled roots into remaining resources, including search fanout", () => {
   expect(fitSample("community", 1800, 10000, 1000, 500)).toEqual({ posts: 297, threads: 3, resources: 1800 });
   expect(fitSample("search", 500, 500, 0, 15)).toEqual({ posts: 250, threads: 0, resources: 250 });
+});
+
+it("re-quotes the server alternative without stale comment filters or monetary fields", () => {
+  const scope = {sourceId:"fixture", from:"2026-01-01T00:00:00Z", to:"2026-01-02T00:00:00Z"};
+  const request = resizePlan({...scope, limit: 10000, includeComments:true, maxCommentPosts:500, maxCommentsPerPost:50,
+    queryHints:{minLikes:3,minCommentScore:1}}, {
+    limit:80, includeComments:false, personalResources:80, requests:1, maximum:"0.300000", unit:"USD",
+  });
+  expect(JSON.parse(JSON.stringify(request))).toEqual({...scope,limit:80,includeComments:false,queryHints:{minLikes:3}});
+});
+
+it("compares the two bounded samples using scanned rows rather than accepted IDs", () => {
+  expect(windowYield({rawScanned:2546, filteredOutOfWindow:913})).toBe("64.14%");
+  expect(windowYield({rawScanned:2548, filteredOutOfWindow:2546})).toBe("0.08%");
+  expect(windowYield({rawScanned:2548, filteredOutOfWindow:null})).toBeNull();
 });
 
 const batch: Batch = {

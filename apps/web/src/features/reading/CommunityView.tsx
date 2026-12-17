@@ -59,7 +59,6 @@ export function CommunityView({ subreddit }: { subreddit: string }) {
       name={subreddit.toLowerCase()}
       range={{ from, to }}
       live={!custom}
-      round={String(end)}
     />
   );
 }
@@ -67,12 +66,10 @@ export function CommunityView({ subreddit }: { subreddit: string }) {
 function Workspace({
   name,
   range,
-  round,
   live,
 }: {
   name: string;
   range: Range;
-  round: string;
   live: boolean;
 }) {
   const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
@@ -93,7 +90,11 @@ function Workspace({
         .filter((s): s is string => !!s && s !== name),
     ),
   ].slice(0, 4);
-  const update = useCommunityUpdate(name, range, round, live);
+  const selected = params.get("day");
+  const day = selected && /^\d{4}-\d{2}-\d{2}$/.test(selected) &&
+    Date.parse(selected) < Date.parse(range.to) &&
+    Date.parse(selected) + DAY > Date.parse(range.from) ? selected : undefined;
+  const update = useCommunityUpdate(name, range, day, params.get("kind") === "comment");
   const timeBasis: CommunityClock = params.get("timeBasis") === "published_at_or_first_seen"
     ? "published_at_or_first_seen" : "published";
   const reports = useQueries({
@@ -123,10 +124,6 @@ function Workspace({
   const kind: Kind =
     isAuthenticated && params.get("kind") === "comment" ? "comment" : "post";
   const trend = report ? points(report) : [];
-  const selected = params.get("day");
-  const day = selected && /^\d{4}-\d{2}-\d{2}$/.test(selected) &&
-    Date.parse(selected) < Date.parse(range.to) &&
-    Date.parse(selected) + DAY > Date.parse(range.from) ? selected : undefined;
   const tag = isAuthenticated && kind === "post" && !day ? params.get("tag") : null;
   const selection = { day: null, tag: null };
   const scope = report ? coverage(report.window, trend) : null;

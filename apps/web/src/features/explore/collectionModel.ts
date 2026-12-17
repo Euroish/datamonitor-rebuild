@@ -1,5 +1,5 @@
 import { kaixCollectionBudget, KAIX_COMMENT_POST_CAP } from "@contracts/collection-budget";
-import type { CollectionSource } from "@contracts/collection";
+import type { CollectionSource, CollectionReceipt, CollectionQuote } from "@contracts/collection";
 import type {
   ResearchPlanPreviewRequest as Plan,
   ResearchPlanPreviewResponse as Preview,
@@ -22,6 +22,19 @@ export function fitSample(target: string, remaining: number, posts: number, thre
   const sample = largest(Math.min(posts, threads, KAIX_COMMENT_POST_CAP), n => cost(n, n) <= remaining);
   const limit = largest(posts, n => cost(n, sample) <= remaining);
   return { posts: limit, threads: sample, resources: cost(limit, sample) };
+}
+
+export function windowYield({rawScanned, filteredOutOfWindow}: Pick<Job, "rawScanned" | "filteredOutOfWindow">) {
+  if (!rawScanned || filteredOutOfWindow == null) return null;
+  return ((rawScanned - filteredOutOfWindow) * 100 / rawScanned).toFixed(2) + "%";
+}
+
+export function resizePlan(body: Plan, choice: CollectionQuote["alternatives"][number]): Plan {
+  const { limit, includeComments, maxCommentPosts, maxCommentsPerPost } = choice;
+  const queryHints = { ...body.queryHints };
+  if (!includeComments) delete queryHints.minCommentScore;
+  return { ...body, limit, includeComments, maxCommentPosts, maxCommentsPerPost,
+    queryHints: Object.keys(queryHints).length ? queryHints : undefined };
 }
 
 export function canStartFree(
@@ -50,7 +63,13 @@ export type Batch = {
   itemCount: number;
   visibility: "shared" | "private";
 };
-export type Job = {
+export type Job = CollectionReceipt & {
+  sourceId: string;
+  from: string | null; to: string | null;
+  observedFrom: string | null; observedTo: string | null;
+  targetPosts: number | null; targetThreads: number | null;
+  datasetOffset: number | null; batchRemainingUsd: string | null;
+  filteredOutOfWindow: number | null; duplicatesSkipped: number | null; overflowCount: number | null;
   id: string;
   platform: string;
   sourceLabel: string;

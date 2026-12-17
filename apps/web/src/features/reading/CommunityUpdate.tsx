@@ -1,77 +1,199 @@
+import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
-import { apiRequest, createIdempotencyKey } from "@/api/client";
-import {
-  previewResearchCollectionPlan,
-  collectResearchPlan,
-} from "@/api/queries";
-import type { ResearchPlanCollectResponse } from "@/api/contracts";
+import { apiRequest, ApiError } from "@/api/client";
+import type { ResearchPlanPreviewRequest as Plan } from "@/api/contracts";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { Button } from "@/ui/Button";
 import { pending, type Job } from "../explore/collectionModel";
-import type { Range } from "./community";
+import { Receipt } from "../explore/CollectionReceipt";
+import {
+  pricePlan,
+  confirmPlan,
+  QuoteActions,
+} from "../explore/CollectionQuote";
+import { withinDay, type Range } from "./community";
+
+function UpdateOffer({
+  name,
+  range,
+  comments,
+  onJob,
+}: {
+  name: string;
+  range: Range;
+  comments: boolean;
+  onJob: (id: string) => void;
+}) {
+  const { authGeneration } = useAuthSession();
+  const [goal, setGoal] = useState(100);
+  const [request, setRequest] = useState<Plan>({
+    ...range,
+    platform: "reddit",
+    targetType: "community",
+    targetValue: name,
+    limit: 100,
+    ...(comments
+      ? { includeComments: true, maxCommentPosts: 25, maxCommentsPerPost: 15 }
+      : {}),
+  });
+  const preview = useQuery({
+    queryKey: ["community-offer", authGeneration, name, request],
+    queryFn: () => pricePlan(request, authGeneration),
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const paid = useMutation({
+    mutationFn: (plan: Awaited<ReturnType<typeof pricePlan>>) =>
+      confirmPlan(plan, authGeneration),
+    onSuccess: (result) => onJob(result.jobId),
+    retry: false,
+  });
+  const plan = preview.data;
+  function reprice(body: Plan) {
+    paid.reset();
+    if (body === plan?.body) void preview.refetch();
+    else setRequest(body);
+  }
+  if (
+    preview.isError ||
+    (paid.error instanceof ApiError && paid.error.status === 409)
+  )
+    return (
+      <Button
+        onClick={() => {
+          paid.reset();
+          void preview.refetch();
+        }}
+      >
+        报价不可用 · 重新报价
+      </Button>
+    );
+  if (!plan || preview.isFetching)
+    return <p role="status">正在核对渠道与费用，库存可继续阅读…</p>;
+  const { data, body } = plan;
+  return (
+    <div className="space-y-2">
+      <p>
+        更新 r/{name} · {range.from.slice(0, 16).replace("T", " ")} 至{" "}
+        {range.to.slice(0, 16).replace("T", " ")} UTC
+        {data.matchedSource?.provider === "kaix" &&
+          " · 先取有限样本，再按发布时间过滤"}
+      </p>
+      {body.limit < goal && (
+        <p>
+          原目标 {goal} 帖 · 本批 {body.limit} 帖 · 剩余目标 {goal - body.limit}{" "}
+          帖
+        </p>
+      )}
+      {!data.executable && (
+        <p>
+          当前方案受限 · 继续阅读已有样本
+          {data.restrictions.includes("charge_unresolved") && " · 等待费用对账"}
+          {data.restrictions.includes("target_unavailable") &&
+            " · 暂无可用来源"}
+        </p>
+      )}
+      <QuoteActions
+        plan={plan}
+        busy={paid.isPending || paid.isSuccess}
+        failed={paid.isError}
+        reprice={reprice}
+        confirm={() => paid.mutate(plan)}
+      />
+      {paid.isError ? (
+        <Link className="underline" to="/explore?view=collect&tab=jobs">
+          提交结果待查 · 查看任务
+        </Link>
+      ) : (
+        <details>
+          <summary className="cursor-pointer">调整本批规模</summary>
+          <form
+            key={plan.idempotencyKey}
+            className="flex flex-wrap items-center gap-2 py-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const values = new FormData(e.currentTarget);
+              const target = Number(values.get("posts"));
+              setGoal(target);
+              const limit = Math.min(target, 10000);
+              const threads = Math.min(limit, Number(values.get("threads")));
+              reprice({
+                ...body,
+                limit,
+                includeComments: threads > 0,
+                maxCommentPosts: threads || undefined,
+                maxCommentsPerPost: threads
+                  ? Number(values.get("depth"))
+                  : undefined,
+              });
+            }}
+          >
+            <label>
+              帖子{" "}
+              <input
+                className="w-20 rounded border p-1"
+                name="posts"
+                type="number"
+                required
+                min={1}
+                max={Number.MAX_SAFE_INTEGER}
+                defaultValue={goal}
+              />
+            </label>
+            <label>
+              抽样串（0 仅取帖）{" "}
+              <input
+                className="w-16 rounded border p-1"
+                name="threads"
+                type="number"
+                required
+                min={0}
+                max={1000}
+                defaultValue={body.maxCommentPosts ?? 0}
+              />
+            </label>
+            <label>
+              每串回复{" "}
+              <input
+                className="w-16 rounded border p-1"
+                name="depth"
+                type="number"
+                required
+                min={1}
+                max={500}
+                defaultValue={body.maxCommentsPerPost ?? 15}
+              />
+            </label>
+            <Button type="submit" disabled={paid.isPending}>
+              重新报价
+            </Button>
+          </form>
+        </details>
+      )}
+    </div>
+  );
+}
 
 export function useCommunityUpdate(
   name: string,
   range: Range,
-  round: string,
-  live: boolean,
+  day: string | undefined,
+  comments: boolean,
 ) {
-  const { authGeneration, isAuthenticated, user } = useAuthSession();
-  const base = "/intelligence/communities/" + encodeURIComponent(name);
-  const key = ["community-update", authGeneration, name, round, range];
-  const paid = useMutation({
-    retry: false,
-    onSuccess: (result) => sessionStorage.setItem(jobKey, result.jobId),
-    mutationFn: async (plan: NonNullable<typeof preview.data>) => {
-      const { data, body, idempotencyKey } = plan;
-      if (data.purchase?.approval === "once") {
-        return (
-          await apiRequest<ResearchPlanCollectResponse>(
-            "/research/collection-plans/approve-once",
-            {
-              authGeneration,
-              method: "POST",
-              idempotencyKey,
-              body: {
-                ...body,
-                sourceRevision: data.purchase.sourceRevision,
-                maximumUsd: data.purchase.maximum,
-              },
-            },
-          )
-        ).data;
-      }
-      return collectResearchPlan(body, idempotencyKey, authGeneration);
-    },
-  });
-  const preview = useQuery({
-    queryKey: [...key, "quote"],
-    retry: false,
-    staleTime: Infinity,
-    enabled: isAuthenticated && live,
-    queryFn: async () => {
-      const request = {
-        ...range,
-        limit: 100,
-        platform: "reddit" as const,
-        targetType: "community" as const,
-        targetValue: name,
-      };
-      const data = await previewResearchCollectionPlan(request, authGeneration);
-      const body = data.matchedSource
-        ? { ...range, limit: request.limit, sourceId: data.matchedSource.id }
-        : request;
-      return { data, body, idempotencyKey: createIdempotencyKey("community") };
-    },
-  });
-  const jobKey = "community-job:" + user?.userId + ":" + name + ":" + round;
-  const jobId =
-    paid.data?.jobId ??
-    sessionStorage.getItem(jobKey) ?? undefined;
+  const { authGeneration, user } = useAuthSession();
+  const jobKey = [
+    "community-job",
+    user?.userId,
+    name,
+    range.from,
+    range.to,
+  ].join(":");
+  const [jobId, setJobId] = useState(() => sessionStorage.getItem(jobKey));
   const job = useQuery({
-    queryKey: ["community-job", authGeneration, jobId],
-    enabled: !!jobId,
+    queryKey: ["collection", authGeneration, "jobs", jobId],
+    enabled: !!jobId && !!user,
     retry: false,
     queryFn: async ({ signal }) =>
       (
@@ -80,109 +202,107 @@ export function useCommunityUpdate(
           authGeneration,
           signal,
         })
-      ).data.jobs.find((j) => j.id === jobId) ?? null,
+      ).data.jobs,
     refetchInterval: (q) =>
-      q.state.data && pending(q.state.data.status) ? 3000 : false,
+      q.state.data?.some((j) => pending(j.status) && j.phase !== "unknown")
+        ? 3500
+        : false,
   });
   const follow = useMutation({
     mutationFn: async () =>
       (
         await apiRequest<{ monitorId: string; enabled: boolean }>(
-          base + "/monitor",
+          "/intelligence/communities/" + encodeURIComponent(name) + "/monitor",
           { method: "POST", authGeneration, body: { mode: "bind_existing" } },
         )
       ).data,
   });
-  const done = job.data && !pending(job.data.status);
-  const quote = preview.data?.data;
-  const status = !live ? (
-    "历史选区 · 仅读取库存"
-  ) : jobId ? (
-    <>
-      {job.isError || job.data === null
-        ? "更新状态暂时不可用"
-        : !done
-          ? "正在更新，先显示原有样本"
-          : job.data?.status === "succeeded"
-            ? `本轮已更新 · 新增 ${job.data.recordsInserted} 条，修订 ${job.data.recordsUpdated} 条`
-            : "本轮更新中止，保留已收录内容"}{" "}
-      ·{" "}
-      <Link
-        className="underline"
-        to={"/explore?view=collect&tab=jobs&jobId=" + jobId}
-      >
-        查看回执
-      </Link>
-    </>
-  ) : preview.isError ? (
-    "报价读取失败"
-  ) : !quote ? (
-    "正在检查可用渠道…"
-  ) : !quote.executable ? (
-    "付费更新受限 · " +
-    quote.restrictions
-      .map(
-        (r) =>
-          (
-            ({
-              quota_exhausted: "今日额度已用完",
-              budget_unavailable: "需核准采购预算",
-              charge_unresolved: "等待对账",
-              target_unavailable: "暂无授权来源",
-              network_disabled: "渠道已停用",
-              source_access: "当前权限未开放此来源",
-            }) as Record<string, string>
-          )[r] ?? r,
-      )
-      .join("、")
-  ) : quote.purchase ? (
-    <>
-      <span>
-        {quote.matchedSource?.provider ?? "kaix"} · 最多 100 帖 · {quote.purchase.unit} {quote.purchase.maximum}{" "}
-        封顶{" "}
-      </span>
-      <Button
-        size="sm"
-        disabled={paid.isPending || paid.isError}
-        onClick={() => paid.mutate(preview.data!)}
-      >
-        确认付费更新
-      </Button>
-    </>
-  ) : (
-    "暂无可用报价"
-  );
+  const j = job.data?.[0];
+  const busy = !!j && pending(j.status) && !j.paused && j.phase !== "unknown";
   const controls = (
-    <div className="flex flex-wrap items-center gap-2 text-sm">
-      <span role="status">{status}</span>
-      {paid.isError && (
-        <Link to="/explore?view=collect&tab=jobs" className="underline">
-          提交结果待查 · 核对任务
-        </Link>
-      )}
-      {live && <Link className="underline" to="/explore?view=collect"
-        state={{term: "r/" + name, platform: "reddit"}}>批量采集与评论抽样</Link>}
-      {follow.data ? (
-        <Link className="underline" to={"/monitors?m=" + follow.data.monitorId}>
-          {follow.data.enabled ? "查看跟踪" : "已保存 · 设置持续更新"}
-        </Link>
+    <section className="space-y-3 text-sm" aria-label="更新社区">
+      {jobId ? (
+        <>
+          {j ? (
+            <>
+              <p role="status">
+                {j.paused
+                  ? "已暂停"
+                  : j.phase === "unknown"
+                    ? "费用待核对"
+                    : busy
+                      ? "正在更新"
+                      : j.status === "succeeded"
+                        ? "本轮更新完成"
+                        : "本轮更新中止，已保留收录内容"}
+                {" · 新增 "}
+                {j.recordsInserted} · 修订 {j.recordsUpdated} ·{" "}
+                <a className="underline" href="#originals">
+                  查看当前选区原文
+                </a>
+              </p>
+              <Receipt job={j} />
+            </>
+          ) : job.isPending ? (
+            "正在读取进度…"
+          ) : (
+            <Button onClick={() => void job.refetch()}>
+              进度不可用 · 重读回执
+            </Button>
+          )}
+          <Link
+            className="underline"
+            to={"/explore?view=collect&tab=jobs&jobId=" + jobId}
+          >
+            查看任务与批次
+          </Link>
+        </>
       ) : (
-        <Button
-          size="sm"
-          variant="secondary"
-          disabled={follow.isPending}
-          onClick={() => follow.mutate()}
-        >
-          关注社区
-        </Button>
+        <UpdateOffer
+          key={day + ":" + comments}
+          name={name}
+          range={day ? withinDay(range, day) : range}
+          comments={comments}
+          onJob={(id) => {
+            sessionStorage.setItem(jobKey, id);
+            setJobId(id);
+          }}
+        />
       )}
-      {follow.isError && <span>保存失败，请检查可绑定的库存来源</span>}
-    </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <Link
+          className="underline"
+          to="/explore?view=collect"
+          state={{ term: "r/" + name, platform: "reddit" }}
+        >
+          批量采集与评论抽样
+        </Link>
+        {follow.data ? (
+          <Link
+            className="underline"
+            to={"/monitors?m=" + follow.data.monitorId}
+          >
+            {follow.data.enabled ? "查看跟踪" : "已保存 · 设置持续更新"}
+          </Link>
+        ) : (
+          <Button
+            size="sm"
+            disabled={follow.isPending}
+            onClick={() => follow.mutate()}
+          >
+            关注社区
+          </Button>
+        )}
+        {follow.isError && <span>保存失败，请检查可绑定的库存来源</span>}
+      </div>
+    </section>
   );
   return {
     controls,
-    version: done ? jobId : undefined,
-    busy:
-      paid.isPending || (!!jobId && !done && !job.isError && job.data !== null),
+    busy,
+    version:
+      j && (j.pagesCommitted || !pending(j.status))
+        ? [j.id, j.pagesCommitted, j.status].join(":")
+        : undefined,
   };
 }
