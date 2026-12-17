@@ -29,7 +29,7 @@ export type CollectionReceipt = {
   costPerInsertedEligibleText: { unit: string; amount: string } | null;
   costStatus: "unavailable" | "pending" | "in_progress" | "no_new_text" | "legacy" | "settled";
   coverageGaps: string[]; remainingThreads: number; completedGroups: number | null;
-  paused: boolean;
+  paused: boolean; canPause: boolean;
   resumeAction: "resume" | "reconcile" | "continue_run" | "confirm_next_group" | "wait" | null;
 };
 

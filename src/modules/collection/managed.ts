@@ -118,10 +118,11 @@ export async function enqueueCollectionForSource(
     requestHash?: string;
     projectVisibility?: "private" | "shared";
     rejectCreate?: { statusCode: number; message: string };
+    validateQuote?: (spend: import("./purchase-budget").SpendWindow, actorCap?: string) => void;
   },
   approval?: { maximumUsd: string; maximumStarts?: number; sourceRevision: number },
 ): Promise<{ jobId: string; created: boolean; personalResources: number }> {
-  const { sourceId, requestKey, requestHash, rejectCreate, projectVisibility, ...body } = input;
+  const { sourceId, requestKey, requestHash, rejectCreate, validateQuote, projectVisibility, ...body } = input;
   const source = await lockSource(client, actor, sourceId);
   const requested = approval ? { ...body, approval } : body;
   const purchaseBatch = actor.clientKind === "machine" && actor.sessionId
@@ -163,9 +164,10 @@ export async function enqueueCollectionForSource(
     if (providerName !== "kaix" || !["community", "search"].includes(source.target.type) || source.content_kind !== "post" ||
         maxPages !== (approval.maximumStarts ?? 1) || body.useFallback || body.projectId || source.revision !== approval.sourceRevision)
       fail(409, "Source or collection scope changed; preview again");
-    const { quote, blocker } = await purchaseAdmission(client, providerName, systemResources,
+    const { quote, blocker, spend } = await purchaseAdmission(client, providerName, systemResources,
       { sourceId, providers, starts: maxPages, quoteNewBatch: true, lock: true });
     if (!quote || quote.maximum !== approval.maximumUsd) fail(409, blocker ?? "Price changed; preview again");
+    validateQuote?.(spend!, quote.actorChargeMaximum);
     const capacity = await kaixCapacity(client);
     if (maxPages > (capacity.requests ?? Infinity) || systemResources > (capacity.resources ?? Infinity))
       fail(409, "Channel capacity changed; preview again");

@@ -277,7 +277,7 @@ async function previewMatchedSource(
   }
   if (signQuote && canApprove && purchase.quote && !blockers.length) {
     const expiry = Date.now() + 300000;
-    details.quoteId = quoteId(signQuote, actor.userId, matched.id, matched.revision, body, purchase.quote.maximum, requests, expiry);
+    details.quoteId = quoteId(signQuote, actor.userId, matched.id, matched.revision, body, purchase.quote.maximum, requests, expiry, spend!, purchase.quote.actorChargeMaximum);
     details.expiresAt = new Date(expiry).toISOString();
   }
 
@@ -523,10 +523,12 @@ export async function planRoutes(
       if (actor.role !== "owner" || actor.clientKind !== "browser") fail(403, "Owner approval required");
       const { maximumUsd, maximumStarts, sourceRevision, quoteId: supplied, ...body } = request.body;
       const expiry = Number(supplied?.split(".")[0]);
-      const invalid = supplied && (!signQuote || expiry <= Date.now() || supplied !==
-        quoteId(signQuote, actor.userId, body.sourceId, sourceRevision, body, maximumUsd, maximumStarts ?? 1, expiry));
       const outcome = await transaction(pool, client => enqueueCollectionForSource(client, actor, providers, {
-        ...body, rejectCreate: invalid ? { statusCode: 409, message: "Quote expired or scope changed; preview again" } : undefined,
+        ...body, validateQuote: supplied ? (tariff, actorCap) => {
+          if (!signQuote || expiry <= Date.now() || supplied !== quoteId(signQuote, actor.userId, body.sourceId,
+            sourceRevision, body, maximumUsd, maximumStarts ?? 1, expiry, tariff, actorCap))
+            fail(409, "Quote expired or terms changed; preview again");
+        } : undefined,
         projectVisibility: "private", requestKey: request.headers["idempotency-key"],
       }, { maximumUsd, maximumStarts, sourceRevision }));
       if (outcome.created) await notifyChannel(pool, "collection_jobs_ready");

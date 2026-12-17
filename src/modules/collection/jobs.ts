@@ -85,6 +85,12 @@ export async function jobRoutes(
          j.result_summary->>'committedAt' AS "committedAt",
          j.result_summary->>'observedFrom' AS "observedFrom", j.result_summary->>'observedTo' AS "observedTo",
          j.provider_state->'datasetOffset' AS "datasetOffset",
+         COALESCE(j.purchase_batch_id=j.id AND j.requested_by_user_id=$5 AND j.requested_by_client_kind='browser'
+           AND j.purpose='collect' AND j.provider='kaix',false) AS "ownApproval",
+         COALESCE(j.checkpoint->>'phase'='hydrate_comments' AND j.provider_run_id IS NULL AND j.provider_state->>'runId' IS NULL
+           AND j.pages_committed>0 AND j.pages_committed<j.max_pages
+           AND jsonb_array_length(j.provider_state->'completedRuns')=j.pages_committed
+           AND (j.request_json#>>'{approval,sourceRevision}')::int=cs.revision,false) AS "nextGroup",
          COALESCE(j.result_summary @> '{"paused":true}',false) AND j.status IN ('queued','running','retrying') AS paused,
          j.request_json->'limit' AS "targetPosts", j.request_json->'maxCommentPosts' AS "targetThreads",
          j.result_summary->'stages' AS stages, j.result_summary->'insertedEligibleText' AS "insertedEligibleText",
@@ -165,19 +171,21 @@ export async function jobRoutes(
       if (r.filteredOutOfWindow) gaps.push("outside_window");
       const costStatus = charges.length !== 1 ? "unavailable" : pending ? "pending" : active ? "in_progress"
         : r.insertedEligibleText == null ? "legacy" : r.insertedEligibleText === 0 ? "no_new_text" : "settled";
+      const {ownApproval, nextGroup, ...summary} = r;
+      const buyer = ownApproval && actor.role === "owner" && actor.clientKind === "browser";
       const receipt: CollectionReceipt = {
+        canPause: buyer && active && !r.paused && r.phase !== "unknown",
         stages, paused: r.paused, coverageGaps: gaps, remainingThreads: r.remainingThreads,
         completedGroups: stages?.filter(s => s.stage === "comments" && !["in_progress_chunk", "failed"].includes(s.stopReason)).length ?? null,
         insertedEligibleText: r.insertedEligibleText, costStatus,
         costPerInsertedEligibleText: costStatus === "settled"
           ? { unit: charges[0].unit, amount: (Number(charges[0].settled) / r.insertedEligibleText).toFixed(10) } : null,
-        resumeAction: r.phase === "unknown" ? "reconcile" : r.paused ? "resume" : active ? "wait"
+        resumeAction: r.phase === "unknown" ? "reconcile" : r.paused && buyer ? "resume" : active ? "wait"
           : ["running","reading"].includes(r.phase) ? "continue_run" : pending ? "reconcile"
-          : r.status === "cancelled" && !r.phase && r.remainingThreads && actor.role === "owner" &&
-            r.requestedByClientKind === "browser" && actor.clientKind === "browser" && r.requestedByUserId === actor.userId &&
-            r.batchRemainingUsd !== null ? "confirm_next_group" : null,
+          : r.status === "cancelled" && !r.phase && r.remainingThreads && buyer && nextGroup &&
+            charges.length && Number(r.batchRemainingUsd)>0 ? "confirm_next_group" : null,
       };
-      return { ...r, ...receipt, requesterEmail: isAdmin && r.requestedByUserId ? (emails.get(r.requestedByUserId) ?? null) : null };
+      return { ...summary, ...receipt, requesterEmail: isAdmin && r.requestedByUserId ? (emails.get(r.requestedByUserId) ?? null) : null };
     });
     return { jobs, scope: isAdmin ? "all" : "personal" };
   });

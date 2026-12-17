@@ -9,10 +9,10 @@ export type SignQuote = (value: string) => string;
 
 export function quoteId(sign: SignQuote, userId: string, sourceId: string, revision: number,
   request: Pick<ResearchPlanPreviewRequest, "from" | "to" | "limit" | "queryHints" | "includeComments" | "maxCommentPosts" | "maxCommentsPerPost">,
-  maximum: string, starts: number, expiry: number) {
+  maximum: string, starts: number, expiry: number, tariff: Pick<SpendWindow, "fixed" | "resource" | "unit">, actorCap?: string) {
   const { from, to, limit, queryHints, includeComments, maxCommentPosts, maxCommentsPerPost } = request;
   return `${expiry}.${sign(canonical({ userId, sourceId, revision, from, to, limit, queryHints, includeComments,
-    maxCommentPosts, maxCommentsPerPost, maximum, starts, expiry }))}`;
+    maxCommentPosts, maxCommentsPerPost, maximum, starts, expiry, fixed: tariff.fixed, resource: tariff.resource, unit: tariff.unit, actorCap }))}`;
 }
 
 export async function kaixCapacity(db: Pool | PoolClient) {

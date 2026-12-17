@@ -19,10 +19,13 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
     daily_resources=NULL,monthly_resources=NULL WHERE provider='kaix';
     UPDATE source_billing_price SET fixed_upper=1.25,platform_overhead_upper=0.25,batch_only=true WHERE provider='kaix'`);
   const caps: string[] = [];
+  const groups: string[][] = [];
   const kaix = new KaixContentConnector({networkEnabled:true,apiToken:"synthetic-token"}, async (url,init) => {
-    if (init?.method !== "POST") return Response.json(caps.length === 2 ? [{
-      type: "post", id: "example", subreddit: "space", createdUtc: Date.now()/1000-600, title: "Example", numComments: 3,
-    }] : []);
+    if (init?.method !== "POST") return Response.json(caps.length === 2 ? Array.from({length:50}, (_,i)=>({
+      type: "post", id: "example"+i, subreddit: "space", createdUtc: Date.now()/1000-600, title: "Example", numComments: 3,
+    })) : []);
+    const {postUrls} = JSON.parse(String(init.body));
+    if (postUrls) groups.push(postUrls);
     caps.push(new URL(String(url)).searchParams.get("maxTotalChargeUsd")!);
     return Response.json({data:{id:"sampleRun"+caps.length,defaultDatasetId:"sampleData",status:"SUCCEEDED"}});
   });
@@ -48,6 +51,10 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   const approve=(maximumUsd:string)=>app.inject({method:"POST",url:path+"approve-once",
     headers:{...headers,"idempotency-key":key},payload:{...plan,quoteId:preview.json().quoteId,maximumUsd,sourceRevision:revision}});
   assert.equal((await approve("1.000000")).statusCode,409);
+  await db.pool.query("UPDATE source_billing_price SET platform_overhead_upper=0.20 WHERE provider='kaix'");
+  assert.equal((await approve("1.250000")).statusCode,409);
+  await db.pool.query("UPDATE source_billing_price SET platform_overhead_upper=0.25 WHERE provider='kaix'");
+  assert.equal(caps.length,0);
   assert.equal((await db.pool.query("SELECT id FROM source_purchase_batch")).rowCount,0);
   const [a,b]=await Promise.all([approve("1.250000"),approve("1.250000")]);
   assert.equal(a.statusCode,200,a.body);
@@ -83,7 +90,7 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   const batchKey = randomUUID();
   const submit = (maximumStarts: number) => app.inject({ method: "POST", url: path+"approve-once",
     headers: { ...headers, "idempotency-key": batchKey },
-    payload: { ...large, maximumStarts, maximumUsd: quote.purchase.maximum, sourceRevision: revision } });
+    payload: { ...large, quoteId:quote.quoteId, maximumStarts, maximumUsd: quote.purchase.maximum, sourceRevision: revision } });
   assert.equal((await submit(20)).statusCode, 409);
   const accepted = await submit(21);
   assert.equal(accepted.statusCode, 200, accepted.body);
@@ -93,7 +100,9 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
     [{ max_pages: 21, limit_usd: "26.250000" }]);
 
   const id = accepted.json().jobId;
-  await db.pool.query("UPDATE source_billing_account SET daily_limit=2.5 WHERE account='apify'");
+  const recent = async () => (await app.inject({url:"/v1/source-jobs/recent?jobId="+id,headers})).json().jobs[0];
+  assert.equal((await recent()).canPause,true);
+  await db.pool.query("UPDATE source_billing_account SET daily_limit=3.75 WHERE account='apify'");
   const tick = async () => {
     await db.pool.query("UPDATE source_collection_job SET next_run_at=now() WHERE id=$1", [id]);
     assert.equal(await workOnce(db.pool, [kaix]), true);
@@ -102,12 +111,15 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   assert.equal((await action("pause")).statusCode,200);
   assert.equal(await workOnce(db.pool,[kaix]),false);
   assert.equal((await action("resume")).statusCode,200);
-  await tick(); await tick(); await tick();
+  await tick(); await tick(); await tick(); await tick(); await tick();
+  const stopped = await recent();
+  assert.deepEqual([stopped.resumeAction, stopped.completedGroups, stopped.remainingThreads],["reconcile",1,25]);
   const resume = (acknowledgePotentialCharge: boolean) => app.inject({ method: "POST", url: "/v1/source-jobs/"+id+"/continue",
     headers, payload: { acknowledgePotentialCharge } });
   assert.equal((await resume(true)).statusCode, 409);
   await db.pool.query("UPDATE source_purchase_receipt SET actual=0.1,settlement_reference='invoice' WHERE job_id IN ($1,$2)", [id,a.json().jobId]);
   assert.equal((await resume(false)).statusCode, 409);
+  assert.equal((await recent()).resumeAction,"confirm_next_group");
   const resumed = await resume(true);
   assert.equal(resumed.statusCode, 200, resumed.body);
   await tick(); await tick();
@@ -115,10 +127,12 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   assert.equal(row.status, "succeeded");
   assert.equal(row.result_summary.stopReason, "bounded_sample");
   assert.equal(row.provider_state.completedRuns[0].runId, "sampleRun2");
-  assert.equal(caps.length, 3);
+  assert.equal(caps.length, 4);
+  assert.deepEqual(groups.map(g=>g.length),[25,25]);
+  assert.equal(new Set(groups.flat()).size,50);
   await db.pool.query("UPDATE source_purchase_receipt SET actual=0.2,settlement_reference='invoice2' WHERE job_id=$1 AND actual IS NULL",[id]);
   const receipt = (await app.inject({url:"/v1/source-jobs/recent?jobId="+id,headers})).json().jobs[0];
-  assert.deepEqual(receipt.costPerInsertedEligibleText,{unit:"USD",amount:"0.3000000000"});
+  assert.deepEqual(receipt.costPerInsertedEligibleText,{unit:"USD",amount:"0.0080000000"});
 });
 
 test("PG16 stages share one batch, reserve per Run, and do not replay an uncertain hydration", async (t) => {
