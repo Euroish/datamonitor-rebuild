@@ -4,7 +4,7 @@
 
 Openfield 让用户自由浏览社媒内容、了解社区和话题全貌、比较产品与竞争对手、追踪变化。
 
-**先看[线上实测](docs/status.md)，再看[改造顺序与验收](docs/plans/product.md)。** 现阶段最影响判断的是近期讨论缺失，尤其是评论。首个交付打通社区广场、全貌、讨论和对标。实时取数与本地读取并行。
+**下一步：改造社区浏览体验。** 从广场打开社区全貌。选中一段趋势，查看对应的帖子或评论。返回时恢复阅读位置。交付顺序见[计划第 6 节](docs/plans/product.md)。生产版本和数据覆盖见[状态页](docs/status.md)。
 
 | 要做什么 | 入口 |
 |---|---|
@@ -14,8 +14,3 @@ Openfield 让用户自由浏览社媒内容、了解社区和话题全貌、比�
 | 查模块、权限和文档归属 | [文档索引](docs/README.md) |
 
 `main` 统一维护 API、Worker、Web、PG16 迁移和契约。根目录执行 `npm ci` 与 `npm --prefix apps/web ci`，按开发手册配置主题求解器。`npm run check:release` 检查两端，`npm run build:release` 从同一提交生成 `dist` 与 `apps/web/dist`。
-
-```sh
-npm ci --ignore-scripts
-npm run check
-```

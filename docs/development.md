@@ -6,14 +6,17 @@
 
 | 命令 | 验证范围 | 运行时机 |
 |---|---|---|
-| `npm run check` | 文档链接与迁移策略、ESLint、依赖无环与表所有权、TypeScript、OpenAPI 鉴权与全部单元测试 | 每次提交前必跑 |
+| `npm run lint:policy` | 文档链接、路径和迁移策略 | 仅修改文档时 |
+| `npm run check` | 策略、ESLint、模块依赖、表所有权、TypeScript、OpenAPI 鉴权和后端单元测试 | 修改后端时 |
+| `npm --prefix apps/web run check` | Web 类型、未使用代码、测试、构建和资源大小 | 修改 Web 时 |
+| `npm run check:release`、`npm run build:release` | 依次检查两端。从同一提交生成 `dist` 和 `apps/web/dist` | 修改共享契约或准备联合发布时 |
 | `npm run test:postgres -- <测试文件>` | 指定领域的真实 PG16 事务、权限交集、去重、调度与采样行为 | 修改 SQL、权限、采集或分析时 |
 | `npm run test:postgres` | 全部 PG16 集成回归与历史迁移升级 | 发布前与 CI 自动执行 |
 | `npm run build && npm run smoke:compiled` | 编译产物迁移空库、启动、登录、受保护接口读取与 Linux 优雅关停 | 修改构建、迁移打包或进程生命周期时 |
 
 API 和 Worker 使用同一套迁移。先执行一次迁移，再启动两个入口。进程职责见[架构](architecture.md)。
 
-CI 流水线（[Verify backend](../.github/workflows/verify.yml)）按顺序执行：`npm run check` → `npm run test:postgres` → `npm run build && npm run smoke:compiled`。
+[Verify release](../.github/workflows/verify.yml) 分开检查 Web 和后端。Web 在 `apps/web` 执行 `npm run check`。后端依次执行 `npm run check`、`npm run test:postgres`、`npm run build` 和 `npm run smoke:compiled`。
 
 ### 写测试原则
 
