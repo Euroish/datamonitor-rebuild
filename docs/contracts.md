@@ -67,6 +67,8 @@
 - global/provider 资源业务帽退役。provider 开关、请求预算、并发、速率和费用回执继续生效。个人日资源跨 provider 汇总并在账户锁内预扣；共享来源任务只扣一个计费主体。
 - 定时、手动、回填、自动水合分别走既有预扣入口；估计资源是有界供给预留，处理、新增、更新、去重、次级评论和真实费用分别记录。`accountingVersion:2` 区分 acceptedPrimary/acceptedSecondary；旧运行恢复中无法还原的分类用 null。
 - 多 monitor 引用一个托管来源使用最短启用周期；无引用停止调度及未启动任务，保留来源/历史。per-monitor 与 per_source 调度并存。
+- Kaix 社区和搜索的手动采集、研究计划、监测手动采集共用分阶段预算。开启 includeComments 时，limit 只限制帖子；maxCommentPosts（1–50，省略按 50，Web 默认 25）限制抽样帖子数，maxCommentsPerPost 默认 15。先收录窗口内合格帖子，再从有讨论的帖子中每五席按评论数、得分、发布时间、评论数、评论数依次选取未选中的帖子，每 25 帖一组取 Top 回复。定时发现仍独立于自动补评论。
+- 研究计划 estimate.commentSample 为 threads、perThread、requests 上限，请求已包含在预估总数内。任务 recent 的 acceptedPosts、acceptedComments 为收录量；commentSample.covered/requested 统计已取得可读评论的讨论串数和已进入采样的讨论串数。新增和更新按 canonical 写入另计。
 - Reddit minCommentScore 独立于帖子的 minLikes/minComments；缺测保持未知，本地过滤后写入。它作用于 Kaix、Red Crawler 及继承的水合，不回删历史。X 不接受该评论门槛。
 - provider 原生单次能力继续有效：Kaix/X 单任务最多 10,000，Red Crawler 搜索/评论各自有界，Web 每任务最多 100 篇；Bluesky 每页最多 100 条、手动任务最多 10,000 条。预览返回实际供给限制和覆盖提示。
 

@@ -1,5 +1,6 @@
 import {
   KAIX_COMMENT_BATCH_SIZE,
+  type CollectionOptions,
   KAIX_FANOUT_COMMUNITIES,
   KAIX_FANOUT_PAGE_SIZE,
   kaixCollectionBudget,
@@ -9,7 +10,24 @@ import { ContentProviderError } from "../shared/content-provider.interface";
 
 export const kaixCommunityName = /^[a-z0-9_]{2,21}$/;
 const postId = /^t3_[a-z0-9]{2,32}$/;
-type CommentCandidate = { id: string; count: number };
+export type CommentCandidate = { id: string; count: number; score?: number; published?: number };
+
+// Retain only the paid thread budget across dataset chunks and search fanout.
+// Each five slots take three busy discussions, a high-score post and a fresh post.
+export function selectCommentThreads(pool: CommentCandidate[], limit: number): CommentCandidate[] {
+  const busy = (a: CommentCandidate, b: CommentCandidate) => b.count - a.count || a.id.localeCompare(b.id);
+  const discussion = pool.sort(busy);
+  if (pool.length <= limit) return discussion;
+  const score = [...pool].sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || busy(a, b));
+  const recent = [...pool].sort((a, b) => (b.published ?? 0) - (a.published ?? 0) || busy(a, b));
+  const lanes = [discussion, score, recent, discussion, discussion];
+  const selected = new Map<string, CommentCandidate>();
+  while (selected.size < limit) {
+    const next = lanes[selected.size % lanes.length].find(item => !selected.has(item.id))!;
+    selected.set(next.id, next);
+  }
+  return [...selected.values()];
+}
 type Fanout = {
   phase: "fanout";
   subreddits: string[];
@@ -44,7 +62,9 @@ function parseCheckpoint(value: unknown, fanoutPages: number, hydratePosts: numb
     const seen = new Set(c.seenPostIds);
     const ids = new Set<string>();
     for (const candidate of c.candidates as CommentCandidate[]) {
-      if (!candidate || typeof candidate !== "object" || Object.keys(candidate).length !== 2 ||
+      if (!candidate || typeof candidate !== "object" ||
+          !(Object.keys(candidate).length === 2 || (Object.keys(candidate).length === 4 &&
+            Number.isFinite(candidate.score) && Number.isFinite(candidate.published))) ||
           !seen.has(candidate.id) || ids.has(candidate.id) || !Number.isInteger(candidate.count) || candidate.count <= 0) {
         return checkpointError();
       }
@@ -56,8 +76,8 @@ function parseCheckpoint(value: unknown, fanoutPages: number, hydratePosts: numb
 }
 
 /** Resolve the same bounded paid input for both dispatch reservation and dataset reading. */
-export function kaixPageScope(targetType: string, limit: number, request: {
-  includeComments?: boolean; maxCommentsPerPost?: number; singleRun?: boolean;
+export function kaixPageScope(targetType: string, limit: number, request: CollectionOptions & {
+  singleRun?: boolean;
 }, checkpoint: unknown) {
   const { fanoutPages, hydratePosts } = request.singleRun
     ? { fanoutPages: 0, hydratePosts: 0 }

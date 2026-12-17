@@ -194,7 +194,10 @@ test("staged search ranks in-window communities, adds older unique posts, then h
   assert.equal(seed.diagnostics?.duplicatesSkipped, 1);
   assert.deepEqual([seed.input.sort, seed.input.time, seed.input.includeComments], ["new", "all", false]);
   assert.deepEqual(seed.nextCheckpoint, { phase: "fanout", subreddits: ["fixture", "another"], subIndex: 0,
-    seenPostIds: [a.fullName, b.fullName, c.fullName], candidates: [{ id: c.fullName, count: 9 }, { id: a.fullName, count: 3 }] });
+    seenPostIds: [a.fullName, b.fullName, c.fullName], candidates: [
+      { id: c.fullName, count: 9, score: 10, published: c.createdUtc * 1000 },
+      { id: a.fullName, count: 3, score: 10, published: a.createdUtc * 1000 },
+    ] });
   const fanout = await page([a, old, old, tooOld, low], seed.nextCheckpoint);
   assert.deepEqual([fanout.input.mode, fanout.input.keyword, fanout.input.subreddit, fanout.input.sort,
     fanout.input.time, fanout.input.maxItems, fanout.input.includeComments], ["search", "tiktok", "fixture", "top", "year", 248, false]);
@@ -217,6 +220,46 @@ test("staged search ranks in-window communities, adds older unique posts, then h
   assert.equal(hydration.nextCheckpoint, null);
   assert.equal(hydration.coverage, "partial");
   assert.match(hydration.warning ?? "", /no comment records/);
+});
+
+test("thread sampling keeps the full post page and mixes discussion, score and recency", async () => {
+  const rows = [
+    post("busy", { numComments: 800 }), post("next", { numComments: 700 }),
+    post("score", { numComments: 20, score: 1000 }),
+    post("fresh", { numComments: 2, createdUtc: root.createdUtc + 3600 }),
+    post("empty", { numComments: 0, score: 2000 }),
+  ];
+  const f = fixture([receipt("SUCCEEDED"), rows]);
+  const seed = await f.connector.collectPage({
+    ...bounds, source: sourceFixture({ target: { type: "community", community: "fixture" } }),
+    limit: rows.length, includeComments: true, maxCommentPosts: 3, maxCommentsPerPost: 10,
+    checkpoint: null, execution: f.execution(),
+  });
+  assert.equal(seed.items.length, rows.length);
+  assert.deepEqual(seed.nextCheckpoint, {
+    phase: "hydrate_comments", postIds: ["t3_busy", "t3_score", "t3_fresh"], missingComments: false,
+  });
+});
+
+test("thread limits and readable coverage survive a dataset resume without another start", async () => {
+  const reply = (i: number, rootId: string) => ({
+    ...comment, id: "reply" + i, fullName: "t1_reply" + i,
+    linkId: rootId, parentId: rootId, body: "Useful reply " + i,
+  });
+  const firstRows = Array.from({ length: 500 }, (_, i) => reply(i, "t3_busy"));
+  const f = fixture([receipt("SUCCEEDED"), firstRows, [reply(500, "t3_busy"), reply(501, "t3_other")]]);
+  const request = {
+    ...bounds, source: sourceFixture({ target: { type: "community", community: "fixture" } }),
+    limit: 2, includeComments: true, maxCommentPosts: 2, maxCommentsPerPost: 500,
+    checkpoint: { phase: "hydrate_comments", postIds: ["t3_busy", "t3_other"], missingComments: false },
+  };
+  const first = await f.connector.collectPage({ ...request, execution: f.execution() });
+  assert.deepEqual(first.diagnostics?.commentSample, { requested: 2, covered: 1 });
+  const last = await f.connector.collectPage({ ...request, execution: { ...f.execution(), state: first.runChunk!.state } });
+  assert.deepEqual(last.diagnostics?.commentSample, { requested: 0, covered: 1 });
+  assert.equal(last.diagnostics?.overflowCount, 1);
+  assert.deepEqual(last.items.map(item => item.externalId), ["t1_reply501"]);
+  assert.equal(f.requests.filter(req => req.input).length, 1);
 });
 
 test("community hydration caps and batches highest-comment posts; rejects malformed checkpoints before POST", async () => {

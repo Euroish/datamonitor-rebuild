@@ -110,6 +110,7 @@ type JobSliceAccounting = {
 
 type JobAccountingSummary = {
   accountingVersion: 2;
+  commentSample?: { requested: number; covered: number };
   rawScanned: number;
   parsedValid: number;
   inWindowMatched: number;
@@ -131,6 +132,7 @@ type JobAccountingSummary = {
 function mergeJobAccounting(
   previous: unknown,
   delta: {
+    commentSample?: JobAccountingSummary["commentSample"];
     rawScanned: number;
     parsedValid: number;
     inWindowMatched: number;
@@ -152,6 +154,8 @@ function mergeJobAccounting(
   const prevAcc = prevObj.accounting && typeof prevObj.accounting === "object" && !Array.isArray(prevObj.accounting)
     ? (prevObj.accounting as Record<string, unknown>)
     : {};
+  const previousSample = prevAcc.commentSample as JobAccountingSummary["commentSample"];
+  const sample = delta.commentSample;
   const legacyCounts = prevAcc.acceptedPrimary !== undefined && prevAcc.accountingVersion !== 2;
   const primaryUnknown = legacyCounts || prevAcc.acceptedPrimary === null;
   const secondaryUnknown = legacyCounts || prevAcc.acceptedSecondary === null;
@@ -185,6 +189,10 @@ function mergeJobAccounting(
   }
   return {
     accountingVersion: 2,
+    ...(previousSample || sample?.requested ? { commentSample: {
+      requested: (previousSample?.requested ?? 0) + (sample?.requested ?? 0),
+      covered: (previousSample?.covered ?? 0) + (sample?.covered ?? 0),
+    } } : {}),
     rawScanned: Number(prevAcc.rawScanned ?? 0) + delta.rawScanned,
     parsedValid: Number(prevAcc.parsedValid ?? 0) + delta.parsedValid,
     inWindowMatched: Number(prevAcc.inWindowMatched ?? 0) + delta.inWindowMatched,
@@ -285,6 +293,7 @@ async function commitCollectedPage(
   const diag = page.diagnostics;
   const primaryAccepted = acceptedItems.filter((item) => item.kind === source.content_kind).length;
   const accounting = mergeJobAccounting(current.result_summary, {
+    commentSample: diag?.commentSample,
     rawScanned: diag?.rawScanned ?? page.items.length,
     parsedValid: diag?.parsedValid ?? page.items.length,
     inWindowMatched: diag?.inWindowMatched ?? page.items.length,

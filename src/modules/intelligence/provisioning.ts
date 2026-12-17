@@ -246,6 +246,7 @@ export async function estimateMonitorCollection(
     monitorUsedToday?: number;
     limitPerSource: number;
     includeComments: boolean;
+    maxCommentPosts?: number;
     maxCommentsPerPost: number;
   },
 ) {
@@ -258,7 +259,7 @@ export async function estimateMonitorCollection(
   const monitorResourcesToday = Math.max(0, input.monitorUsedToday ?? 0);
   const sources = await Promise.all(input.sources.map(async source => {
     const provider = input.providers.find(p => p.capability.provider === source.primaryProvider && p.capability.platform === source.platform);
-    const options = { limit: input.limitPerSource, includeComments: input.includeComments, maxCommentsPerPost: input.maxCommentsPerPost };
+    const options = { limit: input.limitPerSource, includeComments: input.includeComments, maxCommentPosts: input.maxCommentPosts, maxCommentsPerPost: input.maxCommentsPerPost };
     const demand = collectionDemand(source.primaryProvider, provider, source.target.type, options);
     const blockers: string[] = [];
     const restriction = collectionRequestRestriction(source.primaryProvider, source.platform, source.target.type, options);

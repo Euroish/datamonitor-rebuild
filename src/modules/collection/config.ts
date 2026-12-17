@@ -155,8 +155,11 @@ export function collectionRequestRestriction(
   provider: string,
   platform: string,
   target: string,
-  input: { limit: number; includeComments?: boolean; maxCommentsPerPost?: number },
+  input: { limit: number; includeComments?: boolean; maxCommentPosts?: number; maxCommentsPerPost?: number },
 ): string | undefined {
+  if (input.maxCommentPosts !== undefined &&
+      (!input.includeComments || provider !== "kaix" || !["community", "search"].includes(target)))
+    return "Comment thread sampling requires a Kaix community or search with comments enabled";
   if (provider === "kaix" && (input.limit > 10000 || (input.maxCommentsPerPost !== undefined && input.maxCommentsPerPost > 500)))
     return "Kaix supports up to 10000 posts and 500 comments per post per task";
   if (provider === "bluesky_appview" && (input.limit > 10000 || input.includeComments))

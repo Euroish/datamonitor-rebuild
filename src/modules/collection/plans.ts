@@ -217,8 +217,8 @@ async function previewMatchedSource(
     ?? queryHintsRestriction(providerName, matched.target.type, body.queryHints)
     ?? compiledQueryRestriction(providerName, matched.target, matched.content_kind ?? "post", body.from, body.to, body.queryHints);
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
-  const { maxPages, requests, systemResources, personalResources } = collectionDemand(providerName, provider, matched.target.type, body);
-  const estimate = { requests, systemResources, personalResources };
+  const { maxPages, requests, systemResources, personalResources, commentSample } = collectionDemand(providerName, provider, matched.target.type, body);
+  const estimate = { requests, systemResources, personalResources, commentSample };
   const once = actor.role === "owner" && actor.clientKind === "browser" && providerName === "kaix" &&
     matched.target.type === "community" && matched.content_kind === "post" && requests === 1 &&
     !body.projectId && !body.useFallback && !body.includeComments;
@@ -356,8 +356,8 @@ async function previewUnmatchedTarget(
     ?? queryHintsRestriction(providerName!, body.targetType, body.queryHints)
     ?? compiledQueryRestriction(providerName!, rawTarget, "post", body.from, body.to, body.queryHints);
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
-  const { maxPages, requests, systemResources, personalResources } = collectionDemand(providerName!, provider, body.targetType, body);
-  const estimate = { requests, systemResources, personalResources };
+  const { maxPages, requests, systemResources, personalResources, commentSample } = collectionDemand(providerName!, provider, body.targetType, body);
+  const estimate = { requests, systemResources, personalResources, commentSample };
   const purchase = await purchaseAdmission(pool, providerName!, systemResources, { starts: requests, providers });
   if (purchase.blocker) blockers.push({ code: 'budget_unavailable', message: purchase.blocker });
   const coverageGuidance = computePlanCoverageGuidance({

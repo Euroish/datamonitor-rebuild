@@ -82,6 +82,11 @@ export async function jobRoutes(
          j.request_duration_ms AS "requestDurationMs", j.error,
          j.result_summary->>'stopReason' AS "stopReason", j.pages_committed AS "pagesCommitted",
          j.result_summary->'accounting'->'rawScanned' AS "rawScanned",
+         j.result_summary->'accounting'->'commentSample' AS "commentSample",
+         CASE WHEN j.provider='kaix' AND j.purpose='collect' AND cs.content_kind='post'
+           THEN j.result_summary->'accounting'->'acceptedPrimary' END AS "acceptedPosts",
+         CASE WHEN j.provider='kaix' AND j.purpose='collect' AND cs.content_kind='post'
+           THEN j.result_summary->'accounting'->'acceptedSecondary' END AS "acceptedComments",
          j.created_at AS "createdAt", j.finished_at AS "finishedAt",
          j.requested_by_user_id AS "requestedByUserId",
          j.requested_by_client_kind AS "requestedByClientKind",

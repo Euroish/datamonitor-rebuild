@@ -214,6 +214,7 @@ export async function fetchProviderPage(
         scheduledDiscovery: job.provider === "feed" && job.purpose === "scheduled",
         signal,
         includeComments: job.request_json.includeComments,
+        maxCommentPosts: job.request_json.maxCommentPosts,
         commentSort: job.operation === "hydrate" ? "top" : undefined,
         maxCommentsPerPost: job.request_json.maxCommentsPerPost,
         execution: { state: job.provider_state, saveState },

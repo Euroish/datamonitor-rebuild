@@ -55,6 +55,8 @@ export interface CollectedPageDiagnostics {
   parsedValid: number;
   inWindowMatched: number;
   filteredOutOfWindow: number;
+  /** Distinct threads first requested / first receiving readable replies in this chunk. */
+  commentSample?: { requested: number; covered: number };
   /** Connector-local rejections before its page is returned to the worker. */
   duplicatesSkipped?: number;
   overflowCount?: number;
@@ -111,6 +113,7 @@ export interface CollectContentPageRequest {
   /** Preserve the input of jobs admitted as single runs, including already-paid runs. */
   singleRun?: boolean;
   includeComments?: boolean;
+  maxCommentPosts?: number;
   maxCommentsPerPost?: number;
   commentSort?: "top";
 }

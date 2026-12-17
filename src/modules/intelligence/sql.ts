@@ -483,6 +483,7 @@ export async function estimateMonitorRun(
     monitorUsedToday,
     limitPerSource: body.limitPerSource ?? 50,
     includeComments: Boolean(body.includeComments),
+    maxCommentPosts: body.maxCommentPosts,
     maxCommentsPerPost: body.maxCommentsPerPost ?? 15,
   });
 }
@@ -502,6 +503,7 @@ export async function triggerMonitorCollect(
   if (!sourceIds.length) fail(422, "Monitor has no linked collection sources");
   const limit = body.limitPerSource ?? 50;
   const includeComments = Boolean(body.includeComments);
+  const { maxCommentPosts } = body;
   const maxCommentsPerPost = body.maxCommentsPerPost ?? 15;
   const estimate = await estimateMonitorCollection(pool, {
     sources: await listSourcesByIds(pool, sourceIds),
@@ -509,13 +511,13 @@ export async function triggerMonitorCollect(
     dailyItemBudget: monitor.dailyItemBudget,
     monitorUsedToday: initialUsedToday,
     limitPerSource: limit,
-    includeComments,
+    includeComments, maxCommentPosts,
     maxCommentsPerPost,
   });
   // Fingerprint client intent, not the server's newly generated absolute window.
   const requestHash = createHash("sha256").update(canonical({
     monitorId: id, revision: monitor.revision, lookbackHours: body.lookbackHours ?? 168,
-    limit, includeComments, maxCommentsPerPost,
+    limit, includeComments, maxCommentPosts, maxCommentsPerPost,
   })).digest("hex");
   const to = new Date();
   const from = new Date(to.getTime() - (body.lookbackHours ?? 168) * 3_600_000);
@@ -535,7 +537,7 @@ export async function triggerMonitorCollect(
         from: from.toISOString(),
         to: to.toISOString(),
         limit,
-        includeComments,
+        includeComments, maxCommentPosts,
         maxCommentsPerPost,
         requestKey: `${idempotencyKey}:${sourceId}`,
         requestHash,

@@ -103,7 +103,7 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
     payload: { email: "owner@example.test", password: "fixture-password-123" } });
   const headers = { cookie: login.headers["set-cookie"]!.toString().split(";")[0], origin };
   const scope = { from: new Date(to.getTime() - 90 * 86400000).toISOString(), to: to.toISOString(),
-    limit: 251, includeComments: true, maxCommentsPerPost: 2 };
+    limit: 251, includeComments: true, maxCommentPosts: 25, maxCommentsPerPost: 2 };
   const createJob = async (query: string) => {
     const source = await app.inject({ method: "POST", url: "/v1/sources", headers,
       payload: { platform: "reddit", primaryProvider: "kaix", deliveryMode: "pull", label: query,
@@ -113,7 +113,10 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
     const preview = await app.inject({ method: "POST", url: "/v1/research/collection-plans/preview", headers,
       payload: { ...scope, sourceId } });
     assert.equal(preview.statusCode, 200, preview.body);
-    assert.deepEqual(preview.json().estimate, { requests: 8, systemResources: 1659, personalResources: 1651 });
+    assert.deepEqual(preview.json().estimate, {
+      requests: 7, systemResources: 1583, personalResources: 1576,
+      commentSample: { threads: 25, perThread: 2, requests: 1 },
+    });
     const collected = await app.inject({ method: "POST", url: `/v1/sources/${sourceId}/collect`,
       headers: { ...headers, "idempotency-key": randomUUID() }, payload: scope });
     assert.equal(collected.statusCode, 200, collected.body);
@@ -128,7 +131,7 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
     }
   };
   await createJob("Staged success");
-  assert.equal((await job()).max_pages, 8);
+  assert.equal((await job()).max_pages, 7);
   for (const [index, phase] of ["fanout", "hydrate_comments"].entries()) {
     await runStage();
     const state = await job();
@@ -146,6 +149,10 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
   assert.equal((await job()).records_processed, 253);
   assert.equal((await job()).result_summary.accounting.acceptedPrimary, 251);
   assert.equal((await job()).result_summary.accounting.acceptedSecondary, 2);
+  const recent = await app.inject({ method: "GET", url: "/v1/source-jobs/recent?jobId=" + jobId, headers });
+  const [summary] = recent.json().jobs;
+  assert.deepEqual([summary.acceptedPosts, summary.acceptedComments], [251, 2]);
+  assert.deepEqual(summary.commentSample, { requested: 2, covered: 2 });
   assert.equal((await job()).result_summary.accounting.duplicatesSkipped, 1);
   assert.equal((await job()).coverage, "partial");
   assert.deepEqual((await job()).provider_state.completedRuns.map((run: { runId: string }) => run.runId), ["run1", "run2"]);

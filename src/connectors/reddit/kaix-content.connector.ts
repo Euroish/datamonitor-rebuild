@@ -3,7 +3,7 @@ import type { ContentReference } from "../../../packages/contracts/src/content";
 import type { JsonValue } from "../../../packages/contracts/src/common";
 import type { SourceCapability } from "../../../packages/contracts/src/collection";
 import { KAIX_FANOUT_COMMUNITIES } from "../../../packages/contracts/src/collection-budget";
-import { kaixCommunityName, kaixPageScope } from "./kaix-pages";
+import { type CommentCandidate, kaixCommunityName, kaixPageScope, selectCommentThreads } from "./kaix-pages";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
 import type { KaixConfig } from "./kaix.config";
 import { buildRedditDetails, extractRedditMedia } from "./reddit-fields";
@@ -197,7 +197,10 @@ export class KaixContentConnector implements ContentProvider {
     const staged = fanoutPages > 0 || hydratePosts > 0;
     const seen = new Set<string>(previous ? previous.seen as string[] : stage?.phase === "fanout" ? stage.seenPostIds : []);
     const commentThreads = new Set<string>(previous ? previous.commentThreads as string[] : []);
-    const candidates = previous ? previous.candidates as { id: string; count: number }[]
+    const acceptedByThread = new Map<string, number>(previous?.acceptedByThread as [string, number][] | undefined);
+    const coveredThreads = new Set<string>(previous?.coveredThreads as string[] | undefined);
+    const alreadyCovered = coveredThreads.size;
+    let candidates = previous ? [...previous.candidates as CommentCandidate[]]
       : stage?.phase === "fanout" ? [...stage.candidates] : [];
     const density = new Map<string, number>(previous ? previous.density as [string, number][] : []);
     for (const value of data) {
@@ -224,9 +227,9 @@ export class KaixContentConnector implements ContentProvider {
         item.author?.handle?.toLowerCase() !== target.account
       )
         continue;
+      const root = item.kind === "post" ? item.externalId
+        : item.references.find((ref) => ref.relation === "thread_root")?.externalId;
       if (threadIds.size) {
-        const root = item.kind === "post" ? item.externalId
-          : item.references.find((ref) => ref.relation === "thread_root")?.externalId;
         if (!root || !threadIds.has(root))
           throw new ContentProviderError("Kaix returned comments for a different post", false);
         if (item.kind === "comment") commentThreads.add(root);
@@ -235,13 +238,14 @@ export class KaixContentConnector implements ContentProvider {
       if (!passesRedditEngagementFilters(item, target)) continue;
       // Roots already passed discovery and were committed in a prior page.
       if (stage?.phase === "hydrate_comments") {
-        if (item.kind === "comment") {
-          if (seen.has(item.externalId)) duplicatesSkipped++;
-          else {
-            seen.add(item.externalId);
-            items.push(item);
-          }
-        }
+        if (item.kind !== "comment" || !root) continue;
+        if (seen.has(item.externalId)) { duplicatesSkipped++; continue; }
+        seen.add(item.externalId);
+        const accepted = acceptedByThread.get(root) ?? 0;
+        if (accepted >= commentLimit) { overflowCount++; continue; }
+        acceptedByThread.set(root, accepted + 1);
+        if (item.availability === "available" && item.text?.trim()) coveredThreads.add(root);
+        items.push(item);
         continue;
       }
       if (
@@ -273,14 +277,16 @@ export class KaixContentConnector implements ContentProvider {
     if (staged && stage?.phase !== "hydrate_comments") {
       for (const item of items) {
         const count = item.observation.metrics["reddit.num_comments"] ?? 0;
-        if (hydratePosts && count > 0) candidates.push({ id: item.externalId, count });
+        if (hydratePosts && count > 0) candidates.push({
+          id: item.externalId, count, score: item.observation.metrics["reddit.score"] ?? 0,
+          published: Date.parse(item.publishedAt!),
+        });
         if (fanoutPages && !stage && item.platformDetails.platform === "reddit") {
           const sub = item.platformDetails.community.toLowerCase();
           if (kaixCommunityName.test(sub)) density.set(sub, (density.get(sub) ?? 0) + 1);
         }
       }
-      candidates.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
-      candidates.length = Math.min(candidates.length, hydratePosts);
+      candidates = selectCommentThreads(candidates, hydratePosts);
     }
     const hasMore = data.length === limit;
     const datasetOffset = offset + data.length;
@@ -290,6 +296,7 @@ export class KaixContentConnector implements ContentProvider {
       state: hasMore ? {
         ...base, datasetOffset,
         kaixProgress: { seen: [...seen], commentThreads: [...commentThreads], candidates,
+          acceptedByThread: [...acceptedByThread], coveredThreads: [...coveredThreads],
           density: [...density.entries()], reportedComments, hasComments },
       } : { ...base, datasetOffset },
     };
@@ -310,6 +317,10 @@ export class KaixContentConnector implements ContentProvider {
       rawScanned: data.length,
       parsedValid,
       inWindowMatched: items.length,
+      ...(batchIds.length ? { commentSample: {
+        requested: offset === 0 ? batchIds.length : 0,
+        covered: coveredThreads.size - alreadyCovered,
+      } } : {}),
       filteredOutOfWindow,
       duplicatesSkipped,
       overflowCount,
