@@ -77,3 +77,8 @@
   .research-studio .studio-index nav small {display:block}
   .research-studio .studio-index nav a {min-width:222px;max-width:240px}
 }
+.live-prices {display:grid;gap:6px;margin-bottom:8px}
+.live-prices>div {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 18px;background:var(--color-inset);border-radius:10px;padding:9px 12px;font-size:13px}
+.live-prices strong {font-weight:600;color:var(--color-ink)}
+.live-prices [data-blocked=true] {background:#fff4e4;color:#854509}
+.live-prices button {cursor:pointer}
