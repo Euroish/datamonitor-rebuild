@@ -15,6 +15,7 @@ export const SocialPlatform = Type.Union([
 ]);
 
 export const MonitorConfig = Type.Object({
+  sourceId: Type.Optional(Id),
   bindingMode: Type.Optional(Type.Literal('bind_existing')),
   platforms: Type.Array(SocialPlatform, { minItems: 1, maxItems: 2, uniqueItems: true }),
   keywords: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 160 }), { maxItems: 10, uniqueItems: true })),
@@ -90,6 +91,9 @@ export const MonitorSync = Type.Object({
   // Changes when evidence or its readable scope changes; job/analysis progress only changes cursor.
   dataVersion: Type.String(),
   enabled: Type.Boolean(),
+  scheduleAuthorization: Type.Union([Type.Object({
+    maximumUsd: Type.String(), remainingUsd: Type.String(), expiresAt: Type.Union([DateTime, Type.Null()]),
+  }), Type.Null()]),
   lastScheduledSuccessAt: Type.Union([DateTime, Type.Null()]),
   lastNewContentAt: Type.Union([DateTime, Type.Null()]),
   lastRevisionAt: Type.Union([DateTime, Type.Null()]),
