@@ -68,7 +68,7 @@ function mapMonitorRow(
     name: String(r.name),
     config: r.config as IntelMonitorDto["config"],
     scheduleIntervalHours: Number(r.schedule_interval_hours),
-    dailyItemBudget: r.daily_item_budget === null ? null : Number(r.daily_item_budget),
+    dailyItemBudget: r.effective_daily_item_budget === null ? null : Number(r.effective_daily_item_budget),
     enabled: Boolean(r.enabled),
     projectId: (r.project_id as string | null | undefined) ?? null,
     pausedReason: (r.paused_reason as string | null | undefined) ?? null,
@@ -116,10 +116,10 @@ async function selectMonitor(db: Pool | PoolClient, actor: Actor, id: string, lo
 
 export async function listMonitors(pool: Pool, actor: Actor, kind?: string): Promise<IntelMonitorDto[]> {
   const { rows } = await pool.query(
-    `SELECT m.*,
+    `SELECT m.*, CASE WHEN u.role IN ('owner','admin') THEN NULL ELSE m.daily_item_budget END AS effective_daily_item_budget,
        COALESCE(ARRAY(SELECT ms.collection_source_id FROM intel_monitor_source ms WHERE ms.monitor_id=m.id ORDER BY ms.collection_source_id), '{}') AS source_ids,
        (SELECT COUNT(*)::int FROM intel_monitor_target mt WHERE mt.monitor_id=m.id) AS target_count
-     FROM intel_monitor m
+     FROM intel_monitor m LEFT JOIN app_user u ON u.id=m.owner_user_id
      WHERE ($1::text IS NULL OR m.kind=$1) AND ${monitorAccess}
      ORDER BY m.updated_at DESC, m.id DESC`,
     [kind ?? null, ...monitorAccessParameters(actor)],
@@ -145,13 +145,13 @@ export async function listMonitors(pool: Pool, actor: Actor, kind?: string): Pro
 
 export async function loadMonitor(db: Pool | PoolClient, actor: Actor, id: string): Promise<MonitorWithSources> {
   const { rows: [row] } = await db.query(
-    `SELECT m.*,
+    `SELECT m.*, CASE WHEN u.role IN ('owner','admin') THEN NULL ELSE m.daily_item_budget END AS effective_daily_item_budget,
        ARRAY(SELECT ms.collection_source_id FROM intel_monitor_source ms
          WHERE ms.monitor_id=m.id ORDER BY ms.collection_source_id) AS source_ids,
        COALESCE((SELECT jsonb_agg(jsonb_build_object('targetKind', mt.target_kind, 'targetValue', mt.target_value,
          'platform', mt.platform) ORDER BY mt.target_kind, mt.platform, mt.target_value)
          FROM intel_monitor_target mt WHERE mt.monitor_id=m.id), '[]') AS targets
-     FROM intel_monitor m WHERE m.id=$1 AND ${monitorAccess}`,
+     FROM intel_monitor m LEFT JOIN app_user u ON u.id=m.owner_user_id WHERE m.id=$1 AND ${monitorAccess}`,
     [id, ...monitorAccessParameters(actor)],
   );
   if (!row) fail(404, "Monitor not found");
@@ -216,10 +216,10 @@ export async function previewMonitorPlan(
 ) {
   if(input.config.sourceId) input=await inputForBoundSource(pool,actor,{
     sourceId:input.config.sourceId,name:input.name,enabled:input.enabled??true,
-    dailyItemBudget:input.dailyItemBudget??1000,scheduleIntervalHours:input.scheduleIntervalHours,projectId:input.projectId,
+    dailyItemBudget:input.dailyItemBudget??null,scheduleIntervalHours:input.scheduleIntervalHours,projectId:input.projectId,
   });
   const config = newMonitorConfig(input);
-  const dailyItemBudget = input.dailyItemBudget ?? null;
+  const dailyItemBudget = isStaffBrowser(actor) ? null : input.dailyItemBudget ?? null;
   const enabled = input.enabled ?? true;
   const existingMonitor=config.sourceId?(await pool.query<{id:string;schedule_purchase_batch_id:string|null}>(`SELECT id,schedule_purchase_batch_id FROM intel_monitor
     WHERE owner_user_id=$1 AND config->>'sourceId'=$2`,[actor.userId,config.sourceId])).rows[0]:undefined;
@@ -318,7 +318,7 @@ export async function createMonitor(
 ): Promise<IntelMonitorDto> {
   if(input.config.sourceId) input=await inputForBoundSource(pool,actor,{
     sourceId:input.config.sourceId,name:input.name,enabled:input.enabled??true,
-    dailyItemBudget:input.dailyItemBudget??1000,scheduleIntervalHours:input.scheduleIntervalHours,projectId:input.projectId,
+    dailyItemBudget:input.dailyItemBudget??null,scheduleIntervalHours:input.scheduleIntervalHours,projectId:input.projectId,
   });
   let id: string = randomUUID();
   const dailyItemBudget = input.dailyItemBudget ?? null;
@@ -614,7 +614,9 @@ export async function triggerMonitorCollect(
     const anyCreated = createdCount > 0;
     // Replays must remain retrievable after quotas change. New jobs and their
     // personal/monitor reservations roll back together if the budget rejects.
-    const dailyBudget = current.daily_item_budget === null ? null : Number(current.daily_item_budget);
+    const owner = current.owner_user_id ? await getUserRoleStatus(client, current.owner_user_id) : null;
+    const dailyBudget = owner?.role === "owner" || owner?.role === "admin" || current.daily_item_budget === null
+      ? null : Number(current.daily_item_budget);
     if (anyCreated && dailyBudget !== null && lockedUsedToday + newlyReserved > dailyBudget) {
       fail(
         422,
@@ -698,7 +700,7 @@ async function isMonitorOwnerEntitled(
   intervalHours: number,
   provider: string,
   sourceId: string,
-): Promise<{ ok: boolean; viewerPolicy?: Awaited<ReturnType<typeof loadEffectivePolicyForUser>> }> {
+): Promise<{ ok: boolean; viewerPolicy?: Awaited<ReturnType<typeof loadEffectivePolicyForUser>>; enforceMonitorBudget?: boolean }> {
   if (!ownerUserId) return { ok: false };
   const user = await getUserRoleStatus(client, ownerUserId);
   if (!user || user.status !== "active") return { ok: false };
@@ -713,7 +715,7 @@ async function isMonitorOwnerEntitled(
   ) {
     return { ok: false };
   }
-  return { ok: true, viewerPolicy: policy };
+  return { ok: true, viewerPolicy: policy, enforceMonitorBudget: true };
 }
 
 export async function authorizeScheduledSourceDispatch(
@@ -758,7 +760,7 @@ export async function authorizeScheduledSourceDispatch(
     const isDue = !m.next_due_at || m.next_due_at.getTime() <= Date.now();
     if (!isDue) continue;
     const used = await readMonitorResourcesUsedToday(client, m.id);
-    if (m.daily_item_budget !== null && used + info.resources > m.daily_item_budget) {
+    if (ent.enforceMonitorBudget && m.daily_item_budget !== null && used + info.resources > m.daily_item_budget) {
       deferredIds.push(m.id);
       continue;
     }

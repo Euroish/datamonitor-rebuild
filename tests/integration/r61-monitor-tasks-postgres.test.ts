@@ -202,6 +202,21 @@ test("monitor admission is atomic and independent from a project with the same U
   assert.equal((await f.db.pool.query("SELECT id FROM intel_research_task WHERE id=$1", [projectTask.id])).rowCount, 1);
 });
 
+test("staff may queue and retry more than five research tasks while viewer scope limits remain", async t => {
+  const f=await fixture(t);
+  await f.db.pool.query("UPDATE app_user SET role='owner' WHERE id=$1",[f.userId]);
+  const staff={...f.actor,role:'owner' as const};
+  const source={monitorId:f.monitorId};
+  const runtime: ResearchTaskRuntime={start(){},wake(){},cancel(){},async stop(){}};
+  const input={taskType:'sentiment' as const,scope:{}};
+  const tasks=[];
+  for(let i=0;i<6;i++) tasks.push(await createResearchTask(f.db.pool,staff,source,input,randomUUID(),runtime));
+  await cancelResearchTask(f.db.pool,staff,source,tasks[0].id,runtime);
+  assert.equal((await retryResearchTask(f.db.pool,staff,source,tasks[0].id,runtime)).status,'queued');
+  await f.db.pool.query("UPDATE app_user SET role='viewer' WHERE id=$1",[f.userId]);
+  await assert.rejects(createResearchTask(f.db.pool,f.actor,source,input,randomUUID(),runtime),{statusCode:429});
+});
+
 function gate() {
   let start!: () => void, release!: () => void;
   const started = new Promise<void>(resolve => { start = resolve; });

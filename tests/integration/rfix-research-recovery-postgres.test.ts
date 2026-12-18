@@ -120,7 +120,7 @@ test("research shutdown leaves unfinished local work recoverable", async (t) => 
   await db.pool.query(`INSERT INTO intel_research_analysis_result(owner_user_id,project_id,kind,slot,fingerprint,request_hash,
     scope_json,dependencies_json,response_json,stored_bytes,expires_at)
     SELECT $1,$2,'discovery',n,'fixture','fixture','{}','{}','{}',0,NOW()+interval '1 hour'
-    FROM generate_series(0,30) n`, [userId, projectId]);
+    FROM generate_series(0,31) n`, [userId, projectId]);
   const discoveryCpu: CpuExecutor = {
     async run<T>(job: Parameters<CpuExecutor["run"]>[0]): Promise<T> {
       const ready = job;
@@ -128,16 +128,15 @@ test("research shutdown leaves unfinished local work recoverable", async (t) => 
     },
     async stop() {},
   };
-  const competing = await Promise.allSettled([
-    runResearchDiscovery(db.pool, actor, projectId, {}, discoveryCpu),
-    runResearchDiscovery(db.pool, actor, projectId, {}, discoveryCpu),
-  ]);
-  assert.equal(competing.filter((result) => result.status === "fulfilled").length, 1);
-  const rejected = competing.find((result) => result.status === "rejected");
-  assert.ok(rejected?.status === "rejected" && [429, 503].includes(rejected.reason.statusCode));
+  const staffResult = await runResearchDiscovery(db.pool, actor, projectId, {}, discoveryCpu);
+  assert.ok(staffResult.resultId);
+  assert.equal((await db.pool.query("SELECT slot FROM intel_research_analysis_result WHERE id=$1",[staffResult.resultId])).rows[0].slot,null);
+  await db.pool.query("UPDATE app_user SET role='viewer' WHERE id=$1",[userId]);
+  const viewer = { ...actor, role: 'viewer' as const };
+  await assert.rejects(runResearchDiscovery(db.pool, viewer, projectId, {}, discoveryCpu), { statusCode: 429 });
   assert.equal(Number((await db.pool.query("SELECT COUNT(*) FROM intel_research_analysis_result WHERE owner_user_id=$1 AND slot IS NOT NULL", [userId])).rows[0].count), 32);
   await db.pool.query("UPDATE intel_research_analysis_result SET expires_at=NOW()-interval '1 second' WHERE owner_user_id=$1 AND slot=0", [userId]);
-  const replacement = await runResearchDiscovery(db.pool, actor, projectId, {}, discoveryCpu);
+  const replacement = await runResearchDiscovery(db.pool, viewer, projectId, {}, discoveryCpu);
   assert.ok(replacement.resultId);
   assert.equal(Number((await db.pool.query("SELECT COUNT(*) FROM intel_research_analysis_result WHERE owner_user_id=$1 AND slot IS NOT NULL", [userId])).rows[0].count), 32);
 });

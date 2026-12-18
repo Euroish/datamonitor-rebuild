@@ -70,7 +70,7 @@ export const MonitorFromSourceBody = Type.Object({
   sourceId: Id,
   name: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
   scheduleIntervalHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 168 })),
-  dailyItemBudget: Type.Integer({ minimum: 20, maximum: 1000000 }),
+  dailyItemBudget: Type.Union([Type.Integer({ minimum: 20, maximum: 1000000 }), Type.Null()]),
   enabled: Type.Boolean(),
   projectId: Type.Optional(Id),
 }, { additionalProperties: false });
@@ -246,7 +246,7 @@ export const MonitorPostsQuery = Type.Object({
   domain: Type.Optional(Type.String({ maxLength: 120 })),
   ...MonitorWindowQuery,
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
-  offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 2000 })),
+  offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 2147483647 })),
 }, { additionalProperties: false });
 
 export const AuthorListQuery = Type.Object({

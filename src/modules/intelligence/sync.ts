@@ -93,7 +93,7 @@ export async function readMonitorSync(pool:Pool,actor:Actor,id:string,providers:
     if(source.automatic_collection_blocked||source.unresolved) add('unresolved_purchase','Reconcile the original paid request before starting another',source.id);
     if(!provider?.capability.enabled || (worker && !worker.enabled_providers.includes(source.primary_provider))) add('provider_disabled','Provider is disabled on the worker',source.id);
     if(!source.ready) add('provider_budget_wait','Provider budget or rate limit is delaying dispatch',source.id);
-    if(m.daily_item_budget!==null && m.used+cost>m.daily_item_budget) add('monitor_daily_budget_exhausted','Monitor daily resource budget cannot admit another run',source.id);
+    if(owner?.role==='viewer' && m.daily_item_budget!==null && m.used+cost>m.daily_item_budget) add('monitor_daily_budget_exhausted','Monitor daily resource budget cannot admit another run',source.id);
     if(globalBudget.dailySocialItemCeiling!==null && globalUsed+cost>globalBudget.dailySocialItemCeiling) add('system_daily_budget_exhausted','System daily social budget cannot admit another run',source.id);
     if(policy && (!policy.allowAutoSchedule || policy.maxScheduledTasks<=0 || m.schedule_interval_hours<policy.minScheduleIntervalHours ||
       !policy.allowedProviders.includes(source.primary_provider) || (policy.allowedSourceIds!==null&&!policy.allowedSourceIds.includes(source.id))))

@@ -702,7 +702,8 @@ async function authorizeTaskSource(db: Pool | PoolClient, actor: Actor, source: 
   return 1;
 }
 
-async function requireTaskCapacity(client: PoolClient, source: ResearchSampleSource) {
+async function requireTaskCapacity(client: PoolClient, actor: Actor, source: ResearchSampleSource) {
+  if (actor.clientKind === "browser" && (await refreshBrowserActor(client, actor)).role !== "viewer") return;
   const { rows: [activeCnt] } = await client.query<{ cnt: number }>(
     `SELECT COUNT(*)::int AS cnt FROM intel_research_task
      WHERE ${taskSourceColumn(source)} = $1 AND status IN ('queued', 'running')`,
@@ -761,7 +762,7 @@ export async function createResearchTask(
       return { row: replayed, inserted: false };
     }
     if (currentRevision !== ctx.revision) fail(409, "Research scope changed during task admission; retry");
-    await requireTaskCapacity(client, source);
+    await requireTaskCapacity(client, actor, source);
     const { rows: [row] } = await client.query<TaskStatusRow>(
       `INSERT INTO intel_research_task(
          id, project_id, created_by_user_id, task_type, status, scope_hash, scope_json,
@@ -848,7 +849,7 @@ export async function retryResearchTask(
     );
     if (!existing) fail(404, "Research task not found");
     if (existing.status === "queued" || existing.status === "running") return { row: existing, enqueue: false };
-    await requireTaskCapacity(client, source);
+    await requireTaskCapacity(client, actor, source);
     const { rows: [row] } = await client.query<TaskStatusRow>(
       `UPDATE intel_research_task
        SET status = 'queued', progress_pct = 0, progress_stage = 'queued', error_message = NULL, failure_code = NULL,

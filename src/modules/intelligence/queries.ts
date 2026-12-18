@@ -104,11 +104,11 @@ function escapeLike(term: string) {
 function buildOrderSql(sort?: string): string {
   switch (sort) {
     case "score":
-      return "COALESCE(c.metric_score, c.metric_likes, 0) DESC, c.engagement_score DESC";
+      return "c.metric_score DESC NULLS LAST, COALESCE(c.created_at_source, c.first_seen_at) DESC";
     case "comments":
-      return "COALESCE(c.metric_comments, 0) DESC, c.engagement_score DESC";
+      return "c.metric_comments DESC NULLS LAST, COALESCE(c.created_at_source, c.first_seen_at) DESC";
     case "views":
-      return "COALESCE(c.metric_views, 0) DESC, c.engagement_score DESC";
+      return "c.metric_views DESC NULLS LAST, COALESCE(c.created_at_source, c.first_seen_at) DESC";
     case "newest":
       return "COALESCE(c.created_at_source, c.first_seen_at) DESC";
     default:

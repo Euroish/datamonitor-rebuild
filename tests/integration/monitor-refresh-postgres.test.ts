@@ -102,6 +102,49 @@ test("monitor evidence reuses the exact half-open overview window", async t => {
   await assert.rejects(getMonitorOverview(db.pool, actor, monitorId, { from: to, to: from }), { statusCode: 422 });
 });
 
+test("monitor post metric ordering keeps measured zero and negative scores ahead of missing values", async t => {
+  const { db, actor, monitorId } = await fixture(t);
+  await db.pool.query(`UPDATE content SET
+    metric_score=CASE external_id WHEN 't3_refresh0' THEN NULL WHEN 't3_refresh1' THEN -2 WHEN 't3_refresh2' THEN 0 ELSE 5 END,
+    metric_comments=CASE external_id WHEN 't3_refresh0' THEN NULL WHEN 't3_refresh1' THEN 0 WHEN 't3_refresh2' THEN 2 ELSE 1 END,
+    metric_views=CASE external_id WHEN 't3_refresh0' THEN NULL WHEN 't3_refresh1' THEN 0 WHEN 't3_refresh2' THEN 1 ELSE 2 END
+    WHERE external_id LIKE 't3_refresh%'`);
+  for (const [sort, expected] of [
+    ['score', ['t3_refresh3','t3_refresh2','t3_refresh1','t3_refresh0']],
+    ['comments', ['t3_refresh2','t3_refresh3','t3_refresh1','t3_refresh0']],
+    ['views', ['t3_refresh3','t3_refresh2','t3_refresh1','t3_refresh0']],
+  ] as const) {
+    const ids: string[] = [];
+    for (let offset=0; offset<4; offset+=2) {
+      const page=await listMonitorPosts(db.pool,actor,monitorId,{days:3,sort,limit:2,offset});
+      ids.push(...page.items.map(item=>item.externalId));
+    }
+    assert.deepEqual(ids,expected);
+  }
+});
+
+test("daily community metrics count only visible posts and preserve missing and signed scores", async t => {
+  const { db, actor, source } = await fixture(t);
+  const range={from:'2025-05-01T00:00:00Z',to:'2025-05-04T00:00:00Z'};
+  const items=[
+    {id:'dailyhigh',score:8,comments:5}, {id:'dailyzero',score:0,comments:0},
+    {id:'dailynegative',score:-3}, {id:'dailymissing'},
+  ].map(item=>batchItem(source.id,{externalId:'t3_'+item.id,title:item.id,publishedAt:'2025-05-01T12:00:00Z',fetchedAt:range.to,
+    observation:{sourceId:source.id,provider:'kaix',sourceObservedAt:range.to,fetchedAt:range.to,timeBasis:'provider_snapshot',maturity:'initial',
+      metrics:{...(item.score!==undefined?{'reddit.score':item.score}:{}),...(item.comments!==undefined?{'reddit.num_comments':item.comments}:{})},evidenceKey:item.id}}));
+  const reply=batchItem(source.id,{kind:'comment',externalId:'t1_daily',publishedAt:'2025-05-02T12:00:00Z',fetchedAt:range.to,
+    observation:{sourceId:source.id,provider:'kaix',sourceObservedAt:range.to,fetchedAt:range.to,timeBasis:'provider_snapshot',maturity:'initial',
+      metrics:{'reddit.score':999,'reddit.num_comments':999},evidenceKey:'daily-reply'}});
+  await transaction(db.pool,client=>commitContentBatch(client,{id:source.id,platformId:source.platform_id,platform:'reddit',provider:'kaix',contentKinds:['post','comment']},prepareContentBatch([...items,reply]),range.to));
+  await transaction(db.pool,client=>createSnapshotBatch(client,{sourceId:source.id,userId:actor.userId,label:'private',contentIds:[items[0].id]}));
+  const viewer={...actor,role:'viewer' as const,userId:randomUUID()};
+  const report=await communityReport(db.pool,viewer,'fixture',range,{timeBasis:'published'});
+  const [first,commentsOnly,unobserved]=report.buckets;
+  assert.deepEqual([first.sumScore,first.scoredPosts,first.sumComments,first.reportedPosts],[-3,2,0,1]);
+  assert.deepEqual(first.topScore,{id:items[1].id,title:'dailyzero',score:0});
+  for(const day of [commentsOnly,unobserved]) assert.deepEqual([day.sumScore,day.scoredPosts,day.reportedPosts,day.topScore],[null,0,0,null]);
+});
+
 test("automatic selection only ranks posts visible to the monitor owner", async t => {
   const { db, actor, source } = await fixture(t, true);
   const { rows: [hidden] } = await db.pool.query<{ id: string }>("SELECT id FROM content WHERE external_id='t3_refresh2'");

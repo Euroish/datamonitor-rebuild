@@ -69,7 +69,7 @@
 - 监测自动预览、监测估算和来源目录共用 Worker 心跳、渠道开关与预算判断。显式启用并获 `automatic_authorized` 的监测按已确认目标/渠道调度；其余自动来源继续取编辑名单与渠道限制交集。存量监测迁移保持未授权，需显式重新启用。Kaix 监测使用 MFA 批准的生命周期采购预算；原名单 Kaix 路径仍校验 `SOURCE_SCHEDULED_KAIX_KEY_FILE` 的 collect、有效期、绑定来源、采购批次及账户余额。
 - `GET /quotas/summary` 的 `bypassPlanLimits` 对管理员和 Owner 返回 true。浏览器管理员可按 revision 修改渠道预算，Owner 可按 revision 修改套餐。渠道预算与付费采购授权分开管理。
 - quotaOverride 仅存例外字段。整份覆盖为 null 恢复继承；dailyRequests/dailyResources 内的 null 表示个人不限量，0 表示零额度。套餐修改使用 revision。
-- 个人窗口规则作用于新采集请求。授权存量读取按接口窗口执行。新 monitor dailyItemBudget=null，继承账户预算；存量显式预算保留 legacyOverride。管理员和 Owner 日请求及资源额度为 null；其余主体按生效个人策略受理。
+- 个人窗口规则作用于新采集请求。授权存量读取按接口窗口执行。管理员和 Owner 的日请求、日资源、采集回看窗口及其名下监测 `dailyItemBudget` 返回 null；旧监测保存的数字在这些账号下不参与受理，角色变为 Viewer 后继续生效。Viewer 按生效个人策略和监测预算受理。渠道、账户费用预算与采购授权继续生效。
 - global/provider 资源业务帽退役。provider 开关、请求预算、并发、速率和费用回执继续生效。个人日资源跨 provider 汇总并在账户锁内预扣；共享来源任务只扣一个计费主体。
 - 定时、手动、回填、自动水合分别走既有预扣入口；估计资源是有界供给预留，处理、新增、更新、去重、次级评论和真实费用分别记录。`accountingVersion:2` 区分 acceptedPrimary/acceptedSecondary；旧运行恢复中无法还原的分类用 null。
 - 多 monitor 引用一个托管来源使用最短启用周期；无引用停止调度及未启动任务，保留来源/历史。per-monitor 与 per_source 调度并存。
@@ -109,13 +109,13 @@
 ### 当前监测与社区
 
 - monitor preview 与创建使用同一配置编译，只返回来源、估算和阻塞。普通用户访问本人 monitor，浏览器管理员沿用跨账号管理规则；机器限定本人且全部启用来源在其范围内。
-- `POST /v1/intelligence/monitors/from-source/preview` 和 `/from-source` 接收 `MonitorFromSourceBody`（`sourceId`、明确的 `enabled`、`dailyItemBudget`，可选名称/周期/projectId），从探索 `job.sourceId` 直接绑定原目标，覆盖 Reddit 搜索/社区/账号和 X 搜索/账号。后端解析名称及类型；同用户同源自然幂等，重复创建返回原监测及原配置，调整走 revision PATCH。激活仅托管未调度的活跃研究来源，操作员暂停及未决费用继续阻塞。
+- `POST /v1/intelligence/monitors/from-source/preview` 和 `/from-source` 接收 `MonitorFromSourceBody`（`sourceId`、明确的 `enabled`、`dailyItemBudget` 数字或 null，可选名称/周期/projectId），从探索 `job.sourceId` 直接绑定原目标，覆盖 Reddit 搜索/社区/账号和 X 搜索/账号。后端解析名称及类型；同用户同源自然幂等，重复创建返回原监测及原配置，调整走 revision PATCH。激活仅托管未调度的活跃研究来源，操作员暂停及未决费用继续阻塞。
 - `GET /v1/intelligence/monitors/:id/sync?cursor=...` 返回 `MonitorSyncDto`。`cursor/changed` 覆盖任务及分析进度，`dataVersion` 覆盖证据和可读范围。最近成功/新增/修订来自可见定时作业；`latestScheduled.inserted/revised` 为该次 canonical 新增/内容修订，指标观测同样推进 dataVersion。读取走来源及作业摘要索引，沿用监测所有者/机器来源交集，轮询只读。
 - `scheduleAuthorization` 给出字符串金额 `maximumUsd/remainingUsd` 与 `expiresAt:null`（生命周期预算）。管理员 MFA 调用 `POST /monitors/:id/schedule-authorization {revision,maximumUsd}`，预算同时涵盖已结算和未决回执，修订额度保留历史消耗。`schedule_confirmation_required` 通过显式 `PATCH {revision,enabled:true}` 重新授权；`purchase_authorization_required` 走 MFA 采购授权；另有 `purchase_budget_exhausted/account_budget_exhausted/owner_policy_revoked/personal_quota_exhausted/provider_budget_wait/unresolved_purchase/source_scope_changed` 等实际阻塞码。已绑定来源的目标变化保持阻塞，恢复原目标或使用新来源。
 - 新监测及配置变更在同一事务排入已有预计算队列。`analysis.state=not_requested|pending|ready|failed` 与实际分析输入版本关联；新证据后的深度模块最多按一分钟合并刷新，原 overview/analytics/evidence 入口继续提供结果与证据。
 - enabled=false 可保存关注；启用才补源并验证周期和套餐。POST /intelligence/communities/:subreddit/monitor 幂等绑定已有来源，创建 disabled monitor。绑定范围固定为该社区，调用只保存关注。
 - keyword 显式 redditKeywordScope=subreddits 才按词×社区编译，最多 20 个查询；未设置保持原范围。发现来源统计可多词命中，返回样本归属。
-- overview/posts 支持 days 或成对 from/to，最长 90 天。概览默认 14 天，帖子默认 30 天。Rollup 当前仅约 30/14 天，读时可能补算边界或扫描全窗。
+- overview/posts 支持 days 或成对 from/to，最长 90 天。概览默认 14 天，帖子默认 30 天。posts 的 score/comments/views 按对应原生指标降序、缺失置后，再按时间降序及 ID 升序；offset 上限 2147483647。Rollup 当前仅约 30/14 天，读时可能补算边界或扫描全窗。
 - KPI 当前 posts 为帖子数、comments 为平台 metric_comments 累计、totalEngagement 为带权热度。已查询前窗但 previous 固定 null，coverage.previousWindowCoverage 固定 unknown。`deltaPct` 算式为比率，消费者需乘 100。
 - `GET /explore/overview` 读取 baseline30。社区目录支持 search/after/limit。登录后默认按直接采集的社区目标及其可见发现记录列目录。`view=historical` 单列历史提及。匿名目录走公开投影。
 - 授权社区目录可传 `summary=true` 读取轻量整页摘要，省略时保留 `overview`。窗口使用 `window=7d|30d|90d`（默认 30d），或互斥的成对 `from/to`（最多 90 天）；`timeBasis=published|published_at_or_first_seen` 默认 published。响应 `window` 固定绝对 UTC 半开窗。各项 `summary` 给出可用去重新帖 `postCount`、可读评论 `commentCount`、分别的 `latestPostPublishedAt/latestCommentPublishedAt`、同窗代表帖 `representativePost:{id,title}|null` 和稀疏 UTC `trend:[{day,postCount}]`；无帖日保留空白。计数、标题与趋势使用同一来源/批次/monitor 权限交集，`collectionState` 和 `nextCursor` 保留。匿名请求继续使用公开投影与原结构。
@@ -142,7 +142,7 @@
 
 授权原文分页支持 `evidenceQuery`（最多 120 字符，trim 后为空时省略；标题或正文的大小写不敏感字面子串）与 `evidenceSort=recent|score|comments`（默认 recent）。score/comments 按当前快照原生指标降序、nulls last，再按事件时间降序和 ID 升序稳定分页；recent 保留时间降序、ID 升序。`CommunityPage.total` 为应用全部条件后的匹配总数，空页也返回。搜索或非 recent 排序首次以报告 version 请求 offset=0，响应 version 绑定内容版本、类型、搜索、排序和证据条件；后续分页传该页 version，改变条件或内容返回 409。默认无搜索 recent 沿用原报告 version 与分页方式。
 
-仅计可用的 Reddit 帖与评论。非空 UTC 日算部分观测，空白日期标为未观测。平台报数只加总有指标的帖子，样本数见 `reportedPosts`，全部缺失返回 null。发帖者与回复者分别按 handle 去重。标签排除未标注，前 12 项带逐日计数；同行按共同有帖日比较，缺榜标明未入榜。下钻 `GET /content` 复用窗口、timeBasis、community、kind 和 `availableOnly=true`，可传精确 `flair` 和逗号分隔的 `utcDays`。
+仅计可用的 Reddit 帖与评论。非空 UTC 日算部分观测，空白日期标为未观测。平台报数只加总有指标的帖子，样本数见 `reportedPosts`，全部缺失返回 null。授权报告的每个 `buckets` 日桶给出主帖 `sumScore`、`scoredPosts`、`reportedPosts` 和 `topScore:{id,title,score}|null`；最高分按得分降序、ID 升序选择，保留零与负分。发帖者与回复者分别按 handle 去重。标签排除未标注，前 12 项带逐日计数；同行按共同有帖日比较，缺榜标明未入榜。下钻 `GET /content` 复用窗口、timeBasis、community、kind 和 `availableOnly=true`，可传精确 `flair` 和逗号分隔的 `utcDays`。
 
 Reddit 社区页按权限读取库存，最近窗口只预览付费方案。快速更新最多 100 帖，批量采集在采集中心配置，均须确认。原生 RSS 入口和调度已移除。discussion 统计窗口内最近 200 个非空标题的重复词组（至少两帖），每组带最多三个原帖入口。
 
@@ -168,7 +168,7 @@ Kaix 分阶段采购在评论页派发前取消时，原采购 Machine Key 或�
 
 ### 当前持久任务
 
-- project/monitor/adhoc 三种主体共用 `intel_research_task/task_item`。支持 taskType=discovery/sentiment/topic_modeling；每主体最多 5 条活动任务。
+- project/monitor/adhoc 三种主体共用 `intel_research_task/task_item`。支持 taskType=discovery/sentiment/topic_modeling；Viewer 每范围最多 5 条活动任务，管理员和 Owner 浏览器按共享 Worker 能力排队。
 - POST 提交需 Idempotency-Key，返回 202/taskId；GET 列表、状态、result、evidence；POST cancel/retry；DELETE 清理。修改限定浏览器；机器读取需 read、导出需 export，并重验对象和来源。
 - 独立范围接受 query，以及 sourceIds、batchIds、本人 collectionJobId 三选一。显式 [] 为空选。关联采集只等待其终态后读取已提交批次，任务提交独立、采集重放独立。
 - discovery preview 返回存量、文本数、新鲜度、可复用任务及补采确认入口。requiresConfirmation 保持 true。默认监测研究使用全部可读历史；前端可明确传入概览绝对窗口。
@@ -180,7 +180,7 @@ Kaix 分阶段采购在评论页派发前取消时，原采购 Machine Key 或�
 ### 当前同步分析与证据语义
 
 - project/monitor 的 discovery、mention-matrix 仍为同步只读计算，sampled 最多 5,000；all 最多 10,000 条/16 MiB，单条最多 256 KiB。取样投影为标题前 512、正文前 4,000 Unicode 字符。超限显式失败。
-- 同步结果以 resultId/fingerprint 保留 1 小时，每主体最多 32 份。证据分页读实际结果索引；只读人工 review 使用已核验的同句对象/属性引用，最多 100 条，判断随请求返回。独立 comparison 模块已接入新 analytics 入口，可与其他模块组合。旧同步 API 经 cpu_job 等待同一 Worker。
+- 同步结果以 resultId/fingerprint 保留 1 小时，Viewer 和机器主体最多 32 份；管理员和 Owner 浏览器使用独立结果记录。证据分页读实际结果索引；只读人工 review 使用已核验的同句对象/属性引用，最多 100 条，判断随请求返回。独立 comparison 模块已接入新 analytics 入口，可与其他模块组合。旧同步 API 经 cpu_job 等待同一 Worker。
 - 原文引用使用字段投影 SHA-256、UTF-16 半开偏移；句子摘录可能截断，引用保持原坐标。父评论/主帖可超出子项查询与时间，继续受来源/批次权限限制。
 - discovery 现有五类需求 cue、Monroe、MMR、漂移、行为、链接为原文计算结果。缺测和未知作者分别返回；增速使用同供应商同指标双时点；链接仅从授权文本抽取。
 - 时间/互动/作者/全文和总体口径分别标明。跨桶作者去重、p90 和词项比例由同范围数据计算。

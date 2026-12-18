@@ -69,7 +69,7 @@ function buildFieldPolicy(
     canChooseProvider: !isViewer || effective.allowProviderChoice,
     canUseFallback: !isViewer || effective.allowProviderChoice,
     canIncludeComments: !isViewer || effective.maxCommentsPerPost > 0,
-    maxLookbackDays: isViewer ? effective.maxLookbackDays : 365,
+    maxLookbackDays: isViewer ? effective.maxLookbackDays : null,
     maxBatchLimit: isViewer ? effective.maxBatchLimit : 10000,
     maxCommentsPerPost: isViewer ? effective.maxCommentsPerPost : 500,
     supportedFilters: providerFilterCapabilities(providerName ?? "", targetType ?? ""),
@@ -269,7 +269,7 @@ async function previewMatchedSource(
       blockersByStage.push({stage:"channel",code:"channel_capacity",nextAction:"wait",retryAt:null});
     }
     const canResize = blockersByStage.every(b => ["quota_exhausted","account_capacity","channel_capacity"].includes(b.code) ||
-      (b.code === "scope_limit" && (Date.parse(body.to)-Date.parse(body.from))/86400000 <= effective.maxLookbackDays + 0.05));
+      (b.code === "scope_limit" && (!isViewer || (Date.parse(body.to)-Date.parse(body.from))/86400000 <= effective.maxLookbackDays + 0.05)));
     if (spend && canResize && blockers.length && limits.personalRequests !== 0) {
       details.alternatives = affordableSelections(matched.target.type, body, spend, capacity, limits.personalResources,
         isViewer ? effective.maxBatchLimit : 10000, isViewer ? effective.maxCommentsPerPost : 500);

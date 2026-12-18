@@ -21,7 +21,7 @@ export async function getIntelligenceOpsSummary(pool: Pool) {
       enabled: boolean;
       paused_reason: string | null;
       schedule_interval_hours: number;
-      daily_item_budget: number;
+      daily_item_budget: number | null;
       last_dispatched_at: Date | null;
       next_due_at: Date | null;
       revision: number;
@@ -87,7 +87,7 @@ export async function getIntelligenceOpsSummary(pool: Pool) {
       enabled: Boolean(r.enabled),
       pausedReason: r.paused_reason,
       scheduleIntervalHours: Number(r.schedule_interval_hours),
-      dailyItemBudget: r.daily_item_budget === null ? null : Number(r.daily_item_budget),
+      dailyItemBudget: r.owner_role === "owner" || r.owner_role === "admin" || r.daily_item_budget === null ? null : Number(r.daily_item_budget),
       lastDispatchedAt: r.last_dispatched_at?.toISOString() ?? null,
       nextDueAt: r.next_due_at?.toISOString() ?? null,
       revision: Number(r.revision),

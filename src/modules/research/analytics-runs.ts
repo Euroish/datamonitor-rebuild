@@ -185,14 +185,16 @@ export async function submitAnalyticsRun(pool:Pool,actor:Actor,body:CreateAnalyt
   const hash=analyticsHash(body);
   body={...body,coverage:analyticsCoverage(body)};
   return transaction(pool,async db=>{
-    await refreshBrowserActor(db,actor);
+    const currentActor=await refreshBrowserActor(db,actor);
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended('analytics-admit:' || $1,0))",[actor.userId]);
     const {rows:[old]}=await db.query<Row>("SELECT * FROM intel_research_task WHERE adhoc_owner_id=$1 AND created_by_user_id=$1 AND idempotency_key=$2",[actor.userId,key]);
     if(old){if(old.request_hash!==hash)fail(409,"Idempotency-Key reused with different input");return status(old);}
     if(analyticsCoverage(body)==='all' && body.sampling)fail(422,'Sampling parameters require explicit coverage:sampled');
     const scope=await compileAnalyticsScope(db,actor,body.scope,resolveAnalyticsScopeAccess,new Date(),{prepareFeatures:true,coverageAll:analyticsCoverage(body)==='all'});
-    const {rows:[count]}=await db.query<{count:number}>("SELECT COUNT(*)::int count FROM intel_research_task WHERE adhoc_owner_id=$1 AND status IN ('queued','running')",[actor.userId]);
-    if(count.count>=5)fail(429,"Too many active analysis runs");
+    if(currentActor.role==='viewer') {
+      const {rows:[count]}=await db.query<{count:number}>("SELECT COUNT(*)::int count FROM intel_research_task WHERE adhoc_owner_id=$1 AND status IN ('queued','running')",[actor.userId]);
+      if(count.count>=5)fail(429,"Too many active analysis runs");
+    }
     const id=randomUUID();const {rows:[row]}=await db.query<Row>(`INSERT INTO intel_research_task(id,scope_kind,adhoc_owner_id,created_by_user_id,task_type,scope_hash,scope_json,config_json,data_version,algorithm_version,
       sample_limit,summary_json,execution_user_id,execution_session_id,execution_role,idempotency_key,request_hash)
       VALUES($1,'adhoc',$2,$2,'analysis',$3,$4,$5,'pending','analytics-v3',$6,$7,$2,$8,$9,$10,$11) RETURNING *`,
@@ -239,7 +241,11 @@ export async function analyticsRunRoutes(app:FastifyInstance,pool:Pool){
   api.post("/v1/analytics/runs/:id/retry",{config:auth,schema:{params:AnalyticsRunParams,body:RetryAnalyticsRun}},async(req,reply)=>reply.code(202).send(await transaction(pool,async db=>{
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended('analytics-admit:' || $1,0))",[req.actor!.userId]);
     const row=await loadOwned(db,req.actor!,req.params.id,true);if(["queued","running"].includes(row.status))fail(409,"Run is active");
-    const {rows:[active]}=await db.query<{count:number}>("SELECT COUNT(*)::int count FROM intel_research_task WHERE adhoc_owner_id=$1 AND status IN ('queued','running')",[req.actor!.userId]);if(active.count>=5)fail(429,"Too many active analysis runs");
+    const currentActor=await refreshBrowserActor(db,req.actor!);
+    if(currentActor.role==='viewer') {
+      const {rows:[active]}=await db.query<{count:number}>("SELECT COUNT(*)::int count FROM intel_research_task WHERE adhoc_owner_id=$1 AND status IN ('queued','running')",[req.actor!.userId]);
+      if(active.count>=5)fail(429,"Too many active analysis runs");
+    }
     if(row.dependencies_json){const input=await snapshot(db,row);await validateAnalyticsInput(db,req.actor!,input,input.coverage==='all');}
     const selected=req.body.modules??row.summary_json.modules.filter(m=>m.status==="failed"||m.status==="cancelled").map(m=>m.moduleId);
     if(!selected.length||selected.some(id=>!row.summary_json.modules.some(m=>m.moduleId===id&&["failed","cancelled"].includes(m.status))))fail(422,"Select failed or cancelled modules");

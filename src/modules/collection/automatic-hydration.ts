@@ -186,7 +186,7 @@ export async function enqueueAutomaticCommunityHydration(
   );
   for (const choice of choices) {
     if (!choice.name || !choice.ready_at || choice.resources === null) return { status: "deferred" };
-    if ((input.dailyItemBudget !== null && usedMonitorBudget + choice.resources > input.dailyItemBudget) ||
+    if ((owner.role === "viewer" && input.dailyItemBudget !== null && usedMonitorBudget + choice.resources > input.dailyItemBudget) ||
         (globalBudget.dailySocialItemCeiling !== null && usedSocialBudget + choice.resources > globalBudget.dailySocialItemCeiling)) continue;
     try {
       const result = await enqueueHydration(client, providers, actor, {

@@ -145,7 +145,12 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
         max(seen) FILTER (WHERE kind='comment') AS comment_seen,
         count(*) FILTER (WHERE kind='post') AS "postCount",
         count(*) FILTER (WHERE kind='comment') AS "commentCount",
-        sum(metric_comments) FILTER (WHERE kind='post') AS "sumComments"
+        sum(metric_comments) FILTER (WHERE kind='post') AS "sumComments",
+        count(metric_comments) FILTER (WHERE kind='post') AS "reportedPosts",
+        sum(metric_score) FILTER (WHERE kind='post') AS "sumScore",
+        count(metric_score) FILTER (WHERE kind='post') AS "scoredPosts",
+        (array_agg(jsonb_build_object('id',id,'title',title,'score',metric_score)
+          ORDER BY metric_score DESC NULLS LAST,id) FILTER (WHERE kind='post' AND metric_score IS NOT NULL))[1] AS "topScore"
       FROM current_items GROUP BY day
     ), tags AS (
       SELECT flair, sum(n) AS count, jsonb_object_agg(day,n) AS days
@@ -180,6 +185,7 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
       (SELECT result FROM activity WHERE day IS NULL) activity,
       ARRAY(SELECT jsonb_build_object('day',d.day,'coverage',CASE WHEN daily.day IS NULL THEN 'unobserved' ELSE 'partial' END,
         'postCount',coalesce("postCount",0),'commentCount',coalesce("commentCount",0),'sumComments',"sumComments",
+        'reportedPosts',coalesce("reportedPosts",0),'sumScore',"sumScore",'scoredPosts',coalesce("scoredPosts",0),'topScore',"topScore",
         'lateCount',coalesce(post_late+comment_late,0),'postLateCount',coalesce(post_late,0),
         'commentLateCount',coalesce(comment_late,0),'activity',result)
         FROM (SELECT generate_series(date_trunc('day',${boundary} AT TIME ZONE 'UTC'),

@@ -321,7 +321,7 @@ test("monitor scheduling respects cadence, revocation, daily budget and due-only
   const revJobRow = (await db.pool.query("SELECT status FROM source_collection_job WHERE id=$1", [revJobId])).rows[0];
   assert.equal(revJobRow.status, "cancelled");
 
-  // 4. Manual collection, estimate and scheduled dispatch share the daily budget
+  // 4. Owner usage is still recorded when the legacy monitor budget is bypassed
   const capMonRes = await app.inject({
     method: "POST", url: "/v1/intelligence/monitors", headers: ownerHeaders,
     payload: {
@@ -377,12 +377,12 @@ test("monitor scheduling respects cadence, revocation, daily budget and due-only
   });
   assert.equal(secondEst.statusCode, 200);
   assert.equal(secondEst.json().monitorResourcesToday, 20);
-  assert.equal(secondEst.json().exceedsMonitorBudget, true);
+  assert.equal(secondEst.json().exceedsMonitorBudget, false);
 
   const secondCollect = await app.inject({
     method: "POST", url: `/v1/intelligence/monitors/${capMonId}/collect`,
     headers: { ...ownerHeaders, "idempotency-key": randomUUID() },
     payload: { limitPerSource: 20, includeComments: false },
   });
-  assert.equal(secondCollect.statusCode, 422, secondCollect.body);
+  assert.equal(secondCollect.statusCode, 200, secondCollect.body);
 });

@@ -30,18 +30,22 @@ export async function publishAnalysisResult<T>(
 ): Promise<void> {
   await withResearchRead((readSignal) => transaction(pool, async (client) => {
     await configureResearchSampleRead(client, false);
-    await validateResearchSample(client, actor, source, scope, snapshot, true);
+    const { currentActor } = await validateResearchSample(client, actor, source, scope, snapshot, true);
     const [projectId, monitorId] = sourceIds(source);
-    await client.query(
-      "UPDATE intel_research_analysis_result SET slot=NULL WHERE owner_user_id=$1 AND expires_at<=clock_timestamp() AND slot IS NOT NULL",
-      [actor.userId],
-    );
-    const { rows: [available] } = await client.query<{ slot: number }>(
-      `SELECT n::smallint AS slot FROM generate_series(0,31) n WHERE NOT EXISTS (
-         SELECT 1 FROM intel_research_analysis_result result WHERE result.owner_user_id=$1 AND result.slot=n
-       ) ORDER BY n LIMIT 1`, [actor.userId],
-    );
-    if (!available) fail(429, "Too many active research results; wait for an earlier result to expire");
+    let slot: number | null = null;
+    if (currentActor.clientKind !== "browser" || currentActor.role === "viewer") {
+      await client.query(
+        "UPDATE intel_research_analysis_result SET slot=NULL WHERE owner_user_id=$1 AND expires_at<=clock_timestamp() AND slot IS NOT NULL",
+        [actor.userId],
+      );
+      const { rows: [available] } = await client.query<{ slot: number }>(
+        `SELECT n::smallint AS slot FROM generate_series(0,31) n WHERE NOT EXISTS (
+           SELECT 1 FROM intel_research_analysis_result result WHERE result.owner_user_id=$1 AND result.slot=n
+         ) ORDER BY n LIMIT 1`, [actor.userId],
+      );
+      if (!available) fail(429, "Too many active research results; wait for an earlier result to expire");
+      slot = available.slot;
+    }
     const dependencies = JSON.stringify(researchSampleDependencies(snapshot));
     const responseJson = JSON.stringify(response);
     const storedBytes = Buffer.byteLength(dependencies) + Buffer.byteLength(responseJson) +
@@ -50,7 +54,7 @@ export async function publishAnalysisResult<T>(
       `INSERT INTO intel_research_analysis_result(id,owner_user_id,project_id,monitor_id,kind,slot,fingerprint,request_hash,
          scope_json,dependencies_json,response_json,stored_bytes,expires_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::timestamptz)`,
-      [resultId, actor.userId, projectId, monitorId, kind, available.slot, fingerprint, requestHash, JSON.stringify(scope),
+      [resultId, actor.userId, projectId, monitorId, kind, slot, fingerprint, requestHash, JSON.stringify(scope),
         dependencies, responseJson, storedBytes, expiresAt],
     );
     if (index.length) await client.query(

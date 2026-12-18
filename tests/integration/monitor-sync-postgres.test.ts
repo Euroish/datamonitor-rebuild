@@ -6,10 +6,10 @@ import { buildApp } from '../../apps/api/src/app';
 import { KaixContentConnector } from '../../src/connectors/reddit/kaix-content.connector';
 import { twitterApis } from '../../src/connectors/x/twitterapis';
 import { createSession } from '../../src/modules/access/sql';
-import { prepareOnDemandSource } from '../../src/modules/collection/managed';
+import { enqueueCollectionForSource, prepareOnDemandSource } from '../../src/modules/collection/managed';
 import { scheduleDueSourcesOnce } from '../../src/modules/collection/schedule';
 import { workOnce } from '../../src/modules/collection/dispatch';
-import { authorizeScheduledSourceDispatch, authorizeMonitorSchedule, createMonitorFromSource, updateMonitor } from '../../src/modules/intelligence/sql';
+import { authorizeScheduledSourceDispatch, authorizeMonitorSchedule, createMonitorFromSource, estimateMonitorRun, triggerMonitorCollect, updateMonitor } from '../../src/modules/intelligence/sql';
 import { readMonitorSync } from '../../src/modules/intelligence/sync';
 import { nextPrecomputedScope } from '../../src/modules/intelligence/precomputed';
 import { transaction } from '../../src/storage/db';
@@ -63,13 +63,17 @@ test('from-source HTTP preserves Reddit keywords, community and X targets, natur
   const headers={origin,cookie:`app_session=${session.token}.${createHmac('sha256',secret).update(session.token).digest('hex')}`};
   for(const [platform,type,target] of [['reddit','search','battery health'],['reddit','community','parenting'],['x','search','electric mobility']] as const){
     const source=await db.source(platform,type,target);
-    const body={sourceId:source.id,enabled:true,dailyItemBudget:1000,scheduleIntervalHours:6};
+    const body={sourceId:source.id,enabled:true,dailyItemBudget:null,scheduleIntervalHours:6};
     const preview=await app.inject({method:'POST',url:'/v1/intelligence/monitors/from-source/preview',headers,payload:body});
     assert.equal(preview.statusCode,200,preview.body);assert.deepEqual(preview.json().sources[0].target,source.target);
+    assert.equal(preview.json().dailyItemBudget,null);
     const create=()=>app.inject({method:'POST',url:'/v1/intelligence/monitors/from-source',headers,payload:body});
     const [a,b]=await Promise.all([create(),create()]);assert.equal(a.statusCode,200,a.body);assert.equal(b.statusCode,200,b.body);
     assert.equal(a.json().monitor.id,b.json().monitor.id);assert.equal(a.json().monitor.config.sourceId,source.id);
     const id=a.json().monitor.id;
+    assert.equal((await db.pool.query('SELECT daily_item_budget FROM intel_monitor WHERE id=$1',[id])).rows[0].daily_item_budget,null);
+    const posts=await app.inject({method:'GET',url:`/v1/intelligence/monitors/${id}/posts?offset=2147483647`,headers});
+    assert.equal(posts.statusCode,200,posts.body);
     assert.deepEqual((await db.pool.query('SELECT collection_source_id FROM intel_monitor_source WHERE monitor_id=$1',[id])).rows,[{collection_source_id:source.id}]);
     const state=await app.inject({method:'GET',url:`/v1/intelligence/monitors/${id}/sync`,headers});assert.equal(state.statusCode,200,state.body);
     assert.ok(state.json().blockers.every((b:{code:string})=>b.code!=='source_schedule_disabled'));
@@ -81,6 +85,58 @@ test('from-source HTTP preserves Reddit keywords, community and X targets, natur
   await assert.rejects(createMonitorFromSource(db.pool,{...db.actor,allowedSourceIds:[]},db.providers,{sourceId:source.id,enabled:true,dailyItemBudget:1000}),{statusCode:404});
   await db.pool.query("UPDATE collection_source SET state='paused' WHERE id=$1",[source.id]);
   await assert.rejects(db.create(source.id),{statusCode:409});
+});
+
+test('X 429 retry resumes the committed cursor and preserves purchase receipts',async t=>{
+  const db=await fixture();
+  const seen: Array<string|null>=[];let calls=0;
+  const published=new Date(Date.now()-60000).toISOString();
+  const x=twitterApis({SOURCE_NETWORK_ENABLED:'true',TWITTERAPIS_API_KEY:'synthetic-fixture'},async url=>{
+    seen.push(new URL(url.toString()).searchParams.get('cursor'));calls++;
+    if(calls===2)return new Response('',{status:429});
+    const page=calls===1?0:calls-2;
+    return Response.json({tweets:Array.from({length:20},(_,i)=>({id:String(page*20+i+1),text:'test',created_at:published})),
+      has_more:page<2,next_cursor:page<2?`cursor${page+1}`:null});
+  });
+  const providers=[db.providers[0],x];
+  const source=await db.source('x','search','resume cursor');
+  const from=new Date(Date.now()-3600000).toISOString(),to=new Date().toISOString();
+  const job=await transaction(db.pool,client=>enqueueCollectionForSource(client,db.actor,providers,{sourceId:source.id,from,to,limit:60,requestKey:'x-retry'}));
+  const origin='http://tracking.test',secret='tracking-fixture-secret-at-least-32-characters';
+  const app=await buildApp({pool:db.pool,origin,sessionSecret:secret,secureCookies:false,providers});
+  t.after(async()=>{await app.close();await db.close();});
+  const session=await createSession(db.pool,db.actor.userId,'browser',[],null,1);
+  const headers={origin,cookie:`app_session=${session.token}.${createHmac('sha256',secret).update(session.token).digest('hex')}`};
+  assert.equal(await workOnce(db.pool,providers),true);assert.equal(await workOnce(db.pool,providers),true);
+  const before=(await db.pool.query('SELECT status,checkpoint,pages_committed,records_processed,provider_state FROM source_collection_job WHERE id=$1',[job.jobId])).rows[0];
+  assert.equal(before.status,'failed');assert.equal(before.provider_state.phase,'failed');assert.deepEqual(before.checkpoint,{cursor:'cursor1'});
+  const retry=await app.inject({method:'POST',url:`/v1/source-jobs/${job.jobId}/retry`,headers,payload:{}});assert.equal(retry.statusCode,200,retry.body);
+  const after=(await db.pool.query('SELECT checkpoint,pages_committed,records_processed FROM source_collection_job WHERE id=$1',[job.jobId])).rows[0];
+  assert.deepEqual(after,{checkpoint:before.checkpoint,pages_committed:1,records_processed:20});
+  assert.equal(await workOnce(db.pool,providers),true);assert.equal(await workOnce(db.pool,providers),true);
+  const finished=(await db.pool.query('SELECT status,pages_committed,records_processed FROM source_collection_job WHERE id=$1',[job.jobId])).rows[0];
+  assert.deepEqual(finished,{status:'succeeded',pages_committed:3,records_processed:60});
+  assert.deepEqual(seen,[null,'cursor1','cursor1','cursor2']);
+  assert.equal((await db.pool.query('SELECT count(*)::int n FROM source_purchase_receipt WHERE job_id=$1',[job.jobId])).rows[0].n,4);
+});
+
+test('legacy staff monitor budgets do not block estimates, manual runs or scheduled dispatch; viewer budget remains effective',async t=>{
+  const db=await fixture();t.after(db.close);
+  const source=await db.source('x','search','staff budget');
+  const monitor=await db.create(source.id);
+  await db.pool.query('UPDATE intel_monitor SET daily_item_budget=20 WHERE id=$1',[monitor.id]);
+  const estimate=await estimateMonitorRun(db.pool,db.actor,monitor.id,{limitPerSource:100},db.providers);
+  assert.equal(estimate.monitorDailyBudget,null);assert.equal(estimate.exceedsMonitorBudget,false);
+  assert.ok((await db.sync(monitor.id)).blockers.every(b=>b.code!=='monitor_daily_budget_exhausted'));
+  const scheduled=await transaction(db.pool,client=>authorizeScheduledSourceDispatch(client,{sourceId:source.id,provider:'twitterapis',resources:40}));
+  assert.equal(scheduled.admitted,true);
+  const manual=await triggerMonitorCollect(db.pool,db.actor,db.providers,monitor.id,'staff-budget-manual',{limitPerSource:100});
+  assert.equal(manual.jobIds.length,1);
+  await db.pool.query("UPDATE app_user SET role='viewer' WHERE id=$1",[db.actor.userId]);
+  const viewer={...db.actor,role:'viewer' as const};
+  const restricted=await estimateMonitorRun(db.pool,viewer,monitor.id,{limitPerSource:100},db.providers);
+  assert.equal(restricted.monitorDailyBudget,20);assert.equal(restricted.exceedsMonitorBudget,true);
+  assert.ok((await readMonitorSync(db.pool,viewer,monitor.id,db.providers)).blockers.some(b=>b.code==='monitor_daily_budget_exhausted'));
 });
 
 test('legacy enabled monitors and non-monitor sources stay outside allowlist; explicit re-enable authorizes X and binds target scope',async t=>{

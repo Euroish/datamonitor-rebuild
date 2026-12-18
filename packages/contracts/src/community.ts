@@ -52,7 +52,12 @@ export type Stored = {
     previousComments: number;
   };
   trend: Pick<Point, "day" | "postCount" | "commentCount" | "sumComments">[];
-  buckets: (Point & Required<Pick<Point, "postLateCount" | "commentLateCount">>)[];
+  buckets: (Point & Required<Pick<Point, "postLateCount" | "commentLateCount">> & {
+    sumScore: number | null;
+    scoredPosts: number;
+    reportedPosts: number;
+    topScore: { id: string; title: string | null; score: number } | null;
+  })[];
   flairs: { flair: string; count: number; days: Record<string, number> }[];
   postingHeatmap: {
     dow: number;

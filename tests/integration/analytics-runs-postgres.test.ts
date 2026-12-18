@@ -15,6 +15,27 @@ import { admitViewerCollection } from "../../src/modules/collection/policy";
 import { transaction } from "../../src/storage/db";
 import { testDatabase } from "../helpers/database";
 
+test("staff analytics admission and retry exceed the viewer five-run quota",async t=>{
+  const db=await testDatabase();t.after(db.close);
+  const userId=randomUUID(),sourceId=randomUUID();
+  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'analytics-cap@test.local','owner','active')",[userId]);
+  const session=await createSession(db.pool,userId,'browser',[],null,1);
+  let actor:Actor={userId,sessionId:session.id,email:'analytics-cap@test.local',role:'owner',clientKind:'browser',scopes:[],allowedSourceIds:null};
+  await db.pool.query(`INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,state,created_at,updated_at)
+    SELECT $1,id,'external_ingest','cap','{"type":"search","query":"cap"}','post','push','active',now(),now() FROM source WHERE code='reddit'`,[sourceId]);
+  const body:CreateAnalyticsRun={scope:{universe:'authorized',sourceIds:[sourceId],window:{from:'2026-01-01T00:00:00Z',to:'2026-01-02T00:00:00Z'},timeBasis:'published'},modules:[{id:'sentiment',parameters:{}}]};
+  const runs=[];for(let i=0;i<6;i++) runs.push(await submitAnalyticsRun(db.pool,actor,body,randomUUID()));
+  await db.pool.query(`UPDATE intel_research_task SET status='failed',summary_json=jsonb_set(summary_json,'{modules,0,status}','"failed"') WHERE id=$1`,[runs[0].runId]);
+  const app=Fastify();app.addHook('preHandler',async request=>{request.actor=actor;});await analyticsRunRoutes(app,db.pool);t.after(()=>app.close());
+  await db.pool.query("UPDATE app_user SET role='viewer' WHERE id=$1",[userId]);actor={...actor,role:'viewer'};
+  await assert.rejects(submitAnalyticsRun(db.pool,actor,body,randomUUID()),{statusCode:429});
+  const denied=await app.inject({method:'POST',url:`/v1/analytics/runs/${runs[0].runId}/retry`,payload:{}});
+  assert.equal(denied.statusCode,429,denied.body);
+  await db.pool.query("UPDATE app_user SET role='owner' WHERE id=$1",[userId]);actor={...actor,role:'owner'};
+  const retried=await app.inject({method:'POST',url:`/v1/analytics/runs/${runs[0].runId}/retry`,payload:{}});
+  assert.equal(retried.statusCode,202,retried.body);
+});
+
 test("seven-module run, frozen-input cache, evidence spans and shared account quota",async t=>{
   const db=await testDatabase();t.after(db.close);
   const userId=randomUUID(),sourceId=randomUUID();
