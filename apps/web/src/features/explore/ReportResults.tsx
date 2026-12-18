@@ -341,8 +341,9 @@ export function ReportResults({
           </dl>
           <p className="rf-meta">
             {c.storedPosts} 帖 · {c.storedComments} 条评论 · {c.storedArticles} 篇文章。
-            {r.execution.coverage==="all" && m.coverage.selectedCount===c.totalScopedCount && !m.coverage.truncatedByByteBudget
-              ? "全部匹配记录已纳入分析输入。" : "仅覆盖本次选入的记录。"}
+            {r.execution.coverage==="all" && m.coverage.complete && m.coverage.fullText && m.coverage.selectedCount===c.totalScopedCount
+              ? "已纳入全部匹配记录的完整文本。" : "实际输入 "+m.coverage.selectedCount+" 条。"}
+            {m.moduleId==="evidence" && "当前页只展示部分原文，可继续翻页查证。"}
           </p>
           {c.supplement && (
             <p className="rf-meta">
