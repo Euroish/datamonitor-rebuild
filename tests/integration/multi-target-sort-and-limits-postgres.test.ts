@@ -92,7 +92,7 @@ test("tier limits (free=5000, pro=10000, admin Kaix=50000/500 comments), X multi
   const from = new Date(toMs - 7 * 86_400_000).toISOString();
   const to = new Date(toMs).toISOString();
 
-  // 1. Admin preview exposes 50000 posts & 500 comments for Reddit, 10000 posts for X
+  // 1. Admin preview exposes 50000 posts & 500 comments for Reddit, 50000 posts for X
   const redditPreview = await app.inject({
     method: "POST",
     url: "/v1/research/collection-plans/preview",
@@ -114,14 +114,14 @@ test("tier limits (free=5000, pro=10000, admin Kaix=50000/500 comments), X multi
     headers: { origin: ORIGIN, cookie: ownerCookie },
     payload: {
       projectId, platform: "x", targetType: "search", targetValue: "siftline",
-      from, to, limit: 10000,
+      from, to, limit: 50000,
     },
   });
   assert.equal(xPreview.statusCode, 200, xPreview.body);
   const xp = xPreview.json();
   assert.equal(xp.executable, true);
-  assert.equal(xp.fieldPolicy.maxBatchLimit, 10000);
-  assert.equal(xp.estimate.requests, 500);
+  assert.equal(xp.fieldPolicy.maxBatchLimit, 50000);
+  assert.equal(xp.estimate.requests, 2500);
 
   // 2. Multi-target collect into the same project (two Reddit communities + one X multi-page run)
   for (const community of ["r/LocalLLaMA", "r/ClaudeAI"]) {
@@ -198,7 +198,7 @@ test("tier limits (free=5000, pro=10000, admin Kaix=50000/500 comments), X multi
     const run = await app.inject({
       method: "POST", url: "/v1/research/collection-plans/collect",
       headers: { origin: ORIGIN, cookie: ownerCookie, "idempotency-key": randomUUID() },
-      payload: { platform, targetType: "search", targetValue: platform === "x" ? "siftline" : "Siftline", from, to, limit: 20 },
+      payload: { platform, targetType: "search", targetValue: platform === "x" ? "siftline" : "Siftline", from, to, limit: platform === "x" ? 50000 : 20 },
     });
     assert.equal(run.statusCode, 200, run.body);
   }

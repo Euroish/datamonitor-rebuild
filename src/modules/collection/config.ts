@@ -168,7 +168,7 @@ export function collectionRequestRestriction(
   if (provider === "kaix" && input.maxCommentsPerPost !== undefined && input.maxCommentsPerPost > 500)
     return "Kaix supports up to 500 comments per post per task";
   if ((provider === "twitterapis" || provider === "scrapebadger") && input.includeComments)
-    return "X collection supports up to 10000 items per task and does not collect comments";
+    return "X collection does not collect comments";
   if (provider === "red_crawler" && (input.limit > (target === "post" ? 50 : 100) || (input.includeComments && target !== "post")))
     return "red_crawler supports one bounded search or post comment run per task";
   if (platform === "web" && (input.limit > 100 || input.includeComments))

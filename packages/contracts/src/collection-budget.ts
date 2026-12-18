@@ -18,6 +18,7 @@ export function requestedCommentLimit(provider: string, targetType: string, page
 
 export const KAIX_MAX_POSTS = 50_000;
 export function collectionBatchLimit(provider?: string, target?: string) {
+  if (provider === "twitterapis") return 50_000;
   return provider === "kaix" && (target === "community" || target === "search") ? KAIX_MAX_POSTS : 10_000;
 }
 

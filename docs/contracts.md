@@ -76,7 +76,7 @@
 - Kaix 社区和搜索的手动采集、研究计划、监测手动采集共用分阶段预算。开启 includeComments 时，limit 只限制帖子；maxCommentPosts（1–1,000，省略按 50）限制抽样帖子数，maxCommentsPerPost 省略按 15。Web 管理员和 Owner 默认 10,000 帖，开启评论后默认 500 串 × 50 条；手动监测每来源最多 10,000 帖。先收录窗口内合格帖子，再从有讨论的帖子中每五席按评论数、得分、发布时间、评论数、评论数依次选取未选中的帖子，每 25 帖一组取 Top 回复。定时发现仍独立于自动补评论。
 - 研究计划 estimate.commentSample 为 threads、perThread、requests 上限，请求已包含在预估总数内。任务 recent 的 acceptedPosts、acceptedComments 为收录量；commentSample.covered/requested 统计已取得可读评论的讨论串数和已进入采样的讨论串数。新增和更新按 canonical 写入另计。
 - Reddit minCommentScore 独立于帖子的 minLikes/minComments；缺测保持未知，本地过滤后写入。它作用于 Kaix、Red Crawler 及继承的水合，不回删历史。X 不接受该评论门槛。
-- 管理员和 Owner 手动采集 Kaix 社区或搜索时单任务最多申请 50,000 帖，实际收录取决于上游返回、筛选和去重。Kaix 其他目标和 X 仍最多 10,000 条，Red Crawler 搜索/评论各自有界，Web 每任务最多 100 篇。预览返回实际供给限制和覆盖提示。
+- 管理员和 Owner 手动采集 Kaix 社区或搜索时单任务最多申请 50,000 帖，实际收录取决于上游返回、筛选和去重。TwitterAPIs 手动任务最多 50,000 条（每页 20 条，最多 2,500 页），费用和套餐仍独立校验。Kaix 其他目标和 Scrapebadger 仍最多 10,000 条，Red Crawler 搜索/评论各自有界，Web 每任务最多 100 篇。预览返回实际供给限制和覆盖提示。
 
 ### 长期费用与 raw 规则
 
