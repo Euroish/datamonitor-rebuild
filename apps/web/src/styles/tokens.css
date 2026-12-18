@@ -1,32 +1,32 @@
-/* SIFTLINE Design Tokens — Warm Editorial Paper + Restrained Ink & Signal Accents
- * 93% warm alabaster/paper/ink neutral chrome; restrained persimmon & editorial data hues for focus and charts.
+/* SIFTLINE Design Tokens — Iris ink, cool mist and jade data accents
+ * Shared workbench palette.
  */
 
 @theme {
-  /* Warm Architectural Shell & Editorial Paper Surfaces */
-  --color-shell: #f2efea;
-  --color-canvas: #f8f6f2;
-  --color-sidebar: #f2efea;
-  --color-paper: #fdfcfa;
+  /* Shell and reading surfaces */
+  --color-shell: #eceef6;
+  --color-canvas: #f5f6fb;
+  --color-sidebar: #eceef6;
+  --color-paper: #fff;
   --color-surface: #ffffff;
-  --color-inset: #f4f1ea;
+  --color-inset: #eceef7;
   --color-surface-muted: rgba(28, 25, 23, 0.045);
   --color-surface-hover: rgba(28, 25, 23, 0.068);
   --color-surface-active: rgba(28, 25, 23, 0.095);
 
-  /* Warm Ink Hierarchy (WCAG 2.2 AA/AAA on #FDFCFA & #FFFFFF) */
-  --color-ink: #1c1917;
-  --color-ink-body: #2e2a27;
-  --color-ink-secondary: #57534e;
-  --color-ink-muted: #78716c;
+  /* Ink hierarchy */
+  --color-ink: #212239;
+  --color-ink-body: #32354b;
+  --color-ink-secondary: #545971;
+  --color-ink-muted: #686d83;
   --color-ink-subtle: #a8a29e;
 
-  /* Primary Charcoal CTA & Editorial Signal Accent */
-  --color-primary: #201e1c;
-  --color-primary-hover: #332f2c;
-  --color-primary-foreground: #fdfcfa;
-  --color-accent: #c85a32;
-  --color-accent-soft: rgba(200, 90, 50, 0.095);
+  /* Actions */
+  --color-primary: #5946ae;
+  --color-primary-hover: #443584;
+  --color-primary-foreground: #fff;
+  --color-accent: #6050b8;
+  --color-accent-soft: #ebe8fc;
 
   /* Data & Signal Accents (Evidence.dev & Dub.co harmony on warm neutral) */
   --color-series-blue: #2557d6;
@@ -68,6 +68,6 @@
 }
 
 :root {
-  --sift-selection: rgba(200, 90, 50, 0.14);
+  --sift-selection: #e5e1fa;
   --sift-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }

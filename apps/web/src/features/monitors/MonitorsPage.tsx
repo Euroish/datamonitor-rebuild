@@ -7,6 +7,8 @@ import { apiRequest } from "@/api/client";
 import { monitorsListQueryOptions } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { scheduleLabel, scheduleStatus } from "./supply";
+import { AnalysisStream } from "../explore/AnalysisStream";
+import { SyncStrip } from "./Tracking";
 import { MonitorSupply } from "./MonitorSupply";
 import { monitorBlocker } from "./parseMonitorPrompt";
 import { MonitorTrend } from "./MonitorTrend";
@@ -279,6 +281,12 @@ function Snapshot({ monitorId, days }: { monitorId: string; days: number }) {
     </div>
   );
 }
+function MonitorAnalysis({id,days}:{id:string;days:number}) {
+  const [end] = useState(Date.now);
+  return <AnalysisStream label={"近 "+days+" 天 · 追踪洞察"} scope={{monitorIds:[id],
+    timeBasis:"published_at_or_first_seen",window:{from:new Date(end-days*86400000).toISOString(),to:new Date(end).toISOString()}}}/>;
+}
+
 export default function MonitorsPage() {
   const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
   const client = useQueryClient();
@@ -386,6 +394,8 @@ export default function MonitorsPage() {
         ) : (
           <>
             {community && !matching.length && <p role="status">r/{community} 暂未匹配到直接绑定的任务，以下展示全部监测。</p>}
+            <details className="monitor-chooser">
+              <summary>切换追踪 · {monitor.name}（{monitors.length}）</summary>
             <section aria-label="全部监测派发记录" className="divide-y divide-[var(--color-border-subtle)]">
               <h2 className="pb-2 font-semibold">监测任务 · {monitors.length} <span className={note}>最近自动派发（UTC）</span></h2>
               {monitors.map(m => (
@@ -399,6 +409,8 @@ export default function MonitorsPage() {
                 </button>
               ))}
             </section>
+            </details>
+            <SyncStrip key={monitor.id} monitor={monitor} kaix={sources.some(s=>s.provider==="kaix")}/>
             <div className="flex flex-wrap items-center gap-3">
               <h2 className="mr-auto text-lg font-semibold">{monitor.name}</h2>
               <label className="text-sm">
@@ -502,8 +514,7 @@ export default function MonitorsPage() {
                 </div>
               )}
             </section>
-            {sources.length > 0 && <MonitorSupply sources={sources} enabled={monitor.enabled}
-              days={days} communityBundle={monitor.kind === "community_bundle"}/>}
+            <MonitorAnalysis key={monitor.id+":"+days} id={monitor.id} days={days}/>
             <MonitorTrend
               key={monitor.id + "-" + days}
               id={monitor.id}
@@ -514,6 +525,8 @@ export default function MonitorsPage() {
               monitorId={monitor.id}
               days={days}
             />
+            {sources.length > 0 && <MonitorSupply sources={sources} enabled={monitor.enabled}
+              days={days} communityBundle={monitor.kind === "community_bundle"}/>}
             {compare && (
               <ReportComposer
                 initialModules={["comparison"]}

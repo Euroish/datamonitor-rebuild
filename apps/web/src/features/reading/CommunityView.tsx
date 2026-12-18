@@ -6,6 +6,8 @@ import type { ContentListResponse } from "@/api/contracts";
 import { apiRequest, ApiError } from "@/api/client";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { ArrowDown, PanelLeft, RefreshCw } from "lucide-react";
+import { Tracking } from "../monitors/Tracking";
+import { AnalysisStream } from "../explore/AnalysisStream";
 import { EvidenceTable, EvidenceTools } from "./EvidenceTable";
 import { CommunityRail } from "./CommunityRail";
 import { CommunityChart } from "./CommunityChart";
@@ -177,6 +179,7 @@ function Workspace({
   const thread = kind === "comment" ? activity?.top.find(t => t.postId === params.get("thread")) : undefined;
   const client = useQueryClient();
   const following = live && params.get("follow") === "1";
+  const [incoming,notify] = useState(false);
   const [zoomed,setZoomed] = useState(false);
   const rolling = following && !zoomed && !day && !tag && !thread && !peers.length && !updateOpen && !update.hasJob
     && !params.has("find") && !params.has("order");
@@ -190,7 +193,7 @@ function Workspace({
     const tick = async () => {
       const at = Date.now();
       const delta = at - Date.parse(range.to);
-      if (!idle() || delta < 90_000) return;
+      if (!idle() || (!incoming && delta < 90_000)) return;
       const next = {from:new Date(Date.parse(range.from)+delta).toISOString(),to:new Date(at).toISOString()};
       const query = reportQuery(authGeneration,name,next,timeBasis);
       await client.prefetchQuery(query);
@@ -199,6 +202,7 @@ function Workspace({
       url.set("at", String(at));
       set(url, {replace:true,preventScrollReset:true});
     };
+    if(incoming) void tick();
     const timer = window.setInterval(tick,90_000);
     document.addEventListener("visibilitychange",tick);
     return () => {
@@ -206,7 +210,7 @@ function Workspace({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange",tick);
     };
-  },[rolling,client,authGeneration,name,params,range.from,range.to,set,timeBasis]);
+  },[incoming,rolling,client,authGeneration,name,params,range.from,range.to,set,timeBasis]);
   const refreshReport = () => void Promise.all(reports.map(q => q.refetch()));
   const refresh = (days: string) =>
     change({ ...selection, from: null, days, follow:"1", at: String(Date.now()) });
@@ -228,6 +232,8 @@ function Workspace({
           </>}
         </div>
       </header>
+      {isAuthenticated && <Tracking target={{community:name}} onData={()=>notify(true)}/>}
+      {incoming && <button className="desk-update" onClick={()=>refresh(params.get("days") ?? "30")}>有新数据 · 查看最新</button>}
       {isAuthenticated && updateOpen && <div className="desk-offer">{update.controls}</div>}
       <div className="desk-toolbar">
         <div className="desk-tabs" role="group" aria-label="统计窗口">
@@ -392,6 +398,19 @@ function Workspace({
                 </aside>
               )}
               </div>
+              {!("public" in report) && <>
+                {!day && !!report.discussion?.topics.length && <div className="topic-cloud">
+                  <span>最近 {report.discussion.sampled} 个标题</span>
+                  {report.discussion.topics.slice(0,8).map(t=><button key={t.term} aria-pressed={params.get("find")===t.term}
+                    onClick={()=>{
+                      change({kind:"post",find:params.get("find")===t.term?null:t.term,tag:null,thread:null});
+                      requestAnimationFrame(()=>document.getElementById("originals")?.focus());
+                    }}>{t.term} <small>{t.count}</small></button>)}
+                </div>}
+                <AnalysisStream label={day ? day+" · 社区洞察" : "本窗社区洞察"}
+                  scope={{communities:[name],timeBasis,window:day ? withinDay(range,day) : range}}
+                  onStart={()=>change({follow:null})}/>
+              </>}
               <div className="desk-inspector">
               <details className="desk-method">
                 <summary>数据范围与收录时间</summary>

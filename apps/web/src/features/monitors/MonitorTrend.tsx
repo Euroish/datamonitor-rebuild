@@ -5,6 +5,7 @@ import type { Static } from "@sinclair/typebox";
 import type { MonitorOverview } from "@contracts/intelligence";
 import { apiRequest } from "@/api/client";
 import { useAuthSession } from "@/app/AuthSessionProvider";
+import { MonitorPulse } from "./MonitorPulse";
 import { Drawer } from "@/ui/Drawer";
 import { Button } from "@/ui/Button";
 import { EditorialTrend, type TrendMetric } from "@/viz/EditorialCharts";
@@ -159,6 +160,7 @@ export function MonitorTrend({ id, days }: { id: string; days: number }) {
         {stamp(q.data.window.from)} — {stamp(q.data.window.to)} UTC ·
         互动仅计平台已报告的数值。选择日期可查看当天的帖子与文章。
       </p>
+      <MonitorPulse data={q.data}/>
       <EditorialTrend
         title="核心趋势指标"
         metrics={metrics(q.data, platform)}
