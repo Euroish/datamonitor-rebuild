@@ -27,7 +27,6 @@ type Catalog = {
     id: ModuleId;
     parametersSchema: { properties: Record<string, Schema> };
   }[];
-  budgets: { sampleLimit: { default: number; min: number; max: number } };
 };
 type Scope = {
   universe: string;
@@ -210,10 +209,7 @@ export function ReportComposer({
       scope: { ...scope, window },
       supplementBatchId,
       modules,
-      sampling: {
-        mode: "stratified",
-        sampleLimit: Number(fields.get("budget")),
-      },
+      coverage: "all",
     };
     const encoded = JSON.stringify(body);
     if (last.current.body !== encoded)
@@ -306,9 +302,9 @@ export function ReportComposer({
       ) : (
         <form id="report-recipe" onSubmit={submit}>
           {question && <>
-            <p className="rf-meta">按发布时段重新核对授权库存。趋势与分布统计整个范围，主题、需求和立场来自抽样文本。仅生成报告。</p>
+            <p className="rf-meta">按发布时段分析全部符合条件的可见记录，报告保留本次输入范围。</p>
             <button type="button" className="my-3 text-sm underline" onClick={() => setCustomize(!customize)}>
-              {customize ? "收起未选模块" : "自定义模块与抽样上限"}
+              {customize ? "收起未选模块" : "自定义分析模块"}
             </button>
           </>}
           {catalog.data.modules.filter(m => customize || selected.includes(m.id)).map(({ id, parametersSchema }) => (
@@ -349,17 +345,7 @@ export function ReportComposer({
               )}
             </section>
           ))}
-          <label className="rf-field mt-5" hidden={!customize}>
-            文本抽样上限
-            <input
-              type="number"
-              name="budget"
-              required
-              defaultValue={catalog.data.budgets.sampleLimit.default}
-              min={catalog.data.budgets.sampleLimit.min}
-              max={catalog.data.budgets.sampleLimit.max}
-            />
-          </label>
+          <p className="rf-meta">全量模式 · 读取所选范围内的全部授权记录，按模块列出有效文本和实际处理数。</p>
         </form>
       )}
       {error && <p role="alert">{error}</p>}

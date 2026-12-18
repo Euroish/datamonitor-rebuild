@@ -27,13 +27,14 @@ function UpdateOffer({
   onJob: (id: string) => void;
 }) {
   const { authGeneration } = useAuthSession();
-  const [goal, setGoal] = useState(100);
+  const [goal, setGoal] = useState(10000);
   const [request, setRequest] = useState<Plan>({
     ...range,
     platform: "reddit",
     targetType: "community",
     targetValue: name,
-    limit: 100,
+    limit: 10000,
+    queryHints:{sort:"new",timeRange:"all",replaceEngagementFilters:true},
     ...(comments
       ? { includeComments: true, maxCommentPosts: 25, maxCommentsPerPost: 15 }
       : {}),
@@ -80,7 +81,7 @@ function UpdateOffer({
         更新 r/{name} · {range.from.slice(0, 16).replace("T", " ")} 至{" "}
         {range.to.slice(0, 16).replace("T", " ")} UTC
         {data.matchedSource?.provider === "kaix" &&
-          " · 先取有限样本，再按发布时间过滤"}
+          " · 按最新排序，采集后按时间去重筛选；渠道单次最多请求 10,000 帖，历史可能有缺口"}
       </p>
       {body.limit < goal && (
         <p>

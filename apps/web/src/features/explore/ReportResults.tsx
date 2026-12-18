@@ -333,12 +333,17 @@ export function ReportResults({
               </dd>
             </div>
             <div>
-              <dt>入样</dt>
+              <dt>{r.execution.coverage==="all" ? "全量输入" : "抽样输入"}</dt>
               <dd>
                 {m.coverage.selectedCount.toLocaleString()} <small>条</small>
               </dd>
             </div>
           </dl>
+          <p className="rf-meta">
+            {c.storedPosts} 帖 · {c.storedComments} 条评论 · {c.storedArticles} 篇文章。
+            {r.execution.coverage==="all" && m.coverage.selectedCount===c.totalScopedCount && !m.coverage.truncatedByByteBudget
+              ? "全部匹配记录已纳入分析输入。" : "仅覆盖本次选入的记录。"}
+          </p>
           {c.supplement && (
             <p className="rf-meta">
               补采命中 {c.supplement.matchedCount} 条 · 其余存量{" "}
@@ -374,7 +379,7 @@ export function ReportResults({
               <span className="rf-meta">
                 {m.moduleId === "trends" || m.moduleId === "facets"
                   ? "范围计数"
-                  : "样本分析"}
+                  : r.execution.coverage==="all" ? "全部匹配记录" : "抽样分析"}
                 {refs.size > 1 ? " · 选择有引用的分组核对原文" : ""}
               </span>
               <Button

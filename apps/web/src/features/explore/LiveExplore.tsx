@@ -25,7 +25,7 @@ function LiveSearch({jobId}: {jobId: string | null}) {
   const [text, edit] = useState(jobId ? "" : params.get("q") || (params.get("community") ? "r/"+params.get("community") : ""));
   const [site, choose] = useState<"reddit"|"x">(params.get("platform") === "x" ? "x" : "reddit");
   const [days, period] = useState(["30","90"].includes(params.get("days") ?? "") ? Number(params.get("days")) : 7);
-  const [limit, size] = useState(site === "reddit" ? 1000 : 100);
+  const [limit, size] = useState(site === "reddit" ? 10000 : 100);
   const [comments, sample] = useState(params.get("kind") === "comment");
   const input = JSON.stringify([text.trim(),site,days,limit,comments]);
   const [draft, prepare] = useState<{input:string;at:number}>();
@@ -90,7 +90,7 @@ function LiveSearch({jobId}: {jobId: string | null}) {
         </div>
         <div className="discovery-controls">
           {(["reddit","x"] as const).map(s => <button key={s} type="button" aria-pressed={site===s}
-            onClick={()=>{choose(s);size(s==="x"?100:1000);}}>{s==="x"?"X":"Reddit"}</button>)}
+            onClick={()=>{choose(s);size(s==="x"?100:10000);}}>{s==="x"?"X":"Reddit"}</button>)}
           <select aria-label="采集范围" value={days} onChange={e=>period(Number(e.target.value))}>
             {[7,30,90].map(d=><option key={d} value={d}>近 {d} 天</option>)}
           </select>
@@ -106,7 +106,7 @@ function LiveSearch({jobId}: {jobId: string | null}) {
         <Link to="/explore?view=collect&tab=jobs">提交结果待核对 · 查看任务</Link> :
         quote.isError ? <button className="underline" onClick={fresh}>核价失败 · 重试</button> :
         plan && !canExplore(plan) ? <>{plan.data.blockers.join(" · ")} <Link className="underline" to="/explore?view=collect" state={{term:text,platform:site,days}}>调整方案</Link></> :
-        plan ? <>本次从 {site==="x"?"X":"Reddit"} {plan.data.resolvedTarget?.type==="community"?"社区":"搜索"}取样 · {plan.data.estimate.requests} 次请求 · 截至 {dateLabel(plan.body.to!)} · 点击后发起{purchase ? "付费" : ""}采集</> :
+        plan ? <>本次从 {site==="x"?"X":"Reddit"} {plan.data.resolvedTarget?.type==="community"?"社区":"搜索"}采集 · {plan.data.estimate.requests} 次请求 · 截至 {dateLabel(plan.body.to!)} · 点击后发起{purchase ? "付费" : ""}采集</> :
         <>输入后自动核价，采集完成后自动分析主题、情绪与需求。</>}
       {jobId && <Link className="ml-3 underline" to="/explore">采集历史</Link>}
     </div>
@@ -167,23 +167,20 @@ export function LiveExplore({overview:Overview,originals:Originals}:Results) {
         </p>
         {job.status==="succeeded" && <Tracking key={job.sourceId}
           target={{sourceId:job.sourceId,kaix:job.provider==="kaix"}}/>}
+        {job.stopReason==="bounded_sample" && <p className="discovery-meta">平台返回范围有限。以下分析覆盖本批匹配记录，历史缺口需按发布时间回填。</p>}
         {running || job.status!=="succeeded" ? <Receipt job={job}/> :
           <details><summary>采集详情与费用</summary><Receipt job={job}/></details>}
       </section>}
       {scope && job && <>
         <Overview scope={scope} change={change}/>
         {job.status==="succeeded" && job.recordsProcessed>0 && (
-          Date.parse(scope.window.to)-Date.parse(scope.window.from)<=90*86400000 ?
           <AnalysisStream label="整批洞察" autoJob={id ? job.id : undefined}
-            scope={{window:scope.window,timeBasis:"published",batchIds:[job.batchId!]}}/> :
-          <AnalysisStream label="批次末段 · 90 天" scope={{window:{
-            from:new Date(Date.parse(scope.window.to)-90*86400000).toISOString(),to:scope.window.to},
-            timeBasis:"published",batchIds:[job.batchId!]}}/>
+            scope={{window:scope.window,timeBasis:"published",batchIds:[job.batchId!]}}/>
         )}
         <section className="discovery-panel">
           <div className="flex flex-wrap items-center gap-4">
             <h2 className="mr-auto">本批原文 {scope.selected}</h2>
-            {(scope.selected || scope.filters.kind) && <button className="underline" onClick={()=>change({kind:""})}>全部样本</button>}
+            {(scope.selected || scope.filters.kind) && <button className="underline" onClick={()=>change({kind:""})}>全部记录</button>}
             {job.status==="succeeded" && <Button onClick={()=>show(true)}>自定义分析</Button>}
           </div>
           <Originals key={JSON.stringify(scope.report)} scope={scope}/>

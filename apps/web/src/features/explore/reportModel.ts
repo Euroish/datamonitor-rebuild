@@ -162,6 +162,7 @@ export type ResultModule = {
   evidenceRefs: Ref[];
 };
 export type Result = {
+  execution: {coverage:"all"|"sampled"};
   modules: [ResultModule, ...ResultModule[]];
   window: { from: string; to: string };
   snapshotAt: string;

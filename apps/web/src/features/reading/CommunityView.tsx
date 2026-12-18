@@ -407,9 +407,13 @@ function Workspace({
                       requestAnimationFrame(()=>document.getElementById("originals")?.focus());
                     }}>{t.term} <small>{t.count}</small></button>)}
                 </div>}
-                <AnalysisStream label={day ? day+" · 社区洞察" : "本窗社区洞察"}
-                  scope={{communities:[name],timeBasis,window:day ? withinDay(range,day) : range}}
+                <AnalysisStream label={(day ?? "本窗")+" · "+(kind==="post"?"全部主帖":"全部评论")}
+                  scope={{communities:[name],timeBasis,window:day ? withinDay(range,day) : range,
+                    filters:{kinds:[kind]},query:params.get("find")?.trim() ?
+                      {op:"term",value:params.get("find")!.trim().slice(0,120)} : undefined}}
                   onStart={()=>change({follow:null})}/>
+                <p className={muted}>统计范围：本社区可见{kind==="post"?"主帖":"评论"}{params.get("find") ? " · 关键词「"+params.get("find")+"」" : ""}。
+                  {tag || thread ? "标签和讨论串仅筛选下方原文。" : ""}日期覆盖 {channel?.observedDays} 天，平台仍可能有未收录内容。</p>
               </>}
               <div className="desk-inspector">
               <details className="desk-method">

@@ -12,12 +12,12 @@ import "./report.css";
 const Results = lazy(() => import("./ReportResults").then(m=>({default:m.ReportResults})));
 const modules = ["topics","sentiment","pain_points","evidence"] as const;
 
-type Scope = { window:Range; timeBasis:string; communities?:string[]; batchIds?:string[]; monitorIds?:string[] };
+type Scope = { window:Range; timeBasis:string; communities?:string[]; batchIds?:string[]; monitorIds?:string[]; filters?:{kinds:string[]}; query?:{op:"term";value:string} };
 type Props = {scope:Scope; autoJob?:string; label:string; onStart?:()=>void};
 
 export function AnalysisStream(props:Props) {
   const {user} = useAuthSession();
-  const storage = "analysis:v1:"+user!.userId+":"+JSON.stringify(props.scope);
+  const storage = "analysis:all-v2:"+user!.userId+":"+JSON.stringify(props.scope);
   return <Analysis key={storage} {...props} storage={storage}/>;
 }
 
@@ -26,13 +26,13 @@ function Analysis({storage,scope,label,autoJob,onStart}:Props & {storage:string}
   const [id, setId] = useState(()=>sessionStorage.getItem(storage));
   const [active, select] = useState<ModuleId>();
   // A finished purchase can be revisited or remounted while the worker is busy.
-  const [key] = useState(()=>autoJob ? "digest-v1-"+autoJob : createIdempotencyKey("digest"));
+  const [key] = useState(()=>autoJob ? "digest-all-v2-"+autoJob : createIdempotencyKey("digest"));
   const {mutate,isPending,isError} = useMutation({
     retry:false,
     mutationFn:async (idempotencyKey:string) => (await apiRequest<Run>("/analytics/runs",{
       method:"POST",authGeneration,idempotencyKey,
       body:{scope:{universe:"authorized",...scope},modules:modules.map(id=>({id,parameters:{}})),
-        sampling:{mode:"stratified",sampleLimit:1500}},
+        coverage:"all"},
     })).data,
     onSuccess:run=>{
       sessionStorage.setItem(storage,run.runId);
@@ -56,13 +56,14 @@ function Analysis({storage,scope,label,autoJob,onStart}:Props & {storage:string}
     <div className="stream-head">
       <Sparkles size={17}/><strong>{label}</strong>
       <span role="status">{isError ? "提交分析失败" : running ? "分析中 · "+done.length+"/4" :
-        query.isError ? "读取失败" : run ? states[run.status] : "主题、情绪、需求与原文 · 最多抽样 1,500 条"}</span>
+        query.isError ? "读取失败" : run ? states[run.status] : "主题、情绪、需求与原文 · 覆盖范围内全部可见记录"}</span>
       {query.isError && <button onClick={()=>void query.refetch()}>重读</button>}
       {(!id || failed || query.isError) && !running && <button onClick={()=>{
         onStart?.(); mutate(id ? createIdempotencyKey("digest") : key);
-      }}>{failed || id ? "重新分析" : "分析当前样本"}</button>}
+      }}>{failed || id ? "重新分析" : "全量分析"}</button>}
       {id && <Link to={"/explore/runs/"+id} state={{discoverySearch:location.search}}>完整报告 ↗</Link>}
     </div>
+    {failed && <p role="alert">{run?.errorMessage || "全量分析未完成，请在报告中查看各模块状态。"}</p>}
     {running && <progress value={done.length} max={4} aria-label="分析进度"/>}
     {current && id && <>
       <div className="stream-tabs">
