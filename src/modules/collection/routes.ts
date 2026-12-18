@@ -486,6 +486,10 @@ export async function collectionRoutes(
           batch,
           new Date().toISOString(),
         );
+        // Initial history is gap filling. Roll back the entire transaction on a
+        // stale inventory, including discoveries, profiles and tombstone changes.
+        if (request.body.items.some(i=>i.observation.timeBasis==="archive_initial") && counts.added!==batch.nodes.length)
+          fail(409, "Historical input overlaps stored records; reconcile IDs before submitting");
         const committed = await recordCommittedBatch(client, {
           jobId,
           sourceId: source.id,

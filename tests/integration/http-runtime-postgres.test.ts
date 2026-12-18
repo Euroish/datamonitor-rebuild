@@ -99,6 +99,9 @@ test("HTTP collection validates input, resumes after shutdown, fences replay, an
   assert.equal(again.statusCode, 201, again.body);
   assert.equal(again.json().updated, 0);
   assert.deepEqual((await db.pool.query("SELECT indexed_at FROM public_content_search_document ORDER BY content_id")).rows, before);
+  const archive = { ...a, title: "Older copy", observation: { ...a.observation, timeBasis: "archive_initial" as const, evidenceKey: "historical" } };
+  assert.equal((await ingest("stale-inventory", [archive])).statusCode, 409);
+  assert.equal((await db.pool.query("SELECT count(*)::int n FROM source_collection_job WHERE ingest_key='stale-inventory'")).rows[0].n, 0);
   const missingId = { ...a } as Partial<typeof a>;
   delete missingId.id;
   assert.equal((await app.inject({ method: "POST", url: `/v1/sources/${sourceId}/ingest`,

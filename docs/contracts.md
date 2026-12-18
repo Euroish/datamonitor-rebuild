@@ -50,6 +50,8 @@
 
 ### 当前实现
 
+- Reddit 主帖历史补录使用 [Arctic Shift 时间查询](https://github.com/ArthurHeitmann/arctic_shift/blob/master/api/README.md) 与 [外置扫描器](../scripts/reddit-history.mjs)。运行 `node scripts/reddit-history.mjs <社区名> <from-ISO> <to-ISO>` 按 UTC 日输出列举、排除、可用计数；满页二分到未截断，秒级边界仍饱和时显式失败。省略已移除、已删除和缺标题记录。归档延迟、缺口和平台实时列表截断分别保留。
+- 写入模式追加 `<外部推送来源 UUID> <已存在 ID 文件路径>`，文件每行一个 t3_ ID，包含该社区删除记录。执行进程沿用 `COLLECT_API_URL` 和仅绑定对应 Reddit push 来源的 `COLLECT_API_TOKEN_FILE`（ingest）。历史首次摄入（archive_initial）只补缺失 ID；与现有内容重叠时整批 409 回滚，刷新清单后从上次完成的半开窗右端继续。保留实时来源的正文、指标及删除状态。
 - `/sources/:id/collect` 与 `/ingest` 用 Idempotency-Key，同源同键同体复用，异体 `409`。摄入每批 1..100 条、解压后 ≤1 MiB；受限机器摄入还须绑定来源。
 - 浏览器用户可用 `PATCH /me/batches/:id` 修改本人独立采集成功批次的名称 `label` 和可见性 `visibility`（`private` / `shared`）。`/batches` 返回 `canManage`。`/batches` 与 `/source-jobs/recent` 支持 `mine=true`。采集表单用 `/quotas/summary?mine=true` 读取本人策略、用量和重置时间。
 - `GET /sources` 为已开启调度的拉取来源返回 `automation`。状态区分仅手动、名单外、渠道停用、调度离线、来源暂停、待核对、处理中、逾期和已排期。无在途定时任务且超过到期时间 5 分钟时标记逾期。仅统计保留的定时发现任务：`lastSuccessAt` 为最近成功时间，`lastNonemptyAt` 为最近处理至少一条内容的成功时间。手动任务只更新来源级成功时间。

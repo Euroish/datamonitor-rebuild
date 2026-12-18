@@ -82,6 +82,11 @@ export async function jobRoutes(
          j.request_duration_ms AS "requestDurationMs", j.error,
          ${jobStopReason} AS "stopReason",
          j.from_at AS "from", j.to_at AS "to", j.exhausted,
+         CASE WHEN j.provider='kaix' AND cs.target->>'type'='community' AND NOT cs.target ? 'query'
+           AND j.request_json#>>'{approval,sourceRevision}'=cs.revision::text
+           AND j.request_json#>>'{queryHints,replaceEngagementFilters}'='true'
+           AND NOT (j.request_json->'queryHints' ?| ARRAY['minLikes','minComments','minCommentScore'])
+           THEN cs.target->>'community' END AS "communityScope",
          j.result_summary->>'committedAt' AS "committedAt",
          j.result_summary->>'observedFrom' AS "observedFrom", j.result_summary->>'observedTo' AS "observedTo",
          j.provider_state->'datasetOffset' AS "datasetOffset",
