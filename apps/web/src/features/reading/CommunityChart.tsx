@@ -4,8 +4,8 @@ import { buildSoftTooltip, VIZ_THEME } from "@/viz/theme";
 
 const Canvas = lazy(() => import("@/viz/EChartView").then(m => ({default: m.EChartView})));
 
-export function CommunityChart({ buckets, comments, selected, select, onZoomChange }: {
-  buckets: Point[]; comments: boolean; selected?: string; select: (day: string) => void; onZoomChange: (zoomed:boolean) => void;
+export function CommunityChart({ area, buckets, comments, selected, select, onZoomChange }: {
+  area:boolean; buckets: Point[]; comments: boolean; selected?: string; select: (day: string) => void; onZoomChange: (zoomed:boolean) => void;
 }) {
   const [hover, move] = useState<number|null>(null);
   const day = hover===null ? buckets.find(b=>b.day===selected) : buckets[hover];
@@ -14,7 +14,7 @@ export function CommunityChart({ buckets, comments, selected, select, onZoomChan
   const first = preview.activity?.top[0];
   const title = comments ? "可读评论" : "收录帖子";
   const option = useMemo(() => {
-    const accent = comments ? "#188579" : "#7665ca";
+    const accent = comments ? "#188579" : "#6652cd";
     const count = (p: Point) => comments ? p.commentCount : p.postCount;
     return {
       animationDuration: 380, animationDurationUpdate: 220, animationEasing:"cubicOut" as const,
@@ -40,16 +40,21 @@ export function CommunityChart({ buckets, comments, selected, select, onZoomChan
       yAxis: { type: "value", minInterval: 1, splitNumber: 4, axisLabel: { color: VIZ_THEME.inkMuted },
         splitLine: { lineStyle: { color: VIZ_THEME.gridLine, type: "dashed" } } },
       series: [{
-        type: "bar", name: title, barMaxWidth: 38, barWidth: "72%",
+        name: title, ...(area ? {
+          type:"line",smooth:false,connectNulls:false,symbol:"circle",symbolSize:6,showAllSymbol:true,
+          lineStyle:{width:2.6,color:accent},
+          areaStyle:{color:{type:"linear",x:0,y:0,x2:0,y2:1,colorStops:[
+            {offset:0,color:comments?"#63cdbc":"#9d8eec"},{offset:1,color:"#ffffff"}]}},
+        } : {type:"bar",barMaxWidth:38,barWidth:"72%"}),
         emphasis: { itemStyle: { color: accent } },
         data: buckets.map(p => ({
-          nodeId: p.day, value: count(p) || null,
+          nodeId: p.day, value: count(p) || null, ...(area && selected===p.day ? {symbolSize:13} : {}),
           itemStyle: { color: selected === p.day ? VIZ_THEME.ink : accent,
             opacity: selected && selected !== p.day ? 0.55 : 1, borderRadius: [7, 7, 2, 2] },
         })),
       }],
     };
-  }, [buckets, comments, selected, title]);
+  }, [area,buckets, comments, selected, title]);
   return <Suspense fallback={<div style={{height:310}}>正在载入趋势…</div>}>
     <Canvas option={option} onHoverIndex={move} preserveZoom onZoomChange={onZoomChange} height={310} ariaLabel={title + " · UTC 日趋势，逐日数据见明细"}
       onPointClick={p => { if (p.nodeId) select(p.nodeId); }}/>

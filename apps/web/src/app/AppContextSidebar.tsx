@@ -24,7 +24,7 @@ export const navItems = [
 export type WorkspaceMode = (typeof navItems)[number]["key"];
 
 const READING_VIEWS = [
-  { key: "foryou", label: "全部推荐", icon: Inbox, to: "/read" },
+  { key: "foryou", label: "今日阅读", icon: Inbox, to: "/read?mode=foryou" },
   { key: "topics", label: "社区行情", icon: ChartNoAxesCombined, to: "/topics" },
   { key: "hot", label: "热门讨论", icon: Flame, to: "/read?mode=hot&lane=social" },
   { key: "stories", label: "热点故事", icon: Sparkles, to: "/stories" },
@@ -133,20 +133,6 @@ export function AppContextSidebar({
               </p>
             </Link>
 
-            {/* Open Topics entry */}
-            <Link
-              to="/topics"
-              onClick={onNavigate}
-              className="group flex items-center justify-between rounded-[var(--radius-tile)] px-3 py-2 text-[12.5px] font-medium text-[var(--color-ink-secondary)] transition-colors hover:bg-white/60 hover:text-[var(--color-ink)]"
-            >
-              <span className="inline-flex items-center gap-2">
-                <Compass className="size-3.5 text-[var(--color-ink-muted)]" />
-                <span>社区广场</span>
-              </span>
-              <ArrowRight className="size-3 text-[var(--color-ink-muted)] transition-transform group-hover:translate-x-0.5" />
-            </Link>
-
-            {/* Real RSS subscriptions (zero hardcoded fake counts) */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between px-2">
                 <span className="text-[11.5px] font-medium text-[var(--color-ink-muted)]">

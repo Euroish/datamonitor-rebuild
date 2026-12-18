@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "./tokens.css";
 @import "./research.css";
+@import "../viz/signal.css";
+@import "../features/publication/market.css";
 
 @layer base {
   html {

@@ -1,0 +1,15 @@
+.signal {--trace:#6553ce;--axis:#696d89;--rule:#dee1ee;container-type:inline-size;font-variant-numeric:tabular-nums}
+.signal-readout {display:flex;align-items:baseline;gap:10px;font-size:13px;flex-wrap:wrap}
+.signal-readout span {color:var(--axis)}
+.signal-readout b {font-weight:560}
+.signal-readout b:last-of-type {color:var(--trace)}
+.signal-readout button {font-size:12px;text-decoration:underline;cursor:pointer}
+.signal-area {position:relative;height:clamp(168px,27cqw,245px);margin:21px 8px 33px 40px;cursor:crosshair;outline-offset:7px;touch-action:pan-y}
+.signal-area svg {position:absolute;inset:0;width:100%;height:100%;color:var(--trace);overflow:visible}
+.signal-rule {position:absolute;inset-inline:0;border-bottom:1px dashed var(--rule)}
+.signal-rule i,.signal-date {position:absolute;color:var(--axis);font-size:11px;font-style:normal;white-space:nowrap}
+.signal-rule i {right:calc(100% + 11px);top:0;transform:translateY(-50%)}
+.signal-date {top:calc(100% + 10px)}
+.signal-hair {position:absolute;inset-block:0;border-left:1px dashed var(--trace);opacity:.7}
+.signal-dot {position:absolute;width:12px;height:12px;border:2px solid var(--dot-border,white);border-radius:50%;transform:translate(-50%,-50%);background:var(--trace);box-shadow:0 0 0 5px color-mix(in srgb,var(--trace) 22%,transparent)}
+@container(max-width:420px){.signal-date[data-minor=true] {visibility:hidden}}

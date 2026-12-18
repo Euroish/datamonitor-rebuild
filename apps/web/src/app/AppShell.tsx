@@ -230,8 +230,9 @@ export function AppShell() {
   const openMonitorWizard=()=>setMonitorWizard(true);
 
   const mode = useWorkspaceMode();
-  const { pathname } = useLocation();
-  const canCollapse = mode === "reading" && !/^\/(topics|communities)/.test(pathname);
+  const { pathname,search } = useLocation();
+  const canCollapse = mode === "reading" && !/^\/(topics|communities)/.test(pathname)
+    && (pathname!=="/read" || /[?&](mode|item|lane)=/.test(search));
   const showContextNav = canCollapse && !sidebarCollapsed;
 
 

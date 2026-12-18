@@ -7,7 +7,7 @@ import { apiRequest } from "@/api/client";
 import type { ContentListResponse, ContentRecordDto } from "@/api/contracts";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { Button } from "@/ui/Button";
-import { EditorialBars } from "@/viz/EditorialCharts";
+import { SignalPlot } from "@/viz/SignalPlot";
 import { PostReaderDrawer } from "../reading/PostReaderDrawer";
 import { communityName, type Range } from "../reading/community";
 import { sumRows, dailyCounts, discoveryScope, kinds, platforms } from "./discoveryScope";
@@ -76,7 +76,6 @@ function Overview({ scope, change }: { scope: Scope; change: (fields: Record<str
     </section>
   );
   const bars = dailyCounts(scope.window, data.timeline);
-  const peak = bars.reduce((a,b) => a.value >= b.value ? a : b);
   const delta = previous.data && data.count - previous.data.count;
   const groups = [
     { key: "kind", title: "内容构成", rows: data.distributions.kinds.map(i => ({ name: i.kind, count: i.count })) },
@@ -85,7 +84,7 @@ function Overview({ scope, change }: { scope: Scope; change: (fields: Record<str
   for (const group of groups) group.rows.sort((a,b) => b.count - a.count);
   const top = groups.find(g => g.rows.length > 1)?.rows[0];
   return (
-    <section className="discovery-panel">
+    <section className="discovery-panel research-plot">
       {current.isError && <p role="alert">更新失败，保留上次统计。<button className="underline" onClick={() => void current.refetch()}>重试</button></p>}
       <h2 aria-live="polite">
         {data.count ? <>共 {number(data.count)} 条可读记录{top && "，" + label(top.name) + "占 " + (100 * top.count / data.count).toFixed(1) + "%"}</> : "当前范围没有匹配记录"}
@@ -98,10 +97,8 @@ function Overview({ scope, change }: { scope: Scope; change: (fields: Record<str
       </p>}
       {data.count > 0 && <div className="discovery-plots">
         <div className="min-w-0">
-          <h3>哪天发布的内容最多？</h3>
-          <p className="discovery-meta">窗内峰值 {peak.key} · {number(peak.value)} 条。选一天核对下方原文。</p>
-          <EditorialBars title="每日可读记录" items={bars} selected={scope.selected ?? null}
-            onSelect={day => change({ day: scope.selected === day ? "" : day })} height={198}/>
+          <SignalPlot rows={bars} label="每日收录" unit="条" selected={scope.selected}
+            select={day=>change({day:scope.selected===day?"":day})}/>
         </div>
         <div className="space-y-4">
           {groups.map(group => <div key={group.key}>
@@ -117,7 +114,7 @@ function Overview({ scope, change }: { scope: Scope; change: (fields: Record<str
           </div>)}
         </div>
       </div>}
-      <p className="discovery-meta">按发布时间统计{whole ? "社区主帖" : batch ? "本批可读内容" : "可读库存"}，首尾日按窗口截取。空白日无匹配记录。点击构成条筛选全窗；选日只限定原文和新报告。统计与原文分别实时读取。</p>
+      <p className="discovery-meta">按发布时间 · 缺口留空 · 选日查看原文，整段分析保留原范围</p>
     </section>
   );
 }
