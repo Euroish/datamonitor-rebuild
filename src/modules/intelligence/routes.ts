@@ -1,3 +1,4 @@
+import { readMonitorSync } from './sync';
 import { communityReport } from './community-report';
 import { readPrecomputedOverview, readCommunityDirectory, communityDirectoryWindow, communityCollectionStates, bindExistingCommunity } from './precomputed';
 import { BASELINE30 } from '../../shared/analytics-scope';
@@ -10,6 +11,7 @@ import { IdempotencyHeaders, ParamsId } from "../../../packages/contracts/src/co
 import {
   AuthorListQuery, AuthorProfileParams, AuthorProfileQuery, CommunityDeepDiveQuery, CommunityListQuery, CommunityParams,
   IntelMonitor, MonitorCollectBody, MonitorCollectResult, MonitorCreateBody, MonitorEstimate, MonitorKind, MonitorOverviewQuery, MonitorPatchBody, MonitorPlanPreview, MonitorPostsQuery,
+  MonitorFromSourceBody, MonitorScheduleAuthorizationBody, MonitorSync, MonitorSyncQuery,
 } from "../../../packages/contracts/src/intelligence";
 import {
   OpenTopicListQuery, OpenTopicListResponse, OpenTopicParams, OpenTopicQuery, OpenTopicResponse,
@@ -25,6 +27,7 @@ import {
 } from "./admin-ops";
 import { listOpenTopics, readOpenTopic, readOpenCommunities } from "./open-topics";
 import {
+  createMonitorFromSource, previewMonitorFromSource, authorizeMonitorSchedule,
   createMonitor, deleteMonitor, estimateMonitorRun, listLegacyMonitorSources, listMonitors,
   loadMonitor, previewMonitorPlan, reconcileLegacyMonitorSource, triggerMonitorCollect, updateMonitor, type AssertWritableProjectFn,
 } from "./sql";
@@ -71,6 +74,18 @@ export async function intelligenceRoutes(
   api.post("/v1/intelligence/monitors",
     { config: { auth: { access: "viewer_write", browserOnly: true } }, schema: { body: MonitorCreateBody, response: { 200: Type.Object({ monitor: IntelMonitor }) } } },
     async (request) => ({ monitor: await createMonitor(pool, request.actor!, providers, request.body, assertWritableProject) }));
+  api.post('/v1/intelligence/monitors/from-source/preview', {
+    config:{auth:{access:'viewer_write',browserOnly:true}},schema:{body:MonitorFromSourceBody,response:{200:MonitorPlanPreview}},
+  },request=>previewMonitorFromSource(pool,request.actor!,providers,request.body,assertWritableProject));
+  api.post('/v1/intelligence/monitors/from-source', {
+    config:{auth:{access:'viewer_write',browserOnly:true}},schema:{body:MonitorFromSourceBody,response:{200:Type.Object({monitor:IntelMonitor})}},
+  },async request=>({monitor:await createMonitorFromSource(pool,request.actor!,providers,request.body,assertWritableProject)}));
+  api.post('/v1/intelligence/monitors/:id/schedule-authorization', {
+    config:{auth:{access:'admin_mfa',browserOnly:true}},schema:{params:ParamsId,body:MonitorScheduleAuthorizationBody,response:{200:Type.Object({monitor:IntelMonitor})}},
+  },async request=>({monitor:await authorizeMonitorSchedule(pool,request.actor!,providers,request.params.id,request.body)}));
+  api.get('/v1/intelligence/monitors/:id/sync', {
+    config:readAuth,schema:{params:ParamsId,querystring:MonitorSyncQuery,response:{200:MonitorSync}},
+  },request=>readMonitorSync(pool,request.actor!,request.params.id,providers,request.query.cursor));
   api.get("/v1/intelligence/monitors/:id",
     { config: readAuth, schema: { params: ParamsId } },
     async (request) => loadMonitor(pool, request.actor!, request.params.id));

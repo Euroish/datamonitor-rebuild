@@ -1,3 +1,4 @@
+import { syncMonitorPrecomputedScope } from './monitor-precompute';
 import { createHash, randomUUID } from "node:crypto";
 import type { Static } from "@sinclair/typebox";
 import type { Pool, PoolClient } from "pg";
@@ -8,6 +9,8 @@ import type {
   MonitorCollectBody,
   MonitorCreateBody,
   MonitorPatchBody,
+  MonitorFromSourceBody,
+  MonitorScheduleAuthorizationBody,
 } from "../../../packages/contracts/src/intelligence";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { notifyChannel } from "../../platform/pg-notify";
@@ -30,10 +33,14 @@ import {
   getGlobalSocialBudget,
   socialResourcesReservedToday,
   purchaseAdmission,
+  authorizeMonitorPurchase,
+  lockCollectionSources,
+  wakeManagedSources,
   reconcileLegacySource,
 } from "../collection/index";
 import {
-  compileMonitorPlan,
+  resolveMonitorPlan,
+  inputForBoundSource,
   estimateMonitorCollection,
   lockMonitorLifecycle,
   monitorSourceIds,
@@ -162,7 +169,7 @@ export async function loadMonitor(db: Pool | PoolClient, actor: Actor, id: strin
 async function assertMonitorSchedulePolicy(
   client: Pool | PoolClient,
   actor: Actor,
-  opts: { platforms: string[]; intervalHours?: number; enabled: boolean; enabling: boolean; excludeMonitorId?: string; preview?: boolean },
+  opts: { platforms: string[]; intervalHours?: number; enabled: boolean; enabling: boolean; excludeMonitorId?: string; preview?: boolean; sourceId?: string },
 ) {
   if (isStaffBrowser(actor)) return opts.intervalHours ?? 6;
   if (actor.clientKind !== "browser") {
@@ -174,7 +181,7 @@ async function assertMonitorSchedulePolicy(
   if (!policy.allowAutoSchedule) {
     fail(403, "Continuous auto-schedule monitoring is not enabled for your plan");
   }
-  if (policy.allowedSourceIds !== null) {
+  if (policy.allowedSourceIds !== null && (!opts.sourceId || !policy.allowedSourceIds.includes(opts.sourceId))) {
     fail(403, "Your account policy restricts monitoring to pre-approved sources");
   }
   const neededProviders = opts.platforms.map((p) => (p === "reddit" ? "kaix" : "twitterapis"));
@@ -207,15 +214,21 @@ export async function previewMonitorPlan(
   pool: Pool, actor: Actor, providers: ContentProvider[], input: Static<typeof MonitorCreateBody>,
   assertWritableProject?: AssertWritableProjectFn,
 ) {
+  if(input.config.sourceId) input=await inputForBoundSource(pool,actor,{
+    sourceId:input.config.sourceId,name:input.name,enabled:input.enabled??true,
+    dailyItemBudget:input.dailyItemBudget??1000,scheduleIntervalHours:input.scheduleIntervalHours,projectId:input.projectId,
+  });
   const config = newMonitorConfig(input);
   const dailyItemBudget = input.dailyItemBudget ?? null;
   const enabled = input.enabled ?? true;
+  const existingMonitor=config.sourceId?(await pool.query<{id:string;schedule_purchase_batch_id:string|null}>(`SELECT id,schedule_purchase_batch_id FROM intel_monitor
+    WHERE owner_user_id=$1 AND config->>'sourceId'=$2`,[actor.userId,config.sourceId])).rows[0]:undefined;
   const scheduleIntervalHours = await assertMonitorSchedulePolicy(pool, actor, {
-    platforms: config.platforms, intervalHours: input.scheduleIntervalHours, enabled, enabling: enabled, preview: true,
+    platforms: config.platforms, intervalHours: input.scheduleIntervalHours, enabled, enabling: enabled, preview: true, sourceId:config.sourceId, excludeMonitorId:existingMonitor?.id,
   });
   if (input.projectId && assertWritableProject) await assertWritableProject(pool, actor, input.projectId);
-  if (actor.allowedSourceIds !== null) fail(403, "Your scope restricts monitoring to pre-approved sources");
-  const plan = compileMonitorPlan(providers, input.kind, config);
+  if (actor.allowedSourceIds !== null && (!config.sourceId || !actor.allowedSourceIds.includes(config.sourceId))) fail(403, "Your scope restricts monitoring to pre-approved sources");
+  const plan = await resolveMonitorPlan(pool,providers, input.kind, config);
   const [usage, globalBudget, globalUsed, worker] = await Promise.all([
     getProviderDailyUsage(pool, [...new Set(plan.specs.map(s => s.sourceInput.primaryProvider))]),
     getGlobalSocialBudget(pool),
@@ -256,13 +269,13 @@ export async function previewMonitorPlan(
     LEFT JOIN LATERAL (
       SELECT cs.id, cs.state, cs.delivery_mode, cs.automatic_collection_blocked
       FROM collection_source cs JOIN source s ON s.id=cs.platform_id
-      WHERE s.code=input.platform AND cs.primary_provider=input.provider AND cs.content_kind='post' AND cs.target=input.target
+      WHERE ($2::uuid IS NULL OR cs.id=$2) AND s.code=input.platform AND cs.primary_provider=input.provider AND cs.content_kind='post' AND cs.target=input.target
       ORDER BY cs.created_at,cs.id LIMIT 1
     ) existing ON TRUE`, [JSON.stringify(sources.map((s, ordinal) => ({ ordinal, platform: s.platform, provider: s.provider,
-      target: s.target, resources: s.scheduled.systemResources })))]);
+      target: s.target, resources: s.scheduled.systemResources }))),config.sourceId??null]);
   for (const row of readiness) {
     const source = sources[row.ordinal];
-    const issue = automaticRestriction(worker, source.provider, row.id);
+    const issue = automaticRestriction(worker, source.provider, row.id, true);
     if (issue) blockers.push(issue.reason);
     source.scheduled.providerReady = !issue && row.ready && !row.automatic_collection_blocked &&
       (!row.id || (row.state === "active" && row.delivery_mode === "pull"));
@@ -273,7 +286,7 @@ export async function previewMonitorPlan(
   }
   for (const name of new Set(sources.map(s => s.provider))) {
     const group = sources.filter(s => s.provider === name);
-    const purchase = await purchaseAdmission(pool, name, group.reduce((n,s) => n+s.scheduled.systemResources,0), { starts: group.length, providers });
+    const purchase = await purchaseAdmission(pool, name, group.reduce((n,s) => n+s.scheduled.systemResources,0), { starts: group.length, providers, batchId:name==='kaix'?existingMonitor?.schedule_purchase_batch_id:null });
     if (purchase.blocker) {
       blockers.push(purchase.blocker);
       for (const source of group) source.scheduled.providerReady = false;
@@ -303,29 +316,39 @@ export async function createMonitor(
   input: Static<typeof MonitorCreateBody>,
   assertWritableProject?: AssertWritableProjectFn,
 ): Promise<IntelMonitorDto> {
-  const id = randomUUID();
+  if(input.config.sourceId) input=await inputForBoundSource(pool,actor,{
+    sourceId:input.config.sourceId,name:input.name,enabled:input.enabled??true,
+    dailyItemBudget:input.dailyItemBudget??1000,scheduleIntervalHours:input.scheduleIntervalHours,projectId:input.projectId,
+  });
+  let id: string = randomUUID();
   const dailyItemBudget = input.dailyItemBudget ?? null;
   const enabled = input.enabled ?? true;
   const config = newMonitorConfig(input);
   await transaction(pool, async (client) => {
     await lockMonitorLifecycle(client);
+    if(config.sourceId) {
+      const existing=(await client.query<{id:string}>(`SELECT id FROM intel_monitor WHERE owner_user_id=$1 AND config->>'sourceId'=$2`,[actor.userId,config.sourceId])).rows[0];
+      if(existing) { id=existing.id;return; }
+    }
     const intervalHours = await assertMonitorSchedulePolicy(client, actor, {
       platforms: config.platforms,
       intervalHours: input.scheduleIntervalHours,
       enabled,
       enabling: enabled,
+      sourceId:config.sourceId,
     });
-    if (actor.allowedSourceIds !== null) fail(403, "Your scope restricts monitoring to pre-approved sources");
+    if (actor.allowedSourceIds !== null && (!config.sourceId || !actor.allowedSourceIds.includes(config.sourceId))) fail(403, "Your scope restricts monitoring to pre-approved sources");
     if (input.projectId && assertWritableProject) {
       await assertWritableProject(client, actor, input.projectId);
     }
     await client.query(
-      `INSERT INTO intel_monitor(id, owner_user_id, project_id, kind, name, config, schedule_interval_hours, daily_item_budget, enabled, next_due_at, created_at, updated_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $9 THEN NOW() ELSE NULL END,NOW(),NOW())`,
+      `INSERT INTO intel_monitor(id, owner_user_id, project_id, kind, name, config, schedule_interval_hours, daily_item_budget, enabled, automatic_authorized, next_due_at, created_at, updated_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,CASE WHEN $9 THEN NOW() ELSE NULL END,NOW(),NOW())`,
       [id, actor.userId, input.projectId ?? null, input.kind, input.name.trim(), config, intervalHours, dailyItemBudget, enabled],
     );
     const sourceIds = await provisionMonitorSources(client, providers, id, input.kind, config, enabled);
     if (enabled) await reconcileMonitorSources(client, sourceIds);
+    await syncMonitorPrecomputedScope(client,id);
   });
   return (await loadMonitor(pool, actor, id)).monitor;
 }
@@ -373,7 +396,15 @@ export async function updateMonitor(
     await lockMonitorLifecycle(client);
     const row = await selectMonitor(client, actor, id, true);
     if (row.revision !== patch.revision) fail(409, "Monitor changed; reload before saving");
+    if(patch.config && (row.config.sourceId || patch.config.sourceId)) fail(422,'Bound source targets are fixed; create tracking from the new source');
+    if(patch.enabled===true && row.config.sourceId && (await client.query(`SELECT 1 FROM intel_monitor_source ms
+      JOIN collection_source cs ON cs.id=ms.collection_source_id WHERE ms.monitor_id=$1 AND ms.authorization_scope IS NOT NULL
+        AND ms.authorization_scope IS DISTINCT FROM jsonb_build_object('target',cs.target,'provider',cs.primary_provider) LIMIT 1`,[id])).rowCount)
+      fail(409,'Bound source target changed; restore its target or track a new source');
     const next = resolveMonitorPatchState(row, patch);
+    if(patch.enabled===true && !row.automatic_authorized) {
+      next.enabling=true;next.needsPolicyCheck=true;next.nextDueExpr='NOW()';
+    }
     if (patch.config) {
       next.nextConfig = { ...patch.config,
         sort: patch.config.sort ?? row.config.sort ?? (row.kind === "keyword" ? "top" : row.kind === "community_bundle" ? "hot" : "new"),
@@ -382,13 +413,14 @@ export async function updateMonitor(
       };
     }
 
-    if (next.needsPolicyCheck) {
+    if (next.needsPolicyCheck || (patch.enabled===true && !row.automatic_authorized)) {
       await assertMonitorSchedulePolicy(client, actor, {
         platforms: (next.nextConfig as Static<typeof MonitorCreateBody>["config"]).platforms,
         intervalHours: next.nextInterval,
         enabled: next.nextEnabled,
-        enabling: next.enabling,
+        enabling: next.enabling || !row.automatic_authorized,
         excludeMonitorId: id,
+        sourceId:row.config.sourceId,
       });
     }
     if (patch.projectId && assertWritableProject) {
@@ -400,9 +432,11 @@ export async function updateMonitor(
        SET name=$2, project_id=$3, config=$4, schedule_interval_hours=$5, daily_item_budget=$6, enabled=$7,
            paused_reason=CASE WHEN $7 THEN NULL ELSE paused_reason END,
            next_due_at=${next.nextDueExpr},
+           schedule_purchase_batch_id=CASE WHEN $8 THEN NULL ELSE schedule_purchase_batch_id END,
+           automatic_authorized=CASE WHEN NOT $7 THEN false WHEN $9 THEN true WHEN $8 THEN false ELSE automatic_authorized END,
            revision=revision+1, updated_at=NOW()
        WHERE id=$1`,
-      [id, next.nextName, next.nextProjectId, next.nextConfig, next.nextInterval, next.nextBudget, next.nextEnabled],
+      [id, next.nextName, next.nextProjectId, next.nextConfig, next.nextInterval, next.nextBudget, next.nextEnabled, Boolean(patch.config), patch.enabled===true],
     );
     if (patch.config || next.enabling) {
       const affectedSourceIds = await provisionMonitorSources(client, providers, id, row.kind, next.nextConfig, next.nextEnabled);
@@ -421,8 +455,36 @@ export async function updateMonitor(
     if (!next.nextEnabled || patch.config || (next.nextBudget !== null && (row.daily_item_budget === null || next.nextBudget < row.daily_item_budget))) {
       await cancelUnstartedMonitorHydrations(client, id);
     }
+    await syncMonitorPrecomputedScope(client,id);
   });
   return (await loadMonitor(pool, actor, id)).monitor;
+}
+
+export async function createMonitorFromSource(pool: Pool, actor: Actor, providers: ContentProvider[], input: Static<typeof MonitorFromSourceBody>, assertWritableProject?: AssertWritableProjectFn) {
+  return createMonitor(pool,actor,providers,await inputForBoundSource(pool,actor,input),assertWritableProject);
+}
+
+export async function previewMonitorFromSource(pool: Pool, actor: Actor, providers: ContentProvider[], input: Static<typeof MonitorFromSourceBody>, assertWritableProject?: AssertWritableProjectFn) {
+  return previewMonitorPlan(pool,actor,providers,await inputForBoundSource(pool,actor,input),assertWritableProject);
+}
+
+export async function authorizeMonitorSchedule(pool: Pool, actor: Actor, providers: ContentProvider[], id: string, input: Static<typeof MonitorScheduleAuthorizationBody>) {
+  await transaction(pool,async client=>{
+    await lockMonitorLifecycle(client);
+    const initial=await loadMonitor(client,actor,id);
+    // Dispatch locks sources before billing and monitor rows. Preserve that order.
+    await lockCollectionSources(client,initial.sourceIds);
+    if(!initial.sourceIds.length) fail(422,'Monitor has no sources');
+    const sources=await listSourcesByIds(client,initial.sourceIds);
+    if(!sources.some(s=>s.primaryProvider==='kaix')) fail(422,'This monitor has no scheduled Kaix purchases');
+    const batchId=await authorizeMonitorPurchase(client,actor,id,input.maximumUsd,providers);
+    const row=await selectMonitor(client,actor,id,true);
+    if(row.revision!==input.revision) fail(409,'Monitor changed; reload before approving');
+    await client.query(`UPDATE intel_monitor SET schedule_purchase_batch_id=$2,revision=revision+1,updated_at=now() WHERE id=$1`,[id,batchId]);
+    await wakeManagedSources(client,initial.sourceIds);
+    await notifyChannel(client,'collection_jobs_ready');
+  });
+  return (await loadMonitor(pool,actor,id)).monitor;
 }
 
 export async function deleteMonitor(pool: Pool, actor: Actor, id: string, revision: number): Promise<{ deleted: true }> {
@@ -656,7 +718,7 @@ async function isMonitorOwnerEntitled(
 
 export async function authorizeScheduledSourceDispatch(
   client: PoolClient,
-  info: { sourceId: string; provider: string; resources: number; jobId?: string; editorial?: boolean },
+  info: { sourceId: string; provider: string; resources: number; jobId?: string; editorial?: boolean; monitorId?: string },
 ): Promise<{ admitted: boolean; deferReason?: string; deferUntilIso?: string }> {
   const { rows: monitors } = await client.query<{
     id: string;
@@ -671,9 +733,11 @@ export async function authorizeScheduledSourceDispatch(
        CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END AS next_due_at
      FROM intel_monitor_source ms
      JOIN intel_monitor m ON m.id=ms.monitor_id
-     WHERE ms.collection_source_id=$1 AND m.enabled=TRUE
+     JOIN collection_source cs ON cs.id=ms.collection_source_id
+     WHERE ms.collection_source_id=$1 AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
+       AND m.enabled=TRUE AND m.automatic_authorized AND ($2::uuid IS NULL OR m.id=$2)
      ORDER BY m.id FOR UPDATE OF m, ms`,
-    [info.sourceId],
+    [info.sourceId,info.monitorId??null],
   );
   if (!monitors.length) {
     if (info.editorial && !(await client.query('SELECT 1 FROM intel_monitor_source WHERE collection_source_id=$1 LIMIT 1',[info.sourceId])).rowCount) return {admitted:true};

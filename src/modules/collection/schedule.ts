@@ -29,7 +29,10 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
       JOIN provider_caps pc ON pc.primary_provider = cs.primary_provider
       WHERE cs.state='active' AND cs.delivery_mode='pull' AND NOT cs.automatic_collection_blocked
         AND cs.schedule @> '{"enabled":true}' AND cs.next_due_at<=now()
-        AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider=ANY($3::text[])))
+        AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider=ANY($3::text[]))
+          OR EXISTS (SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
+            WHERE ms.collection_source_id=cs.id AND m.enabled AND m.automatic_authorized
+              AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)))
     ), provider_readiness AS MATERIALIZED (
       SELECT primary_provider, cost, provider_ready_at(primary_provider, cost) <= now() AS is_ready
       FROM provider_costs
@@ -58,7 +61,10 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
         AND pr.cost = (CASE WHEN cs.primary_provider IN ('twitterapis','scrapebadger') THEN pc.cap ELSE page.size + 1 END)
       WHERE cs.state='active' AND cs.delivery_mode='pull' AND NOT cs.automatic_collection_blocked
         AND cs.schedule @> '{"enabled":true}' AND cs.next_due_at<=now() AND pr.is_ready
-        AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider=ANY($3::text[])))
+        AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider=ANY($3::text[]))
+          OR EXISTS (SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
+            WHERE ms.collection_source_id=cs.id AND m.enabled AND m.automatic_authorized
+              AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)))
         AND NOT EXISTS (SELECT 1 FROM source_collection_job j WHERE j.collection_source_id=cs.id
           AND j.status IN ('queued','retrying','running') AND j.operation<>'hydrate')
       ORDER BY cs.next_due_at,cs.id LIMIT 32 FOR UPDATE OF cs SKIP LOCKED

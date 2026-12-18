@@ -119,7 +119,11 @@ async function claimNextJob(
           FROM source_collection_job j WHERE j.status IN ('queued','retrying','running')
             AND (NOT COALESCE(j.result_summary @> '{"paused":true}',false) OR j.status='running'
               OR j.provider_state->>'phase' IN ('starting','unknown','reading','running'))
-            AND (($4::boolean AND ($5::uuid[] IS NULL OR (j.collection_source_id=ANY($5) AND j.provider=ANY($6::text[])))) OR (j.purpose<>'scheduled' AND NOT (j.request_json ? 'autoMonitorId')))
+            AND (($4::boolean AND ($5::uuid[] IS NULL OR (j.collection_source_id=ANY($5) AND j.provider=ANY($6::text[]))
+              OR EXISTS (SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
+                JOIN collection_source bound ON bound.id=ms.collection_source_id
+                WHERE ms.collection_source_id=j.collection_source_id AND m.enabled AND m.automatic_authorized
+                  AND ms.authorization_scope=jsonb_build_object('target',bound.target,'provider',bound.primary_provider)))) OR (j.purpose<>'scheduled' AND NOT (j.request_json ? 'autoMonitorId')))
           ORDER BY j.collection_source_id,
             (j.status='running' AND j.lease_until>NOW()) DESC,
             (j.status='running' OR j.provider_state->>'runId' IS NOT NULL
@@ -310,7 +314,17 @@ async function admitJobDispatch(
       await client.query("UPDATE source_collection_job SET status='queued',next_run_at=now()+interval '2 seconds',lease_token=NULL,lease_until=NULL,attempts=attempts-1 WHERE id=$1 AND lease_token=$2",[job.id,token]);return false;
     }
     let batchId = job.purchase_batch_id;
-    if (job.purpose === "scheduled" && job.provider === "kaix" && hooks.automaticSourceIds) {
+    const monitorPurchase = job.purpose === 'scheduled' && job.provider === 'kaix'
+      ? (await client.query<{ id: string; schedule_purchase_batch_id: string }>(`SELECT m.id,m.schedule_purchase_batch_id
+          FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id JOIN app_user u ON u.id=m.owner_user_id
+          WHERE ms.collection_source_id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'
+            AND ms.authorization_scope=jsonb_build_object('target',$3::jsonb,'provider',$4::text)
+            AND (CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END IS NULL
+              OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END<=now())
+            AND ($2::uuid IS NULL OR m.schedule_purchase_batch_id=$2)
+          ORDER BY m.id LIMIT 1`, [source.id, batchId, currentSource.target, currentSource.primary_provider])).rows[0] : undefined;
+    if (monitorPurchase) batchId = monitorPurchase.schedule_purchase_batch_id;
+    if (job.purpose === "scheduled" && job.provider === "kaix" && hooks.automaticSourceIds && !monitorPurchase) {
       const buyer = hooks.scheduledKaixKey && await findActor(client, hooks.scheduledKaixKey, "machine");
       if (!buyer || buyer.role === "viewer" || !buyer.scopes.includes("collect") ||
           !buyer.allowedSourceIds?.includes(source.id) || !hooks.authorizeScheduledSourceDispatch ||
@@ -336,6 +350,7 @@ async function admitJobDispatch(
         editorial: hooks.automaticSourceIds?.includes(source.id) && !currentSource.user_managed && !currentSource.monitor_managed && currentSource.usage_domain==='feed' && currentSource.feed_lane!=='monitor_only' &&
           job.provider==='feed' && currentSource.platform==='web' && currentSource.target.type==='feed' && !currentSource.target.list,
         jobId: job.id,
+        monitorId: monitorPurchase?.id,
         provider: job.provider,
         resources,
       });
@@ -397,7 +412,7 @@ export type WorkerHooks = {
   // Runs in the admission transaction for scheduled jobs before charging upstream.
   authorizeScheduledSourceDispatch?: (
     client: PoolClient,
-    info: { sourceId: string; provider: string; resources: number; jobId?: string; editorial?: boolean },
+    info: { sourceId: string; provider: string; resources: number; jobId?: string; editorial?: boolean; monitorId?: string },
   ) => Promise<{ admitted: boolean; deferReason?: string; deferUntilIso?: string }>;
   // Runs after commit: failures must never replay an already charged collection.
   onSourceContentCommitted?: (sourceId: string, result: { changed: boolean; hydration: boolean }) => void | Promise<void>;

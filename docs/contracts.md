@@ -64,7 +64,7 @@
 - 管理员和 Owner 浏览器预览已匹配的 Kaix 社区或搜索帖子时，无备用渠道、无项目的计划可返回 `purchase.approval=once`（单次）或 `batch`（多次）、`sourceRevision` 及 USD 费用上限。多次请求须原样提交评论参数及 `maximumStarts=estimate.requests`，服务端重新计算总启动数和整批价格。用户确认后，按 admin_mfa 策略 POST `/research/collection-plans/approve-once`，提交 sourceId、sourceRevision、from、to、limit、可选 queryHints、六位小数的 maximumUsd 字符串及 Idempotency-Key。事务创建与任务同 ID 的一次性采购批次。任务结果默认私有。派发时重查管理员或 Owner 身份、来源版本、费率与账户及批次预算。
 - 无来源范围限制的浏览器管理员可用 `GET /sources/purchases` 查看内部费用账户、待结算优先的 100 条回执与最近 100 条 unknown 任务。可用金额为每日上限减 UTC 今日已结算金额和全部未结算预留。按供应商凭证登记实付金额沿用 `POST /source-jobs/:id/reconcile`。
 - Free 日资源 5,000、单批 5,000、每帖评论 50、项目 10、采集窗口 90 天、启用监测 2、最短周期 24 小时。Pro 对应 10,000/10,000/200/50/180 天/10/6 小时。日请求继续计量，套餐请求业务额度为 null；实际策略和个人覆盖由 quotas summary 返回。
-- 监测自动预览、监测估算和来源目录共用 Worker 准入判断，核对心跳、渠道开关和自动来源名单。Kaix 定时派发取 Worker 来源名单与 `SOURCE_SCHEDULED_KAIX_KEY_FILE` 指向的专用 Machine Key 绑定来源的交集。每次启动复核 collect、有效期、监测资格、采购批次和账户余额。手动创建提交 `enabled=false`，关联已有来源，保留目标。后续可从监测页发起采集。
+- 监测自动预览、监测估算和来源目录共用 Worker 心跳、渠道开关与预算判断。显式启用并获 `automatic_authorized` 的监测按已确认目标/渠道调度；其余自动来源继续取编辑名单与渠道限制交集。存量监测迁移保持未授权，需显式重新启用。Kaix 监测使用 MFA 批准的生命周期采购预算；原名单 Kaix 路径仍校验 `SOURCE_SCHEDULED_KAIX_KEY_FILE` 的 collect、有效期、绑定来源、采购批次及账户余额。
 - `GET /quotas/summary` 的 `bypassPlanLimits` 对管理员和 Owner 返回 true。浏览器管理员可按 revision 修改渠道预算，Owner 可按 revision 修改套餐。渠道预算与付费采购授权分开管理。
 - quotaOverride 仅存例外字段。整份覆盖为 null 恢复继承；dailyRequests/dailyResources 内的 null 表示个人不限量，0 表示零额度。套餐修改使用 revision。
 - 个人窗口规则作用于新采集请求。授权存量读取按接口窗口执行。新 monitor dailyItemBudget=null，继承账户预算；存量显式预算保留 legacyOverride。管理员和 Owner 日请求及资源额度为 null；其余主体按生效个人策略受理。
@@ -107,6 +107,10 @@
 ### 当前监测与社区
 
 - monitor preview 与创建使用同一配置编译，只返回来源、估算和阻塞。普通用户访问本人 monitor，浏览器管理员沿用跨账号管理规则；机器限定本人且全部启用来源在其范围内。
+- `POST /v1/intelligence/monitors/from-source/preview` 和 `/from-source` 接收 `MonitorFromSourceBody`（`sourceId`、明确的 `enabled`、`dailyItemBudget`，可选名称/周期/projectId），从探索 `job.sourceId` 直接绑定原目标，覆盖 Reddit 搜索/社区/账号和 X 搜索/账号。后端解析名称及类型；同用户同源自然幂等，重复创建返回原监测及原配置，调整走 revision PATCH。激活仅托管未调度的活跃研究来源，操作员暂停及未决费用继续阻塞。
+- `GET /v1/intelligence/monitors/:id/sync?cursor=...` 返回 `MonitorSyncDto`。`cursor/changed` 覆盖任务及分析进度，`dataVersion` 覆盖证据和可读范围。最近成功/新增/修订来自可见定时作业；`latestScheduled.inserted/revised` 为该次 canonical 新增/内容修订，指标观测同样推进 dataVersion。读取走来源及作业摘要索引，沿用监测所有者/机器来源交集，轮询只读。
+- `scheduleAuthorization` 给出字符串金额 `maximumUsd/remainingUsd` 与 `expiresAt:null`（生命周期预算）。管理员 MFA 调用 `POST /monitors/:id/schedule-authorization {revision,maximumUsd}`，预算同时涵盖已结算和未决回执，修订额度保留历史消耗。`schedule_confirmation_required` 通过显式 `PATCH {revision,enabled:true}` 重新授权；`purchase_authorization_required` 走 MFA 采购授权；另有 `purchase_budget_exhausted/account_budget_exhausted/owner_policy_revoked/personal_quota_exhausted/provider_budget_wait/unresolved_purchase/source_scope_changed` 等实际阻塞码。已绑定来源的目标变化保持阻塞，恢复原目标或使用新来源。
+- 新监测及配置变更在同一事务排入已有预计算队列。`analysis.state=not_requested|pending|ready|failed` 与实际分析输入版本关联；新证据后的深度模块最多按一分钟合并刷新，原 overview/analytics/evidence 入口继续提供结果与证据。
 - enabled=false 可保存关注；启用才补源并验证周期和套餐。POST /intelligence/communities/:subreddit/monitor 幂等绑定已有来源，创建 disabled monitor。绑定范围固定为该社区，调用只保存关注。
 - keyword 显式 redditKeywordScope=subreddits 才按词×社区编译，最多 20 个查询；未设置保持原范围。发现来源统计可多词命中，返回样本归属。
 - overview/posts 支持 days 或成对 from/to，最长 90 天。概览默认 14 天，帖子默认 30 天。Rollup 当前仅约 30/14 天，读时可能补算边界或扫描全窗。

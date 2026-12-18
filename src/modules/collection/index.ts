@@ -24,6 +24,8 @@ export {
   enqueueOnDemandCollection,
   ensureManagedSource,
   findManagedSource,
+  bindSourceForMonitor,
+  wakeManagedSources,
   getProviderDailyUsage,
   listLegacySources,
   reconcileLegacySource,
@@ -57,7 +59,7 @@ export {
 export { pruneCollectionJobs, readCollectionWorkerHealth, startWorker } from "./dispatch";
 
 export { batchMembership, contentVisibility, createSnapshotBatch, loadAuthorizedBatches, lockCollectionSources, tryLockCollectionSource } from "./batches";
-export { purchaseAdmission } from './purchase-budget';
+export { purchaseAdmission, authorizeMonitorPurchase } from './purchase-budget';
 export { automaticRestriction, readAutomaticCollectionPolicy } from './worker-capabilities';
 export { assignScheduledBillingPrincipal, assertBrowserExportAllowed, checkAndDebitViewerQuota, loadEffectivePolicyForUser } from "./policy";
 export {

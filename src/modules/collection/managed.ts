@@ -47,9 +47,27 @@ export async function ensureManagedSource(
     if (existing.state !== "active" || existing.delivery_mode !== "pull") {
       fail(409, "Matching source is unavailable; review its state and delivery mode in source management");
     }
-    return sourceFromRow(existing);
+    return bindSourceForMonitor(client,existing.id);
   }
   return insertSource(client, input, target, "monitor");
+}
+
+// Explicit tracking adopts an unscheduled research source while preserving its
+// exact target. An operator pause and unresolved paid request stay authoritative.
+export async function bindSourceForMonitor(client: PoolClient, sourceId: string) {
+  const source = await lockSource(client, { allowedSourceIds: null } as Actor, sourceId);
+  if (source.delivery_mode !== 'pull' || source.usage_domain !== 'research' || source.content_kind !== 'post' || source.user_managed)
+    fail(422, 'Tracking requires a pull-based social research source');
+  if (!source.monitor_managed && !source.schedule.enabled) {
+    await client.query(`UPDATE collection_source SET monitor_managed=true,
+      schedule=schedule||'{"pageSize":50,"maxPages":1}'::jsonb,revision=revision+1,updated_at=now() WHERE id=$1`, [sourceId]);
+  }
+  return sourceFromRow(source);
+}
+
+export async function wakeManagedSources(client: PoolClient, sourceIds: readonly string[]) {
+  await client.query(`UPDATE collection_source SET next_due_at=now() WHERE id=ANY($1::uuid[])
+    AND state='active' AND monitor_managed AND schedule @> '{"enabled":true}'`,[sourceIds]);
 }
 
 export async function syncManagedMonitorSchedules(

@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { Static } from "@sinclair/typebox";
 import type { Pool, PoolClient } from "pg";
+import type { Actor } from '../../../packages/contracts/src/access';
+import type { MonitorFromSourceBody } from '../../../packages/contracts/src/intelligence';
 import type { SourceInput } from "../../../packages/contracts/src/collection";
 import type { MonitorConfigValue, MonitorKindValue } from "../../../packages/contracts/src/intelligence";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { fail } from "../../shared/errors";
-import { collectionDemand, collectionRequestRestriction, ensureManagedSource, findManagedSource, getGlobalSocialBudget, getProviderDailyUsage, purchaseAdmission, automaticRestriction, readAutomaticCollectionPolicy, syncManagedMonitorSchedules, validateSource } from "../collection/index";
+import { collectionDemand, collectionRequestRestriction, ensureManagedSource, findManagedSource, bindSourceForMonitor, listSourcesByIds, getGlobalSocialBudget, getProviderDailyUsage, purchaseAdmission, automaticRestriction, readAutomaticCollectionPolicy, syncManagedMonitorSchedules, validateSource } from "../collection/index";
 import { packXAccountBatches } from "./metrics";
 
 
@@ -158,12 +160,47 @@ export function compileMonitorPlan(providers: ContentProvider[], kind: MonitorKi
     : kind === "author_list" ? buildAuthorSpecs(config) : buildCommunitySpecs(config);
   const unique = new Map<string, ProvisionSpec>();
   for (const spec of plan.specs) {
-    const { target } = validateSource(providers, spec.sourceInput);
+    const { target } = validateSource(providers, config.sourceId ? {...spec.sourceInput,fallbackProvider:undefined} : spec.sourceInput);
     const normalized = { ...spec, sourceInput: { ...spec.sourceInput, target } };
     const key = JSON.stringify([normalized.sourceInput.platform, normalized.sourceInput.primaryProvider, target]);
     unique.set(key, normalized);
   }
   return { specs: [...unique.values()], targets: plan.targets };
+}
+
+export async function inputForBoundSource(db: Pool | PoolClient, actor: Actor, input: Static<typeof MonitorFromSourceBody>) {
+  if (actor.allowedSourceIds !== null && !actor.allowedSourceIds.includes(input.sourceId)) fail(404, 'Source not found');
+  const [source] = await listSourcesByIds(db, [input.sourceId]);
+  if (!source) fail(404, 'Source not found');
+  if (!['reddit','x'].includes(source.platform) || source.contentKind !== 'post' || source.deliveryMode !== 'pull')
+    fail(422, 'Tracking supports Reddit and X post sources');
+  const target=source.target;
+  const platform=source.platform as 'reddit'|'x';
+  const config: MonitorConfigValue = { sourceId:source.id, platforms:[platform], scheduleMode:'per_source' };
+  for (const key of ['sort','minLikes','minComments','minCommentScore','excludeReposts','language'] as const)
+    if (key in target) Object.assign(config, {[key]:target[key as keyof typeof target]});
+  let kind: MonitorKindValue;
+  if(target.type==='community') {
+    config.subreddits=[target.community];
+    if(target.query) { kind='keyword';config.keywords=[target.query];config.redditKeywordScope='subreddits'; }
+    else kind='community_bundle';
+  } else if(target.type==='search') { kind='keyword';config.keywords=[target.query]; }
+  else if(target.type==='account') { kind='author_list';config.handles=(target.accounts??[target.account]).map(handle=>({platform,handle})); }
+  else fail(422,'This source target does not support continuous tracking');
+  return { ...input, name:input.name??source.label, kind, config };
+}
+
+export async function resolveMonitorPlan(db: Pool | PoolClient, providers: ContentProvider[], kind: MonitorKindValue, config: MonitorConfigValue) {
+  const plan=compileMonitorPlan(providers,kind,config);
+  if(config.sourceId) {
+    const [source]=await listSourcesByIds(db,[config.sourceId]);
+    if(!source) fail(404,'Source not found');
+    plan.specs=[{role:'primary',targetLabel:source.label,sourceInput:{
+      platform:source.platform,primaryProvider:source.primaryProvider as Static<typeof SourceInput>['primaryProvider'],deliveryMode:source.deliveryMode,
+      contentKind:source.contentKind,feedLane:source.feedLane,label:source.label,target:source.target,
+    }}];
+  }
+  return plan;
 }
 
 export async function provisionMonitorSources(
@@ -174,7 +211,7 @@ export async function provisionMonitorSources(
   config: MonitorConfigValue,
   createMissingSources: boolean,
 ) {
-  const plan = compileMonitorPlan(providers, kind, config);
+  const plan = await resolveMonitorPlan(client, providers, kind, config);
 
   const previous = await client.query<{ collection_source_id: string; next_due_at: Date | null }>(
     "DELETE FROM intel_monitor_source WHERE monitor_id=$1 RETURNING collection_source_id, next_due_at", [monitorId],
@@ -185,16 +222,18 @@ export async function provisionMonitorSources(
 
   for (const spec of plan.specs) {
     const input = { ...spec.sourceInput, schedule: { enabled: false, pageSize: 50, maxPages: 1 } };
-    const cs = createMissingSources
-      ? await ensureManagedSource(client, providers, input)
+    const cs = config.sourceId
+      ? (createMissingSources ? await bindSourceForMonitor(client, config.sourceId) : (await listSourcesByIds(client,[config.sourceId]))[0])
+      : createMissingSources ? await ensureManagedSource(client, providers, input)
       : await findManagedSource(client, input, input.target);
     if (!cs) continue;
     affectedSourceIds.push(cs.id);
     await client.query(
-      `INSERT INTO intel_monitor_source(monitor_id, collection_source_id, role, target_label, next_due_at)
-       VALUES($1, $2, $3, $4, $5)
-       ON CONFLICT (monitor_id, collection_source_id) DO UPDATE SET role=EXCLUDED.role, target_label=EXCLUDED.target_label`,
-      [monitorId, cs.id, spec.role, spec.targetLabel, previousDue.get(cs.id) ?? null],
+      `INSERT INTO intel_monitor_source(monitor_id, collection_source_id, role, target_label, next_due_at, authorization_scope)
+       VALUES($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (monitor_id, collection_source_id) DO UPDATE SET role=EXCLUDED.role, target_label=EXCLUDED.target_label,
+         authorization_scope=EXCLUDED.authorization_scope`,
+      [monitorId, cs.id, spec.role, spec.targetLabel, previousDue.get(cs.id) ?? null, {target:spec.sourceInput.target,provider:spec.sourceInput.primaryProvider}],
     );
   }
 
@@ -229,7 +268,7 @@ export async function reconcileMonitorSources(client: PoolClient, affectedSource
        MIN(m.schedule_interval_hours) FILTER (WHERE m.id IS NOT NULL) * 3600 AS "cadenceSeconds"
      FROM (SELECT DISTINCT unnest($1::uuid[]) AS id) affected
      LEFT JOIN intel_monitor_source ms ON ms.collection_source_id=affected.id
-     LEFT JOIN intel_monitor m ON m.id=ms.monitor_id AND m.enabled
+     LEFT JOIN intel_monitor m ON m.id=ms.monitor_id AND m.enabled AND m.automatic_authorized
      GROUP BY affected.id`,
     [affectedSourceIds],
   );

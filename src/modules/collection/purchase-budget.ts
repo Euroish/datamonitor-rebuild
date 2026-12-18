@@ -1,6 +1,9 @@
 import type { Pool, PoolClient } from 'pg';
 import { providerCredentialVendor } from './provider-registry';
 import type { ContentProvider } from '../../connectors/shared/content-provider.interface';
+import type { Actor } from '../../../packages/contracts/src/access';
+import { fail } from '../../shared/errors';
+import { audit } from './sql';
 
 export type SpendWindow = { accountRemaining: string; pendingReserved: string; unit: string; fixed: string; resource: string };
 type Quote = { account: string; unit: string; maximum: string; batchId?: string; actorChargeMaximum?: string };
@@ -48,6 +51,21 @@ export async function purchaseAdmission(db: Pool | PoolClient, provider: string,
     quote.actorChargeMaximum = price.actor_charge_maximum;
   }
   return { quote, blocker: null, spend };
+}
+
+export async function authorizeMonitorPurchase(client: PoolClient, actor: Actor, monitorId: string, maximumUsd: string, providers: readonly ContentProvider[]) {
+  if (actor.clientKind !== 'browser' || actor.role === 'viewer') fail(403, 'Administrator browser approval required');
+  const admission=await purchaseAdmission(client,'kaix',51,{quoteNewBatch:true,lock:true,providers});
+  if(admission.blocker) fail(409,admission.blocker);
+  await client.query('SELECT id FROM source_purchase_batch WHERE id=$1 FOR UPDATE',[monitorId]);
+  const { rows: [valid] } = await client.query<{ ok: boolean }>(`SELECT $2::numeric>0 AND
+    COALESCE(sum(COALESCE(actual,reserved)),0)<=$2::numeric AS ok
+    FROM source_purchase_receipt WHERE purchase_batch_id=$1`, [monitorId, maximumUsd]);
+  if (!valid.ok) fail(422, 'Purchase ceiling must be positive and cover lifetime settled and reserved spend');
+  await client.query(`INSERT INTO source_purchase_batch(id,provider,limit_usd) VALUES($1,'kaix',$2)
+    ON CONFLICT(id) DO UPDATE SET limit_usd=EXCLUDED.limit_usd`, [monitorId, maximumUsd]);
+  await audit(client, actor, 'monitor.authorize_scheduled_purchase', monitorId);
+  return monitorId;
 }
 
 export async function recordPurchase(db: PoolClient, dispatchId: string, jobId: string, provider: string, quote: Quote) {

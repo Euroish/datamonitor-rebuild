@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { scopeKey } from './monitor-precompute';
 import type { Pool, PoolClient } from 'pg';
 import type { Actor } from '../../../packages/contracts/src/access';
 import type { Scope } from '../../../packages/contracts/src/analytics-scope';
@@ -16,8 +17,7 @@ import { fail } from '../../shared/errors';
 import { authorizedMonitorOwner, loadMonitor } from './sql';
 
 const GUEST='00000000-0000-0000-0000-000000000000';
-const scopeKey=(audience:string|null,kind:string,subject:string)=>createHash('sha256').update(JSON.stringify([audience,kind,subject])).digest('hex');
-type ScopeRow={key:string;audience_id:string|null;kind:'community'|'baseline30'|'monitor';subject:string;scope_json:Scope;priority:number;deep:boolean;revision:string;acl_revision:string;seeded:boolean;light_refreshed_at:Date|null;analysis_refreshed_at:Date|null};
+type ScopeRow={key:string;audience_id:string|null;kind:'community'|'baseline30'|'monitor';subject:string;scope_json:Scope;priority:number;deep:boolean;revision:string;acl_revision:string;seeded:boolean;light_refreshed_at:Date|null;analysis_refreshed_at:Date|null;analysis_data_revision:string|null};
 export type PrecomputedAnalysisBuilder=(pool:Pool,actor:Actor,scope:Scope,key:string,signal?:AbortSignal)=>Promise<{publish(db:PoolClient):Promise<unknown[]>}>;
 const actorFor=async(db:Pool|PoolClient,id:string|null):Promise<Actor>=>{
   const user=id?await getUserRoleStatus(db,id):null;
@@ -104,7 +104,7 @@ export async function refreshPrecomputedScope(pool:Pool,key:string,buildAnalysis
   }
   if(!row.seeded||String(row.acl_revision)!==acl)await transaction(pool,db=>seedDirty(db,row,acl));
   await refreshBuckets(pool,row,actor,abort);
-  const now=new Date(),deep=row.deep&&buildAnalysis&&(!row.analysis_refreshed_at||now.getTime()-row.analysis_refreshed_at.getTime()>=15*60000);
+  const now=new Date(),deep=row.deep&&buildAnalysis&&(!row.analysis_refreshed_at||now.getTime()-row.analysis_refreshed_at.getTime()>=(String(row.analysis_data_revision)!==String(row.revision)?60000:15*60000));
   const responses:Array<{days:number;response:Record<string,unknown>;analysis?:Awaited<ReturnType<PrecomputedAnalysisBuilder>>}>=[];
   for(const days of [7,30,90]){
     abort?.throwIfAborted();
@@ -147,7 +147,8 @@ export async function refreshPrecomputedScope(pool:Pool,key:string,buildAnalysis
       }
       await db.query(`INSERT INTO intel_insight_snapshot(scope_key,window_days,revision,acl_revision,generated_at,response_json) VALUES($1,$2,$3,$4,$5,$6)
         ON CONFLICT(scope_key,window_days) DO UPDATE SET revision=EXCLUDED.revision,acl_revision=EXCLUDED.acl_revision,generated_at=EXCLUDED.generated_at,response_json=EXCLUDED.response_json`,[key,item.days,row.revision,acl,now,item.response]);}
-    await db.query(`UPDATE intel_precompute_scope SET light_refreshed_at=$2,analysis_refreshed_at=CASE WHEN $3 THEN $2 WHEN $4 THEN NULL ELSE analysis_refreshed_at END,error_code=NULL,retry_at=NULL WHERE key=$1`,[key,now,Boolean(deep),missingAnalysis]);
+    await db.query(`UPDATE intel_precompute_scope SET light_refreshed_at=$2,analysis_refreshed_at=CASE WHEN $3 THEN $2 WHEN $4 THEN NULL ELSE analysis_refreshed_at END,
+      analysis_data_revision=CASE WHEN $3 THEN revision WHEN $4 THEN NULL ELSE analysis_data_revision END,error_code=NULL,retry_at=NULL WHERE key=$1`,[key,now,Boolean(deep),missingAnalysis]);
   });
 }
 
@@ -158,7 +159,8 @@ export async function nextPrecomputedScope(pool:Pool,turn:'light'|'analysis'|'ta
         OR EXISTS(SELECT 1 FROM intel_rollup_dirty d WHERE d.scope_key=s.key)
         OR light_refreshed_at IS NULL
         OR light_refreshed_at<now()-CASE WHEN priority<3 THEN interval '5 minutes' ELSE interval '24 hours' END) needs_light,
-      (deep AND (analysis_refreshed_at IS NULL OR analysis_refreshed_at<now()-interval '15 minutes')) needs_analysis
+      (deep AND (analysis_refreshed_at IS NULL OR analysis_refreshed_at<now()-interval '15 minutes'
+        OR (analysis_data_revision IS DISTINCT FROM revision AND analysis_refreshed_at<now()-interval '1 minute'))) needs_analysis
     FROM intel_precompute_scope s WHERE (retry_at IS NULL OR retry_at<now()) AND (
       (s.audience_id IS NULL AND (s.kind='baseline30' OR (s.kind='community' AND s.subject=ANY($2::text[])))) OR
       (s.kind='monitor' AND EXISTS (SELECT 1 FROM intel_monitor m WHERE m.id::text=s.subject AND m.owner_user_id=s.audience_id AND m.enabled)))
