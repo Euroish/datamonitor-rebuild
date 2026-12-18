@@ -9,6 +9,17 @@ import { useAuthSession } from "@/app/AuthSessionProvider";
 import { monitorBlocker } from "./parseMonitorPrompt";
 
 const root = "/intelligence/monitors";
+const reasons:Record<string,string> = {
+  schedule_confirmation_required:"旧计划待确认，确认后才会自动采集",
+  schedule_disabled:"已停止定时派发",worker_offline:"采集服务离线",automatic_disabled:"自动采集已关闭",
+  owner_inactive:"任务所属账号暂停使用",no_sources:"还没有绑定来源",source_not_pull:"来源不支持定时拉取",
+  source_schedule_disabled:"来源尚未启用定时拉取",unresolved_purchase:"上次采购待对账",
+  provider_disabled:"采集渠道已关闭",provider_budget_wait:"等待渠道额度或限流恢复",
+  monitor_daily_budget_exhausted:"当日追踪额度不足",system_daily_budget_exhausted:"系统当日额度不足",
+  owner_policy_revoked:"账号权限已变更，请重新核对授权",purchase_authorization_required:"等待定时采购授权",
+  purchase_budget_exhausted:"本次采购授权额度不足",account_budget_exhausted:"采购账户额度不足",
+  tariff_required:"请先设置渠道价格",source_paused:"来源已暂停",source_archived:"来源已归档",
+};
 const time = (s:string|null)=>s ? s.slice(5,16).replace("T"," ") : "—";
 function active(d:MonitorSyncDto) {
   return d.activeJobs.running+d.activeJobs.queued+d.activeJobs.retrying;
@@ -106,12 +117,13 @@ export function SyncStrip({monitor,kaix,onData}:{monitor:IntelMonitorDto;kaix?:b
     </div>
     <div className="sync-times">
       <span>定时成功 {time(d.lastScheduledSuccessAt)}</span>
-      <span>最新收录 {time(d.lastNewContentAt)}</span>
+      <span>定时新增 {time(d.lastNewContentAt)}</span>
+      {d.lastRevisionAt && <span>定时修订 {time(d.lastRevisionAt)}</span>}
       {d.enabled && <span>下次计划 {time(d.nextDueAt)}</span>}
       <span>分析 · {({ready:"已更新",pending:"计算中",failed:"失败",not_requested:"尚未生成"})[d.analysis.state]} {time(d.analysis.updatedAt)}</span>
       <span>UTC</span>
     </div>
-    {!!d.blockers.length && <p className="sync-block">{[...new Set(d.blockers.map(b=>monitorBlocker(b.message)))].join(" · ")}</p>}
+    {!!d.blockers.length && <p className="sync-block">{[...new Set(d.blockers.map(b=>reasons[b.code] ?? monitorBlocker(b.message)))].join(" · ")}</p>}
     {d.enabled && d.blockers.some(b=>b.code==="schedule_confirmation_required") ?
       <ConfirmSchedule key={monitor.revision} monitor={monitor}/> :
       kaix && d.enabled && <details><summary>{d.scheduleAuthorization ?
