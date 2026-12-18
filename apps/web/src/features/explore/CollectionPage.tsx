@@ -13,7 +13,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { parseBackfillTarget } from "@/features/monitors/parseMonitorPrompt";
 import type { CollectionSource, SourceCoverage } from "@contracts/collection";
-import { KAIX_COMMENT_BATCH_SIZE, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE, KAIX_MAX_POSTS } from "@contracts/collection-budget";
+import { collectionBatchLimit, KAIX_COMMENT_BATCH_SIZE, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE, KAIX_MAX_POSTS } from "@contracts/collection-budget";
 import { apiRequest, ApiError } from "@/api/client";
 import { pricePlan, startExploration, canExplore, QuoteChanged, QuoteActions } from "./CollectionQuote";
 import { Receipt } from "./CollectionReceipt";
@@ -228,7 +228,7 @@ function PlanForm({
         ? source.target.type === "post"
           ? 50
           : 100
-        : canSample ? KAIX_MAX_POSTS : 10000,
+        : canSample ? KAIX_MAX_POSTS : collectionBatchLimit(source?.primaryProvider ?? (social==="x" ? "twitterapis" : undefined),targetType),
   );
   const large = canSample && allowance.bypassPlanLimits;
   const defaultPosts = large ? KAIX_LARGE_SAMPLE.posts : allowance.bypassPlanLimits ? cap : 100;

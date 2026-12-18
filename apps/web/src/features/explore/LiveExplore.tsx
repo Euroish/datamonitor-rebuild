@@ -12,7 +12,7 @@ import { Receipt } from "./CollectionReceipt";
 import { analysisWindows, collectionMessage, dateLabel, pending, type Job } from "./collectionModel";
 import { groupResearch, livePlan, liveScope } from "./discoveryScope";
 import { ReportComposer } from "./ReportComposer";
-import { KAIX_MAX_POSTS } from "@contracts/collection-budget";
+import { collectionBatchLimit, KAIX_MAX_POSTS } from "@contracts/collection-budget";
 import "./studio.css";
 
 type Scope = ReturnType<typeof liveScope>;
@@ -22,29 +22,32 @@ type Results = {
 };
 
 function LiveSearch({jobId}: {jobId: string | null}) {
-  const { isAuthenticated, authGeneration, openAuthPrompt } = useAuthSession();
+  const { user, isAuthenticated, authGeneration, openAuthPrompt } = useAuthSession();
   const [params,set] = useSearchParams();
   const [text, edit] = useState(jobId ? "" : params.get("q") || (params.get("community") ? "r/"+params.get("community") : ""));
   const [site, choose] = useState<"reddit"|"x"|"both">(params.get("platform") === "x" ? "x" : params.get("platform")==="both" ? "both" : "reddit");
   const platforms = site==="both" ? ["reddit","x"] as const : [site];
   const client = useQueryClient();
   const [days, period] = useState(["30","90","365"].includes(params.get("days") ?? "") ? Number(params.get("days")) : 7);
-  const [limit,size] = useState(10_000);
+  const privileged = user?.role==="owner" || user?.role==="admin";
+  const [redditLimit,setRedditLimit] = useState(privileged ? KAIX_MAX_POSTS : 5000);
+  const [xLimit,setXLimit] = useState(5000);
+  const limits = {reddit:redditLimit, x:xLimit};
   const [comments, sample] = useState(params.get("kind") === "comment");
-  const input = JSON.stringify([text.trim(),site,days,limit,comments]);
+  const input = JSON.stringify([text.trim(),site,days,redditLimit,xLimit,comments]);
   const [draft, prepare] = useState<{input:string;at:number}>();
   useEffect(() => {
     if (!text.trim() || !isAuthenticated) return;
     const timer = setTimeout(() => prepare({input,at:Date.now()}),450);
     return () => clearTimeout(timer);
   },[input,isAuthenticated,text]);
-  const community = site==="both" && livePlan(text,"reddit",days,limit,false,0).targetType==="community";
+  const community = site==="both" && livePlan(text,"reddit",days,redditLimit,false,0).targetType==="community";
   const enabled = !community && isAuthenticated && !!text.trim() && draft?.input === input;
   const quote = useQuery({
     queryKey:["live-quote",authGeneration,input,draft?.at],
     enabled, retry:false, gcTime:0, refetchOnWindowFocus:false, refetchOnReconnect:false,
     queryFn:() => Promise.all(platforms.map(platform =>
-      pricePlan(livePlan(text,platform,days,limit,comments,draft!.at),authGeneration))),
+      pricePlan(livePlan(text,platform,days,limits[platform],comments,draft!.at),authGeneration))),
   });
   const plans = enabled ? quote.data : undefined;
   const start = useMutation({
@@ -72,8 +75,6 @@ function LiveSearch({jobId}: {jobId: string | null}) {
     return () => clearTimeout(timer);
   },[plans,input,busy,start.isError]);
   const executable = plans?.every(canExplore) && !quote.isFetching;
-  const cost = plans?.flatMap(({data:{purchase}},i)=>purchase ?
-    [(platforms[i]==="x"?"X":"Reddit")+" "+Number(purchase.maximum)+" "+purchase.unit] : []).join(" + ");
   const failed = start.error;
   const expired = failed instanceof QuoteChanged || (failed instanceof ApiError && failed.status === 409);
   const fresh = () => { start.reset(); prepare({input,at:Date.now()}); };
@@ -106,13 +107,17 @@ function LiveSearch({jobId}: {jobId: string | null}) {
         </div>
         <div className="discovery-controls">
           {(["both","reddit","x"] as const).map(s => <button key={s} type="button" aria-pressed={site===s}
-            onClick={()=>{choose(s); if(s!=="reddit" && limit>10000) size(10000);}}>{s==="both"?"Reddit + X":s==="x"?"X":"Reddit"}</button>)}
+            onClick={()=>choose(s)}>{s==="both"?"Reddit + X":s==="x"?"X":"Reddit"}</button>)}
           <select aria-label="采集范围" value={days} onChange={e=>period(Number(e.target.value))}>
             {[7,30,90,365].map(d=><option key={d} value={d}>{d===365?"过去一年":"近 "+d+" 天"}</option>)}
           </select>
-          <label>{site==="both"?"每个平台":"采集上限"} <select value={limit} onChange={e=>size(Number(e.target.value))}>
-            {[100,500,1000,2500,5000,10000,...(site==="reddit"?[KAIX_MAX_POSTS]:[])].map(n=><option key={n} value={n}>{n.toLocaleString()} 帖</option>)}
-          </select></label>
+          {platforms.map(platform=><label key={platform}>
+            {platform==="x"?"X":"Reddit"} 上限
+            <select value={limits[platform]} onChange={e=>(platform==="x"?setXLimit:setRedditLimit)(Number(e.target.value))}>
+              {[100,250,500,1000,2500,5000,10000,...(privileged?[25000,platform==="x"?collectionBatchLimit("twitterapis"):KAIX_MAX_POSTS]:[])].map(n=>
+                <option key={n} value={n}>{n.toLocaleString()} 帖</option>)}
+            </select>
+          </label>)}
           {site!=="x" && <label><input type="checkbox" checked={comments} onChange={e=>sample(e.target.checked)}/> Reddit 评论 · 25 串 × 30 条</label>}
         </div>
       </fieldset>
@@ -122,11 +127,24 @@ function LiveSearch({jobId}: {jobId: string | null}) {
         <Link to="/collect?tab=jobs">提交结果待核对 · 查看任务</Link> :
         quote.isError ? <button className="underline" onClick={fresh}>核价失败 · 重试</button> :
         plans ? <>
-          {cost && <strong className="mr-3 text-[var(--color-ink)]">最高费用 {cost}</strong>}
-          {plans.map((p,i)=><span className="mr-3" key={platforms[i]}>{platforms[i]==="x"?"X":"Reddit"} · {canExplore(p) ?
-            "最多 "+p.data.estimate.requests+" 次请求" : p.data.blockers.map(collectionMessage).join(" · ") || "当前不可采集"}</span>)}
-          {executable ? <span>{dateLabel(plans[0]!.body.from!)} 至 {dateLabel(plans[0]!.body.to!)} · 实际覆盖取决于上游返回</span> :
-            <Link className="underline" to="/collect" state={{term:text,platform:site==="both"?"":site,days}}>调整方案</Link>}
+          <div className="live-prices">
+            {plans.map((p,i)=>{
+              const platform=platforms[i]!;
+              const {purchase,estimate,blockers,limits:budget}=p.data;
+              const ok=canExplore(p);
+              return <div key={platform} data-blocked={!ok}>
+                <strong>{platform==="x"?"X":"Reddit"} · {p.body.limit.toLocaleString()} 帖</strong>
+                <span>最多 {estimate.requests} 次请求</span>
+                {purchase && <strong>最高 {Number(purchase.maximum)} {purchase.unit}</strong>}
+                {!ok && <span>{blockers.map(collectionMessage).join(" · ") || "当前不可采集"}</span>}
+                {!ok && budget?.accountRemaining!=null && <span>可用 {Number(budget.accountRemaining)} {budget.unit} · 待结 {Number(budget.pendingReserved ?? 0)} {budget.unit}</span>}
+                {!ok && platform==="x" && xLimit>100 && <button className="underline" type="button" disabled={busy}
+                  onClick={()=>setXLimit(xLimit>5000?5000:xLimit>1000?1000:100)}>降低 X 数量并重新核价</button>}
+                {!ok && <Link className="underline" to="/collect" state={{term:text,platform,days}}>调整方案</Link>}
+              </div>;
+            })}
+          </div>
+          <span>{dateLabel(plans[0]!.body.from!)} 至 {dateLabel(plans[0]!.body.to!)} · 按平台分别计费，实际覆盖取决于上游返回</span>
         </> : <>输入后自动报价 · 同关键词归入一项研究，各平台分别计费</>}
       {jobId && <Link className="ml-3 underline" to="/explore">返回研究首页</Link>}
     </div>
@@ -208,7 +226,7 @@ export function LiveExplore({overview:Overview,originals:Originals}:Results) {
   }
   return <main className="discovery research-studio">
     <div className="discovery-inner">
-      <LiveSearch key={JSON.stringify([authGeneration,id,params.get("q"),params.get("community"),params.get("platform"),params.get("days")])} jobId={id}/>
+      <LiveSearch key={JSON.stringify([authGeneration,isAuthenticated,id,params.get("q"),params.get("community"),params.get("platform"),params.get("days")])} jobId={id}/>
       {params.has("unconfirmed") && <p role="alert">{params.get("unconfirmed")==="x"?"X":"Reddit"} 提交未确认，请先<Link className="underline" to="/collect?tab=jobs">核对任务记录</Link>，避免重复扣费。</p>}
       {isAuthenticated && jobs.isError && <button onClick={()=>void jobs.refetch()}>读取任务失败 · 重试</button>}
       {researchId && related.isError && <button onClick={()=>void related.refetch()}>合并研究读取失败 · 重试</button>}
