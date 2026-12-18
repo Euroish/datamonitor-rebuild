@@ -139,7 +139,9 @@ export async function jobRoutes(
            AND j.purpose='collect' AND j.operation='radar' AND NOT j.request_json ? 'projectId'
            AND p.code IN ('reddit','x')
            THEN COALESCE(j.request_json->>'researchKeyword',
-             CASE WHEN cs.target->>'type'='search' AND j.request_json#>>'{approval,sourceRevision}'=cs.revision::text
+             CASE WHEN cs.target->>'type'='search' AND
+               (j.request_json#>>'{approval,sourceRevision}'=cs.revision::text OR
+                (cs.revision=1 AND NOT j.request_json ? 'approval'))
                THEN cs.target->>'query' END)
          END AS keyword) research
        CROSS JOIN LATERAL (SELECT encode(sha256(convert_to(

@@ -212,6 +212,13 @@ test("tier limits (free=5000, pro=10000, admin Kaix=50000/500 comments), X multi
   const related = await recent("&researchId=" + researchId);
   assert.deepEqual(related.map((job:{platform:string})=>job.platform).sort(), ["reddit","x"]);
 
+  // Old X receipts predate the snapshot. Never infer a keyword after a revision.
+  const legacy = related.find((job:{platform:string})=>job.platform==="x");
+  await db.pool.query("UPDATE source_collection_job SET request_json=request_json-'researchKeyword' WHERE id=$1",[legacy.id]);
+  assert.equal((await recent("&researchId=" + researchId)).length, 2);
+  await db.pool.query("UPDATE collection_source SET revision=revision+1 WHERE id=$1",[legacy.sourceId]);
+  assert.equal((await recent("&researchId=" + researchId)).length, 1);
+
   // 5. Verify plan defaults after quota migration 092
   const plans = (await db.pool.query("SELECT plan_tier, max_batch_limit FROM plan_collection_policy ORDER BY plan_tier")).rows;
   assert.deepEqual(plans, [
