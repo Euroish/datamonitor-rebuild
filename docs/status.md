@@ -1,5 +1,7 @@
 # 生产快照 · 2026-12-18 UTC
 
+11:29 UTC，生产 Web、API、单 Worker 已切换到 `main-e9afcf6`。仅应用迁移 111，TwitterAPIs 日预算按授权调整至 10 USD，保留待结预留。研究工作台分别设置 Reddit 和 X 数量及报价，管理员和 Owner 的 TwitterAPIs 手动采集上限为 50,000 条。迁移台账、在途和费用指纹核验通过，ready/health 200，匿名来源覆盖 401。未发起真实付费验收。
+
 11:20 UTC，生产 Web、API、单 Worker 已切换到 `main-47fc2c2`。仅应用迁移 110，管理员和 Owner 的 Kaix 社区及关键词单批申请上限为 50,000 帖。按本次指示未新增数据库备份。迁移台账、在途和费用指纹一致，ready/health 200，匿名来源覆盖 401。公网 /feed、/collect、/explore 和旧采集入口返回候选页面。未执行真实付费采集。
 
 08:17 UTC，生产已切换到 `main-22465c2`。Web、API 和单 Worker 沿用迁移 109。备份 1,355,351,960 字节，SHA-256、迁移账本、在途和费用指纹通过。ready/health 200，匿名来源覆盖 401。
