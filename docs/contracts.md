@@ -6,20 +6,20 @@
 
 - 分析运行入口使用 browserOnly。GET /analytics/modules 返回七模块 schema、方法版本与预算。POST /analytics/runs 接收 Scope、modules、coverage、sampling 和可选 inputSnapshotId，要求 Idempotency-Key。
 - GET /analytics/runs、/:id、/:id/results 提供主体列表、逐模块状态与结果。POST /:id/cancel 保留成功模块；POST /:id/retry 选择失败或取消模块，复用冻结输入。状态支持 partial。
-- 模块为 trends、facets、topics、sentiment、pain_points、comparison、evidence。统计覆盖完整 Scope；文本结果标明实际样本。
+- 模块为 trends、facets、topics、sentiment、pain_points、comparison、evidence。统计覆盖完整 Scope；文本返回覆盖模式、完整总体与实际输入数。all 使用所有获准匹配记录及完整正文，topics/sentiment/pain_points/evidence 消费同一冻结清单。
 - pain_points.clusters 按意图内的词项相似度聚类，返回簇 ID、标签、原始/去重内容数、作者、社区、词项与 MMR 代表句。minClusterSize 约束簇内去重内容数；groupByCommunity 开启后各平台社区分别聚类。expectation/constraint/alternative 为原句 TextReference 或 null。
 - sentiment.stance 采用 target_clause_lexicon，只评分显式包含目标的分句。同一内容同一目标有正负分句时标为 mixed。两个模块使用新方法版本隔离旧缓存。证据引用带 runId/resultId/moduleId/nodeId；GET /analytics/evidence 的 ref 参数使用该对象的 JSON 字符串。
 - GET /analytics/runs/:id/export?format=json|markdown 流式导出所选结果与冻结原文，末尾保留完整标记。证据读重验权限与投影，并返回获准父上下文和已存高分评论。
 - POST /analytics/query 支持 execution=async；auto 的派生过滤交给 Worker。instant 在特征缺失时返回 feature_pending。classificationVersion 为 bilingual-clauses-need-v1。
 - 主题使用 scikit-learn 1.7.2。numTopics=2..12、maxVocab=50..1500、phraseLength=1..3；solver 回执包含实际迭代、收敛与请求上界。
-- coverage=all 保持 10k/16MiB/单文档 256KiB。sampled 默认 5k，可选 20..20k。inputSnapshotId 固定 Scope、覆盖和抽样；已有 SQL 结果保留原 asOf，更换 SQL 参数时使用版本相同的存量。
+- 新建 `/analytics/runs` 默认 coverage=all，完整清单无记录数采样上限；按 500 条分块水合，输入预算 64MiB、单文档 256KiB，超限显式失败 `all_input_budget_exceeded`。sampled 须显式选择，默认 5k、可选 20..20k、16MiB，正文投影前 4,000 字符；sampling 参数要求 coverage=sampled。all 的 Boolean 文本条件读取完整存储正文；主题遍历完整文本，maxVocab=1500 是词表上限。模块返回 mode/totalScopedCount/selectedCount/fullText/complete；all 证据 total 为完整节点总体、coverage=complete_scope，limit 只控制当前页。inputSnapshotId 固定 Scope、覆盖和抽样；已有 SQL 结果保留原 asOf，更换 SQL 参数时使用版本相同的存量。
 
 ## 范围与即时查询
 
 - 研究任务增加 failureCode。发布前锁外重验；状态仅验证到期与范围授权，结果和证据读重验输入。
 - Scope 定义位于 packages/contracts/src/analytics-scope.ts。统一授权全库、baseline30、monitor/project、来源/批次、社区、平台、作者、Boolean 表达式及 UTC 窗口。显式空数组为空选。
 - POST /v1/analytics/query 使用 browserOnly。接受 Scope、dimensions、metrics=['count']、limit 和 execution=auto/instant/async。即时结果返回 scopeKey、resolvedScope、绝对 window、snapshotAt、版本、精确计数和分面。当前 dimensions 支持 platform/community/kind/language/author/domain。
-- Scope 预设为 7d/30d/90d；自定义跨度最多 90 天。Boolean 表达式最多 64 叶节点、8 层。
+- Scope 预设为 7d/30d/90d；instant 与 sampled 自定义跨度最多 90 天。异步 all 的明确绝对窗可从 Reddit 建站日 2005-06-23 起，要求 community、batchIds、sourceIds、monitorIds 或 projectId 至少一个范围；community 可与 kinds 交集，已购 batchIds 同样支持长窗。Boolean 表达式最多 64 叶节点、8 层。
 - 内容检索和分面共用 Boolean、作者、域名、独立原生指标及时间谓词。collected 采用获准 discovery 的首次发现时间。
 - 情绪/意图过滤要求 classificationVersion。即时查询在特征缺失时返回 409 feature_pending；异步运行先补齐特征。
 
@@ -211,7 +211,7 @@ Kaix 分阶段采购在评论页派发前取消时，原采购 Machine Key 或�
 - Scope 支持 30 社区集合、任意社区、monitor、平台、来源、批次、作者和关键词。
 - 用户可组合内容类型、原生指标门槛、语言、情绪、意图和外链域名。
 - 同维度取并集。跨维度取交集。来源和批次在同一获准 discovery 上生效。
-- 时间支持 7/30/90 天与自定义起止。单次跨度最多 90 天。
+- 时间支持 7/30/90 天与自定义起止。instant/sample 跨度最多 90 天；异步 all 在明确社区、批次、来源、监测或项目下支持从 2005-06-23 起的绝对长窗。
 - 用户可选已保留的历史时段。服务端返回绝对边界、UTC 和 timeBasis。
 - 情绪与意图筛选绑定 classificationVersion。特征缺失返回覆盖状态或进入异步运行。
 

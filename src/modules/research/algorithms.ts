@@ -178,6 +178,7 @@ export async function runTopicDiscoveryTask(
     numTopics?: number;
     maxVocab?: number;
     phraseLength?: number;
+    maxTokensPerDoc?: number;
     lang?: "zh" | "en";
     signal?: AbortSignal;
     onProgress?: (pct: number, stage: string) => void | Promise<void>;
@@ -214,7 +215,7 @@ export async function runTopicDiscoveryTask(
   const docTermCounts: Array<Map<string, number>> = [];
   for (let i = 0; i < D; i++) {
     if (options.signal?.aborted) throw new Error("Task cancelled");
-    const clauses = tokenizeClauses([docs[i].title, docs[i].text].filter(Boolean).join(" "));
+    const clauses = tokenizeClauses([docs[i].title, docs[i].text].filter(Boolean).join(" "),{maxTokensPerDoc:options.maxTokensPerDoc});
     const toks = clauses.flatMap(clause => clause.flatMap((_,at) => Array.from({length:Math.min(options.phraseLength ?? 1,clause.length-at)},(_,n)=>clause.slice(at,at+n+1).join(" "))));
     const cMap = new Map<string, number>();
     for (const tok of toks) cMap.set(tok, (cMap.get(tok) ?? 0) + 1);

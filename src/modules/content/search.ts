@@ -73,6 +73,7 @@ function buildTextPredicate(
   raw: string,
   searchScope: Filter["searchScope"],
   bind: (value: unknown) => string,
+  fullText = false,
 ) {
   const term = normalizePublicSearchText(raw);
   if (!term || /[\u0000-\u001f]/u.test(term)) {
@@ -81,6 +82,10 @@ function buildTextPredicate(
   const pair = term.match(/[\p{L}\p{N}]{2}/u)?.[0];
   if (!pair) fail(422, "Search terms need at least two consecutive letters or digits");
   const pattern = bind(`%${escapeLike(term)}%`);
+  if(fullText) {
+    const fields=searchScope==='title'?['c.title']:searchScope==='text'?['c.body_text']:['c.title','c.body_text'];
+    return '('+fields.map(field=>`lower(regexp_replace(normalize(COALESCE(${field},''),NFKC),'[[:space:]]+',' ','g')) LIKE ${pattern}`).join(' OR ')+')';
+  }
   const phrase = `doc.search_text LIKE ${pattern}`;
   const bigram = /[\p{L}\p{N}]{3}/u.test(term)
     ? null
@@ -95,7 +100,7 @@ function buildTextPredicate(
   return selected ? `(${candidate} AND ${selected} LIKE ${pattern})` : candidate;
 }
 
-export function compileQueryExpression(node: QueryExpression, bind: (value: unknown) => string): string {
+export function compileQueryExpression(node: QueryExpression, bind: (value: unknown) => string, fullText = false): string {
   let leaves = 0;
   const compile = (n: QueryExpression, depth: number): string => {
     if (depth > 8) fail(422, "Query expression exceeds 8 levels");
@@ -107,7 +112,7 @@ export function compileQueryExpression(node: QueryExpression, bind: (value: unkn
     if (++leaves > 64) fail(422, "Query expression exceeds 64 leaves");
     const fields = n.fields ?? ["title", "body"];
     if (!fields.length) fail(422, "Query expression requires fields");
-    return `(${fields.map(field => buildTextPredicate(n.value, field === "title" ? "title" : "text", bind)).join(" OR ")})`;
+    return `(${fields.map(field => buildTextPredicate(n.value, field === "title" ? "title" : "text", bind, fullText)).join(" OR ")})`;
   };
   return compile(node, 1);
 }
@@ -138,6 +143,7 @@ function applyScopeFilter(
   bind: (value: unknown) => string,
   discoveryExpr: string,
   where: string[],
+  fullText = false,
 ): boolean {
   let needsSearchDocument = false;
   if (filter.platform) where.push(`p.code=${bind(filter.platform)}`);
@@ -165,13 +171,13 @@ function applyScopeFilter(
     fail(422, "from must precede to");
   }
   const pred = (raw: string) => {
-    needsSearchDocument = true;
-    return buildTextPredicate(raw, filter.searchScope, bind);
+    if(!fullText) needsSearchDocument = true;
+    return buildTextPredicate(raw, filter.searchScope, bind, fullText);
   };
   if (filter.query) where.push(pred(filter.query));
   if (filter.expression) {
-    needsSearchDocument = true;
-    where.push(compileQueryExpression(filter.expression, bind));
+    if(!fullText) needsSearchDocument = true;
+    where.push(compileQueryExpression(filter.expression, bind, fullText));
   }
   if (filter.domains) where.push(`c.external_domain=ANY(${bind(filter.domains)}::text[])`);
   if (filter.authors) where.push(`(${filter.authors.length ? filter.authors.map(author => {
@@ -198,6 +204,7 @@ export function compileContentFilter(
   projectFilter: Filter = {},
   pullOnly = false,
   batchMembership?: BatchMembership,
+  fullText = false,
 ) {
   const values: unknown[] = [];
   const bind = (value: unknown) => {
@@ -230,7 +237,7 @@ export function compileContentFilter(
         batchConds.push(`(b.visibility='shared' OR b.created_by_user_id=${bind(actor.userId ?? null)}::uuid)`);
       }
       discovery.push(
-        `d.content_id IN (SELECT i.content_id FROM collection_batch_item i JOIN collection_batch b ON b.id=i.batch_id WHERE ${batchConds.join(" AND ")})`,
+        `EXISTS (SELECT 1 FROM collection_batch_item i JOIN collection_batch b ON b.id=i.batch_id WHERE i.content_id=d.content_id AND ${batchConds.join(" AND ")})`,
       );
     }
     if (scope.sourceGroup) discovery.push(`cs.source_group=${bind(scope.sourceGroup)}`);
@@ -238,11 +245,13 @@ export function compileContentFilter(
   }
   const discoveryExpr = discovery.join(" AND ");
   const where = [
-    `EXISTS(SELECT 1 FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id WHERE ${discoveryExpr})`,
+    // Keep complete-manifest authorization parameterized by the current content
+    // PK: flattening a large batch into a nested-loop semi-join repeats the batch.
+    `EXISTS(SELECT 1 FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id WHERE ${discoveryExpr}${fullText?' OFFSET 0':''})`,
   ];
   let needsSearchDocument = false;
   for (const filter of [projectFilter, requestFilter]) {
-    if (applyScopeFilter(filter, bind, discoveryExpr, where)) needsSearchDocument = true;
+    if (applyScopeFilter(filter, bind, discoveryExpr, where, fullText)) needsSearchDocument = true;
   }
   const firstSeenExpression = `(SELECT MIN(d.first_fetched_at) FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id WHERE ${discoveryExpr})`;
   const timeBasis = requestFilter.timeBasis ?? projectFilter.timeBasis;
@@ -331,13 +340,15 @@ export function pageObservations(
     ) o ON o.content_id=c.id ORDER BY ${orderBy}`;
 }
 
+export function contentCandidateTables(candidateIds: string, needsSearchDocument: boolean) {
+  // Keep the PK lookup parameterized by the bounded candidate set; outer
+  // predicates still enforce the original discovery/batch ACL.
+  return `${candidateIds} candidate CROSS JOIN LATERAL (
+    SELECT * FROM content WHERE id=candidate.id OFFSET 0
+  ) c JOIN source p ON p.id=c.source_id${needsSearchDocument ? ' LEFT JOIN public_content_search_document doc ON doc.content_id=c.id' : ''}`;
+}
 export function matchingNodes(compiled: ReturnType<typeof compileContentFilter>, threadAware: boolean, candidateIds?: string) {
-  // OFFSET 0 keeps the PK lookup parameterized by the bounded candidate set;
-  // the outer predicates still enforce the original discovery/batch ACL.
-  const tables = candidateIds
-    ? `${candidateIds} candidate CROSS JOIN LATERAL (
-        SELECT * FROM content WHERE id=candidate.id OFFSET 0
-      ) c JOIN source p ON p.id=c.source_id${compiled.needsSearchDocument ? ' LEFT JOIN public_content_search_document doc ON doc.content_id=c.id' : ''}`
+  const tables = candidateIds ? contentCandidateTables(candidateIds,compiled.needsSearchDocument)
     : compiled.needsSearchDocument ? contentTables : contentSourceTables;
   return `SELECT c.id,${compiled.timeExpression} AS created_at_source,c.kind,p.code AS platform,
       ${threadAware ? "COALESCE(root.id,c.id) AS anchor_id,root.id IS NULL AND ref.value IS NOT NULL AS context_missing" : "c.id AS anchor_id,FALSE AS context_missing"}

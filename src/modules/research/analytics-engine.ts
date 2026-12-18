@@ -11,7 +11,7 @@ import { clauses, sentences, documentReference, type AnalyticsDocument } from ".
 export { documentReference, type AnalyticsDocument } from "./analytics-text";
 
 export const MODULE_ORDER: ModuleId[] = ["trends", "facets", "topics", "sentiment", "pain_points", "comparison", "evidence"];
-export const MODULE_METHODS: Record<ModuleId, string> = { trends: "sql-count-mad-v1", facets: "sql-facets-v1", topics: TOPIC_ALGO_VERSION,
+export const MODULE_METHODS: Record<ModuleId, string> = { trends: "sql-count-mad-v1", facets: "sql-facets-v1", topics: TOPIC_ALGO_VERSION+'-fulltext-v3',
   sentiment: SENTIMENT_ALGO_VERSION+"-clause-stance-v2", pain_points: PAIN_METHOD, comparison: "literal-cooccurrence-v1", evidence: "utf16-projection-v1" };
 export type ModuleOutput = { data: Record<string, unknown>; nodes: Record<string, TextReference[]>; assignments?: Array<{ contentId: string; sentimentLabel?: string; sentimentScore?: number; topicIndex?: number | null; topicScore?: number | null }> };
 function literal(text: string, aliases: string[]) { return new RegExp(literalPattern(aliases),"iu").test(text); }
@@ -22,7 +22,7 @@ export async function runCpuJob(job: { module: AnalyticsModule; documents: Analy
   const docs = documents.map(d => ({ id: d.id, platform: d.platform, title: d.title, text: d.body ?? "", bucket: d.ts?.slice(0,10) ?? null,
     targetKeys: d.community ? [{ key:d.community,label:d.community }] : [], engagementScore:d.engagement }));
   if (module.id === "topics") {
-    const result = await runTopicDiscoveryTask(docs, { ...module.parameters, lang:"en" });
+    const result = await runTopicDiscoveryTask(docs, { ...module.parameters, lang:"en", maxTokensPerDoc:Number.MAX_SAFE_INTEGER });
     for (const topic of result.summary.topics) nodes[`topic:${topic.topicIndex}`] = result.items.filter(i => i.topicIndex===topic.topicIndex)
       .map(i => documentReference(documentById.get(i.contentId)!));
     const trend = new Map<string,number>();
@@ -35,7 +35,8 @@ export async function runCpuJob(job: { module: AnalyticsModule; documents: Analy
   }
   if (module.id === "sentiment") {
     const selected = documents.filter(d=>!module.parameters.languages || module.parameters.languages.includes(d.language ?? "unknown"));
-    const result = await runSentimentAnalysisTask(docs.filter(d=>selected.some(s=>s.id===d.id)),{lang:"en"});
+    const selectedIds=new Set(selected.map(d=>d.id));
+    const result = await runSentimentAnalysisTask(docs.filter(d=>selectedIds.has(d.id)),{lang:"en"});
     for (const label of ["positive","negative","neutral","unclassified"]) nodes[`sentiment:${label}`] = result.items.filter(i=>i.sentimentLabel===label)
       .map(i=>documentReference(documentById.get(i.contentId)!));
     const stance = (module.parameters.stanceTargets ?? []).map(target => {
@@ -52,7 +53,7 @@ export async function runCpuJob(job: { module: AnalyticsModule; documents: Analy
     });
     const step=module.parameters.bucket==="6h"?21600000:86400000;
     const distribution=new Map<string,Record<string,number>>();
-    for(const item of result.items){const d=selected.find(d=>d.id===item.contentId)!;if(!d.ts)continue;
+    for(const item of result.items){const d=documentById.get(item.contentId)!;if(!d.ts)continue;
       const key=new Date(Math.floor(Date.parse(d.ts)/step)*step).toISOString();const point=distribution.get(key)??{};
       point[item.sentimentLabel!]=(point[item.sentimentLabel!]??0)+1;distribution.set(key,point);}
     return {data:{...result.summary,...job.exact,trend:[...distribution].sort(([a],[b])=>a.localeCompare(b)).map(([bucket,counts])=>({bucket,...counts})),stance,

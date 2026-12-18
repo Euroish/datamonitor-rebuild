@@ -4,8 +4,9 @@ import { canonical } from "./canonical";
 import { fail } from "./errors";
 
 export const BASELINE30 = "askhistorians books buyitforlife cooking diy economics education environment fitness frugal futurology gaming gardening health homeimprovement jobs movies music nutrition parenting personalfinance relationships science smallbusiness soccer space sports technology travel worldnews".split(" ");
+export const REDDIT_FOUNDED_AT='2005-06-23T00:00:00.000Z';
 const sorted = (values: string[]) => [...new Set(values)].sort();
-export function normalizeScope(input: Scope, principal: string, snapshotAt = new Date()) {
+export function normalizeScope(input: Scope, principal: string, snapshotAt = new Date(), execution: 'instant'|'async_all' = 'instant') {
   let leaves = 0;
   const expression = (node: QueryExpression, depth = 1): QueryExpression => {
     if (depth > 8) fail(422, "Query expression exceeds 8 levels");
@@ -35,7 +36,13 @@ export function normalizeScope(input: Scope, principal: string, snapshotAt = new
   const to = "preset" in input.window ? snapshotAt : new Date(input.window.to);
   const from = "preset" in input.window ? new Date(to.getTime() - Number(input.window.preset.slice(0, -1)) * 86_400_000) : new Date(input.window.from);
   const span = to.getTime() - from.getTime();
-  if (!Number.isFinite(span) || span <= 0 || span > 90 * 86_400_000) fail(422, "Scope window must be positive and at most 90 days");
+  if (!Number.isFinite(span) || span <= 0) fail(422,'Scope window must be positive');
+  if(execution==='instant' && span>90*86_400_000)fail(422,'Instant and sampled scope windows are at most 90 days');
+  if(span>90*86_400_000) {
+    if(!(input.batchIds?.length||input.sourceIds?.length||input.monitorIds?.length||input.projectId||input.communities?.length))
+      fail(422,'Long all-coverage windows require an explicit batch, source, monitor, project or community scope');
+    if(from.getTime()<Date.parse(REDDIT_FOUNDED_AT))fail(422,'Long all-coverage windows start on or after 2005-06-23');
+  }
   if (!("preset" in input.window)) scope.window = { from: from.toISOString(), to: to.toISOString() };
   return {
     scope,

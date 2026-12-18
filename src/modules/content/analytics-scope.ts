@@ -5,7 +5,7 @@ import type { Filter } from "../../../packages/contracts/src/content";
 import { textFeatureProjectionSql } from "./text-features";
 import { BASELINE30, normalizeScope } from "../../shared/analytics-scope";
 import { fail } from "../../shared/errors";
-import { compileContentFilter, contentSourceTables, contentTables, type BatchMembership } from "./search";
+import { compileContentFilter, contentSourceTables, contentTables, contentCandidateTables, type BatchMembership } from "./search";
 
 export type AnalyticsScopeAccess = {
   sourceIds?: string[];
@@ -16,8 +16,8 @@ export type AnalyticsScopeAccess = {
 };
 export type AnalyticsScopeResolver = (db: Pool | PoolClient, actor: Actor, scope: Scope) => Promise<AnalyticsScopeAccess>;
 
-export async function compileAnalyticsScope(db: Pool | PoolClient, actor: Actor, input: Scope, resolve: AnalyticsScopeResolver, snapshotAt = new Date(), options: { prepareFeatures?: boolean; projection?: string; checkFeatureCoverage?: boolean } = {}) {
-  const normalized = normalizeScope(input, actor.userId, snapshotAt);
+export async function compileAnalyticsScope(db: Pool | PoolClient, actor: Actor, input: Scope, resolve: AnalyticsScopeResolver, snapshotAt = new Date(), options: { prepareFeatures?: boolean; projection?: string; checkFeatureCoverage?: boolean; coverageAll?: boolean } = {}) {
+  const normalized = normalizeScope(input, actor.userId, snapshotAt, options.coverageAll?'async_all':'instant');
   const { scope, resolvedWindow } = normalized;
   if (scope.filters?.sentiment || scope.filters?.intents) {
     if (!scope.filters.classificationVersion) fail(422, "classificationVersion is required for derived filters");
@@ -33,9 +33,12 @@ export async function compileAnalyticsScope(db: Pool | PoolClient, actor: Actor,
     minScore: scope.filters?.minScore, minLikes: scope.filters?.minLikes,
     minNativeComments: scope.filters?.minNativeComments, metricMissing: scope.filters?.metricMissing,
   };
-  const compiled = compileContentFilter(actor, filter, access.sourceIds, access.filter, access.pullOnly, access.visibility);
-  const baseCte = `WITH scoped_content AS MATERIALIZED (
-    SELECT c.id FROM ${compiled.needsSearchDocument ? contentTables : contentSourceTables}
+  const compiled = compileContentFilter(actor, filter, access.sourceIds, access.filter, access.pullOnly, access.visibility, options.coverageAll);
+  const candidates=options.coverageAll && scope.batchIds?.length
+    ? `batch_candidates AS MATERIALIZED (SELECT DISTINCT content_id AS id FROM collection_batch_item WHERE batch_id=ANY($${compiled.values.indexOf(scope.batchIds)+1}::uuid[])), ` : '';
+  const tables=candidates?contentCandidateTables('batch_candidates',compiled.needsSearchDocument):compiled.needsSearchDocument?contentTables:contentSourceTables;
+  const baseCte = `WITH ${candidates}scoped_content AS MATERIALIZED (
+    SELECT c.id FROM ${tables}
     WHERE c.availability='available' AND ${compiled.text})`;
   const feature = scope.filters;
   if ((feature?.sentiment || feature?.intents) && !options.prepareFeatures) {
@@ -54,10 +57,10 @@ export async function compileAnalyticsScope(db: Pool | PoolClient, actor: Actor,
       compiled.text += ` AND EXISTS(SELECT 1 FROM content_text_feature f WHERE f.content_id=c.id AND ${predicates.join(" AND ")})`;
     }
   }
-  return { ...normalized, access, filter, compiled, baseCte,
-    cteSql: `WITH scoped_content AS MATERIALIZED (
+  return { ...normalized, access, filter, compiled, baseCte, coverageAll:options.coverageAll??false,
+    cteSql: `WITH ${candidates}scoped_content AS MATERIALIZED (
       SELECT ${options.projection ?? `c.id,p.code AS platform,c.kind,c.community_name,c.author_handle,c.source_id,c.external_domain,c.language,${compiled.timeExpression} AS ts,c.engagement_score,c.metric_score,c.metric_likes,c.metric_comments` }
-      FROM ${compiled.needsSearchDocument ? contentTables : contentSourceTables}
+      FROM ${tables}
       WHERE c.availability='available' AND ${compiled.text}
     )` };
 }
