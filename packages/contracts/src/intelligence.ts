@@ -64,6 +64,49 @@ export const MonitorPlanPreview = Type.Object({
   notes: Type.Array(Type.String()),
 });
 
+// Bind the exact exploration source/target; labels and monitor kind are resolved server-side.
+export const MonitorFromSourceBody = Type.Object({
+  sourceId: Id,
+  name: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
+  scheduleIntervalHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 168 })),
+  dailyItemBudget: Type.Integer({ minimum: 20, maximum: 1000000 }),
+  enabled: Type.Boolean(),
+  projectId: Type.Optional(Id),
+}, { additionalProperties: false });
+
+// Explicit, MFA-protected lifetime USD ceiling for scheduled Kaix purchases.
+export const MonitorScheduleAuthorizationBody = Type.Object({
+  revision: Type.Integer({ minimum: 1 }),
+  maximumUsd: Type.String({ pattern: '^(?:0|[1-9][0-9]{0,8})(?:\\.[0-9]{1,6})?$' }),
+}, { additionalProperties: false });
+
+export const MonitorSyncQuery = Type.Object({
+  cursor: Type.Optional(Type.String({ maxLength: 128 })),
+}, { additionalProperties: false });
+export const MonitorSync = Type.Object({
+  monitorId: Id,
+  cursor: Type.String(),
+  changed: Type.Boolean(),
+  // Changes when evidence or its readable scope changes; job/analysis progress only changes cursor.
+  dataVersion: Type.String(),
+  enabled: Type.Boolean(),
+  lastScheduledSuccessAt: Type.Union([DateTime, Type.Null()]),
+  lastNewContentAt: Type.Union([DateTime, Type.Null()]),
+  lastRevisionAt: Type.Union([DateTime, Type.Null()]),
+  nextDueAt: Type.Union([DateTime, Type.Null()]),
+  activeJobs: Type.Object({ queued: Type.Integer(), running: Type.Integer(), retrying: Type.Integer() }),
+  latestScheduled: Type.Union([Type.Object({
+    jobId: Id, status: Type.String(), finishedAt: Type.Union([DateTime, Type.Null()]),
+    inserted: Type.Integer(), revised: Type.Integer(), error: Type.Union([Type.String(), Type.Null()]),
+  }), Type.Null()]),
+  blockers: Type.Array(Type.Object({ code: Type.String(), message: Type.String(), sourceId: Type.Optional(Id) })),
+  analysis: Type.Object({
+    state: Type.Union([Type.Literal('not_requested'), Type.Literal('pending'), Type.Literal('ready'), Type.Literal('failed')]),
+    updatedAt: Type.Union([DateTime, Type.Null()]), revision: Type.Union([Type.String(), Type.Null()]),
+  }),
+});
+export type MonitorSyncDto = Static<typeof MonitorSync>;
+
 export const MonitorPatchBody = Type.Object({
   revision: Type.Integer({ minimum: 1 }),
   name: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
