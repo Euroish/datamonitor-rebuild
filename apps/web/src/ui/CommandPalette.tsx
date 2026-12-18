@@ -188,12 +188,12 @@ export function CommandPalette({
                     <span>社区广场</span>
                   </Command.Item>
                   <Command.Item
-                    value="全部推荐 今日阅读 首页"
-                    onSelect={() => runAndClose(() => navigate("/read"))}
+                    value="全部推荐 信息流"
+                    onSelect={() => runAndClose(() => navigate("/feed"))}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <Sparkles className="size-4 text-[var(--color-ink-secondary)]" />
-                    <span>今日阅读</span>
+                    <span>信息流</span>
                   </Command.Item>
                   <Command.Item
                     value="我的订阅 关注动态"
@@ -241,7 +241,7 @@ export function CommandPalette({
                     <Rss className="size-4 text-[var(--color-accent)]" />
                     <span>添加订阅（RSS / 博客 / OPML）</span>
                   </Command.Item>
-                  <Command.Item value="数据采集 补抓历史帖子 来源" onSelect={()=>runAndClose(()=>navigate("/explore?view=collect",{state:{term:rawQuery.trim()}}))}
+                  <Command.Item value="数据采集 补抓历史帖子 来源" onSelect={()=>runAndClose(()=>navigate("/collect",{state:{term:rawQuery.trim()}}))}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] outline-none data-[selected=true]:bg-[var(--color-inset)]">
                     <Rss className="size-4 text-[var(--color-accent)]"/>采集数据
                   </Command.Item>

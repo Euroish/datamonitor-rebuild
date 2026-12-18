@@ -89,7 +89,7 @@ function Overview({ scope, change }: { scope: Scope; change: (fields: Record<str
       <h2 aria-live="polite">
         {data.count ? <>共 {number(data.count)} 条可读记录{top && "，" + label(top.name) + "占 " + (100 * top.count / data.count).toFixed(1) + "%"}</> : "当前范围没有匹配记录"}
       </h2>
-      {batch ? <p className="discovery-meta">{whole ? "社区全部已收录主帖 · 跨来源去重" : "本批可见记录"} · {period(scope.window)}</p> : <p className="discovery-meta">
+      {batch ? <p className="discovery-meta">{whole ? "社区全部已收录主帖 · 跨来源去重" : "范围内可见记录"} · {period(scope.window)}</p> : <p className="discovery-meta">
         {previous.data && delta !== undefined
           ? <>前窗 {number(previous.data.count)} 条 · {delta === 0 ? "两窗持平" : (delta > 0 ? "增加 " : "减少 ") + number(Math.abs(delta)) + " 条"}</>
           : previous.isError ? <button className="underline" onClick={() => void previous.refetch()}>前窗读取失败 · 重试</button> : "正在核对前窗…"}
@@ -192,7 +192,7 @@ function JobProgress({ id, dismiss, analyze }: { id: string; dismiss: () => void
         <Receipt job={job}/>
       </> : jobs.isPending ? "正在读取采集进度…" : "当前账户查不到这次任务。"}
       {jobs.isError && <button className="underline" onClick={() => void jobs.refetch()}>进度读取失败 · 重试</button>}
-      <Link className="underline" to={"/explore?view=collect&tab=jobs&jobId=" + encodeURIComponent(id)}>查看任务与批次</Link>
+      <Link className="underline" to={"/collect?tab=jobs&jobId=" + encodeURIComponent(id)}>查看任务与批次</Link>
       {job?.status === "succeeded" && batch.data && batch.data.itemCount > 0 &&
         <button className="ml-3 underline" onClick={() => analyze(batch.data!.id)}>分析当前范围，标明这批的贡献</button>}
       {!running && !jobs.isPending && <button className="ml-3 underline" onClick={dismiss}>收起</button>}
@@ -282,7 +282,7 @@ function StockWorkspace() {
             <button className="underline" onClick={() => setParams({ view:"stock", at: String(Date.now()), ...(jobId ? { jobId } : {}) })}>重置</button>
             {jobId && isAuthenticated ? null : term ?
               <button className="underline" onClick={() => isAuthenticated ? setCollect(true) : openAuthPrompt("登录后查看补采范围和费用")}>补采 Reddit {community ? "社区" : "关键词"}</button>
-              : <Link className="underline" to="/explore?view=collect" state={{ term: query ?? "", platform, days: scope.days }}>查找采集来源</Link>}
+              : <Link className="underline" to="/collect" state={{ term: query ?? "", platform, days: scope.days }}>查找采集来源</Link>}
           </div>
           <p className="discovery-meta">{isAuthenticated ? "授权库存" : "公开库存"} · {title} · {period(scope.window)}</p>
         </header>

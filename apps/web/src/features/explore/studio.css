@@ -56,3 +56,24 @@
   .research-studio .studio-index nav {margin:6px 0}
   .research-studio .discovery-inner {padding-top:16px}
 }
+.research-studio .live-search {
+  padding:clamp(14px,2vw,26px);
+  background:var(--color-paper);
+  border:1px solid var(--color-border);
+  border-radius:20px;
+  box-shadow:var(--shadow-tile);
+}
+.research-studio .live-query {background:var(--color-canvas);box-shadow:none}
+.research-studio .discovery-controls button[aria-pressed=true] {background:#27234c;color:white}
+.research-studio .discovery-controls label {display:flex;align-items:center;gap:6px}
+.research-studio .discovery-controls select {border:1px solid var(--color-border);border-radius:8px}
+.research-studio .live-search .discovery-meta {padding-top:6px;line-height:1.8}
+.studio-index [data-platform=both] {background:#e4e0ff;color:#4938a8}
+.research-runs {display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;max-height:132px;overflow:auto}
+.research-runs a {padding:8px 10px;background:var(--color-paper);border:1px solid var(--color-border);border-radius:10px}
+.research-runs a:hover {border-color:var(--color-accent)}
+@media(max-width:850px){
+  .research-studio .studio-index header {display:flex;padding:10px 0 0}
+  .research-studio .studio-index nav small {display:block}
+  .research-studio .studio-index nav a {min-width:222px;max-width:240px}
+}

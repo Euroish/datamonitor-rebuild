@@ -44,6 +44,8 @@ export const router = createBrowserRouter([
         path: "read",
         element: <ReadingPage />,
       },
+      {path:"feed",element:<ReadingPage/>},
+      {path:"collect",element:<Suspense fallback={<WorkspaceRouteFallback/>}><LazyCollectionPage/></Suspense>},
       {path:"explore/runs/:id",lazy:()=>import("@/features/explore/ReportPage")},
       {
         path: "explore",

@@ -100,7 +100,7 @@ export function Plaza() {
           {communityName(term) && <button>打开 <ArrowUpRight size={14}/></button>}
         </form>
         <Link to="/topics/published">专题</Link>
-        {isAuthenticated && <Link to="/explore?view=collect">采集管理</Link>}
+        {isAuthenticated && <Link to="/collect">采集管理</Link>}
       </header>
       <div className="plaza-grid">
         <section id="directory">

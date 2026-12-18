@@ -394,7 +394,7 @@ export default function ExplorePage() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" size="sm" render={<Link to="/explore?view=collect" state={{term:queryInput.trim() || (communityFilter ? "r/"+communityFilter.replace(/^r\//i,""):""),platform:platformOpt==="all"?"":platformOpt,days:parseInt(windowOpt)}}/>}>查找来源与采集</Button>
+              <Button variant="outline" size="sm" render={<Link to="/collect" state={{term:queryInput.trim() || (communityFilter ? "r/"+communityFilter.replace(/^r\//i,""):""),platform:platformOpt==="all"?"":platformOpt,days:parseInt(windowOpt)}}/>}>查找来源与采集</Button>
               <Button variant="ghost" size="sm" onClick={toggleMode}>
                 <Languages className="size-3.5" />
                 <span>{preferChinese ? "中文对照" : "原文模式"}</span>
@@ -606,7 +606,7 @@ export default function ExplorePage() {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {previewState.data.scopeCoverage.totalScopedCount === 0 ? (
-                <Button variant="secondary" size="sm" render={<Link to="/explore?view=collect" state={{term:queryInput.trim() || (communityFilter ? "r/"+communityFilter.replace(/^r\//i,""):""),platform:platformOpt==="all"?"":platformOpt,days:parseInt(windowOpt)}}/>}>采集这个目标</Button>
+                <Button variant="secondary" size="sm" render={<Link to="/collect" state={{term:queryInput.trim() || (communityFilter ? "r/"+communityFilter.replace(/^r\//i,""):""),platform:platformOpt==="all"?"":platformOpt,days:parseInt(windowOpt)}}/>}>采集这个目标</Button>
               ) : null}
               {previewState.data.scopeCoverage.totalScopedCount > 0 ? (
                 <Button variant="primary" onClick={openComposer}><Play className="size-3.5"/>选择分析模块</Button>

@@ -94,6 +94,8 @@ export type Batch = {
   visibility: "shared" | "private";
 };
 export type Job = CollectionReceipt & {
+  researchKeyword?: string | null;
+  researchId?: string | null;
   communityScope?: string | null;
   sourceId: string;
   from: string | null; to: string | null;
