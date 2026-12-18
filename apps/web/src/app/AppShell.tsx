@@ -69,21 +69,21 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
 }
 
 function useWorkspaceMode(): WorkspaceMode {
-  const { pathname, search } = useLocation();
-  if (pathname === "/read" && new URLSearchParams(search).get("mode") === "saved") return "library";
+  const { pathname } = useLocation();
   if (pathname.startsWith("/explore")) return "explore";
-  if (pathname.startsWith("/topics") || pathname.startsWith("/communities")) return "topics";
   if (pathname.startsWith("/monitors")) return "monitors";
   return "reading";
 }
 
 function WorkspaceDock({
+  canCollapse,
   sidebarCollapsed,
 
   onToggleSidebar,
   onOpenCommand,
 
 }: {
+  canCollapse: boolean;
   sidebarCollapsed: boolean;
 
   onToggleSidebar: () => void;
@@ -162,7 +162,7 @@ function WorkspaceDock({
           <Search className="size-[16px]" />
         </button>
 
-        {mode === "reading" || mode === "library" || mode === "monitors" ? (
+        {canCollapse ? (
           <button
             type="button"
             onClick={onToggleSidebar}
@@ -230,7 +230,9 @@ export function AppShell() {
   const openMonitorWizard=()=>setMonitorWizard(true);
 
   const mode = useWorkspaceMode();
-  const showContextNav = (mode === "reading" || mode === "library" || mode === "monitors") && !sidebarCollapsed;
+  const { pathname } = useLocation();
+  const canCollapse = mode === "reading" && !/^\/(topics|communities)/.test(pathname);
+  const showContextNav = canCollapse && !sidebarCollapsed;
 
 
   useEffect(() => {
@@ -313,6 +315,7 @@ export function AppShell() {
       </header>
 
       <WorkspaceDock
+        canCollapse={canCollapse}
         sidebarCollapsed={sidebarCollapsed}
 
         onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
@@ -325,7 +328,6 @@ export function AppShell() {
           <AppContextSidebar
             mode={mode}
             onOpenRssDrawer={() => setRssDrawerOpen(true)}
-            onOpenMonitorWizard={openMonitorWizard}
           />
         </aside>
       ) : null}
@@ -348,7 +350,6 @@ export function AppShell() {
           showModeTabs
           onNavigate={() => setMobileNavOpen(false)}
           onOpenRssDrawer={() => setRssDrawerOpen(true)}
-          onOpenMonitorWizard={openMonitorWizard}
         />
       </Drawer>
 

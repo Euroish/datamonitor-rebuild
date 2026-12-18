@@ -199,7 +199,7 @@ export interface ResearchPlanPreviewResponse extends Partial<import("@contracts/
     canChooseProvider: boolean;
     canUseFallback: boolean;
     canIncludeComments: boolean;
-    maxLookbackDays: number;
+    maxLookbackDays: number | null;
     maxBatchLimit: number;
     maxCommentsPerPost: number;
   };

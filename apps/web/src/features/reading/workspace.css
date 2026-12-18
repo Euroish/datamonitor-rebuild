@@ -153,3 +153,7 @@
   .community-names a,.community-names button { flex:none }
   .community-rail input { font-size:16px }
 }
+.day-scores {display:grid;gap:6px;font-size:12px;color:var(--color-ink-secondary);background:var(--color-inset);border-radius:15px;padding:14px;margin:10px 0;font-variant-numeric:tabular-nums}
+.day-scores strong {color:var(--color-ink);font-size:18px}
+.day-scores a {color:var(--color-ink);font-size:13px}
+.day-scores button {justify-self:start;color:var(--color-primary);border-radius:14px;background:var(--color-paper);padding:5px 10px;cursor:pointer}

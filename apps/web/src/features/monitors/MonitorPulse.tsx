@@ -11,23 +11,31 @@ const Reader = lazy(()=>import("../reading/PostReaderDrawer").then(m=>({default:
 type Overview = Static<typeof MonitorOverview>;
 type Item = {
   id:string; platform:string; title:string|null; cleanExcerpt:string|null; publishedAt:string|null;
-  authorHandle:string|null; communityName:string|null; metricComments:number|null;
+  authorHandle:string|null; communityName:string|null; metricComments:number|null; metricScore:number|null; metricLikes:number|null;
 };
 type Selection = {key:"author"|"community"|"domain"|"intent"; value:string; platform?:string};
-const order = [{value:"newest",label:"最新发布"},{value:"heat",label:"热度"},{value:"comments",label:"回复最多"}] as const;
+const order = [{value:"newest",label:"最新发布"},{value:"heat",label:"热度"},{value:"score",label:"评分 / 点赞"},{value:"comments",label:"平台评论"}] as const;
 const stamp = (date:string)=>date.slice(5,16).replace("T"," ");
 
 export function MonitorPulse({data}:{data:Overview}) {
   const [sort,rank] = useState<typeof order[number]["value"]>("newest");
   const [filter,choose] = useState<Selection>();
+  return <PulsePage key={JSON.stringify([sort,filter,data.window])} data={data} sort={sort} rank={rank} filter={filter} choose={choose}/>;
+}
+
+function PulsePage({data,sort,rank,filter,choose}:{
+  data:Overview;sort:typeof order[number]["value"];rank:(s:typeof order[number]["value"])=>void;
+  filter?:Selection;choose:(f?:Selection)=>void
+}) {
+  const [offset,move] = useState(0);
   const [seed,read] = useState<PostReaderDrawerSeed|null>(null);
   const {authGeneration} = useAuthSession();
   const {from,to} = data.window;
   const id = data.monitor.id;
   const q = useQuery({
-    queryKey:["monitor","pulse",id,authGeneration,from,to,sort,filter],retry:false,
+    queryKey:["monitor","pulse",id,authGeneration,from,to,sort,filter,offset],retry:false,
     queryFn:async({signal})=>(await apiRequest<{totalCount:number;items:Item[]}>("/intelligence/monitors/"+id+"/posts",{
-      signal,authGeneration,query:{from,to,limit:10,sort,...(filter && {[filter.key]:filter.value,platform:filter.platform})},
+      signal,authGeneration,query:{from,to,limit:10,offset,sort,...(filter && {[filter.key]:filter.value,platform:filter.platform})},
     })).data,
   });
   const chip = (f:Selection,count:number)=>{
@@ -40,7 +48,7 @@ export function MonitorPulse({data}:{data:Overview}) {
   const mentions = data.cooccurringTerms.slice(0,6);
   return <div className="monitor-pulse">
     <div className="stream-head">
-      <strong>讨论现场</strong>
+      <strong>原帖与证据</strong>
       <span>截至 {stamp(data.freshness.asOf)} UTC · {data.coverage.activeSources}/{data.coverage.totalSources} 个活跃来源</span>
       <CossTabs ariaLabel="讨论排序" options={order} value={sort} onChange={rank}/>
     </div>
@@ -49,10 +57,15 @@ export function MonitorPulse({data}:{data:Overview}) {
         {filter && <button className="underline" onClick={()=>choose(undefined)}>{filter.value} · 清除筛选 ×</button>}
         {q.isPending ? <p role="status">正在读取讨论…</p> : q.isError ? <button onClick={()=>void q.refetch()}>重读讨论</button> :
           !q.data.items.length ? <p>当前范围暂无可读原帖。</p> : <>
-          <small>共 {q.data.totalCount.toLocaleString()} 篇 · 展示前 {q.data.items.length} 篇</small>
+          <div className="flex items-center gap-3 mb-2 text-xs tabular-nums">
+            <span className="mr-auto">{offset+1}–{offset+q.data.items.length} / {q.data.totalCount.toLocaleString()} 篇</span>
+            <button disabled={!offset} onClick={()=>move(offset-10)}>上一页</button>
+            <button disabled={offset+q.data.items.length>=q.data.totalCount} onClick={()=>move(offset+10)}>下一页</button>
+          </div>
           {q.data.items.map(p=><button key={p.id} onClick={()=>read({...p,title:p.title || "原帖",snippet:p.cleanExcerpt,community:p.communityName})}>
             <small>{p.communityName ? "r/"+p.communityName : p.platform} · {p.authorHandle || "匿名"}
-              {p.publishedAt && " · "+stamp(p.publishedAt)}{p.metricComments!=null && " · "+p.metricComments+" 条回复"}</small>
+              {p.publishedAt && " · "+stamp(p.publishedAt)}{p.platform==="reddit" ? " · 评分 "+(p.metricScore ?? "—") : " · 点赞 "+(p.metricLikes ?? "—")}
+              {" · 平台累计评论 "+(p.metricComments ?? "—")}</small>
             <span>{p.title || p.cleanExcerpt || "阅读原文"}</span>
           </button>)}</>}
       </div>
