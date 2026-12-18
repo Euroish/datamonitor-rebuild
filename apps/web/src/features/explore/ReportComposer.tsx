@@ -150,8 +150,9 @@ export function ReportComposer({
   });
   const [selected, setSelected] = useState<ModuleId[]>(initialModules);
   const [customize, setCustomize] = useState(!question);
-  const [part, setPart] = useState(0);
-  const window = windows?.[part] ?? scope.window;
+  const [part, setPart] = useState(-1);
+  const window = windows?.length && part===-1 ?
+    {from:windows.at(-1)!.from,to:windows[0]!.to} : windows?.[part] ?? scope.window;
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const last = useRef({ body: "", key: "" });
@@ -276,11 +277,12 @@ export function ReportComposer({
           "近 " + parseInt(window.preset) + " 天"
         ) : windows && windows.length > 1 ? (
           <label>
-            分析时段（每段最多 90 天）{" "}
+            分析时段{" "}
             <select
               value={part}
               onChange={(e) => setPart(Number(e.target.value))}
             >
+              <option value={-1}>完整时段 · {stamp(windows.at(-1)!.from)} 至 {stamp(windows[0]!.to)} UTC</option>
               {windows.map((w, i) => (
                 <option key={w.from} value={i}>
                   {stamp(w.from)} 至 {stamp(w.to)} UTC

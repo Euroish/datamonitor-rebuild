@@ -49,7 +49,7 @@ export function livePlan(text: string, site: "reddit" | "x", days: number, limit
 }
 
 // Upstream search can match variants absent from local text. Batch membership is the evidence boundary.
-export function liveScope(batchId: string, from: string, to: string, kind: string, day: string) {
+export function liveScope(batchId: string, from: string, to: string, kind: string, day: string, community?: string) {
   const params = new URLSearchParams({kind,at:String(Date.parse(to))});
   const scope = discoveryScope(params,Date.parse(to));
   const date = Date.parse(day);
@@ -57,7 +57,10 @@ export function liveScope(batchId: string, from: string, to: string, kind: strin
     date + DAY > Date.parse(from) && new Date(date).toISOString().startsWith(day) ? day : undefined;
   scope.window = {from,to};
   scope.evidence = scope.selected ? withinDay(scope.window,scope.selected) : scope.window;
-  return {...scope, filters:{...scope.filters,batchIds:batchId},
+  if (community) return {...scope, community,
+    filters:{...scope.filters,community,platform:"reddit",kind:"post",batchIds:undefined},
+    report:{...scope.report,window:scope.evidence,communities:[community],platforms:["reddit"],filters:{kinds:["post"]},batchIds:undefined}};
+  return {...scope, community:undefined, filters:{...scope.filters,batchIds:batchId},
     report:{...scope.report,window:scope.evidence,batchIds:[batchId]}};
 }
 

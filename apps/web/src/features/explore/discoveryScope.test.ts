@@ -20,6 +20,15 @@ it("keeps the community, kind and partial last UTC day aligned across evidence a
   expect(scope.report).toMatchObject({ communities: ["claudeai"], filters: { kinds: ["comment"] }, window: scope.evidence });
 });
 
+it("uses all matching community posts across sources and preserves the separate batch view", () => {
+  const scope = liveScope("batch","2026-12-01T12:00:00Z","2026-12-08T12:00:00Z","comment","","books");
+  expect(scope.filters).toMatchObject({community:"books",kind:"post",platform:"reddit"});
+  expect(scope.filters.batchIds).toBeUndefined();
+  expect(scope.report.batchIds).toBeUndefined();
+  expect(scope.report.communities).toEqual(["books"]);
+  expect(scope.report.filters.kinds).toEqual(["post"]);
+});
+
 it("keeps early days of a year-long batch selectable and merges the split UTC date", () => {
   const scope = liveScope("old","2025-12-17T14:00:00Z","2026-12-17T14:00:00Z","","2025-12-17");
   expect(scope.evidence.to).toBe("2025-12-18T00:00:00.000Z");

@@ -179,6 +179,9 @@ function Workspace({
   const thread = kind === "comment" ? activity?.top.find(t => t.postId === params.get("thread")) : undefined;
   const client = useQueryClient();
   const following = live && params.get("follow") === "1";
+  const [history,chooseHistory] = useState(live ? "all" : "window");
+  const analysisRange = day ? withinDay(range,day) : history==="window" ? range :
+    {from:history==="year" ? new Date(Date.parse(range.to)-365*DAY).toISOString() : "2005-06-23T00:00:00.000Z",to:range.to};
   const [incoming,notify] = useState(false);
   const [zoomed,setZoomed] = useState(false);
   const rolling = following && !zoomed && !day && !tag && !thread && !peers.length && !updateOpen && !update.hasJob
@@ -407,13 +410,22 @@ function Workspace({
                       requestAnimationFrame(()=>document.getElementById("originals")?.focus());
                     }}>{t.term} <small>{t.count}</small></button>)}
                 </div>}
-                <AnalysisStream label={(day ?? "本窗")+" · "+(kind==="post"?"全部主帖":"全部评论")}
-                  scope={{communities:[name],timeBasis,window:day ? withinDay(range,day) : range,
+                <div className="research-range">
+                  <strong>{kind==="post"?"主帖全量分析":"评论全量分析"}</strong>
+                  {!day && <select aria-label="全量分析时段" value={history}
+                    onChange={e=>{chooseHistory(e.target.value);change({follow:null})}}>
+                    <option value="all">全部已收录历史</option>
+                    <option value="year">过去 365 天</option>
+                    <option value="window">图表时间范围</option>
+                  </select>}
+                  <span>{day || (history==="all" ? "最早收录至 "+range.to.slice(0,10) : analysisRange.from.slice(0,10)+" — "+range.to.slice(0,10))} UTC</span>
+                </div>
+                <AnalysisStream label={"r/"+name+(params.get("find") ? " · "+params.get("find") : "")}
+                  scope={{communities:[name],timeBasis,window:analysisRange,
                     filters:{kinds:[kind]},query:params.get("find")?.trim() ?
                       {op:"term",value:params.get("find")!.trim().slice(0,120)} : undefined}}
                   onStart={()=>change({follow:null})}/>
-                <p className={muted}>统计范围：本社区可见{kind==="post"?"主帖":"评论"}{params.get("find") ? " · 关键词「"+params.get("find")+"」" : ""}。
-                  {tag || thread ? "标签和讨论串仅筛选下方原文。" : ""}日期覆盖 {channel?.observedDays} 天，平台仍可能有未收录内容。</p>
+                <p className={muted}>{tag || thread ? "标签和讨论串仅筛选下方原文。" : ""}各来源按帖子和评论 ID 去重。已收录的时间段可能有缺口。</p>
               </>}
               <div className="desk-inspector">
               <details className="desk-method">

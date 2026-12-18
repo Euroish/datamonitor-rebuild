@@ -131,8 +131,9 @@ export function LiveExplore({overview:Overview,originals:Originals}:Results) {
   const job = id ? jobs.data?.[0] : !params.has("q") && !params.has("community") ?
     recent.find(j=>j.status==="succeeded" && j.batchId && j.recordsProcessed>0 && j.from && j.to) : undefined;
   const running = job && pending(job.status) && !job.paused && job.phase!=="unknown";
+  const community = job?.status==="succeeded" && params.get("scope")!=="batch" ? job.communityScope ?? undefined : undefined;
   const scope = job?.batchId && job.from && job.to && (job.recordsProcessed > 0 || job.status==="succeeded")
-    ? liveScope(job.batchId,job.from,job.to,params.get("kind") ?? "",params.get("day") ?? "") : null;
+    ? liveScope(job.batchId,job.from,job.to,params.get("kind") ?? "",params.get("day") ?? "",community) : null;
   useEffect(() => {
     if (!job?.batchId) return;
     for (const key of ["discover-counts","discover-originals"]) {
@@ -167,20 +168,27 @@ export function LiveExplore({overview:Overview,originals:Originals}:Results) {
         </p>
         {job.status==="succeeded" && <Tracking key={job.sourceId}
           target={{sourceId:job.sourceId,kaix:job.provider==="kaix"}}/>}
-        {job.stopReason==="bounded_sample" && <p className="discovery-meta">平台返回范围有限。以下分析覆盖本批匹配记录，历史缺口需按发布时间回填。</p>}
+        {job.communityScope && job.status==="succeeded" && <div className="topic-cloud">
+          <button aria-pressed={!!community} onClick={()=>change({scope:"",kind:""})}>社区全部主帖</button>
+          <button aria-pressed={!community} onClick={()=>change({scope:"batch",kind:""})}>仅本次采集</button>
+          <Link to={"/communities/"+job.communityScope}>研究 r/{job.communityScope} ↗</Link>
+        </div>}
+        {job.stopReason==="bounded_sample" && <p className="discovery-meta">上游列表有截断，平台历史覆盖待补齐。</p>}
         {running || job.status!=="succeeded" ? <Receipt job={job}/> :
           <details><summary>采集详情与费用</summary><Receipt job={job}/></details>}
       </section>}
       {scope && job && <>
         <Overview scope={scope} change={change}/>
-        {job.status==="succeeded" && job.recordsProcessed>0 && (
-          <AnalysisStream label="整批洞察" autoJob={id ? job.id : undefined}
-            scope={{window:scope.window,timeBasis:"published",batchIds:[job.batchId!]}}/>
+        {job.status==="succeeded" && (community || job.recordsProcessed>0) && (
+          <AnalysisStream label={community ? "社区主帖全量分析" : "整批洞察"}
+            autoJob={id ? (community ? "community-" : "batch-")+job.id : undefined}
+            scope={{window:scope.window,timeBasis:"published",...(community ?
+              {communities:[community],filters:{kinds:["post"]}} : {batchIds:[job.batchId!]})}}/>
         )}
         <section className="discovery-panel">
           <div className="flex flex-wrap items-center gap-4">
-            <h2 className="mr-auto">本批原文 {scope.selected}</h2>
-            {(scope.selected || scope.filters.kind) && <button className="underline" onClick={()=>change({kind:""})}>全部记录</button>}
+            <h2 className="mr-auto">{community ? "社区主帖" : "本批原文"} {scope.selected}</h2>
+            {(scope.selected || !community && scope.filters.kind) && <button className="underline" onClick={()=>change({kind:""})}>全部记录</button>}
             {job.status==="succeeded" && <Button onClick={()=>show(true)}>自定义分析</Button>}
           </div>
           <Originals key={JSON.stringify(scope.report)} scope={scope}/>

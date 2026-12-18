@@ -88,6 +88,9 @@
 .pulse-columns .topic-cloud {margin:6px 0}
 .pulse-columns .topic-cloud button {max-width:100%;cursor:pointer}
 @container (max-width:590px){.pulse-columns {grid-template-columns:minmax(0,1fr)}}
+.research-range {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:18px;font-size:14px}
+.research-range span {font-size:12px;color:var(--color-ink-secondary)}
+.research-range select {background:var(--color-accent-soft);border-radius:18px;padding:6px 10px;color:var(--color-primary)}
 .track-create {margin:7px 0;font-size:13px}
 .tracking-line :is(select,input),.monitor-chooser summary {background:white;border:1px solid var(--color-border-strong);padding:5px 10px;border-radius:16px}
 .tracking-line input {width:120px}

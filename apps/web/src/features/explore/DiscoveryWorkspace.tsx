@@ -66,6 +66,7 @@ function useCounts(filters: Scope["filters"], range: Range, enabled = true) {
 function Overview({ scope, change }: { scope: Scope; change: (fields: Record<string, string>) => void }) {
   const current = useCounts(scope.filters, scope.window);
   const batch = "batchIds" in scope.filters;
+  const whole = batch && !!scope.filters.community;
   const previous = useCounts(scope.filters, scope.previous, !batch);
   const data = current.data;
   if (!data) return (
@@ -89,7 +90,7 @@ function Overview({ scope, change }: { scope: Scope; change: (fields: Record<str
       <h2 aria-live="polite">
         {data.count ? <>共 {number(data.count)} 条可读记录{top && "，" + label(top.name) + "占 " + (100 * top.count / data.count).toFixed(1) + "%"}</> : "当前范围没有匹配记录"}
       </h2>
-      {batch ? <p className="discovery-meta">本批可见样本 · {period(scope.window)}</p> : <p className="discovery-meta">
+      {batch ? <p className="discovery-meta">{whole ? "社区全部已收录主帖 · 跨来源去重" : "本批可见记录"} · {period(scope.window)}</p> : <p className="discovery-meta">
         {previous.data && delta !== undefined
           ? <>前窗 {number(previous.data.count)} 条 · {delta === 0 ? "两窗持平" : (delta > 0 ? "增加 " : "减少 ") + number(Math.abs(delta)) + " 条"}</>
           : previous.isError ? <button className="underline" onClick={() => void previous.refetch()}>前窗读取失败 · 重试</button> : "正在核对前窗…"}
@@ -107,7 +108,7 @@ function Overview({ scope, change }: { scope: Scope; change: (fields: Record<str
             <h3>{group.title}</h3>
             {group.rows.map(row =>
               <button key={row.name} className="discovery-share"
-                disabled={batch && group.key === "platform" || (group.key === "kind" ? !Object.hasOwn(kinds, row.name) : !!scope.filters.community)}
+                disabled={whole || batch && group.key === "platform" || (group.key === "kind" ? !Object.hasOwn(kinds, row.name) : !!scope.filters.community)}
                 onClick={() => change({ [group.key]: row.name === (group.key === "kind" ? scope.filters.kind : scope.filters.platform) ? "" : row.name })}>
                 <span>{label(row.name)}</span>
                 <span aria-hidden="true"><i style={{ width: row.count / data.count * 100 + "%" }}/></span>
@@ -116,7 +117,7 @@ function Overview({ scope, change }: { scope: Scope; change: (fields: Record<str
           </div>)}
         </div>
       </div>}
-      <p className="discovery-meta">按发布时间统计{batch ? "本批可读内容" : "可读库存"}，首尾日按窗口截取。空白日无匹配记录。点击构成条筛选全窗；选日只限定原文和新报告。统计与原文分别实时读取。</p>
+      <p className="discovery-meta">按发布时间统计{whole ? "社区主帖" : batch ? "本批可读内容" : "可读库存"}，首尾日按窗口截取。空白日无匹配记录。点击构成条筛选全窗；选日只限定原文和新报告。统计与原文分别实时读取。</p>
     </section>
   );
 }

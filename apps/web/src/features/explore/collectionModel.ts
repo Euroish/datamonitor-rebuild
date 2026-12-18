@@ -64,6 +64,7 @@ export type Batch = {
   visibility: "shared" | "private";
 };
 export type Job = CollectionReceipt & {
+  communityScope?: string | null;
   sourceId: string;
   from: string | null; to: string | null;
   observedFrom: string | null; observedTo: string | null;
