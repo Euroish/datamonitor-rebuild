@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import type { ContentTranslationDto, FeedModeValue } from "@/api/contracts";
@@ -28,15 +28,19 @@ import {
   type ReadingItem,
 } from "./types";
 
-/**
- * Folo × Readwise Editorial 2-pane Reading Workspace.
- * - ZERO ECharts imports (strict route isolation).
- * - Landing fires strictly 1 stream request in parallel with global /v1/auth/session.
- * - Selecting a live post loads full cleaned body (/v1/content/:id), thread (/thread),
- *   and detail Chinese translation (/translation?variant=detail) on demand.
- * - Supports `/?item=<uuid>` deep-link from ⌘K search with clean return-to-list navigation.
- */
+// The market and reader stay independent of the ECharts workspace.
+const Market = lazy(()=>import("../publication/ProductHome").then(m=>({default:m.ProductHome})));
+
 export function ReadingPage() {
+  const [params] = useSearchParams();
+  const {authGeneration,status} = useAuthSession();
+  if(params.has("mode") || params.has("item") || params.has("lane")) return <ReaderWorkspace/>;
+  const loading = <p className="p-6" role="status">正在读取发现页…</p>;
+  if(status==="loading") return loading;
+  return <Suspense fallback={loading}><Market workspace key={authGeneration+":"+params.toString()}/></Suspense>;
+}
+
+function ReaderWorkspace() {
   const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();

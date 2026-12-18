@@ -157,3 +157,21 @@
 .day-scores strong {color:var(--color-ink);font-size:18px}
 .day-scores a {color:var(--color-ink);font-size:13px}
 .day-scores button {justify-self:start;color:var(--color-primary);border-radius:14px;background:var(--color-paper);padding:5px 10px;cursor:pointer}
+.desk-content > .community-lead {display:flex;align-items:center;gap:24px;padding:19px 24px;background:#192440;color:white;border-radius:20px;margin:4px 0 14px}
+.community-lead > div {flex:none}
+.community-lead p,.community-featured span {font-size:13px;color:#91e8cf}
+.community-lead div button {display:flex;gap:10px;align-items:baseline;font-size:34px;font-weight:630;line-height:1.3}
+.community-lead div button span {font-size:14px;font-weight:500}
+.community-featured {text-align:left;padding-left:24px;border-left:1px solid #44526c;min-width:0}
+.community-featured strong {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:clamp(16px,1.9cqi,21px);line-height:1.3;margin-top:4px;font-weight:520}
+.community-lead button:hover {color:#91e8cf}
+.plot-choice {display:flex;background:#f0f1f7;padding:3px;border-radius:20px;font-size:12px;flex:none}
+.plot-choice button {padding:4px 10px;border-radius:20px}
+.plot-choice button[aria-pressed=true] {background:white;color:#5544bc;box-shadow:var(--shadow-xs)}
+@container(max-width:650px){
+ .desk-content > .community-lead {display:grid;gap:8px;padding:16px}
+ .community-lead > div {display:flex;align-items:center;gap:12px}
+ .community-lead div button {font-size:22px}
+ .community-featured {border:0;padding:0}
+ .desk-plot-head {flex-wrap:wrap;padding-block:9px}
+}

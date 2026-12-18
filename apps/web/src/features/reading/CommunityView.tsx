@@ -184,6 +184,7 @@ function Workspace({
     {from:history==="year" ? new Date(Date.parse(range.to)-365*DAY).toISOString() : "2005-06-23T00:00:00.000Z",to:range.to};
   const [incoming,notify] = useState(false);
   const [zoomed,setZoomed] = useState(false);
+  const [area,setArea] = useState(true);
   const rolling = following && !zoomed && !day && !tag && !thread && !peers.length && !updateOpen && !update.hasJob
     && !params.has("find") && !params.has("order");
   useEffect(() => {
@@ -235,7 +236,7 @@ function Workspace({
           </>}
         </div>
       </header>
-      {isAuthenticated && <Tracking target={{community:name}} onData={()=>notify(true)}/>}
+      {isAuthenticated && !trend.length && <Tracking target={{community:name}} onData={()=>notify(true)}/>}
       {incoming && <button className="desk-update" onClick={()=>refresh(params.get("days") ?? "30")}>有新数据 · 查看最新</button>}
       {isAuthenticated && updateOpen && <div className="desk-offer">{update.controls}</div>}
       <div className="desk-toolbar">
@@ -336,7 +337,8 @@ function Workspace({
           {"public" in report ? (
             <h2 className="text-xl">公开样本 · {trend.reduce((n, p) => n + p.postCount, 0)} 帖</h2>
           ) : (
-            <Metrics report={report} kind={kind} select={k => change({ kind: k, tag: null })}/>
+            <><CommunityLead report={report} kind={kind} select={d=>change({day:d,tag:null,thread:null})}/>
+            <Metrics report={report} kind={kind} select={k => change({ kind: k, tag: null })}/></>
           )}
           {trend.length > 0 && (
             <>
@@ -344,6 +346,10 @@ function Workspace({
               <div className="min-w-0">
                 <div className="desk-plot-head">
                   <h2>{kind === "post" ? "发帖趋势" : "回复趋势"}</h2>
+                  <div className="plot-choice">
+                    <button aria-pressed={area} onClick={()=>setArea(true)}>曲线</button>
+                    <button aria-pressed={!area} onClick={()=>setArea(false)}>柱状</button>
+                  </div>
                   <span>{timeBasis === "published" ? "按发布时间" : "发布优先"} · UTC</span>
                   <select aria-label="选日查证" value={day ?? ""} onChange={e => change({ day: e.target.value || null, tag: null })}>
                     <option value="">全部日期</option>
@@ -356,7 +362,7 @@ function Workspace({
                     <p>可以切换时间范围，或先核对采集规模和费用。</p>
                     <Button size="sm" onClick={() => setShowUpdate(true)}>{update.hasJob ? "查看采集进度" : "查看补采方案"}</Button>
                   </div>
-                ) : <CommunityChart onZoomChange={setZoomed} buckets={trend} comments={kind === "comment"} selected={day}
+                ) : <CommunityChart area={area} onZoomChange={setZoomed} buckets={trend} comments={kind === "comment"} selected={day}
                   select={d => change({ day: day === d ? null : d, tag: null })}/>}
                 <div className="desk-caption">
                   <span>空白为无样本{channel?.lateCount ? " · 跨日收录 " + format(channel.lateCount) + " 条" : ""}</span>
@@ -411,6 +417,7 @@ function Workspace({
                       requestAnimationFrame(()=>document.getElementById("originals")?.focus());
                     }}>{t.term} <small>{t.count}</small></button>)}
                 </div>}
+                <Tracking target={{community:name}} onData={()=>notify(true)}/>
                 <div className="research-range">
                   <strong>{kind==="post"?"主帖全量分析":"评论全量分析"}</strong>
                   {!day && <select aria-label="全量分析时段" value={history}
@@ -711,6 +718,30 @@ function Workspace({
       )}
     </section>
   );
+}
+
+function CommunityLead({report,kind,select}:{report:Stored;kind:Kind;select:(day:string)=>void}) {
+  const metric = kind==="post" ? "postCount" : "commentCount";
+  const observed = report.buckets.filter(p=>p[metric]>0);
+  if(!observed.length) return null;
+  const peak = observed.reduce((a,b)=>a[metric]>=b[metric]?a:b);
+  const most = kind==="post" ? report.buckets.reduce((a,b)=>(b.topScore?.score??-Infinity)>(a.topScore?.score??-Infinity)?b:a) : undefined;
+  const top = most?.topScore;
+  const single = top && most?.sumScore && most.scoredPosts>1 && top.score>0 && most.sumScore>=top.score
+    ? Math.round(100*top.score/most.sumScore) : null;
+  const discussion = peak.activity?.top[0];
+  const featured = kind==="post" ? top?.title : discussion?.title;
+  return <section className="community-lead">
+    <div>
+      <p>{kind==="post"?"发帖峰值":"回复峰值"} · {peak.day.slice(5)}</p>
+      <button onClick={()=>select(peak.day)}>{format(peak[metric])} <span>{kind==="post"?"篇主帖":"条评论"} ↗</span></button>
+    </div>
+    {featured && <button className="community-featured" onClick={()=>select(most?.day ?? peak.day)}>
+      <span>{most && top ? most.day.slice(5)+" 最高分帖 · "+format(top.score)+" 分"+(single!==null?" · 占当日已观测评分和 "+single+"%":"") :
+        "峰值日最活跃讨论 · "+discussion?.replies+" 条可读回复"}</span>
+      <strong>{featured}</strong>
+    </button>}
+  </section>;
 }
 
 function DailyScores({report,day}:{report:Stored;day:string}) {

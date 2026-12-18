@@ -4,7 +4,7 @@
 }
 .discovery-inner {width:min(1120px, 100% - 32px); margin:auto; padding:clamp(20px,4vw,44px) 0 76px}
 .live-search { padding-bottom:18px; border-bottom:1px solid var(--color-border-strong) }
-.live-search a:hover,.live-row:hover { color:var(--color-accent); text-decoration:underline }
+.live-search a:hover { color:var(--color-accent); text-decoration:underline }
 .live-query { background:var(--color-paper); display:flex; align-items:center; gap:10px; padding:9px 10px 9px 18px; margin:20px 0 14px; border:1px solid var(--color-border-strong); border-radius:14px; box-shadow:var(--shadow-tile) }
 .live-query:focus-within { border-color:var(--color-accent) }
 .live-query input { flex:1; min-width:0; outline:none; font-size:16px; padding:8px 0 }
@@ -12,14 +12,9 @@
 .live-search .discovery-controls button { padding:5px 12px; border-radius:7px; font-weight:600 }
 .live-search button[aria-pressed=true] { color:var(--color-paper); background:var(--color-ink) }
 .live-search .discovery-meta { margin-top:14px }
-.live-row { display:grid; grid-template-columns:1fr auto minmax(85px,auto); gap:16px; padding:14px 0; border-bottom:1px solid var(--color-border); font-variant-numeric:tabular-nums }
-.live-row span { text-align:right; color:var(--color-ink-secondary) }
 @media(max-width:620px) {
   .live-query { flex-wrap:wrap; padding:10px 12px }
   .live-query button { width:100% }
-  .live-row { grid-template-columns:1fr auto; gap:4px }
-  .live-row strong { grid-column:1/-1 }
-  .live-row span:first-of-type { text-align:left }
 }
 .discovery h1 {font-size:28px; letter-spacing:-.045em; font-weight:660}
 .discovery h2 {font-size:clamp(19px,2vw,23px); font-weight:630; letter-spacing:-.03em}

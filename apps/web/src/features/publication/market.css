@@ -1,0 +1,80 @@
+.market {--rule:#e2e5ee;--paper:#fff;--iris:#5544bc;--muted:#62687e;background:#f5f6fb;color:#191d37;min-height:75vh;overflow-wrap:anywhere;font-size:14px;font-variant-numeric:tabular-nums}
+.market-app {height:100%;min-height:0;overflow-y:auto}
+.market-wrap {width:min(1280px,100% - clamp(40px,7vw,108px));margin:auto;padding:clamp(24px,3vw,44px) 0 64px}
+.market-head,.market-head nav,.market-head form,.market-head button,.market-tools,.market-tools>div,.market-tools nav,.market-flex,.market-flex h2,.market-flex a,.market-legend,.market-legend a,.market-value {display:flex;align-items:center;gap:9px}
+.market-head {gap:clamp(18px,2.5vw,38px);flex-wrap:wrap}
+.market-head h1 {font-size:clamp(30px,3.1vw,42px);font-weight:680;letter-spacing:-.055em;line-height:1.2}
+.market-head nav {gap:22px;color:#484e68;font-weight:520}
+.market-head form {margin-left:auto;flex:1;max-width:520px;padding:6px 6px 6px 17px;background:white;box-shadow:0 2px 5px #25275107;border:1px solid #dcdfe9;border-radius:28px;color:var(--muted)}
+.market-head input {font-size:15px;flex:1;outline:none;min-width:0;color:#252944}
+.market-head form:focus-within {border-color:#6759c5;box-shadow:0 0 0 3px #e7e5fc}
+.market-head button {background:var(--iris);color:#fff;padding:9px 17px;border-radius:20px;font-weight:550;font-size:14px}
+.market a:hover,.market-feed a:hover h3 {color:var(--iris)}
+.market button {cursor:pointer}
+.market-tools {justify-content:space-between;gap:12px;flex-wrap:wrap;margin:22px 0 16px;font-size:13px;color:var(--muted)}
+.market-tools button {padding:5px}
+.market-tools nav,.market-flex>div {border:1px solid var(--rule);border-radius:24px;gap:2px;background:#fff;display:flex;padding:3px}
+.market-tools nav a,.market-flex>div button {border-radius:20px;padding:6px 15px;color:#535a72;line-height:1.35}
+.market-tools nav a[aria-current],.market-flex>div button[aria-pressed=true] {color:var(--iris);background:#ebe9fd;font-weight:600}
+.market-grid {display:grid;grid-template-columns:minmax(0,1.98fr) minmax(295px,1fr);gap:20px}
+.market-grid>section,.market-ranks {padding:24px 26px;background:var(--paper);border-radius:22px;box-shadow:0 2px 3px #20265603,0 0 0 1px #3038750b;min-width:0}
+.market-flex,.market-legend {justify-content:space-between;gap:12px;flex-wrap:wrap}
+.market-flex h2 {font-size:18px;line-height:1.3;font-weight:630;letter-spacing:-.025em}
+.market-flex h2 svg {color:var(--iris)}
+.market-flex>a,.market-flex>button,.market-legend a {font-size:13px;font-weight:550;color:var(--iris);gap:4px}
+.market-grid .market-focus {display:flex;flex-direction:column;position:relative;background:#192440;color:#fff;padding:26px clamp(20px,2.4vw,34px);box-shadow:0 8px 22px -12px #17264d55}
+.market-focus .market-flex h2 {font-size:16px;color:#e6edff;font-weight:520}
+.market-focus .market-flex h2 svg,.market-focus .market-flex a,.market-focus .market-flex button,.market-legend a,.market-focus .market-legend a:hover,.market-focus .market-flex a:hover {color:#83efcc}
+.market-value {gap:18px;align-items:baseline;margin:15px 0 8px;flex-wrap:wrap}
+.market-value strong {font-size:clamp(38px,4vw,55px);font-weight:580;letter-spacing:-.045em;line-height:1.1}
+.market-value span {font-size:13px;color:#bac6e0}
+.market-focus .signal {--trace:#7af1c7;--axis:#b8c8e2;--rule:#374664;--dot-border:#15233c}
+.market-legend {font-size:12px;color:#aebdd8;margin-top:auto;padding-top:14px}
+.market-wait {min-height:210px;display:grid;place-items:center;color:#c1cee6}
+.market-note {color:var(--muted);font-size:13px;margin:8px 0 14px}
+.market-ranks ol {display:grid;gap:3px}
+.market-ranks button {width:100%;display:grid;grid-template-columns:auto 1fr auto;align-items:center;text-align:left;padding:10px;gap:13px;border-radius:12px;transition:background .16s}
+.market-ranks button:hover,.market-ranks button[aria-pressed=true] {background:#f1efff}
+.market-ranks i {display:grid;place-items:center;font-size:12px;font-weight:670;font-style:normal;letter-spacing:-.02em;width:36px;height:36px;border-radius:50%;background:#ebebff;color:#5142a7}
+.market-ranks [data-tone="1"],.market-ranks [data-tone="4"] {background:#d7f4eb;color:#11685f}
+.market-ranks [data-tone="2"],.market-ranks [data-tone="5"] {background:#ffeadb;color:#a55322}
+.market-ranks span {font-weight:570;font-size:14px}
+.market-ranks small,.market-ranks b {display:block;height:4px;border-radius:4px;background:#f0f1f8;margin-top:6px}
+.market-ranks b {background:#8b7edf;margin:0}
+.market-ranks strong {font-size:16px;font-weight:580}
+.market-lower {margin-top:20px;align-items:start}
+.market-lower .market-flex {padding-bottom:14px;min-height:50px;font-size:13px}
+.market-feed a {display:grid;grid-template-columns:auto 1fr auto;align-items:baseline;gap:16px;border-top:1px solid var(--rule);padding:16px 0}
+.market-feed em {color:#848ba6;font-size:13px;font-weight:570;font-style:normal}
+.market-feed small {font-size:12px;color:var(--muted)}
+.market-feed h3 {font-size:16px;font-weight:560;line-height:1.4;margin-top:5px;letter-spacing:-.015em;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.market-feed svg {color:#9096ac}
+.market-lower section+section .market-feed a {display:block}
+.market-lower section+section :is(em,.market-feed svg) {display:none}
+.market-lower section+section .market-feed h3 {font-size:15px}
+@media(max-width:940px){
+  .market-grid {grid-template-columns:minmax(0,1fr)}
+  .market-head form {flex-basis:100%;order:3;max-width:none}
+  .market-head nav {margin-left:auto;font-size:13px;gap:13px}
+  .market-wrap {width:calc(100% - 32px)}
+  .market-ranks ol {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .market-ranks button {gap:8px;padding:6px 3px}
+}
+@media(max-width:560px){
+  .market-wrap {padding-top:18px;width:calc(100% - 24px)}
+  .market-head {gap:12px}
+  .market-head nav {gap:11px}
+  .market-tools {margin:12px 0;gap:5px;font-size:12px}
+  .market-grid .market-focus,.market-grid>section,.market-ranks {padding:18px 15px;border-radius:17px}
+  .market-ranks i {display:none}
+  .market-ranks button {grid-template-columns:minmax(0,1fr) auto}
+  .market-ranks span {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px}
+  .market-ranks strong {font-size:14px}
+  .market-grid {gap:12px}
+  .market-value {gap:10px}
+  .market-legend {gap:8px}
+  .market-feed a {gap:9px}
+  .market-flex>div button {padding:5px 9px}
+  .market-flex h2 {font-size:16px}
+  .market-lower {margin-top:12px}
+}
