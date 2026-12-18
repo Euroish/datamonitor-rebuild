@@ -16,6 +16,11 @@ export function requestedCommentLimit(provider: string, targetType: string, page
   return request.includeComments ? request.maxCommentsPerPost ?? 15 : undefined;
 }
 
+export const KAIX_MAX_POSTS = 50_000;
+export function collectionBatchLimit(provider?: string, target?: string) {
+  return provider === "kaix" && (target === "community" || target === "search") ? KAIX_MAX_POSTS : 10_000;
+}
+
 export const KAIX_FANOUT_PAGE_SIZE = 250;
 export const KAIX_FANOUT_COMMUNITIES = 5;
 export const KAIX_COMMENT_POST_CAP = 1000;

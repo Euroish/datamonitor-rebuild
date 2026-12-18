@@ -1,3 +1,4 @@
+import { collectionBatchLimit } from "../../../packages/contracts/src/collection-budget";
 import type { Static } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
@@ -162,9 +163,11 @@ export function collectionRequestRestriction(
   if (input.maxCommentPosts !== undefined &&
       (!input.includeComments || provider !== "kaix" || !["community", "search"].includes(target)))
     return "Comment thread sampling requires a Kaix community or search with comments enabled";
-  if (provider === "kaix" && (input.limit > 10000 || (input.maxCommentsPerPost !== undefined && input.maxCommentsPerPost > 500)))
-    return "Kaix supports up to 10000 posts and 500 comments per post per task";
-  if ((provider === "twitterapis" || provider === "scrapebadger") && (input.limit > 10000 || input.includeComments))
+  const maxBatch = collectionBatchLimit(provider, target);
+  if (input.limit > maxBatch) return `${provider} supports up to ${maxBatch} items per task`;
+  if (provider === "kaix" && input.maxCommentsPerPost !== undefined && input.maxCommentsPerPost > 500)
+    return "Kaix supports up to 500 comments per post per task";
+  if ((provider === "twitterapis" || provider === "scrapebadger") && input.includeComments)
     return "X collection supports up to 10000 items per task and does not collect comments";
   if (provider === "red_crawler" && (input.limit > (target === "post" ? 50 : 100) || (input.includeComments && target !== "post")))
     return "red_crawler supports one bounded search or post comment run per task";

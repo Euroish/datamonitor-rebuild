@@ -11,7 +11,7 @@ import { testDatabase } from "../helpers/database";
 
 const ORIGIN = "https://limits-and-sort.test";
 
-test("tier limits (free=5000, pro=10000, admin=10000/500 comments), X multi-page on-demand collect, and engagement sorting", async (t) => {
+test("tier limits (free=5000, pro=10000, admin Kaix=50000/500 comments), X multi-page on-demand collect, and engagement sorting", async (t) => {
   const db = await testDatabase();
 
   const password = "fixture-password-123";
@@ -92,20 +92,20 @@ test("tier limits (free=5000, pro=10000, admin=10000/500 comments), X multi-page
   const from = new Date(toMs - 7 * 86_400_000).toISOString();
   const to = new Date(toMs).toISOString();
 
-  // 1. Admin preview exposes 10000 posts & 500 comments for Reddit, 10000 posts for X
+  // 1. Admin preview exposes 50000 posts & 500 comments for Reddit, 10000 posts for X
   const redditPreview = await app.inject({
     method: "POST",
     url: "/v1/research/collection-plans/preview",
     headers: { origin: ORIGIN, cookie: ownerCookie },
     payload: {
       projectId, platform: "reddit", targetType: "community", targetValue: "r/LocalLLaMA",
-      from, to, limit: 10000, includeComments: true, maxCommentsPerPost: 500,
+      from, to, limit: 50000, includeComments: true, maxCommentsPerPost: 500,
     },
   });
   assert.equal(redditPreview.statusCode, 200, redditPreview.body);
   const rp = redditPreview.json();
   assert.equal(rp.executable, true);
-  assert.equal(rp.fieldPolicy.maxBatchLimit, 10000);
+  assert.equal(rp.fieldPolicy.maxBatchLimit, 50000);
   assert.equal(rp.fieldPolicy.maxCommentsPerPost, 500);
 
   const xPreview = await app.inject({
@@ -129,15 +129,16 @@ test("tier limits (free=5000, pro=10000, admin=10000/500 comments), X multi-page
       method: "POST",
       url: "/v1/research/collection-plans/collect",
       headers: { origin: ORIGIN, cookie: ownerCookie, "idempotency-key": randomUUID() },
-      payload: { projectId, platform: "reddit", targetType: "community", targetValue: community, from, to, limit: 50 },
+      payload: { projectId, platform: "reddit", targetType: "community", targetValue: community, from, to, limit: 50000 },
     });
     assert.equal(res.statusCode, 200, res.body);
   }
   const queuedReddit = await db.pool.query(
-    "SELECT count(*)::int AS cnt FROM source_collection_job WHERE request_json->>'projectId'=$1 AND provider='kaix'",
+    "SELECT count(*)::int AS cnt, min(page_size) AS size FROM source_collection_job WHERE request_json->>'projectId'=$1 AND provider='kaix'",
     [projectId],
   );
   assert.equal(queuedReddit.rows[0].cnt, 2);
+  assert.equal(queuedReddit.rows[0].size, 50000);
   // Cancel those two synthetic kaix jobs so worker runs the X multi-page job cleanly
   await db.pool.query("UPDATE source_collection_job SET status='cancelled' WHERE provider='kaix'");
 

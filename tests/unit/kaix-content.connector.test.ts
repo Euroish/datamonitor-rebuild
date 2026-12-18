@@ -579,10 +579,10 @@ test("ambiguous paid failures never retry and invalid bounds or missing durable 
   await assert.rejects(
     f.connector.collectPage({
       ...request,
-      limit: 10001,
+      limit: 50001,
       execution: f.execution(),
     }),
-    /1–10000/,
+    /1–50000/,
   );
   await assert.rejects(
     f.connector.collectPage({

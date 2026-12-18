@@ -1,3 +1,4 @@
+import { collectionBatchLimit } from "../../../packages/contracts/src/collection-budget";
 import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
@@ -70,7 +71,7 @@ function buildFieldPolicy(
     canUseFallback: !isViewer || effective.allowProviderChoice,
     canIncludeComments: !isViewer || effective.maxCommentsPerPost > 0,
     maxLookbackDays: isViewer ? effective.maxLookbackDays : null,
-    maxBatchLimit: isViewer ? effective.maxBatchLimit : 10000,
+    maxBatchLimit: isViewer ? effective.maxBatchLimit : collectionBatchLimit(providerName, targetType),
     maxCommentsPerPost: isViewer ? effective.maxCommentsPerPost : 500,
     supportedFilters: providerFilterCapabilities(providerName ?? "", targetType ?? ""),
   };
@@ -272,7 +273,7 @@ async function previewMatchedSource(
       (b.code === "scope_limit" && (!isViewer || (Date.parse(body.to)-Date.parse(body.from))/86400000 <= effective.maxLookbackDays + 0.05)));
     if (spend && canResize && blockers.length && limits.personalRequests !== 0) {
       details.alternatives = affordableSelections(matched.target.type, body, spend, capacity, limits.personalResources,
-        isViewer ? effective.maxBatchLimit : 10000, isViewer ? effective.maxCommentsPerPost : 500);
+        fieldPolicy.maxBatchLimit, fieldPolicy.maxCommentsPerPost);
       if (details.alternatives.length) for (const b of blockersByStage) b.nextAction = "resize";
     }
   }

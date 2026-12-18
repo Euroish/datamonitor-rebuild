@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { ContentReference } from "../../../packages/contracts/src/content";
 import type { JsonValue } from "../../../packages/contracts/src/common";
 import type { SourceCapability } from "../../../packages/contracts/src/collection";
-import { KAIX_FANOUT_COMMUNITIES } from "../../../packages/contracts/src/collection-budget";
+import { collectionBatchLimit, KAIX_FANOUT_COMMUNITIES } from "../../../packages/contracts/src/collection-budget";
 import { type CommentCandidate, kaixCommunityName, kaixPageScope, selectCommentThreads } from "./kaix-pages";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
 import type { KaixConfig } from "./kaix.config";
@@ -102,12 +102,13 @@ export class KaixContentConnector implements ContentProvider {
       request.source.primaryProvider !== "kaix"
     )
       throw new ContentProviderError("Unsupported kaix source", false);
+    const maxBatch = collectionBatchLimit("kaix", request.source.target.type);
     if (
       !Number.isInteger(request.limit) ||
       request.limit < 1 ||
-      request.limit > 10000
+      request.limit > maxBatch
     )
-      throw new ContentProviderError("Kaix page size must be 1–10000", false);
+      throw new ContentProviderError(`Kaix page size must be 1–${maxBatch}`, false);
     const from = Date.parse(request.from),
       to = Date.parse(request.to);
     if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to)
