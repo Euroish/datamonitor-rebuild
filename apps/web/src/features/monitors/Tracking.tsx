@@ -1,0 +1,191 @@
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { MonitorSyncDto } from "@contracts/intelligence";
+import type { IntelMonitorDto, MonitorCreateRequest, MonitorPlanPreviewDto } from "@/api/contracts";
+import { apiRequest, createIdempotencyKey } from "@/api/client";
+import { createMonitor, monitorsListQueryOptions, previewMonitorPlan } from "@/api/queries";
+import { useAuthSession } from "@/app/AuthSessionProvider";
+import { monitorBlocker } from "./parseMonitorPrompt";
+
+const root = "/intelligence/monitors";
+const reasons:Record<string,string> = {
+  schedule_confirmation_required:"旧计划待确认，确认后才会自动采集",
+  schedule_disabled:"已停止定时派发",worker_offline:"采集服务离线",automatic_disabled:"自动采集已关闭",
+  owner_inactive:"任务所属账号暂停使用",no_sources:"还没有绑定来源",source_not_pull:"来源不支持定时拉取",
+  source_schedule_disabled:"来源尚未启用定时拉取",unresolved_purchase:"上次采购待对账",
+  provider_disabled:"采集渠道已关闭",provider_budget_wait:"等待渠道额度或限流恢复",
+  monitor_daily_budget_exhausted:"当日追踪额度不足",system_daily_budget_exhausted:"系统当日额度不足",
+  owner_policy_revoked:"账号权限已变更，请重新核对授权",purchase_authorization_required:"等待定时采购授权",
+  purchase_budget_exhausted:"本次采购授权额度不足",account_budget_exhausted:"采购账户额度不足",
+  tariff_required:"请先设置渠道价格",source_paused:"来源已暂停",source_archived:"来源已归档",
+};
+const time = (s:string|null)=>s ? s.slice(5,16).replace("T"," ") : "—";
+function active(d:MonitorSyncDto) {
+  return d.activeJobs.running+d.activeJobs.queued+d.activeJobs.retrying;
+}
+
+function ConfirmSchedule({monitor}:{monitor:IntelMonitorDto}) {
+  const {authGeneration} = useAuthSession();
+  const client = useQueryClient();
+  const {kind,name,config,scheduleIntervalHours,dailyItemBudget,revision,id} = monitor;
+  const preview = useQuery({
+    queryKey:["resume-plan",id,revision,authGeneration],retry:false,
+    queryFn:({signal})=>previewMonitorPlan({kind,name,config,scheduleIntervalHours,dailyItemBudget,enabled:true},authGeneration,signal),
+  });
+  const enable = useMutation({
+    retry:false,
+    mutationFn:()=>apiRequest(root+"/"+id,{method:"PATCH",authGeneration,body:{revision,enabled:true}}),
+    onSuccess:async()=>{
+      await client.invalidateQueries({queryKey:["intelligence","monitors"]});
+      await client.invalidateQueries({queryKey:["monitor","sync",id]});
+      void client.invalidateQueries({queryKey:["monitor","admission",id]});
+    },
+  });
+  if(!preview.data) return preview.isError ? <button onClick={()=>void preview.refetch()}>重新读取定时计划</button> : <span>核对定时计划…</span>;
+  return <div className="tracking-line">
+    <span>每 {scheduleIntervalHours} 小时 · {preview.data.sources.length} 个来源 · 每天约 {preview.data.estimatedDaily.requests} 次请求 · 启用后消耗渠道额度</span>
+    <button disabled={enable.isPending || enable.isSuccess} onClick={()=>enable.mutate()}>确认启用定时采集</button>
+    {enable.isError && <span role="alert">{enable.error.message}</span>}
+  </div>;
+}
+
+function Authorization({monitor}:{monitor:IntelMonitorDto}) {
+  const {authGeneration,user} = useAuthSession();
+  const client = useQueryClient();
+  const [cap,edit] = useState("");
+  const request = useMutation({
+    retry:false,
+    mutationFn:()=>apiRequest(root+"/"+monitor.id+"/schedule-authorization",{
+      method:"POST",authGeneration,body:{revision:monitor.revision,maximumUsd:cap},
+      idempotencyKey:createIdempotencyKey("schedule"),
+    }),
+    onSuccess:()=>{
+      void client.invalidateQueries({queryKey:["intelligence","monitors"]});
+      void client.invalidateQueries({queryKey:["monitor","sync",monitor.id]});
+      void client.invalidateQueries({queryKey:["monitor","admission",monitor.id]});
+    },
+  });
+  if(user?.role==="viewer") return <span>请管理员设置采购上限</span>;
+  return request.isSuccess ? <span role="status">已提交定时授权，正在更新派发状态</span> :
+    <form className="tracking-line" onSubmit={e=>{e.preventDefault();request.mutate()}}>
+      <label>定时采购总上限（USD） <input type="number" required min="0.000001" step="0.000001"
+        value={cap} onChange={e=>edit(e.target.value)}/></label>
+      <button disabled={request.isPending || !cap}>授权持续付费采集</button>
+      {request.isError && <span role="alert">{request.error.message}</span>}
+    </form>;
+}
+
+export function SyncStrip({monitor,kaix,onData}:{monitor:IntelMonitorDto;kaix?:boolean;onData?:()=>void}) {
+  const {authGeneration} = useAuthSession();
+  const client = useQueryClient();
+  const id = monitor.id;
+  const key = ["monitor","sync",id,authGeneration];
+  const query = useQuery({
+    queryKey:key,retry:false,refetchOnWindowFocus:true,
+    queryFn:async({signal})=>(await apiRequest<MonitorSyncDto>(root+"/"+id+"/sync",{
+      signal,authGeneration,query:{cursor:client.getQueryData<MonitorSyncDto>(key)?.cursor},
+    })).data,
+    refetchInterval:q=>q.state.data && (active(q.state.data) || q.state.data.analysis.state==="pending") ? 5000:20000,
+  });
+  const d = query.data;
+  const previous = useRef<MonitorSyncDto | undefined>(undefined);
+  useEffect(()=>{
+    if(!d) return;
+    const old = previous.current;
+    previous.current=d;
+    if(!old || old.monitorId!==id || old.cursor===d.cursor) return;
+    if(old.analysis.revision!==d.analysis.revision || old.analysis.state!==d.analysis.state || old.dataVersion!==d.dataVersion)
+      void client.invalidateQueries({queryKey:["monitor","v3",id]});
+    if(old.dataVersion!==d.dataVersion || old.latestScheduled?.finishedAt!==d.latestScheduled?.finishedAt) {
+      for(const key of [["monitor","trend-sheet",id],["monitor","supply",authGeneration],["live-jobs",authGeneration,null],["communities"]])
+        void client.invalidateQueries({queryKey:key});
+      onData?.();
+    }
+  },[d,id,authGeneration,client,onData]);
+  if(!d) return query.isError ? <button onClick={()=>void query.refetch()}>重新读取同步状态</button> : <p role="status">正在同步采集记录…</p>;
+  const last = d.latestScheduled;
+  const busy = active(d);
+  const state = !d.enabled ? "已暂停" : busy ? "采集中 · "+busy+" 项" :
+    d.blockers.length ? "遇到限制" : d.nextDueAt ? "等待下一轮" : "等待调度";
+  return <div className="tracking-strip" data-busy={!!busy}>
+    <div className="tracking-line">
+      <strong role="status">{query.isError?"同步中断 · 上次状态":state}</strong>
+      <span>{last ? "最近一轮 · "+({succeeded:"完成",failed:"失败",running:"执行中",queued:"排队中"}[last.status] ?? last.status)+
+        " · 新增 "+last.inserted+" · 修订 "+last.revised : "还没有定时采集记录"}</span>
+      <Link to={"/monitors?m="+id}>{monitor.name} ↗</Link>
+    </div>
+    <div className="sync-times">
+      <span>定时成功 {time(d.lastScheduledSuccessAt)}</span>
+      <span>定时新增 {time(d.lastNewContentAt)}</span>
+      {d.lastRevisionAt && <span>定时修订 {time(d.lastRevisionAt)}</span>}
+      {d.enabled && <span>下次计划 {time(d.nextDueAt)}</span>}
+      <span>分析 · {({ready:"已更新",pending:"计算中",failed:"失败",not_requested:"尚未生成"})[d.analysis.state]} {time(d.analysis.updatedAt)}</span>
+      <span>UTC</span>
+    </div>
+    {!!d.blockers.length && <p className="sync-block">{[...new Set(d.blockers.map(b=>reasons[b.code] ?? monitorBlocker(b.message)))].join(" · ")}</p>}
+    {d.enabled && d.blockers.some(b=>b.code==="schedule_confirmation_required") ?
+      <ConfirmSchedule key={monitor.revision} monitor={monitor}/> :
+      kaix && d.enabled && <details><summary>{d.scheduleAuthorization ?
+        "定时采购 · 剩余 $"+Number(d.scheduleAuthorization.remainingUsd)+" / 总上限 $"+Number(d.scheduleAuthorization.maximumUsd)
+        : "设置定时采购上限"}</summary>
+        <Authorization key={monitor.revision} monitor={monitor}/>
+      </details>}
+  </div>;
+}
+
+type Target = {sourceId:string;kaix:boolean}|{community:string};
+export function Tracking({target,onData}:{target:Target;onData?:()=>void}) {
+  const {authGeneration} = useAuthSession();
+  const q = useQuery(monitorsListQueryOptions(authGeneration,true));
+  const client = useQueryClient();
+  const [open,show] = useState(false);
+  const [hours,period] = useState(8);
+  const community = "community" in target ? target.community : undefined;
+  const sourceId = "sourceId" in target ? target.sourceId : undefined;
+  const list = q.data?.monitors ?? [];
+  const monitor = list.find(m=>sourceId ? m.config.sourceId===sourceId :
+    m.kind==="community_bundle" && !m.config.bindingMode && m.config.subreddits?.length===1 && m.config.subreddits[0]===community);
+  const base = {enabled:true,scheduleIntervalHours:hours,dailyItemBudget:2000};
+  const body = {...base,sourceId};
+  const bundle = ():MonitorCreateRequest => ({...base,name:"r/"+community+" · 新讨论",kind:"community_bundle",
+    config:{platforms:["reddit"],subreddits:[community!],sort:"new",scheduleMode:"per_source"}});
+  const preview = useQuery({
+    queryKey:["track-preview",authGeneration,target,hours],enabled:open && !monitor,retry:false,
+    queryFn:async({signal})=>sourceId ? (await apiRequest<MonitorPlanPreviewDto>(root+"/from-source/preview",{
+      method:"POST",authGeneration,signal,body,
+    })).data : previewMonitorPlan(bundle(),authGeneration,signal),
+  });
+  const create = useMutation({
+    retry:false,
+    mutationFn:async()=>{
+      const idempotencyKey = createIdempotencyKey("track");
+      return sourceId ? (await apiRequest<{monitor:IntelMonitorDto}>(root+"/from-source",{
+        method:"POST",authGeneration,body,idempotencyKey,
+      })).data.monitor : createMonitor(bundle(),idempotencyKey,authGeneration);
+    },
+    onSuccess:()=>{
+      void client.invalidateQueries({queryKey:["intelligence","monitors"]});
+    },
+  });
+  const current = monitor || create.data;
+  const plan = preview.data;
+  const paid = "kaix" in target ? target.kaix : true;
+  if(current) return <SyncStrip key={current.id} monitor={current} kaix={paid} onData={onData}/>;
+  return <div className="tracking-line track-create">
+    <button aria-expanded={open} onClick={()=>show(!open)}>{open?"收起计划":"持续追踪"}</button>
+    {!open ? <span>{community?"定期收录社区新帖":"按原来源定期采集，保留本批样本"}</span> : <>
+      <label>每 <select disabled={create.isPending} value={hours} onChange={e=>period(Number(e.target.value))}>
+        {[1,4,8,12,24].map(h=><option key={h}>{h}</option>)}
+      </select> 小时</label>
+      {preview.isError ? <button onClick={()=>void preview.refetch()}>预览失败 · 重试</button> :
+        plan ? <>
+          <span>{plan.sources.map(s=>s.targetLabel).join("、")} · 预计每天 {plan.estimatedDaily.requests} 次请求 · 每日资源上限 {plan.dailyItemBudget}
+          {paid?" · 付费派发须有有效授权":" · 启用后自动消耗渠道额度"}</span>
+          <button disabled={create.isPending || preview.isFetching || preview.isError || !plan.sources.length} onClick={()=>create.mutate()}>确认创建追踪</button>
+          {!!plan.blockers.length && <p className="sync-block">{plan.blockers.map(monitorBlocker).join(" · ")}</p>}
+        </> : "正在核对来源…"}
+      {create.isError && <span role="alert">{create.error.message}</span>}
+    </>}
+  </div>;
+}

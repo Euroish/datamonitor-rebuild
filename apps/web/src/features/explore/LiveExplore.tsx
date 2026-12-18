@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ComponentType } from "react";
 import { Link, useSearchParams } from "react-router";
-import { Globe2, Search } from "lucide-react";
+import { Tracking } from "../monitors/Tracking";
+import { AnalysisStream } from "./AnalysisStream";
+import { Globe2, Search, ArrowUpRight } from "lucide-react";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { apiRequest, ApiError } from "@/api/client";
 import { Button } from "@/ui/Button";
@@ -23,7 +25,7 @@ function LiveSearch({jobId}: {jobId: string | null}) {
   const [text, edit] = useState(jobId ? "" : params.get("q") || (params.get("community") ? "r/"+params.get("community") : ""));
   const [site, choose] = useState<"reddit"|"x">(params.get("platform") === "x" ? "x" : "reddit");
   const [days, period] = useState(["30","90"].includes(params.get("days") ?? "") ? Number(params.get("days")) : 7);
-  const [limit, size] = useState(site === "reddit" ? 1000 : 100);
+  const [limit, size] = useState(site === "reddit" ? 10000 : 100);
   const [comments, sample] = useState(params.get("kind") === "comment");
   const input = JSON.stringify([text.trim(),site,days,limit,comments]);
   const [draft, prepare] = useState<{input:string;at:number}>();
@@ -42,7 +44,9 @@ function LiveSearch({jobId}: {jobId: string | null}) {
   const start = useMutation({
     mutationFn:(priced:Awaited<ReturnType<typeof pricePlan>>) => startExploration(priced, authGeneration),
     retry:false,
-    onSuccess:({jobId}) => set({liveJob:jobId,q:text.trim(),platform:site,days:String(days)}),
+    onSuccess:({jobId}) => {
+      set({liveJob:jobId,q:text.trim(),platform:site,days:String(days)});
+    },
   });
   const busy = start.isPending || start.isSuccess;
   useEffect(() => {
@@ -86,7 +90,7 @@ function LiveSearch({jobId}: {jobId: string | null}) {
         </div>
         <div className="discovery-controls">
           {(["reddit","x"] as const).map(s => <button key={s} type="button" aria-pressed={site===s}
-            onClick={()=>{choose(s);size(s==="x"?100:1000);}}>{s==="x"?"X":"Reddit"}</button>)}
+            onClick={()=>{choose(s);size(s==="x"?100:10000);}}>{s==="x"?"X":"Reddit"}</button>)}
           <select aria-label="采集范围" value={days} onChange={e=>period(Number(e.target.value))}>
             {[7,30,90].map(d=><option key={d} value={d}>近 {d} 天</option>)}
           </select>
@@ -102,8 +106,8 @@ function LiveSearch({jobId}: {jobId: string | null}) {
         <Link to="/explore?view=collect&tab=jobs">提交结果待核对 · 查看任务</Link> :
         quote.isError ? <button className="underline" onClick={fresh}>核价失败 · 重试</button> :
         plan && !canExplore(plan) ? <>{plan.data.blockers.join(" · ")} <Link className="underline" to="/explore?view=collect" state={{term:text,platform:site,days}}>调整方案</Link></> :
-        plan ? <>本次从 {site==="x"?"X":"Reddit"} {plan.data.resolvedTarget?.type==="community"?"社区":"搜索"}取样 · {plan.data.estimate.requests} 次请求 · 截至 {dateLabel(plan.body.to!)} · 点击后发起{purchase ? "付费" : ""}采集</> :
-        <>输入后自动核价，提交后从平台获取新样本。已有任务在后台继续。</>}
+        plan ? <>本次从 {site==="x"?"X":"Reddit"} {plan.data.resolvedTarget?.type==="community"?"社区":"搜索"}采集 · {plan.data.estimate.requests} 次请求 · 截至 {dateLabel(plan.body.to!)} · 点击后发起{purchase ? "付费" : ""}采集</> :
+        <>输入后自动核价，采集完成后自动分析主题、情绪与需求。</>}
       {jobId && <Link className="ml-3 underline" to="/explore">采集历史</Link>}
     </div>
   </header>;
@@ -123,10 +127,13 @@ export function LiveExplore({overview:Overview,originals:Originals}:Results) {
     refetchOnWindowFocus:true,
     refetchInterval:q => q.state.data?.some(j=>pending(j.status) && !j.paused && j.phase!=="unknown") ? 3500 : id ? false : 60_000,
   });
-  const job = id ? jobs.data?.[0] : undefined;
+  const recent = jobs.data?.filter(j=>["reddit","x"].includes(j.platform) && ["collect","scheduled"].includes(j.purpose)) ?? [];
+  const job = id ? jobs.data?.[0] : !params.has("q") && !params.has("community") ?
+    recent.find(j=>j.status==="succeeded" && j.batchId && j.recordsProcessed>0 && j.from && j.to) : undefined;
   const running = job && pending(job.status) && !job.paused && job.phase!=="unknown";
+  const community = job?.status==="succeeded" && params.get("scope")!=="batch" ? job.communityScope ?? undefined : undefined;
   const scope = job?.batchId && job.from && job.to && (job.recordsProcessed > 0 || job.status==="succeeded")
-    ? liveScope(job.batchId,job.from,job.to,params.get("kind") ?? "",params.get("day") ?? "") : null;
+    ? liveScope(job.batchId,job.from,job.to,params.get("kind") ?? "",params.get("day") ?? "",community) : null;
   useEffect(() => {
     if (!job?.batchId) return;
     for (const key of ["discover-counts","discover-originals"]) {
@@ -135,6 +142,7 @@ export function LiveExplore({overview:Overview,originals:Originals}:Results) {
   },[authGeneration,client,job?.batchId,job?.status,job?.recordsProcessed,job?.pagesCommitted]);
   function change(fields:Record<string,string>) {
     const url = new URLSearchParams(params);
+    if (job) url.set("liveJob",job.id);
     url.delete("day");
     for (const [k,v] of Object.entries(fields)) v ? url.set(k,v) : url.delete(k);
     set(url,{replace:true});
@@ -144,21 +152,44 @@ export function LiveExplore({overview:Overview,originals:Originals}:Results) {
       <LiveSearch key={JSON.stringify([authGeneration,id,params.get("q"),params.get("community"),params.get("platform"),params.get("days")])} jobId={id}/>
       {isAuthenticated && jobs.isError && <button onClick={()=>void jobs.refetch()}>读取任务失败 · 重试</button>}
       {id && isAuthenticated && jobs.isSuccess && !job && <p>当前账户查不到本次任务。</p>}
-      {job && <section className="discovery-panel">
-        <h2>{job.sourceLabel}</h2>
+      {!id && !!recent.length && <nav aria-label="近期采集" className="recent-bubbles">
+        {recent.slice(0,10).map(j=><Link key={j.id} aria-current={j===job?"true":undefined} to={"/explore?liveJob="+j.id}>
+          {j.sourceLabel} <small>{pending(j.status)?"采集中":j.status==="succeeded"?j.recordsProcessed.toLocaleString():"已停止"}</small>
+        </Link>)}
+      </nav>}
+      {job && <section className="discovery-panel batch-summary">
+        <div className="flex items-center gap-3 flex-wrap">
+          <h2>{job.sourceLabel}</h2>
+          {!id && <Link to={"/explore?liveJob="+job.id} className="inline-flex gap-1 items-center">最近完成 <ArrowUpRight size={14}/></Link>}
+        </div>
         <p className="discovery-meta" role="status">
           {job.paused ? "暂停" : job.phase==="unknown" ? "费用待核对" : running ? "正在采集，自动更新" :
             job.status==="succeeded" ? "本次采集完成" : "本次采集已停止"} · {dateLabel(job.createdAt)} · 新增 {job.recordsInserted} · 修订 {job.recordsUpdated}
         </p>
-        <Receipt job={job}/>
+        {job.status==="succeeded" && <Tracking key={job.sourceId}
+          target={{sourceId:job.sourceId,kaix:job.provider==="kaix"}}/>}
+        {job.communityScope && job.status==="succeeded" && <div className="topic-cloud">
+          <button aria-pressed={!!community} onClick={()=>change({scope:"",kind:""})}>社区全部主帖</button>
+          <button aria-pressed={!community} onClick={()=>change({scope:"batch",kind:""})}>仅本次采集</button>
+          <Link to={"/communities/"+job.communityScope}>研究 r/{job.communityScope} ↗</Link>
+        </div>}
+        {job.stopReason==="bounded_sample" && <p className="discovery-meta">上游列表有截断，平台历史覆盖待补齐。</p>}
+        {running || job.status!=="succeeded" ? <Receipt job={job}/> :
+          <details><summary>采集详情与费用</summary><Receipt job={job}/></details>}
       </section>}
       {scope && job && <>
         <Overview scope={scope} change={change}/>
+        {job.status==="succeeded" && (community || job.recordsProcessed>0) && (
+          <AnalysisStream label={community ? "社区主帖全量分析" : "整批洞察"}
+            autoJob={id ? (community ? "community-" : "batch-")+job.id : undefined}
+            scope={{window:scope.window,timeBasis:"published",...(community ?
+              {communities:[community],filters:{kinds:["post"]}} : {batchIds:[job.batchId!]})}}/>
+        )}
         <section className="discovery-panel">
           <div className="flex flex-wrap items-center gap-4">
-            <h2 className="mr-auto">本批原文 {scope.selected}</h2>
-            {(scope.selected || scope.filters.kind) && <button className="underline" onClick={()=>change({kind:""})}>全部样本</button>}
-            {job.status==="succeeded" && <Button onClick={()=>show(true)}>分析这批内容</Button>}
+            <h2 className="mr-auto">{community ? "社区主帖" : "本批原文"} {scope.selected}</h2>
+            {(scope.selected || !community && scope.filters.kind) && <button className="underline" onClick={()=>change({kind:""})}>全部记录</button>}
+            {job.status==="succeeded" && <Button onClick={()=>show(true)}>自定义分析</Button>}
           </div>
           <Originals key={JSON.stringify(scope.report)} scope={scope}/>
         </section>
@@ -168,7 +199,7 @@ export function LiveExplore({overview:Overview,originals:Originals}:Results) {
       </>}
       {!id && jobs.data && <section className="discovery-panel">
         <h2>最近的社媒采集</h2>
-        {jobs.data.filter(j=>["reddit","x"].includes(j.platform) && j.purpose==="collect").map(j=>
+        {recent.map(j=>
           <Link key={j.id} className="live-row" to={"/explore?liveJob="+j.id}>
             <strong>{j.sourceLabel}</strong><span>{dateLabel(j.createdAt)}</span>
             <span>{j.status==="succeeded"?j.recordsProcessed+" 条":j.paused?"暂停":pending(j.status)?"采集中":"已停止"}</span>

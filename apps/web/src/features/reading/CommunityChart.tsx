@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import type { Point } from "@contracts/community";
 import { buildSoftTooltip, VIZ_THEME } from "@/viz/theme";
 
@@ -7,12 +7,17 @@ const Canvas = lazy(() => import("@/viz/EChartView").then(m => ({default: m.ECha
 export function CommunityChart({ buckets, comments, selected, select, onZoomChange }: {
   buckets: Point[]; comments: boolean; selected?: string; select: (day: string) => void; onZoomChange: (zoomed:boolean) => void;
 }) {
+  const [hover, move] = useState<number|null>(null);
+  const day = hover===null ? buckets.find(b=>b.day===selected) : buckets[hover];
+  const peak = buckets.reduce((a,b)=>(comments?a.commentCount>=b.commentCount:a.postCount>=b.postCount)?a:b);
+  const preview = day ?? peak;
+  const first = preview.activity?.top[0];
   const title = comments ? "可读评论" : "收录帖子";
   const option = useMemo(() => {
-    const accent = comments ? "#17756f" : "#b54b26";
+    const accent = comments ? "#188579" : "#7665ca";
     const count = (p: Point) => comments ? p.commentCount : p.postCount;
     return {
-      animation: false,
+      animationDuration: 380, animationDurationUpdate: 220, animationEasing:"cubicOut" as const,
       grid: { left: 8, right: 12, top: 20, bottom: 53, containLabel: true },
       tooltip: {
         ...buildSoftTooltip(), trigger: "axis", renderMode: "richText", confine: true,
@@ -40,13 +45,18 @@ export function CommunityChart({ buckets, comments, selected, select, onZoomChan
         data: buckets.map(p => ({
           nodeId: p.day, value: count(p) || null,
           itemStyle: { color: selected === p.day ? VIZ_THEME.ink : accent,
-            opacity: selected && selected !== p.day ? 0.55 : 1, borderRadius: [2, 2, 0, 0] },
+            opacity: selected && selected !== p.day ? 0.55 : 1, borderRadius: [7, 7, 2, 2] },
         })),
       }],
     };
   }, [buckets, comments, selected, title]);
   return <Suspense fallback={<div style={{height:310}}>正在载入趋势…</div>}>
-    <Canvas option={option} preserveZoom onZoomChange={onZoomChange} height={310} ariaLabel={title + " · UTC 日趋势，逐日数据见明细"}
+    <Canvas option={option} onHoverIndex={move} preserveZoom onZoomChange={onZoomChange} height={310} ariaLabel={title + " · UTC 日趋势，逐日数据见明细"}
       onPointClick={p => { if (p.nodeId) select(p.nodeId); }}/>
+    <button className="day-lens" onClick={()=>select(preview.day)} title="点击锁定日期">
+      <strong>{day ? "" : "峰值 · "}{preview.day.slice(5)}</strong>
+      <span>{preview.postCount || "—"} 帖 · {preview.commentCount || "—"} 条评论</span>
+      {first && <span>{first.replies} 条回复 · {first.title || "活跃讨论"}</span>}
+    </button>
   </Suspense>;
 }
