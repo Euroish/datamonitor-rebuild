@@ -17,6 +17,7 @@ import { assertSource, audit, jobStopReason, lockSource } from "./sql";
 
 const RecentJobsQuery = Type.Object(
   {
+    researchId: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
     status: Type.Optional(Type.String({ maxLength: 32 })),
     sourceId: Type.Optional(Type.String({ format: "uuid" })),
     projectId: Type.Optional(Type.String({ format: "uuid" })),
@@ -75,6 +76,7 @@ export async function jobRoutes(
     const batchIds = projectId && listProjectBatches ? await listProjectBatches(pool, actor, projectId) : [];
     const { rows } = await pool.query(
       `SELECT j.id, j.collection_source_id AS "sourceId", cs.label AS "sourceLabel",
+         research.keyword AS "researchKeyword", research_key.id AS "researchId",
          p.code AS platform, j.status, j.purpose, j.operation, j.provider,
          j.provider_state->>'phase' AS phase, j.page_size AS "pageSize",
          j.records_processed AS "recordsProcessed", j.records_inserted AS "recordsInserted",
@@ -133,6 +135,15 @@ export async function jobRoutes(
        FROM source_collection_job j
        JOIN collection_source cs ON cs.id = j.collection_source_id
        JOIN source p ON p.id = cs.platform_id
+       CROSS JOIN LATERAL (SELECT CASE WHEN $12 AND j.requested_by_user_id=$5 AND j.requested_by_client_kind='browser'
+           AND j.purpose='collect' AND j.operation='radar' AND NOT j.request_json ? 'projectId'
+           AND p.code IN ('reddit','x')
+           THEN COALESCE(j.request_json->>'researchKeyword',
+             CASE WHEN cs.target->>'type'='search' AND j.request_json#>>'{approval,sourceRevision}'=cs.revision::text
+               THEN cs.target->>'query' END)
+         END AS keyword) research
+       CROSS JOIN LATERAL (SELECT encode(sha256(convert_to(
+         j.requested_by_user_id::text || ':' || lower(nullif(trim(research.keyword),'')), 'UTF8')), 'hex') AS id) research_key
        LEFT JOIN collection_batch cb ON cb.job_id = j.id
        WHERE ($1::uuid[] IS NULL OR j.collection_source_id = ANY($1::uuid[]))
          AND ($2::text IS NULL OR j.status = $2)
@@ -140,6 +151,7 @@ export async function jobRoutes(
          AND ($4 OR (j.requested_by_user_id = $5 AND j.requested_by_client_kind = 'browser'))
          AND ($8::uuid IS NULL OR j.request_json->>'projectId' = $8::text OR cb.id=ANY($9::uuid[]))
          AND ($10::uuid IS NULL OR j.id = $10)
+         AND ($13::text IS NULL OR research_key.id = $13)
        ORDER BY j.created_at DESC, j.id DESC
        LIMIT $6 OFFSET $7`,
       [
@@ -154,6 +166,8 @@ export async function jobRoutes(
         batchIds,
         request.query.jobId ?? null,
         isAdmin && actor.clientKind === "browser",
+        actor.clientKind === "browser",
+        request.query.researchId ?? null,
       ],
     );
     const emails = isAdmin

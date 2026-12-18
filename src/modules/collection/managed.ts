@@ -120,9 +120,9 @@ function collectionProvider(source: QueryResultRow, body: Static<typeof Collect>
   return providerName as string;
 }
 
-function omitProjectVisibility(obj: Record<string, unknown> | null | undefined) {
+function comparableRequest(obj: Record<string, unknown> | null | undefined) {
   if (!obj) return {};
-  const { projectVisibility: _, ...rest } = obj;
+  const { projectVisibility: _, researchKeyword: _keyword, ...rest } = obj;
   return rest;
 }
 
@@ -158,7 +158,7 @@ export async function enqueueCollectionForSource(
         previous.purchase_batch_id !== (approval ? previous.id : purchaseBatch?.id ?? null) ||
         (requestHash
           ? previous.payload_hash !== requestHash
-          : canonical(omitProjectVisibility(previous.request_json)) !== canonical(requested))) {
+          : canonical(comparableRequest(previous.request_json)) !== canonical(requested))) {
       fail(409, "Idempotency key already used with different request");
     }
     return { jobId: previous.id, created: false, personalResources: 0 };
@@ -175,7 +175,12 @@ export async function enqueueCollectionForSource(
     sourceId: source.id, from: body.from, to: body.to, useFallback: body.useFallback,
     ...viewerCollectionDemand(providerName, source.target.type, body.limit, body),
   });
-  const storedRequest = projectVisibility ? { ...requested, projectVisibility } : requested;
+  const storedRequest = {
+    ...requested,
+    ...(projectVisibility ? { projectVisibility } : {}),
+    ...(actor.clientKind === "browser" && !body.projectId && source.target.type === "search"
+      ? { researchKeyword: source.target.query } : {}),
+  };
   const id = randomUUID();
   if (approval) {
     if (actor.role === "viewer" || actor.clientKind !== "browser") fail(403, "Administrator approval required");

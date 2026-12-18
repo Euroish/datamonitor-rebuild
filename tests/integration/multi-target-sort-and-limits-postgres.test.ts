@@ -193,6 +193,25 @@ test("tier limits (free=5000, pro=10000, admin Kaix=50000/500 comments), X multi
   assert.equal(body2.items[1].externalId, "9000043");
   assert.equal(body2.items[2].externalId, "9000042");
 
+  // Independent keyword runs share a research identity. Project runs stay separate.
+  for (const platform of ["reddit", "x"]) {
+    const run = await app.inject({
+      method: "POST", url: "/v1/research/collection-plans/collect",
+      headers: { origin: ORIGIN, cookie: ownerCookie, "idempotency-key": randomUUID() },
+      payload: { platform, targetType: "search", targetValue: platform === "x" ? "siftline" : "Siftline", from, to, limit: 20 },
+    });
+    assert.equal(run.statusCode, 200, run.body);
+  }
+  const recent = async (filter: string) => {
+    const response = await app.inject({url: "/v1/source-jobs/recent?mine=true" + filter, headers: {cookie:ownerCookie}});
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json().jobs;
+  };
+  const researchId = (await recent(""))[0].researchId;
+  assert.match(researchId, /^[a-f0-9]{64}$/);
+  const related = await recent("&researchId=" + researchId);
+  assert.deepEqual(related.map((job:{platform:string})=>job.platform).sort(), ["reddit","x"]);
+
   // 5. Verify plan defaults after quota migration 092
   const plans = (await db.pool.query("SELECT plan_tier, max_batch_limit FROM plan_collection_policy ORDER BY plan_tier")).rows;
   assert.deepEqual(plans, [
