@@ -88,7 +88,7 @@ export function MonitorSupply({ sources, enabled, days, communityBundle }: {
                 <p>收录 {row.totals.posts} 帖 · {row.totals.comments} 回复{row.totals.articles > 0 && " · " + row.totals.articles + " 篇"}</p>
               </> : query.isPending && <p className="md:col-span-2">读取回执…</p>}
               {query.isError && <button className="underline" onClick={() => void query.refetch()}>{row ? "历史数据 · 重试" : "读取失败 · 重试"}</button>}
-              <Link className="underline" to="/explore?view=collect" state={{sourceIds:[s.sourceId],days}}>
+              <Link className="underline" to="/collect" state={{sourceIds:[s.sourceId],days}}>
                 {reconcile ? "查看回执" : "查看来源"}
               </Link>
             </article>

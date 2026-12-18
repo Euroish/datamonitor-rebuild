@@ -437,7 +437,7 @@ export default function MonitorsPage() {
                     size="sm"
                     render={
                       <Link
-                        to="/explore?view=collect"
+                        to="/collect"
                         state={{
                           sourceIds: sources.map((s) => s.sourceId),
                           days,
@@ -456,7 +456,7 @@ export default function MonitorsPage() {
                       size="sm"
                       render={
                         <Link
-                          to="/explore?view=collect"
+                          to="/collect"
                           state={{ term, platform, days }}
                         />
                       }

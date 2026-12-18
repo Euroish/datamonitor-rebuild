@@ -69,7 +69,9 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryS
 }
 
 function useWorkspaceMode(): WorkspaceMode {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  if (pathname === "/feed" || (pathname === "/read" && /[?&](mode|item|lane)=/.test(search))) return "feed";
+  if (pathname === "/collect" || (pathname === "/explore" && new URLSearchParams(search).get("view")==="collect")) return "collect";
   if (pathname.startsWith("/explore")) return "explore";
   if (pathname.startsWith("/monitors")) return "monitors";
   return "reading";
@@ -201,7 +203,7 @@ function WorkspaceDock({
                     {user.email}
                   </div>
                   <Link className="block py-2 text-[13px] hover:underline" to="/account">{user.role === "viewer" ? "账户与额度" : "账户与运维"}</Link>
-                  <Link className="text-[12px] text-[var(--color-ink-secondary)] hover:underline" to="/explore?view=collect&tab=batches">我的采集批次</Link>
+                  <Link className="text-[12px] text-[var(--color-ink-secondary)] hover:underline" to="/collect?tab=batches">我的采集批次</Link>
                 </div>
                 <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => void handleSignOut()}>
                   退出登录
@@ -231,7 +233,7 @@ export function AppShell() {
 
   const mode = useWorkspaceMode();
   const { pathname,search } = useLocation();
-  const canCollapse = mode === "reading" && !/^\/(topics|communities)/.test(pathname)
+  const canCollapse = mode === "feed" || mode === "reading" && !/^\/(topics|communities)/.test(pathname)
     && (pathname!=="/read" || /[?&](mode|item|lane)=/.test(search));
   const showContextNav = canCollapse && !sidebarCollapsed;
 
@@ -277,14 +279,14 @@ export function AppShell() {
           />
           <Link
             reloadDocument to="/"
-            className="hidden items-center gap-1.5 text-[14px] font-semibold tracking-[-0.02em] text-[var(--color-ink)] min-[410px]:flex"
+            className="hidden items-center gap-1.5 text-[14px] font-semibold tracking-[-0.02em] text-[var(--color-ink)] min-[500px]:flex"
           >
             <OpenfieldMark />
             <span className="hidden sm:inline">Openfield</span>
           </Link>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0 sm:gap-1">
           <Button
             variant="ghost"
             size="icon-sm"
@@ -307,7 +309,7 @@ export function AppShell() {
                     : "text-[var(--color-ink-secondary)]"
                 }`}
               >
-                {tab.label}
+                {tab.key==="collect" ? <><span className="sm:hidden">采集</span><span className="hidden sm:inline">数据采集</span></> : tab.label}
               </Link>
             ))}
           </nav>

@@ -115,7 +115,7 @@ function UpdateOffer({
         confirm={() => paid.mutate(plan)}
       />
       {paid.isError ? (
-        <Link className="underline" to="/explore?view=collect&tab=jobs">
+        <Link className="underline" to="/collect?tab=jobs">
           提交结果待查 · 查看任务
         </Link>
       ) : (
@@ -268,7 +268,7 @@ export function useCommunityUpdate(
           )}
           <Link
             className="underline"
-            to={"/explore?view=collect&tab=jobs&jobId=" + jobId}
+            to={"/collect?tab=jobs&jobId=" + jobId}
           >
             查看任务与批次
           </Link>
@@ -288,7 +288,7 @@ export function useCommunityUpdate(
       <div className="flex flex-wrap items-center gap-3">
         <Link
           className="underline"
-          to="/explore?view=collect"
+          to="/collect"
           state={{ term: "r/" + name, platform: "reddit" }}
         >
           批量采集与评论抽样

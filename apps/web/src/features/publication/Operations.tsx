@@ -88,7 +88,7 @@ export function Operations({ staff }: { staff: boolean }) {
         )}
         <nav className="flex flex-wrap gap-5">
           <a href="/monitors">管理监测</a>
-          <a href="/explore?view=collect">采集与调度状态</a>
+          <a href="/collect">采集与调度状态</a>
         </nav>
       </section>
       {staff && (

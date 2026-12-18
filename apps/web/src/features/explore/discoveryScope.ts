@@ -49,7 +49,7 @@ export function livePlan(text: string, site: "reddit" | "x", days: number, limit
 }
 
 // Upstream search can match variants absent from local text. Batch membership is the evidence boundary.
-export function liveScope(batchId: string, from: string, to: string, kind: string, day: string, community?: string) {
+export function liveScope(batchId: string | string[], from: string, to: string, kind: string, day: string, community?: string) {
   const params = new URLSearchParams({kind,at:String(Date.parse(to))});
   const scope = discoveryScope(params,Date.parse(to));
   const date = Date.parse(day);
@@ -61,7 +61,7 @@ export function liveScope(batchId: string, from: string, to: string, kind: strin
     filters:{...scope.filters,community,platform:"reddit",kind:"post",batchIds:undefined},
     report:{...scope.report,window:scope.evidence,communities:[community],platforms:["reddit"],filters:{kinds:["post"]},batchIds:undefined}};
   return {...scope, community:undefined, filters:{...scope.filters,batchIds:batchId},
-    report:{...scope.report,window:scope.evidence,batchIds:[batchId]}};
+    report:{...scope.report,window:scope.evidence,batchIds:Array.isArray(batchId) ? batchId : [batchId]}};
 }
 
 // Adjacent half-open slices can share one UTC date. Each post belongs to exactly one slice.
@@ -80,4 +80,16 @@ export function dailyCounts(window: { from: string; to: string }, timeline: { bu
     rows.push({ key: day, label: day, value: counts.get(day) ?? 0 });
   }
   return rows;
+}
+
+export function groupResearch<T extends {id:string; researchId?:string|null; researchKeyword?:string|null}>(jobs:T[]) {
+  const groups = new Map<string,T[]>();
+  for (const job of jobs) {
+    const keyword = job.researchId ?? job.researchKeyword?.trim().toLowerCase();
+    const key = keyword ? "search:"+keyword : "job:"+job.id;
+    const group = groups.get(key);
+    if (group) group.push(job);
+    else groups.set(key,[job]);
+  }
+  return [...groups.values()];
 }

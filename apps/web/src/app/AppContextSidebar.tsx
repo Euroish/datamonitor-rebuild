@@ -3,7 +3,7 @@ import {
   Activity,
   Library,
   ChartNoAxesCombined,
-  ArrowRight,
+  Database,
   Bookmark,
   Compass,
   Flame,
@@ -18,13 +18,14 @@ import { useAuthSession } from "./AuthSessionProvider";
 
 export const navItems = [
   { key: "reading", to: "/read", label: "发现", icon: Compass },
+  { key: "feed", to: "/feed", label: "信息流", icon: Inbox },
   { key: "explore", to: "/explore", label: "研究", icon: ChartNoAxesCombined },
+  { key: "collect", to: "/collect", label: "数据采集", icon: Database },
   { key: "monitors", to: "/monitors", label: "跟踪", icon: Activity },
 ] as const;
 export type WorkspaceMode = (typeof navItems)[number]["key"];
 
 const READING_VIEWS = [
-  { key: "foryou", label: "今日阅读", icon: Inbox, to: "/read?mode=foryou" },
   { key: "topics", label: "社区行情", icon: ChartNoAxesCombined, to: "/topics" },
   { key: "hot", label: "热门讨论", icon: Flame, to: "/read?mode=hot&lane=social" },
   { key: "stories", label: "热点故事", icon: Sparkles, to: "/stories" },
@@ -46,7 +47,7 @@ export function AppContextSidebar({
   const location = useLocation();
   const { authGeneration, isAuthenticated } = useAuthSession();
   const params = new URLSearchParams(location.search);
-  const currentMode = location.pathname === "/read" ? params.get("mode") ?? "foryou" : location.pathname.split("/")[1];
+  const currentMode = mode === "feed" ? params.get("mode") ?? "foryou" : location.pathname.split("/")[1];
   const rssQuery = useQuery(
     rssSubscriptionsQueryOptions(authGeneration, isAuthenticated),
   );
@@ -63,12 +64,12 @@ export function AppContextSidebar({
           <span className="text-[14px] font-semibold tracking-[-0.02em] text-[var(--color-ink)]">
             Openfield
           </span>
-          <span className="text-[11.5px] text-[var(--color-ink-muted)]">发现</span>
+          <span className="text-[11.5px] text-[var(--color-ink-muted)]">{navItems.find(item=>item.key===mode)?.label}</span>
         </div>
       </div>
 
       {showModeTabs ? (
-        <div className="grid grid-cols-3 gap-1 px-3 pb-3">
+        <div className="grid grid-cols-5 gap-1 px-3 pb-3">
           {navItems.map((tab) => (
             <Link
               key={tab.key}
@@ -114,24 +115,6 @@ export function AppContextSidebar({
                 );
               })}
             </nav>
-
-            {/* Curiosity Exploration fast entry right inside Reading */}
-            <Link
-              to="/explore"
-              onClick={onNavigate}
-              className="group block rounded-[var(--radius-tile)] bg-[var(--color-paper)] p-3 shadow-[var(--shadow-xs)] ring-1 ring-[var(--color-border)] transition-all hover:ring-[var(--color-border-strong)]"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--color-ink)]">
-                  <Sparkles className="size-3.5 text-[var(--color-accent)]" />
-                  探索讨论
-                </span>
-                <ArrowRight className="size-3.5 text-[var(--color-ink-muted)] transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--color-accent)]" />
-              </div>
-              <p className="mt-1 text-[11.5px] leading-[1.45] text-[var(--color-ink-muted)]">
-                搜一个话题，看看大家经常提到哪些问题。
-              </p>
-            </Link>
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between px-2">

@@ -34,7 +34,7 @@ const Market = lazy(()=>import("../publication/ProductHome").then(m=>({default:m
 export function ReadingPage() {
   const [params] = useSearchParams();
   const {authGeneration,status} = useAuthSession();
-  if(params.has("mode") || params.has("item") || params.has("lane")) return <ReaderWorkspace/>;
+  if(useLocation().pathname === "/feed" || params.has("mode") || params.has("item") || params.has("lane")) return <ReaderWorkspace/>;
   const loading = <p className="p-6" role="status">正在读取发现页…</p>;
   if(status==="loading") return loading;
   return <Suspense fallback={loading}><Market workspace key={authGeneration+":"+params.toString()}/></Suspense>;
@@ -377,7 +377,7 @@ function ReaderWorkspace() {
         ? lane === "info" ? "热门文章" : lane === "social" ? "热门讨论" : "热门内容"
         : mode === "explore"
           ? "探索发现"
-          : "今日阅读";
+          : "信息流";
 
   const backLabel = fromLibrary ? `返回${origin}` : `返回「${viewTitle}」`;
   if (isStandaloneDeepLink && detailTargetId && !activeArticle) {

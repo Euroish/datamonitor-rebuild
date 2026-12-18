@@ -57,7 +57,7 @@
     path /
     query mode=*
   }
-  @workspace path_regexp work ^/(stories|communities(/[^/]+)?|authors/(reddit|x)/[^/]+|read|explore(/runs/[a-fA-F0-9-]{36})?|monitors|account(/(confirm|reset|verify))?|topics(/(communities/[^/]+|[^/]+))?|docs(/[^/]+)?)/?$
+  @workspace path_regexp work ^/(stories|communities(/[^/]+)?|authors/(reddit|x)/[^/]+|read|feed|collect|explore(/runs/[a-fA-F0-9-]{36})?|monitors|account(/(confirm|reset|verify))?|topics(/(communities/[^/]+|[^/]+))?|docs(/[^/]+)?)/?$
   handle @oldItem {
     redir * /read?{query} 302
   }

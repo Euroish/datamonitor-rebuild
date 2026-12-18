@@ -6,9 +6,9 @@
 |---|---|
 | 公开首页与指南 | `editorial/atlas.ts`、`src/public.tsx`、[PublicSite](src/features/publication/PublicSite.tsx)、[ProductHome](src/features/publication/ProductHome.tsx) |
 | 文档与账户 | [PublicationRoute](src/features/publication/PublicationRoute.tsx)、[Operations](src/features/publication/Operations.tsx) |
-| `/read` | [ReadingPage](src/features/reading/ReadingPage.tsx) 组织范围与选文，`FeedListPane` 渲染候选，`ReaderPane` 读详情 |
+| `/read` 发现、`/feed` 信息流 | [ReadingPage](src/features/reading/ReadingPage.tsx) 组织范围与选文，`FeedListPane` 渲染候选，`ReaderPane` 读详情 |
 | 故事、话题、社区、作者 | [ReadingLibrary](src/features/reading/ReadingLibrary.tsx)、[CommunityView](src/features/reading/CommunityView.tsx)；发布专题及详情走 [OpenTopicsPage](src/features/topics/OpenTopicsPage.tsx) |
-| `/explore` | [ExplorePage](src/features/explore/ExplorePage.tsx) 组织范围，`ReportComposer` 选择模块；`?view=collect` 进入 [CollectionPage](src/features/explore/CollectionPage.tsx) |
+| `/explore` | [ExplorePage](src/features/explore/ExplorePage.tsx) 组织范围，`ReportComposer` 选择模块；独立入口 `/collect` 进入 [CollectionPage](src/features/explore/CollectionPage.tsx) |
 | `/explore/runs/:id` | [ReportPage](src/features/explore/ReportPage.tsx) 恢复任务与导出，`ReportResults` 组织结果与引文，[reportModel](src/features/explore/reportModel.ts) 解释指标，[ReportPlot](src/features/explore/ReportPlot.tsx) 负责图表及明细 |
 | `/monitors` | [MonitorsPage](src/features/monitors/MonitorsPage.tsx)、`MonitorWizardDrawer`、`MonitorTrend` |
 

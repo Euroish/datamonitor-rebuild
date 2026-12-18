@@ -140,7 +140,7 @@ export function ProductHome({workspace=false}:{workspace?:boolean}) {
     <div className="market-wrap">
       <header className="market-head">
         <h1>{days===1?"历史回看":"发现"}</h1>
-        <nav><a href="/read?mode=foryou">今日阅读</a><a href="/read?mode=saved">已收藏</a><a href="/monitors">我的跟踪</a></nav>
+        <nav><a href="/feed">信息流</a><a href="/read?mode=saved">已收藏</a><a href="/monitors">我的跟踪</a></nav>
         <form role="search" onSubmit={e=>{
           e.preventDefault();
           const text=String(new FormData(e.currentTarget).get("q")).trim();

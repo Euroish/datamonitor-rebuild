@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { sumRows, dailyCounts, discoveryScope, livePlan, liveScope } from "./discoveryScope";
+import { groupResearch, sumRows, dailyCounts, discoveryScope, livePlan, liveScope } from "./discoveryScope";
 
 it("quotes upstream searches and scopes results to the paid batch even for related terms", () => {
   const now = Date.parse("2026-12-17T10:00:00Z");
@@ -42,4 +42,12 @@ it("preserves dates without matches between observed days and excludes midnight 
     { bucket: "2026-12-12T00:00:00Z", count: 5 },
   ]);
   expect(counts.map(x => x.value)).toEqual([2, 0, 5]);
+});
+
+it("combines keyword evidence across providers without grouping unrelated targets",()=>{
+  const groups = groupResearch([{id:"a",researchKeyword:" Camera "},{id:"b"},{id:"c",researchKeyword:"camera"},{id:"d"}]);
+  expect(groups.map(group=>group.map(j=>j.id))).toEqual([["a","c"],["b"],["d"]]);
+  const scope=liveScope(["a","c"],"2026-12-01T00:00:00Z","2026-12-08T00:00:00Z","","");
+  expect(scope.report.batchIds).toEqual(["a","c"]);
+  expect(scope.filters.batchIds).toEqual(scope.report.batchIds);
 });

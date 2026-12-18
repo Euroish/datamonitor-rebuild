@@ -13,7 +13,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { parseBackfillTarget } from "@/features/monitors/parseMonitorPrompt";
 import type { CollectionSource, SourceCoverage } from "@contracts/collection";
-import { KAIX_COMMENT_BATCH_SIZE, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE } from "@contracts/collection-budget";
+import { KAIX_COMMENT_BATCH_SIZE, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE, KAIX_MAX_POSTS } from "@contracts/collection-budget";
 import { apiRequest, ApiError } from "@/api/client";
 import { pricePlan, startExploration, canExplore, QuoteChanged, QuoteActions } from "./CollectionQuote";
 import { Receipt } from "./CollectionReceipt";
@@ -45,9 +45,9 @@ import {
 } from "./collectionModel";
 import "./collection.css";
 
-const tabs = { find: "找来源", jobs: "我的任务", batches: "批次库" };
+const tabs = { find: "新建采集", jobs: "任务进度", batches: "采集批次" };
 const path = (tab: keyof typeof tabs, filter: Record<string, string> = {}) =>
-  "/explore?" + new URLSearchParams({ view: "collect", tab, ...filter });
+  "/collect?" + new URLSearchParams({ tab, ...filter });
 const titles: Record<string, string> = {
   running: "正在采集",
   queued: "排队中",
@@ -221,21 +221,20 @@ function PlanForm({
           policy.dailyResources - allowance.myUsage.resourcesReserved,
         );
   const cap = Math.min(
-    policy?.maxBatchLimit ?? 10000,
+    policy?.maxBatchLimit ?? KAIX_MAX_POSTS,
     isWeb
       ? Math.min(source?.fetchPolicy.maxItems ?? 100, 100)
       : source?.primaryProvider === "red_crawler"
         ? source.target.type === "post"
           ? 50
           : 100
-        : 10000,
+        : canSample ? KAIX_MAX_POSTS : 10000,
   );
   const large = canSample && allowance.bypassPlanLimits;
   const defaultPosts = large ? KAIX_LARGE_SAMPLE.posts : allowance.bypassPlanLimits ? cap : 100;
   const maxDays = policy?.maxLookbackDays;
   const maxComments = policy?.maxCommentsPerPost ?? 500;
   const [posts, setPosts] = useState(Math.min(defaultPosts, cap));
-  const [goal,setGoal] = useState(0);
   const formRef = useRef<HTMLFormElement>(null);
   const autoOpened = useRef(false);
   useEffect(() => {
@@ -308,7 +307,6 @@ function PlanForm({
         .filter((k) => form.get(k))
         .map((k) => [k, Number(form.get(k))]),
     );
-    setGoal(posts);
     const body: Plan = {
       ...(source?.platform === "reddit" && source.target.type === "community"
         ? { queryHints: { ...queryHints, timeRange: "all" as const, replaceEngagementFilters: true } }
@@ -324,7 +322,7 @@ function PlanForm({
             }),
       from: new Date(from).toISOString(),
       to: new Date(to).toISOString(),
-      limit: Math.min(posts,cap),
+      limit: posts,
       ...(comments
         ? {
             includeComments: true,
@@ -367,26 +365,6 @@ function PlanForm({
       {source && (
         <p>
           {platform[source.platform]} · {address(source)}
-        </p>
-      )}
-      {source && <Coverage source={source} />}
-      {source?.automation && (
-        <p>
-          {scheduleLabel[source.automation.status]}
-          {source.automation.status === "scheduled" && source.nextDueAt
-            ? " · 下次 " + dateLabel(source.nextDueAt)
-            : source.automation.status === "manual_only"
-              ? " · 此渠道未开启周期采集"
-              : ""}
-          <br />
-          定时成功：
-          {source.automation.lastSuccessAt
-            ? dateLabel(source.automation.lastSuccessAt)
-            : "暂无"}
-          {" · "}上次定时采到内容：
-          {source.automation.lastNonemptyAt
-            ? dateLabel(source.automation.lastNonemptyAt)
-            : "暂无"}
         </p>
       )}
       {source?.automaticCollectionBlocked ? (
@@ -485,12 +463,12 @@ function PlanForm({
                   type="number"
                   required
                   min={1}
-                  max={canSample ? Number.MAX_SAFE_INTEGER : cap}
+                  max={cap}
                   value={posts || ""}
                   onChange={e => setPosts(Number(e.target.value))}
                 />
               </label>
-              {canSample && posts > cap && <p>本批最多 {cap} 帖 · 其余 {posts-cap} 帖保留为目标</p>}
+              {posts > cap && <p role="alert">当前方案上限为 {cap.toLocaleString()}，请调整数量后核价。</p>}
               {customRange && (
                 <>
                   <label className="cl-full">
@@ -513,7 +491,7 @@ function PlanForm({
                       checked={comments}
                       onChange={(e) => setComments(e.target.checked)}
                     />
-                    {canSample ? "帖子采集后，精选评论" : "同时采集评论"}
+                    {canSample ? "精选评论" : "同时采集评论"}
                   </label>
                 )}
               {comments && canSample && (
@@ -545,9 +523,9 @@ function PlanForm({
               {canSample && (
                 <div className="cl-full cl-actions flex-wrap">
                   <Button type="button" size="sm" onClick={() => {
-                    setPosts(cap); setThreads(KAIX_COMMENT_POST_CAP); setDepth(maxComments);
+                    setPosts(cap);
                     preview.reset(); collect.reset();
-                  }}>填入单批上限</Button>
+                  }}>填入 {cap.toLocaleString()} 帖</Button>
                   {fit && fit.posts > 0 && (fit.posts < posts || comments && fit.threads < Math.min(threads,threadCap)) &&
                     <Button type="button" size="sm" onClick={() => {
                       setPosts(fit.posts); setThreads(fit.threads || 1); setComments(fit.threads > 0);
@@ -635,7 +613,6 @@ function PlanForm({
                 {result.matchedSource && !source && (
                   <h3>{result.matchedSource.label}</h3>
                 )}
-                {goal > plan.body.limit && <p>目标 {goal} 帖 · 本批 {plan.body.limit} 帖 · 剩余目标 {goal - plan.body.limit} 帖</p>}
                 {result.blockers.some(b => b.includes("unresolved paid request")) &&
                   <Link className="cl-link" to={path("jobs")}>查看待对账任务 →</Link>}
                 {result.coverage.timeWindowFilterMode === "post_filter" &&
@@ -697,6 +674,28 @@ function PlanForm({
           onClose={() => setAnalysis(false)}
         />
       )}
+      {source && <div className="cl-supply"><h3>来源覆盖与调度</h3>
+      <Coverage source={source} />
+      {source?.automation && (
+        <p>
+          {scheduleLabel[source.automation.status]}
+          {source.automation.status === "scheduled" && source.nextDueAt
+            ? " · 下次 " + dateLabel(source.nextDueAt)
+            : source.automation.status === "manual_only"
+              ? " · 此渠道未开启周期采集"
+              : ""}
+          <br />
+          定时成功：
+          {source.automation.lastSuccessAt
+            ? dateLabel(source.automation.lastSuccessAt)
+            : "暂无"}
+          {" · "}上次定时采到内容：
+          {source.automation.lastNonemptyAt
+            ? dateLabel(source.automation.lastNonemptyAt)
+            : "暂无"}
+        </p>
+      )}
+      </div>}
     </section>
   );
 }
@@ -815,12 +814,12 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
                 setTerm(e.target.value);
               }}
               aria-label="搜索来源"
-              placeholder="搜索名称或粘贴订阅地址"
+              placeholder="搜索来源、关键词或订阅地址"
             />
           </label>
-          <Button onClick={() => select("new")}>
+          <Button variant="primary" onClick={() => select("new")}>
             <Plus size={16} />
-            添加目标
+            新目标
           </Button>
         </div>
         {monitorOnly && (
@@ -895,7 +894,7 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
             </button>
           ))}
           {issuesOnly && !available.length && <p>当前筛选下没有调度异常。</p>}
-          {!issuesOnly && !available.length && (
+          {!issuesOnly && !available.length && term.trim() && (
             <Button variant="ghost" onClick={() => select("new")}>
               <Plus size={16} />
               {initialSite === "web" ? "添加 RSS 订阅" : "用这个目标采集"}
@@ -1305,8 +1304,8 @@ export default function CollectionPage() {
       <div className="cl-wrap">
         <header>
           <h1>数据采集</h1>
-          <Link to="/explore" className="cl-link">
-            探索已有内容
+          <Link to="/explore?platform=both" className="cl-link">
+            双平台关键词研究
             <ArrowRight size={15} />
           </Link>
         </header>

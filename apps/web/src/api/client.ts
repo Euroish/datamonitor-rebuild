@@ -176,7 +176,7 @@ export function createIdempotencyKey(prefix: string): string {
 interface ApiRequestOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
-  query?: Record<string, string | number | boolean | null | undefined>;
+  query?: Record<string, string | string[] | number | boolean | null | undefined>;
   signal?: AbortSignal;
   idempotencyKey?: string;
   heavy?: boolean;
@@ -323,13 +323,14 @@ export async function pollAccepted<T>(
 
 function buildUrl(
   base: string,
-  query?: Record<string, string | number | boolean | null | undefined>,
+  query?: Record<string, string | string[] | number | boolean | null | undefined>,
 ): string {
   if (!query) return base;
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
     if (value === undefined || value === null) continue;
-    params.set(key, String(value));
+    if (Array.isArray(value)) value.forEach(item => params.append(key, item));
+    else params.set(key, String(value));
   }
   const qs = params.toString();
   return qs ? `${base}?${qs}` : base;
