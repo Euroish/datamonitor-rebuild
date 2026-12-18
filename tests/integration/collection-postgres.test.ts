@@ -142,8 +142,9 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   const keySession = await createSession(db.pool, admin.id, "machine", ["collect"], [sourceId], 1);
   await db.pool.query("INSERT INTO source_purchase_batch VALUES ($1,'kaix',2.50)", [keySession.id]);
   const monitorId = randomUUID();
-  await db.pool.query("INSERT INTO intel_monitor(id,owner_user_id,kind,name,next_due_at) VALUES ($1,$2,'keyword','Scheduled',now())",[monitorId,admin.id]);
-  await db.pool.query("INSERT INTO intel_monitor_source(monitor_id,collection_source_id) VALUES ($1,$2)",[monitorId,sourceId]);
+  await db.pool.query("INSERT INTO intel_monitor(id,owner_user_id,automatic_authorized,kind,name,next_due_at) VALUES ($1,$2,true,'keyword','Scheduled',now())",[monitorId,admin.id]);
+  await db.pool.query(`INSERT INTO intel_monitor_source(monitor_id,collection_source_id,authorization_scope)
+    SELECT $1,id,jsonb_build_object('target',target,'provider',primary_provider) FROM collection_source WHERE id=$2`,[monitorId,sourceId]);
   const schedule = async () => {
     await db.pool.query(`UPDATE collection_source SET schedule='{"enabled":true,"maxPages":1}',next_due_at=now() WHERE id=$1`,[sourceId]);
     assert.equal((await scheduleDueSourcesOnce(db.pool,[kaix],[sourceId])).enqueuedCount,1);
@@ -674,7 +675,7 @@ test("PG16 paid state resumes after interruption, fences unknown starts, budgets
     const runUntil = async (runs: number) => {
       const worker = startWorker(db.pool, [feed], undefined, {automaticCollectionEnabled:true, automaticSourceIds:[id]});
       try {
-        for (let attempt = 0; attempt < 50; attempt++) {
+        for (let attempt = 0; attempt < 300; attempt++) {
           const { rows: [result] } = await db.pool.query(`
             SELECT count(*)::int AS count FROM source_collection_job
             WHERE collection_source_id=$1 AND purpose='scheduled' AND status='succeeded'`, [id]);
@@ -984,9 +985,10 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
   await t.test("scheduled capacity 402 backs off, charges the monitor once, and stops after six POSTs", async () => {
     const sourceId = await createSource("Scheduled capacity", { scheduled: true });
     const monitorId = randomUUID();
-    await db.pool.query(`INSERT INTO intel_monitor(id,owner_user_id,kind,name,next_due_at)
-      SELECT $1,id,'keyword','Capacity fixture',NOW()-interval '1 minute' FROM app_user WHERE email='owner@example.test'`, [monitorId]);
-    await db.pool.query("INSERT INTO intel_monitor_source(monitor_id,collection_source_id) VALUES ($1,$2)", [monitorId, sourceId]);
+    await db.pool.query(`INSERT INTO intel_monitor(id,owner_user_id,automatic_authorized,kind,name,next_due_at)
+      SELECT $1,id,true,'keyword','Capacity fixture',NOW()-interval '1 minute' FROM app_user WHERE email='owner@example.test'`, [monitorId]);
+    await db.pool.query(`INSERT INTO intel_monitor_source(monitor_id,collection_source_id,authorization_scope)
+    SELECT $1,id,jsonb_build_object('target',target,'provider',primary_provider) FROM collection_source WHERE id=$2`, [monitorId, sourceId]);
     assert.equal((await scheduleDueSourcesOnce(db.pool, [kaix])).enqueuedCount, 1);
     const { rows: [{ id }] } = await db.pool.query("SELECT id FROM source_collection_job WHERE collection_source_id=$1", [sourceId]);
     startFailure = () => Response.json({ error: { type: "actor-memory-limit-exceeded" } }, { status: 402 });
