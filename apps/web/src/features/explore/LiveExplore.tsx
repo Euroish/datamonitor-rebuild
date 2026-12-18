@@ -9,7 +9,7 @@ import { apiRequest, ApiError } from "@/api/client";
 import { Button } from "@/ui/Button";
 import { pricePlan, startExploration, canExplore, QuoteChanged } from "./CollectionQuote";
 import { Receipt } from "./CollectionReceipt";
-import { analysisWindows, dateLabel, pending, type Job } from "./collectionModel";
+import { analysisWindows, collectionMessage, dateLabel, pending, type Job } from "./collectionModel";
 import { livePlan, liveScope } from "./discoveryScope";
 import { ReportComposer } from "./ReportComposer";
 
@@ -24,8 +24,8 @@ function LiveSearch({jobId}: {jobId: string | null}) {
   const [params,set] = useSearchParams();
   const [text, edit] = useState(jobId ? "" : params.get("q") || (params.get("community") ? "r/"+params.get("community") : ""));
   const [site, choose] = useState<"reddit"|"x">(params.get("platform") === "x" ? "x" : "reddit");
-  const [days, period] = useState(["30","90"].includes(params.get("days") ?? "") ? Number(params.get("days")) : 7);
-  const [limit, size] = useState(site === "reddit" ? 10000 : 100);
+  const [days, period] = useState(["30","90","365"].includes(params.get("days") ?? "") ? Number(params.get("days")) : 7);
+  const [limit,size] = useState(10_000);
   const [comments, sample] = useState(params.get("kind") === "comment");
   const input = JSON.stringify([text.trim(),site,days,limit,comments]);
   const [draft, prepare] = useState<{input:string;at:number}>();
@@ -65,6 +65,7 @@ function LiveSearch({jobId}: {jobId: string | null}) {
   return <header className="live-search">
     <div className="flex flex-wrap items-center gap-4">
       <h1 className="mr-auto">联网探索</h1>
+      <Link to="/topics">社区行情</Link>
       <Link to={stock}>历史库存</Link>
       <Link to="/explore?view=advanced">高级研究</Link>
       <Link to="/explore?view=collect&tab=jobs">采集记录</Link>
@@ -90,13 +91,13 @@ function LiveSearch({jobId}: {jobId: string | null}) {
         </div>
         <div className="discovery-controls">
           {(["reddit","x"] as const).map(s => <button key={s} type="button" aria-pressed={site===s}
-            onClick={()=>{choose(s);size(s==="x"?100:10000);}}>{s==="x"?"X":"Reddit"}</button>)}
+            onClick={()=>{choose(s);size(10_000);}}>{s==="x"?"X":"Reddit"}</button>)}
           <select aria-label="采集范围" value={days} onChange={e=>period(Number(e.target.value))}>
-            {[7,30,90].map(d=><option key={d} value={d}>近 {d} 天</option>)}
+            {[7,30,90,365].map(d=><option key={d} value={d}>{d===365?"过去一年":"近 "+d+" 天"}</option>)}
           </select>
-          <select aria-label="请求帖子上限" value={limit} onChange={e=>size(Number(e.target.value))}>
-            {(site==="x"?[50,100,500]:[100,1000,10000]).map(n=><option value={n} key={n}>最多 {n.toLocaleString()} 帖</option>)}
-          </select>
+          {(limit!==10000 || plan && !canExplore(plan)) && <label>本批规模 <select value={limit} onChange={e=>size(Number(e.target.value))}>
+            {[100,500,1000,2500,5000,10000].map(n=><option key={n} value={n}>{n.toLocaleString()} 帖</option>)}
+          </select></label>}
           {site==="reddit" && <label><input type="checkbox" checked={comments} onChange={e=>sample(e.target.checked)}/> 同采评论 · 25 串 × 30 条</label>}
         </div>
       </fieldset>
@@ -105,8 +106,8 @@ function LiveSearch({jobId}: {jobId: string | null}) {
       {failed ? expired ? <button className="underline" onClick={fresh}>报价或来源状态变化，重新核价</button> :
         <Link to="/explore?view=collect&tab=jobs">提交结果待核对 · 查看任务</Link> :
         quote.isError ? <button className="underline" onClick={fresh}>核价失败 · 重试</button> :
-        plan && !canExplore(plan) ? <>{plan.data.blockers.join(" · ")} <Link className="underline" to="/explore?view=collect" state={{term:text,platform:site,days}}>调整方案</Link></> :
-        plan ? <>本次从 {site==="x"?"X":"Reddit"} {plan.data.resolvedTarget?.type==="community"?"社区":"搜索"}采集 · {plan.data.estimate.requests} 次请求 · 截至 {dateLabel(plan.body.to!)} · 点击后发起{purchase ? "付费" : ""}采集</> :
+        plan && !canExplore(plan) ? <>{plan.data.blockers.map(collectionMessage).join(" · ")} <Link className="underline" to="/explore?view=collect" state={{term:text,platform:site,days}}>调整方案</Link></> :
+        plan ? <>{dateLabel(plan.body.from!)} 至 {dateLabel(plan.body.to!)} · 本批上限 {limit.toLocaleString()} 帖，最多 {plan.data.estimate.requests} 次请求 · {site==="x"?"按时间分片翻页":"上游按列表返回，历史可能有缺口"}</> :
         <>输入后自动核价，采集完成后自动分析主题、情绪与需求。</>}
       {jobId && <Link className="ml-3 underline" to="/explore">采集历史</Link>}
     </div>
@@ -132,6 +133,7 @@ export function LiveExplore({overview:Overview,originals:Originals}:Results) {
     recent.find(j=>j.status==="succeeded" && j.batchId && j.recordsProcessed>0 && j.from && j.to) : undefined;
   const running = job && pending(job.status) && !job.paused && job.phase!=="unknown";
   const community = job?.status==="succeeded" && params.get("scope")!=="batch" ? job.communityScope ?? undefined : undefined;
+  const partial = job && job.status!=="succeeded" && !running && job.recordsProcessed>0;
   const scope = job?.batchId && job.from && job.to && (job.recordsProcessed > 0 || job.status==="succeeded")
     ? liveScope(job.batchId,job.from,job.to,params.get("kind") ?? "",params.get("day") ?? "",community) : null;
   useEffect(() => {
@@ -163,7 +165,7 @@ export function LiveExplore({overview:Overview,originals:Originals}:Results) {
           {!id && <Link to={"/explore?liveJob="+job.id} className="inline-flex gap-1 items-center">最近完成 <ArrowUpRight size={14}/></Link>}
         </div>
         <p className="discovery-meta" role="status">
-          {job.paused ? "暂停" : job.phase==="unknown" ? "费用待核对" : running ? "正在采集，自动更新" :
+          {job.paused ? "暂停" : job.phase==="unknown" ? "上游请求待对账 · 已收录内容可用" : running ? "正在采集，自动更新" :
             job.status==="succeeded" ? "本次采集完成" : "本次采集已停止"} · {dateLabel(job.createdAt)} · 新增 {job.recordsInserted} · 修订 {job.recordsUpdated}
         </p>
         {job.status==="succeeded" && <Tracking key={job.sourceId}
@@ -179,15 +181,15 @@ export function LiveExplore({overview:Overview,originals:Originals}:Results) {
       </section>}
       {scope && job && <>
         <Overview scope={scope} change={change}/>
-        {job.status==="succeeded" && (community || job.recordsProcessed>0) && (
-          <AnalysisStream label={community ? "社区主帖全量分析" : "整批洞察"}
-            autoJob={id ? (community ? "community-" : "batch-")+job.id : undefined}
+        {(job.status==="succeeded" || partial) && (community || job.recordsProcessed>0) && (
+          <AnalysisStream label={community ? "社区主帖全量分析" : partial ? "已提交部分 · "+job.recordsProcessed.toLocaleString()+" 条" : "整批洞察"}
+            autoJob={id && !partial ? (community ? "community-" : "batch-")+job.id : undefined}
             scope={{window:scope.window,timeBasis:"published",...(community ?
               {communities:[community],filters:{kinds:["post"]}} : {batchIds:[job.batchId!]})}}/>
         )}
         <section className="discovery-panel">
           <div className="flex flex-wrap items-center gap-4">
-            <h2 className="mr-auto">{community ? "社区主帖" : "本批原文"} {scope.selected}</h2>
+            <h2 className="mr-auto">{community ? "社区主帖" : "本次采集的证据"} {scope.selected}</h2>
             {(scope.selected || !community && scope.filters.kind) && <button className="underline" onClick={()=>change({kind:""})}>全部记录</button>}
             {job.status==="succeeded" && <Button onClick={()=>show(true)}>自定义分析</Button>}
           </div>

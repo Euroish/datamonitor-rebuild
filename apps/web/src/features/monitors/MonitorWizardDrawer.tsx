@@ -68,7 +68,8 @@ export default function MonitorWizardDrawer({
 }: MonitorWizardDrawerProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const { isAuthenticated, authGeneration, openAuthPrompt } = useAuthSession();
+  const { isAuthenticated, authGeneration, openAuthPrompt, user } = useAuthSession();
+  const staff = user?.role === "admin" || user?.role === "owner";
 
   const [monitorInput, setMonitorInput] = useState("");
   const [monitorNameOverride, setMonitorNameOverride] = useState("");
@@ -332,7 +333,7 @@ export default function MonitorWizardDrawer({
               <details className="rounded-[var(--radius-tile)] bg-[var(--color-inset)]/55 px-3.5 py-2.5">
                 <summary className="cursor-pointer list-none text-[12px] font-medium text-[var(--color-ink-secondary)] select-none hover:text-[var(--color-ink)]">
                   筛选与自动采集设置（每 {scheduleIntervalHours} 小时 ·{" "}
-                  {dailyItemBudget === null ? "继承账户额度" : dailyItemBudget + " 条/日"} ·{" "}
+                  {staff ? "无个人日上限" : dailyItemBudget === null ? "继承账户额度" : dailyItemBudget + " 条/日"} ·{" "}
                   {monitorSort === "new"
                     ? "最新帖子"
                     : monitorSort === "hot"
@@ -409,13 +410,13 @@ export default function MonitorWizardDrawer({
 
                   <div>
                     <label
-                      htmlFor="monitor-budget"
+                      htmlFor={staff ? "monitor-sort" : "monitor-budget"}
                       className="mb-1 block text-[11.5px] font-medium text-[var(--color-ink-muted)]"
                     >
-                      日预算上限 · 采样排序
+                      {staff ? "采集排序" : "日预算上限 · 采集排序"}
                     </label>
                     <div className="flex gap-1.5">
-                      <select
+                      {!staff && <select
                         id="monitor-budget"
                         aria-label="日预算上限"
                         value={dailyItemBudget ?? ""}
@@ -428,9 +429,9 @@ export default function MonitorWizardDrawer({
                         <option value={200}>200 条/日</option>
                         <option value={500}>500 条/日</option>
                         <option value={1000}>1,000 条/日</option>
-                      </select>
-                      <select
-                        aria-label="采样排序"
+                      </select>}
+                      <select id="monitor-sort"
+                        aria-label="采集排序"
                         value={monitorSort}
                         onChange={(e) =>
                           setMonitorSort(

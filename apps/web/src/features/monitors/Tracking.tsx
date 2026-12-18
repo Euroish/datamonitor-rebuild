@@ -18,6 +18,8 @@ const reasons:Record<string,string> = {
   monitor_daily_budget_exhausted:"当日追踪额度不足",system_daily_budget_exhausted:"系统当日额度不足",
   owner_policy_revoked:"账号权限已变更，请重新核对授权",purchase_authorization_required:"等待定时采购授权",
   purchase_budget_exhausted:"本次采购授权额度不足",account_budget_exhausted:"采购账户额度不足",
+  source_scope_changed:"来源已变更，请核对跟踪目标",job_deferred:"渠道延迟，等待下次执行",last_run_failed:"上次更新中断，查看更新记录",
+  personal_quota_exhausted:"已用完账号当日额度",purchase_blocked:"请核对采购条件",
   tariff_required:"请先设置渠道价格",source_paused:"来源已暂停",source_archived:"来源已归档",
 };
 const time = (s:string|null)=>s ? s.slice(5,16).replace("T"," ") : "—";
@@ -76,18 +78,48 @@ function Authorization({monitor}:{monitor:IntelMonitorDto}) {
     </form>;
 }
 
-export function SyncStrip({monitor,kaix,onData}:{monitor:IntelMonitorDto;kaix?:boolean;onData?:()=>void}) {
+function useSync(id:string,selected:boolean) {
   const {authGeneration} = useAuthSession();
   const client = useQueryClient();
-  const id = monitor.id;
   const key = ["monitor","sync",id,authGeneration];
-  const query = useQuery({
-    queryKey:key,retry:false,refetchOnWindowFocus:true,
+  return useQuery({
+    queryKey:key,retry:false,refetchOnWindowFocus:true,staleTime:10_000,
     queryFn:async({signal})=>(await apiRequest<MonitorSyncDto>(root+"/"+id+"/sync",{
       signal,authGeneration,query:{cursor:client.getQueryData<MonitorSyncDto>(key)?.cursor},
     })).data,
-    refetchInterval:q=>q.state.data && (active(q.state.data) || q.state.data.analysis.state==="pending") ? 5000:20000,
+    refetchInterval:q=>!selected?60_000:q.state.data && (active(q.state.data) || q.state.data.analysis.state==="pending") ? 5000:20000,
   });
+}
+
+function status(d:MonitorSyncDto) {
+  if (!d.enabled) return "已暂停";
+  if (active(d)) return "正在更新";
+  const has = (code:string)=>d.blockers.some(b=>b.code===code);
+  if (has("schedule_confirmation_required")) return "待确认计划";
+  if (has("purchase_authorization_required") || has("purchase_budget_exhausted")) return "待批准费用";
+  if (has("unresolved_purchase")) return "待对账";
+  if (d.blockers.length) return "更新受阻";
+  return d.nextDueAt ? "按计划更新" : "等待排期";
+}
+
+export function MonitorRow({monitor,selected,onSelect}:{monitor:IntelMonitorDto;selected:boolean;onSelect:()=>void}) {
+  const q = useSync(monitor.id,false);
+  const d = q.data;
+  return <button type="button" aria-pressed={selected} onClick={onSelect}>
+    <strong>{monitor.name}</strong>
+    <span>{monitor.sourceCount} 来源 · 每 {monitor.scheduleIntervalHours} 小时</span>
+    <span className="track-state" data-running={d?.enabled && (!!active(d) || !d.blockers.length)}>
+      {d ? status(d) : q.isError ? "同步中断" : "同步中"}
+      {d && (d.lastScheduledSuccessAt ? " · 成功 "+time(d.lastScheduledSuccessAt) : " · 暂无定时成功记录")}
+    </span>
+  </button>;
+}
+
+export function SyncStrip({monitor,kaix,onData,selected=false}:{monitor:IntelMonitorDto;kaix?:boolean;onData?:()=>void;selected?:boolean}) {
+  const {authGeneration} = useAuthSession();
+  const client = useQueryClient();
+  const id = monitor.id;
+  const query = useSync(id,true);
   const d = query.data;
   const previous = useRef<MonitorSyncDto | undefined>(undefined);
   useEffect(()=>{
@@ -106,37 +138,36 @@ export function SyncStrip({monitor,kaix,onData}:{monitor:IntelMonitorDto;kaix?:b
   if(!d) return query.isError ? <button onClick={()=>void query.refetch()}>重新读取同步状态</button> : <p role="status">正在同步采集记录…</p>;
   const last = d.latestScheduled;
   const busy = active(d);
-  const state = !d.enabled ? "已暂停" : busy ? "采集中 · "+busy+" 项" :
-    d.blockers.length ? "遇到限制" : d.nextDueAt ? "等待下一轮" : "等待调度";
+  const state = status(d);
+  const confirm = d.enabled && d.blockers.some(b=>b.code==="schedule_confirmation_required");
+  const issues = d.blockers.filter(b=>!["schedule_disabled","schedule_confirmation_required","purchase_authorization_required"].includes(b.code));
   return <div className="tracking-strip" data-busy={!!busy}>
     <div className="tracking-line">
       <strong role="status">{query.isError?"同步中断 · 上次状态":state}</strong>
       <span>{last ? "最近一轮 · "+({succeeded:"完成",failed:"失败",running:"执行中",queued:"排队中"}[last.status] ?? last.status)+
         " · 新增 "+last.inserted+" · 修订 "+last.revised : "还没有定时采集记录"}</span>
-      <Link to={"/monitors?m="+id}>{monitor.name} ↗</Link>
+      {!selected && <Link to={"/monitors?m="+id}>{monitor.name} ↗</Link>}
     </div>
     <div className="sync-times">
       <span>定时成功 {time(d.lastScheduledSuccessAt)}</span>
       <span>定时新增 {time(d.lastNewContentAt)}</span>
       {d.lastRevisionAt && <span>定时修订 {time(d.lastRevisionAt)}</span>}
-      {d.enabled && <span>下次计划 {time(d.nextDueAt)}</span>}
+      {d.enabled && d.nextDueAt && !d.blockers.length && <span>下次计划 {time(d.nextDueAt)}</span>}
       <span>分析 · {({ready:"已更新",pending:"计算中",failed:"失败",not_requested:"尚未生成"})[d.analysis.state]} {time(d.analysis.updatedAt)}</span>
       <span>UTC</span>
     </div>
-    {!!d.blockers.length && <p className="sync-block">{[...new Set(d.blockers.map(b=>reasons[b.code] ?? monitorBlocker(b.message)))].join(" · ")}</p>}
-    {d.enabled && d.blockers.some(b=>b.code==="schedule_confirmation_required") ?
-      <ConfirmSchedule key={monitor.revision} monitor={monitor}/> :
-      kaix && d.enabled && <details><summary>{d.scheduleAuthorization ?
-        "定时采购 · 剩余 $"+Number(d.scheduleAuthorization.remainingUsd)+" / 总上限 $"+Number(d.scheduleAuthorization.maximumUsd)
-        : "设置定时采购上限"}</summary>
-        <Authorization key={monitor.revision} monitor={monitor}/>
-      </details>}
+    {d.enabled && !confirm && !!issues.length && <p className="sync-block">{[...new Set(issues.map(b=>reasons[b.code] ?? monitorBlocker(b.message)))].join(" · ")}</p>}
+    {confirm ? <ConfirmSchedule key={monitor.revision} monitor={monitor}/> :
+      kaix && d.enabled && (d.scheduleAuthorization && state!=="待批准费用" ?
+        <details><summary>定时采购 · 剩余 ${Number(d.scheduleAuthorization.remainingUsd)} / 总上限 ${Number(d.scheduleAuthorization.maximumUsd)}</summary>
+          <Authorization key={monitor.revision} monitor={monitor}/>
+        </details> : <Authorization key={monitor.revision} monitor={monitor}/>)}
   </div>;
 }
 
 type Target = {sourceId:string;kaix:boolean}|{community:string};
 export function Tracking({target,onData}:{target:Target;onData?:()=>void}) {
-  const {authGeneration} = useAuthSession();
+  const {authGeneration,user} = useAuthSession();
   const q = useQuery(monitorsListQueryOptions(authGeneration,true));
   const client = useQueryClient();
   const [open,show] = useState(false);
@@ -146,7 +177,7 @@ export function Tracking({target,onData}:{target:Target;onData?:()=>void}) {
   const list = q.data?.monitors ?? [];
   const monitor = list.find(m=>sourceId ? m.config.sourceId===sourceId :
     m.kind==="community_bundle" && !m.config.bindingMode && m.config.subreddits?.length===1 && m.config.subreddits[0]===community);
-  const base = {enabled:true,scheduleIntervalHours:hours,dailyItemBudget:2000};
+  const base = {enabled:true,scheduleIntervalHours:hours,dailyItemBudget:user?.role==="viewer" ? 2000 : null};
   const body = {...base,sourceId};
   const bundle = ():MonitorCreateRequest => ({...base,name:"r/"+community+" · 新讨论",kind:"community_bundle",
     config:{platforms:["reddit"],subreddits:[community!],sort:"new",scheduleMode:"per_source"}});
@@ -180,7 +211,7 @@ export function Tracking({target,onData}:{target:Target;onData?:()=>void}) {
       </select> 小时</label>
       {preview.isError ? <button onClick={()=>void preview.refetch()}>预览失败 · 重试</button> :
         plan ? <>
-          <span>{plan.sources.map(s=>s.targetLabel).join("、")} · 预计每天 {plan.estimatedDaily.requests} 次请求 · 每日资源上限 {plan.dailyItemBudget}
+          <span>{plan.sources.map(s=>s.targetLabel).join("、")} · 预计每天 {plan.estimatedDaily.requests} 次请求{plan.dailyItemBudget===null ? " · 无个人日上限" : " · 每日资源上限 "+plan.dailyItemBudget}
           {paid?" · 付费派发须有有效授权":" · 启用后自动消耗渠道额度"}</span>
           <button disabled={create.isPending || preview.isFetching || preview.isError || !plan.sources.length} onClick={()=>create.mutate()}>确认创建追踪</button>
           {!!plan.blockers.length && <p className="sync-block">{plan.blockers.map(monitorBlocker).join(" · ")}</p>}

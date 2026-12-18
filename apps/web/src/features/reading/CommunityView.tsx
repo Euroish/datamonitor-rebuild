@@ -366,6 +366,7 @@ function Workspace({
               {day && kind === "post" && !("public" in report) ? (
                 <aside className="desk-evidence" aria-label="选日帖子">
                   <h3>{day} · 收录帖子</h3>
+                  <DailyScores key={day} report={report} day={day}/>
                   <Originals report={report} kind="post" day={day} tag={null} refresh={refreshReport} preview/>
                 </aside>
               ) : activity && activity.threadCount > 0 ? (
@@ -513,7 +514,7 @@ function Workspace({
               className="desk-hot-row">
               <span>{p.title ?? "阅读原帖"}</span>
               <span>{format(p.metricScore)} 分</span>
-              <span>{format(p.metricComments)} 评论</span>
+              <span>平台累计评论 {format(p.metricComments)}</span>
               <time dateTime={p.eventAt} title={utc(p.eventAt) + (p.metricsUpdatedAt ? " · 互动观测 " + utc(p.metricsUpdatedAt) : "")}>{p.eventAt.slice(5,10)}</time>
             </ReadingLink>
           ))}
@@ -710,6 +711,32 @@ function Workspace({
       )}
     </section>
   );
+}
+
+function DailyScores({report,day}:{report:Stored;day:string}) {
+  const [exclude,toggle] = useState(false);
+  const index = report.buckets.findIndex(p=>p.day===day);
+  const p = report.buckets[index];
+  if (!p?.postCount) return null;
+  const prev = report.buckets[index-1];
+  const top = p.topScore;
+  const total = p.sumScore;
+  const minus = top && total!==null && p.scoredPosts>1 ? total-top.score : null;
+  const share = top && total!==null && total>0 && top.score>0 && top.score<=total
+    ? Math.round(100*top.score/total) : null;
+  return <div className="day-scores">
+    <p>原始评分覆盖 · {p.scoredPosts}/{p.postCount} 帖有观测</p>
+    <strong>{format(exclude ? minus : total)} 分 · {exclude ? "已排除最高分帖" : "评分快照合计"}</strong>
+    {prev && prev.sumScore!==null && <p>前一日 {format(prev.sumScore)} 分 · {prev.scoredPosts}/{prev.postCount} 帖有观测</p>}
+    {top && <ReadingLink to={"/read?item="+top.id} className="block hover:underline">
+      {share===null ? "最高分" : "占评分和 "+share+"%"} · {format(top.score)} 分 · {top.title || "查看原帖"} ↗
+    </ReadingLink>}
+    {minus!==null && <button aria-pressed={exclude} onClick={()=>toggle(!exclude)}>
+      {exclude ? "恢复全部评分" : "排除最高分帖 · 剩 "+format(minus)+" 分"}
+    </button>}
+    <p>当日发帖的平台累计评论 {format(p.sumComments)} · {p.reportedPosts}/{p.postCount} 帖有观测</p>
+    <p>按回复时间收录 {format(p.commentCount)} 条可读评论，含旧串</p>
+  </div>;
 }
 
 function Contribution({activity}: {activity: Stored["activity"]}) {

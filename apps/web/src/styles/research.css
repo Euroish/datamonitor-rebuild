@@ -92,10 +92,34 @@
 .research-range span {font-size:12px;color:var(--color-ink-secondary)}
 .research-range select {background:var(--color-accent-soft);border-radius:18px;padding:6px 10px;color:var(--color-primary)}
 .track-create {margin:7px 0;font-size:13px}
-.tracking-line :is(select,input),.monitor-chooser summary {background:white;border:1px solid var(--color-border-strong);padding:5px 10px;border-radius:16px}
+.tracking-line :is(select,input) {background:white;border:1px solid var(--color-border-strong);padding:5px 10px;border-radius:16px}
 .tracking-line input {width:120px}
-.monitor-chooser summary,.tracking-strip summary {cursor:pointer;color:var(--color-primary);font-size:13px}
-.monitor-chooser summary {width:fit-content;padding:8px 16px}
+.tracking-strip summary {cursor:pointer;color:var(--color-primary);font-size:13px}
+details > summary {list-style:none;cursor:pointer}
+details > summary::-webkit-details-marker {display:none}
+details > summary::after {content:"＋";font-size:.9em;margin-inline-start:.55em;color:var(--color-primary)}
+details[open] > summary::after {content:"−"}
+.tracking-desk {height:100%;display:grid;grid-template-columns:clamp(240px,21vw,320px) minmax(0,1fr);background:var(--color-paper);overflow:hidden}
+.tracking-desk > aside,.tracking-content {overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;overflow-wrap:anywhere}
+.tracking-desk > aside {padding:18px 12px;background:var(--color-sidebar)}
+.tracking-desk header {padding:0 6px 15px}
+.tracking-desk nav[aria-label="全部跟踪对象"] button {cursor:pointer;display:grid;text-align:left;gap:5px;width:100%;font-size:12px;color:var(--color-ink-secondary);padding:14px;margin-bottom:4px;border-radius:16px;transition:background-color .2s}
+.tracking-desk aside nav button:hover {background:#ffffff88}
+.tracking-desk aside nav button[aria-pressed=true] {background:var(--color-paper);box-shadow:var(--lift)}
+.tracking-desk aside nav strong {font-size:14px;color:var(--color-ink);font-weight:580}
+.track-state {font-variant-numeric:tabular-nums}
+.track-state[data-running=true] {color:#137568}
+.tracking-content {padding:clamp(16px,2.7vw,40px);container-type:inline-size}
+.tracking-content .tracking-strip {background:var(--color-inset);box-shadow:none}
+.monitor-pulse [data-slot=coss-tabs] {max-width:100%;overflow-x:auto;white-space:nowrap}
+.pulse-feed button:disabled {opacity:.45}
+.pulse-feed button:enabled {cursor:pointer}
+.tracking-back {display:none}
+@media(max-width:840px) {
+  .tracking-desk {grid-template-columns:minmax(0,1fr);overflow-y:auto;display:block}
+  .tracking-desk[data-detail=true] > aside,.tracking-desk[data-detail=false] > aside:has(nav button) + .tracking-content:has(.tracking-back) {display:none}
+  .tracking-back {display:block;color:var(--color-primary);font-size:14px}
+}
 .tracking-strip details {margin-top:8px}
 .tracking-strip form {margin-top:10px}
 .tracking-strip strong {display:inline-flex;align-items:center;gap:8px}

@@ -32,6 +32,7 @@ import {
   address,
   batchAnalysis,
   batchTitle,
+  collectionMessage as message,
   canStartFree,
   fitSample,
   windowYield,
@@ -79,35 +80,6 @@ const reasons: Record<string, string> = {
   bounded_sample: "已读完本次采购返回的样本",
   source_inactive: "来源已暂停",
 };
-function message(value: string) {
-  if (value.includes("account spend budget is exhausted"))
-    return "渠道账户预算已用尽（含待结算预留）。请管理员核对账单和账户预算。";
-  if (value.includes("System channel budget")) return "渠道预算已停用或为零，请管理员检查渠道配置。";
-  if (value.includes("requires an approved tariff")) return "渠道缺少已核准费率或账户预算，请管理员配置后重新报价。";
-  if (value.startsWith("Daily user collection resource"))
-    return "今天的额度不够采这么多条，可以减少条数或分析已有内容。";
-  if (value.startsWith("Daily user collection request"))
-    return "今天的采集次数已用完。";
-  if (value.includes("preview again"))
-    return "来源或报价已经变化，请重新预览。";
-  if (value.includes("requires an approved purchase batch"))
-    return "渠道要求批次授权。请由管理员或所有者从已绑定的 Reddit 社区或搜索来源确认本次采购。";
-  if (value.includes("unresolved paid request")) return "上次扣费正在核对。";
-  if (value.startsWith("Target is not registered"))
-    return "暂时找不到这个目标，试试其他账号或关键词。";
-  if (value.startsWith("Web source returned HTTP"))
-    return value.replace("Web source returned", "来源返回");
-  if (value.includes("public HTTPS")) return "请粘贴公开的 HTTPS 订阅地址。";
-  if (value.startsWith("Custom RSS subscription limit"))
-    return "订阅已满，可在阅读页整理订阅。";
-  if (
-    /not enabled for|disabled|outside your allowed|credentials|missing credential|unavailable|paused or archived/i.test(
-      value,
-    )
-  )
-    return "这个来源暂时无法采集。";
-  return value;
-}
 const targetTypes = {
   reddit: ["community", "search", "account"],
   x: ["search", "account"],
@@ -131,7 +103,7 @@ function Trouble({ error }: { error: Error }) {
 type Allowance = {
   bypassPlanLimits: boolean;
   effectivePolicy: {
-    maxLookbackDays: number;
+    maxLookbackDays: number | null;
     maxBatchLimit: number;
     maxCommentsPerPost: number;
     dailyResources: number | null;
@@ -259,8 +231,8 @@ function PlanForm({
         : 10000,
   );
   const large = canSample && allowance.bypassPlanLimits;
-  const defaultPosts = large ? KAIX_LARGE_SAMPLE.posts : 100;
-  const maxDays = policy?.maxLookbackDays ?? 365;
+  const defaultPosts = large ? KAIX_LARGE_SAMPLE.posts : allowance.bypassPlanLimits ? cap : 100;
+  const maxDays = policy?.maxLookbackDays;
   const maxComments = policy?.maxCommentsPerPost ?? 500;
   const [posts, setPosts] = useState(Math.min(defaultPosts, cap));
   const [goal,setGoal] = useState(0);
@@ -282,7 +254,7 @@ function PlanForm({
     mutationFn: async ({ body, feedUrl }: { body: Plan; feedUrl?: string }) => {
       if (Date.parse(body.from) >= Date.parse(body.to))
         throw new Error("结束时间应晚于开始时间。");
-      if ((Date.parse(body.to) - Date.parse(body.from)) / 86400000 > maxDays)
+      if (maxDays != null && (Date.parse(body.to) - Date.parse(body.from)) / 86400000 > maxDays)
         throw new Error(`一次可选择 ${maxDays} 天，请缩短时段。`);
       if (feedUrl) {
         const { subscription } = await subscribeRssSource(
@@ -491,11 +463,11 @@ function PlanForm({
                 发布时间
                 <select
                   name="days"
-                  defaultValue={Math.min(days, maxDays)}
+                  defaultValue={maxDays == null ? days : Math.min(days, maxDays)}
                   onChange={(e) => setCustomRange(e.target.value === "custom")}
                 >
-                  {Array.from(new Set([1, 3, 7, 14, 30, 90, maxDays]))
-                    .filter((d) => d <= maxDays)
+                  {Array.from(new Set([1, 3, 7, 14, 30, 90, 365, days, ...(maxDays == null ? [] : [maxDays])]))
+                    .filter((d) => maxDays == null || d <= maxDays)
                     .sort((a, b) => a - b)
                     .map((d) => (
                       <option value={d} key={d}>

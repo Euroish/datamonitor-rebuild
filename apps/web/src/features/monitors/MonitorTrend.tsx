@@ -46,7 +46,7 @@ function metrics(
   ): TrendMetric => {
     const series = points.map(({ row, ...p }) => ({
       ...p,
-      value: row?.[key] ?? null,
+      value: row && (!sample || row[sample] > 0) ? row[key] : null,
       canSelect: !!row?.postCount,
     }));
     const measured = series.flatMap((p) => (p.value === null ? [] : [p.value]));
@@ -56,16 +56,16 @@ function metrics(
       points: series,
       total: measured.length ? measured.reduce((a, b) => a + b, 0) : null,
       caption: sample
-        ? `有此指标的帖子与文章 ${rows.reduce((n, r) => n + r[sample], 0).toLocaleString()} 篇`
+        ? `有观测 ${rows.reduce((n, r) => n + r[sample], 0).toLocaleString()} / ${rows.reduce((n,r)=>n+r.postCount,0).toLocaleString()} 篇 · 按发帖日汇总累计快照`
         : "按发布时间，缺失时取首次收录时间",
     };
   };
   return [
     spec("postCount", "帖子与文章", "篇"),
     platform === "reddit"
-      ? spec("sumScore", "平台评分", "分", "scoreSampleSize")
-      : spec("sumLikes", "平台点赞", "次", "likesSampleSize"),
-    spec("sumComments", "平台评论", "条", "commentsSampleSize"),
+      ? spec("sumScore", "累计评分", "分", "scoreSampleSize")
+      : spec("sumLikes", "累计点赞", "次", "likesSampleSize"),
+    spec("sumComments", "平台累计评论", "条", "commentsSampleSize"),
   ];
 }
 export function MonitorTrend({ id, days }: { id: string; days: number }) {
@@ -158,15 +158,15 @@ export function MonitorTrend({ id, days }: { id: string; days: number }) {
       </div>
       <p className="text-xs text-[var(--color-ink-muted)]">
         {stamp(q.data.window.from)} — {stamp(q.data.window.to)} UTC ·
-        互动仅计平台已报告的数值。选择日期可查看当天的帖子与文章。
+        按发帖日查看原文。互动显示这些帖子的累计值，缺少观测的日期留空。
       </p>
-      <MonitorPulse data={q.data}/>
       <EditorialTrend
         title="核心趋势指标"
         metrics={metrics(q.data, platform)}
         selected={at}
         onSelect={setAt}
       />
+      <MonitorPulse data={q.data}/>
       {at && (
         <Drawer
           open

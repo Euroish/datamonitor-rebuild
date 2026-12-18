@@ -24,6 +24,36 @@ export function fitSample(target: string, remaining: number, posts: number, thre
   return { posts: limit, threads: sample, resources: cost(limit, sample) };
 }
 
+export function collectionMessage(value: string) {
+  if (value.includes("account spend budget is exhausted"))
+    return "本批报价超过渠道可用余额（含待结预留）。可调整本批规模，或由管理员核对账单。";
+  if (value.includes("System channel budget")) return "渠道预算已停用或为零，请管理员检查渠道配置。";
+  if (value.includes("requires an approved tariff")) return "渠道缺少已核准费率或账户预算，请管理员配置后重新报价。";
+  if (value.startsWith("Daily user collection resource"))
+    return "今天的额度不够采这么多条，可以减少条数或分析已有内容。";
+  if (value.startsWith("Daily user collection request"))
+    return "今天的采集次数已用完。";
+  if (value.includes("preview again"))
+    return "来源或报价已经变化，请重新预览。";
+  if (value.includes("requires an approved purchase batch"))
+    return "渠道要求批次授权。请由管理员或所有者从已绑定的 Reddit 社区或搜索来源确认本次采购。";
+  if (value.includes("unresolved paid request")) return "上次扣费正在核对。";
+  if (value.startsWith("Target is not registered"))
+    return "暂时找不到这个目标，试试其他账号或关键词。";
+  if (value.startsWith("Web source returned HTTP"))
+    return value.replace("Web source returned", "来源返回");
+  if (value.includes("public HTTPS")) return "请粘贴公开的 HTTPS 订阅地址。";
+  if (value.startsWith("Custom RSS subscription limit"))
+    return "订阅已满，可在阅读页整理订阅。";
+  if (
+    /not enabled for|disabled|outside your allowed|credentials|missing credential|unavailable|paused or archived/i.test(
+      value,
+    )
+  )
+    return "这个来源暂时无法采集。";
+  return value;
+}
+
 export function windowYield({rawScanned, filteredOutOfWindow}: Pick<Job, "rawScanned" | "filteredOutOfWindow">) {
   if (!rawScanned || filteredOutOfWindow == null) return null;
   return ((rawScanned - filteredOutOfWindow) * 100 / rawScanned).toFixed(2) + "%";

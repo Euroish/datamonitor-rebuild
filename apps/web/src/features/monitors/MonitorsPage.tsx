@@ -1,16 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { Static } from "@sinclair/typebox";
 import type { MonitorEstimate } from "@contracts/intelligence";
 import { apiRequest } from "@/api/client";
 import { monitorsListQueryOptions } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
-import { scheduleLabel, scheduleStatus } from "./supply";
 import { AnalysisStream } from "../explore/AnalysisStream";
-import { SyncStrip } from "./Tracking";
+import { MonitorRow, SyncStrip } from "./Tracking";
 import { MonitorSupply } from "./MonitorSupply";
-import { monitorBlocker } from "./parseMonitorPrompt";
 import { MonitorTrend } from "./MonitorTrend";
 import { EditorialBars } from "@/viz/EditorialCharts";
 import { Button } from "@/ui/Button";
@@ -288,7 +286,7 @@ function MonitorAnalysis({id,days}:{id:string;days:number}) {
 }
 
 export default function MonitorsPage() {
-  const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
+  const { authGeneration, isAuthenticated, openAuthPrompt, user } = useAuthSession();
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const [wizard, setWizard] = useState(false);
@@ -297,15 +295,29 @@ export default function MonitorsPage() {
   const id = params.get("m") ?? params.get("id");
   const community = params.get("community")?.toLowerCase();
   const matching = community ? monitors.filter(m => m.config.subreddits?.some(s => s.toLowerCase() === community)) : [];
-  const monitor = id ? monitors.find((m) => m.id === id) :
-    matching.find(m => m.config.subreddits?.length === 1) ?? matching[0] ?? monitors[0];
+  const storage = "tracking:selected:"+user?.userId;
+  const last = sessionStorage.getItem(storage);
+  const monitor = id ? monitors.find(m=>m.id===id) : community ?
+    matching.find(m=>m.config.subreddits?.length===1) ?? matching[0] :
+    monitors.find(m=>m.id===last) ?? [...monitors].sort((a,b)=>
+      Number(!!b.lastSuccessAt)-Number(!!a.lastSuccessAt) ||
+      (b.lastSuccessAt ?? "").localeCompare(a.lastSuccessAt ?? "") ||
+      Number(b.enabled)-Number(a.enabled)
+    )[0];
+  useEffect(()=>{
+    if (monitor) sessionStorage.setItem(storage,monitor.id);
+  },[storage,monitor?.id]);
   const compare = params.get("view") === "compare";
   const rawWindow = params.get("window");
   const days = rawWindow === "7d" ? 7 : rawWindow === "90d" ? 90 : 30;
   const patch = (values: Record<string, string>) => {
     const next = new URLSearchParams(params);
     next.delete("evidence");
-    if (values.m) next.delete("community");
+    if (values.m) {
+      next.delete("id");
+      next.delete("community");
+      next.delete("view");
+    }
     for (const [k, v] of Object.entries(values)) next.set(k, v);
     setParams(next);
   };
@@ -334,21 +346,17 @@ export default function MonitorsPage() {
       ).data,
   });
   const toggle = useMutation({
-    mutationFn: async () =>
-      apiRequest(`/intelligence/monitors/${monitor!.id}`, {
-        method: "PATCH",
-        body: { revision: monitor!.revision, enabled: !monitor!.enabled },
-        authGeneration,
+    mutationFn: async (target:NonNullable<typeof monitor>) =>
+      apiRequest("/intelligence/monitors/"+target.id, {
+        method: "PATCH", body: { revision:target.revision, enabled:!target.enabled }, authGeneration,
       }),
-    onSuccess: () =>
-      client.invalidateQueries({ queryKey: ["intelligence", "monitors"] }),
+    onSuccess: (_,target) => Promise.all([
+      client.invalidateQueries({queryKey:["intelligence","monitors"]}),
+      client.invalidateQueries({queryKey:["monitor","sync",target.id]}),
+      client.invalidateQueries({queryKey:["monitor","admission",target.id]}),
+    ]),
   });
   const sources = estimate.data?.sources ?? [];
-  const active = sources.filter((s) => s.automaticEligible).length;
-  const automatic = monitor?.enabled && active > 0;
-  const blocked = [
-    ...new Set(sources.flatMap((s) => s.automaticBlockers.map(monitorBlocker))),
-  ];
   const config = monitor?.config;
   const targets = [
     ...(config?.subreddits ?? []).map((name) => ({
@@ -364,20 +372,19 @@ export default function MonitorsPage() {
     ),
   ];
   return (
-    <main className="h-full overflow-y-auto bg-[var(--color-canvas)] p-5 sm:p-9">
-      <div className="mx-auto max-w-5xl space-y-7 rounded-[var(--radius-sheet)] bg-[var(--color-paper)] p-5 shadow-[var(--shadow-sheet)] sm:p-8">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-2xl font-semibold">监测</h1>
-          <Button
-            onClick={() =>
-              isAuthenticated
-                ? setWizard(true)
-                : openAuthPrompt("登录后保存监测")
-            }
-          >
-            新建监测
-          </Button>
+    <main className="tracking-desk" data-detail={!!monitor && !!(id || community)}>
+      <aside aria-label="跟踪列表">
+        <header className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-lg font-semibold">我的跟踪 · {monitors.length}</h1>
+          <Button size="sm" onClick={()=>isAuthenticated ? setWizard(true) : openAuthPrompt("登录后保存跟踪计划")}>新建</Button>
         </header>
+        <nav aria-label="全部跟踪对象">
+          {monitors.map(item=><MonitorRow key={item.id} monitor={item} selected={item.id===monitor?.id}
+            onSelect={()=>patch({m:item.id})}/>)}
+        </nav>
+      </aside>
+      <div className="tracking-content" key={monitor?.id}>
+        <div className="mx-auto max-w-6xl space-y-5">
         {!isAuthenticated ? (
           <Button onClick={() => openAuthPrompt("登录后读取真实监测")}>
             登录查看监测
@@ -390,27 +397,10 @@ export default function MonitorsPage() {
             <Button onClick={() => void q.refetch()}>重试</Button>
           </p>
         ) : !monitor ? (
-          <p>当前没有可读监测，可先创建存量关注。</p>
+          <p role="status">{community ? "r/"+community+" 还没有关联的跟踪计划。" : id ? "当前账户无法读取此计划，请从列表中选择。" : "新建跟踪计划，持续收录社区、账号或关键词的变化。"}</p>
         ) : (
           <>
-            {community && !matching.length && <p role="status">r/{community} 暂未匹配到直接绑定的任务，以下展示全部监测。</p>}
-            <details className="monitor-chooser">
-              <summary>切换追踪 · {monitor.name}（{monitors.length}）</summary>
-            <section aria-label="全部监测派发记录" className="divide-y divide-[var(--color-border-subtle)]">
-              <h2 className="pb-2 font-semibold">监测任务 · {monitors.length} <span className={note}>最近自动派发（UTC）</span></h2>
-              {monitors.map(m => (
-                <button key={m.id} aria-pressed={m.id === monitor.id} onClick={() => patch({ m: m.id })}
-                  className="flex w-full flex-wrap items-baseline justify-between gap-2 py-3 text-left aria-pressed:font-semibold hover:underline">
-                  <span>{m.name} · {m.sourceCount} 来源</span>
-                  <span className="text-sm tabular-nums">
-                    {scheduleLabel[scheduleStatus(m)]}
-                    {" · "}{m.lastDispatchedAt?.slice(0,16).replace("T"," ") ?? "尚未派发"}
-                  </span>
-                </button>
-              ))}
-            </section>
-            </details>
-            <SyncStrip key={monitor.id} monitor={monitor} kaix={sources.some(s=>s.provider==="kaix")}/>
+            <Link className="tracking-back" to={"/monitors?window="+days+"d"}>← 全部跟踪 · {monitors.length}</Link>
             <div className="flex flex-wrap items-center gap-3">
               <h2 className="mr-auto text-lg font-semibold">{monitor.name}</h2>
               <label className="text-sm">
@@ -436,33 +426,12 @@ export default function MonitorsPage() {
                 对象对照
               </Button>
             </div>
-            <section
-              className="space-y-3 border-y border-[var(--color-border-subtle)] py-4"
-              aria-label="采集状态"
-            >
-              <div className="flex flex-wrap items-center gap-3">
-                <p className="mr-auto text-sm">
-                  {!monitor.enabled
-                    ? "手动监测 · 查看已有数据"
-                    : estimate.isPending
-                      ? "正在读取采集状态…"
-                      : estimate.isError
-                        ? "状态读取失败"
-                        : automatic
-                          ? "自动采集 · " +
-                            active +
-                            "/" +
-                            sources.length +
-                            " 个来源"
-                          : `自动采集受阻 · 0/${sources.length} 个来源可派发`}
-                </p>
-                <Button
-                  size="sm"
-                  disabled={toggle.isPending}
-                  onClick={() => toggle.mutate()}
-                >
-                  {monitor.enabled ? "暂停自动采集" : "开启自动采集"}
-                </Button>
+            <SyncStrip selected monitor={monitor} kaix={sources.some(s=>s.provider==="kaix")}/>
+            <section className="flex flex-wrap items-center gap-2" aria-label="跟踪设置">
+                <span className={note+" mr-auto"}>仅跟踪来源 · {monitor.sourceCount} 个 · 每 {monitor.scheduleIntervalHours} 小时</span>
+                {config?.subreddits?.length===1 && <Link className="text-sm underline" to={"/communities/"+config.subreddits[0]+"?days="+days}>查看全社区</Link>}
+                <Button size="sm" variant="secondary" disabled={toggle.isPending}
+                  onClick={()=>toggle.mutate(monitor)}>{monitor.enabled ? "暂停计划" : "恢复定时更新"}</Button>
                 {sources.length > 0 && (
                   <Button
                     size="sm"
@@ -476,7 +445,7 @@ export default function MonitorsPage() {
                       />
                     }
                   >
-                    从监测来源采集
+                    更新一次
                   </Button>
                 )}
                 {estimate.isSuccess &&
@@ -495,38 +464,22 @@ export default function MonitorsPage() {
                       采集 {term} · {platform === "reddit" ? "Reddit" : "X"}
                     </Button>
                   ))}
-                {estimate.isError && (
-                  <Button size="sm" onClick={() => void estimate.refetch()}>
-                    重试
-                  </Button>
-                )}
-              </div>
-              {toggle.isError && (
-                <p role="alert" className={note}>
-                  {toggle.error.message}
-                </p>
-              )}
-              {monitor.enabled && blocked.length > 0 && (
-                <div className={note} role="status">
-                  {blocked.map((b) => (
-                    <p key={b}>{b}</p>
-                  ))}
-                </div>
-              )}
+                {estimate.isError && <Button size="sm" onClick={()=>void estimate.refetch()}>重读来源</Button>}
+                {toggle.isError && toggle.variables.id===monitor.id && <p role="alert" className={note}>{toggle.error.message}</p>}
             </section>
-            <MonitorAnalysis key={monitor.id+":"+days} id={monitor.id} days={days}/>
             <MonitorTrend
               key={monitor.id + "-" + days}
               id={monitor.id}
               days={days}
             />
+            <MonitorAnalysis key={monitor.id+":"+days} id={monitor.id} days={days}/>
             <Snapshot
               key={monitor.id + ":" + days}
               monitorId={monitor.id}
               days={days}
             />
             {sources.length > 0 && <MonitorSupply sources={sources} enabled={monitor.enabled}
-              days={days} communityBundle={monitor.kind === "community_bundle"}/>}
+              days={days} communityBundle={monitor.kind === "community_bundle" && !!config?.bindingMode}/>}
             {compare && (
               <ReportComposer
                 initialModules={["comparison"]}
@@ -542,6 +495,7 @@ export default function MonitorsPage() {
             )}
           </>
         )}
+        </div>
         {wizard && (
           <Suspense fallback={null}>
             <Wizard open onOpenChange={setWizard} />
