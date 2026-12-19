@@ -7,7 +7,7 @@ export function createPool(connectionString = process.env.DATABASE_URL, max = 10
     connectionString,
     options: "-c timezone=UTC",
     max,
-    connectionTimeoutMillis: 3000,
+    connectionTimeoutMillis: profile === "data" ? 15000 : 3000,
     statement_timeout: profile === "control" ? 1000 : profile === "data" ? 20000 : 3000,
     lock_timeout: profile === "control" ? 250 : 3000,
     idle_in_transaction_session_timeout: 10000,

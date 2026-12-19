@@ -14,8 +14,8 @@ import { createTranslatorFromEnv } from '../../../src/platform/text-translator';
 
 export async function main() {
   // One heavy query may overlap page commits and the worker's short dispatch transactions.
-  const pool = createPool(undefined, 4, "data");
-  const control = createPool(undefined, 1, "control");
+  const pool = createPool(undefined, 12, "data");
+  const control = createPool(undefined, 2, "control");
   const cpu = createCpuExecutor();
   const started: Array<() => Promise<void>> = [];
   let stopping: Promise<void> | undefined;

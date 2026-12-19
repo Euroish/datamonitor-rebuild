@@ -33,6 +33,8 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
           OR EXISTS (SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
             WHERE ms.collection_source_id=cs.id AND m.enabled AND m.automatic_authorized
               AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
+              AND (CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END IS NULL
+                OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END<=now())
               AND (NOT COALESCE((SELECT bp.batch_only FROM source_billing_price bp WHERE bp.provider=cs.primary_provider),false)
                 OR EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
                   WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=cs.primary_provider
@@ -72,6 +74,8 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
           OR EXISTS (SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
             WHERE ms.collection_source_id=cs.id AND m.enabled AND m.automatic_authorized
               AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
+              AND (CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END IS NULL
+                OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END<=now())
               AND (NOT COALESCE((SELECT bp.batch_only FROM source_billing_price bp WHERE bp.provider=cs.primary_provider),false)
                 OR EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
                   WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=cs.primary_provider

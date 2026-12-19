@@ -12,7 +12,11 @@ export const jobLeaseSeconds = 180; // Supported 120s provider timeout plus loca
 
 function isTransientCollectionError(error: unknown) {
   if (error instanceof ContentProviderError) return error.retryable;
-  return error instanceof TypeError || (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"));
+  return error instanceof TypeError || (error instanceof Error && (
+    error.name === "TimeoutError" ||
+    error.name === "AbortError" ||
+    /timeout exceeded when trying to connect/i.test(error.message)
+  ));
 }
 
 function findFallbackProvider(
