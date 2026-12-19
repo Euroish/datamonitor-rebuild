@@ -57,7 +57,7 @@ export function classifyJobFailure(
   const httpStatus = providerError?.httpStatus;
   const transient = isTransientCollectionError(error);
   const confirmedCapacity = providerError?.startOutcome?.confirmedPreStartRejection === true &&
-    (httpStatus === 402 || (!isApifyProvider(job.provider, providers) && (httpStatus === 502 || httpStatus === 503)));
+    (httpStatus === 402 || (!isApifyProvider(job.provider, providers) && (httpStatus === 429 || httpStatus === 502 || httpStatus === 503)));
   const rejected = httpStatus === 402
     ? confirmedCapacity || providerError?.startOutcome?.outcomeUnknown === false
     : confirmedCapacity || (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408);

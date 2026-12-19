@@ -333,9 +333,9 @@ test("multi-pass 365d community sweep runs orthogonal rankings, lexical shards, 
     "subreddit:top:all",
   ]);
   assert.equal(inputs[5].mode, "search");
-  assert.equal(inputs[5].keyword, "what OR how");
-  assert.equal(inputs[10].keyword, 'flair:"Hardware"');
-  assert.equal(inputs[11].keyword, 'flair:"Discussion"');
+  assert.equal(inputs[5].keyword, "subreddit:fixture (what OR how)");
+  assert.equal(inputs[10].keyword, 'subreddit:fixture (flair:"Hardware")');
+  assert.equal(inputs[11].keyword, 'subreddit:fixture (flair:"Discussion")');
   assert.equal(inputs[12].mode, "post");
   assert.equal(lastPage?.nextCheckpoint, null);
 });

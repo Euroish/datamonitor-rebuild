@@ -148,11 +148,12 @@ export class KaixContentConnector implements ContentProvider {
       Object.assign(input, { mode: "search", keyword: target.query, ...(fanoutSub ? { subreddit: fanoutSub } : {}) });
     else if (!threadIds.size && target.type === "community") {
       if (activePass?.kind === "shard" && activePass.keyword) {
-        Object.assign(input, { mode: "search", subreddit: target.community, keyword: activePass.keyword });
+        Object.assign(input, { mode: "search", subreddit: target.community, keyword: `subreddit:${target.community} (${activePass.keyword})` });
       } else if (activePass?.kind === "flair") {
         const flairIdx = passes.slice(0, passIndex).filter((p) => p.kind === "flair").length;
         const flair = stage?.phase === "sweep_passes" ? stage.flairs[flairIdx] : undefined;
-        Object.assign(input, { mode: "search", subreddit: target.community, keyword: flair ? `flair:"${flair}"` : "discussion OR question" });
+        const clause = flair ? `flair:"${flair}"` : "discussion OR question";
+        Object.assign(input, { mode: "search", subreddit: target.community, keyword: `subreddit:${target.community} (${clause})` });
       } else {
         Object.assign(
           input,
@@ -231,8 +232,10 @@ export class KaixContentConnector implements ContentProvider {
         community &&
         item.platformDetails.platform === "reddit" &&
         item.platformDetails.community.toLowerCase() !== community
-      )
+      ) {
+        if (input.mode === "search") continue;
         throw new ContentProviderError("Kaix returned a different community", false);
+      }
       if (
         item.kind === request.source.contentKind &&
         target.type === "account" &&

@@ -656,7 +656,7 @@ export function twitterApis(
         if (!response.ok) {
           const retryAfter = parseRetryAfterSeconds(response.headers.get("retry-after"), response.status);
           await response.body?.cancel();
-          if (response.status === 502 || response.status === 503) {
+          if (response.status === 429 || response.status === 502 || response.status === 503) {
             throw new ContentProviderError(`TwitterAPIs returned HTTP ${response.status}`, true, retryAfter, response.status,
               { confirmedPreStartRejection: true, outcomeUnknown: false });
           }

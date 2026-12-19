@@ -388,6 +388,7 @@ test("twitterApis classifies 502/503 as retryable pre-start rejections, 429 as u
     (err) => { err429 = err; return true; },
   );
   const plan429 = classifyJobFailure([rateLimited], { provider: "twitterapis", purpose: "collect", pages_committed: 0, page_request_attempts: 1 }, mockDbSrc, rateLimited, "starting", false, err429);
+  assert.equal(plan429.retryStart, true);
   assert.equal(plan429.unknown, false);
 
   const ambiguous = twitterApis(
