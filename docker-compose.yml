@@ -42,7 +42,7 @@ services:
       retries: 30
     restart: unless-stopped
   app:
-    mem_limit: 384m
+    mem_limit: 512m
     logging: *log-policy
     image: ${APP_IMAGE:-siftline-local-app}
     build:
@@ -101,7 +101,7 @@ services:
       retries: 30
     restart: unless-stopped
   worker:
-    mem_limit: 768m
+    mem_limit: 1280m
     logging: *log-policy
     image: ${APP_IMAGE:-siftline-local-app}
     build:

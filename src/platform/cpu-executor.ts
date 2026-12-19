@@ -34,8 +34,8 @@ export function createCpuExecutor(options: { concurrency?: number; maxQueued?: n
       idleTimeout: 60_000,
       execArgv: source ? ["--require", "tsx/cjs"] : [],
       resourceLimits: {
-        maxOldGenerationSizeMb: backgroundPool ? 1024 : 384,
-        maxYoungGenerationSizeMb: backgroundPool ? 64 : 32,
+        maxOldGenerationSizeMb: backgroundPool ? 640 : 256,
+        maxYoungGenerationSizeMb: backgroundPool ? 48 : 24,
       },
     });
   });
