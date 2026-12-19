@@ -24,7 +24,7 @@ import { affordableSelections, kaixCapacity, quoteId, type SignQuote } from "./q
 import type { CollectionQuote } from "../../../packages/contracts/src/collection";
 import { purchaseAdmission } from './purchase-budget';
 import { enqueueCollectionForSource, enqueueOnDemandCollection, prepareOnDemandSource } from "./managed";
-import { sourceSelect } from "./sql";
+import { researchIdSql, sourceSelect } from "./sql";
 import { collectionWorkerDisabled } from "./worker-capabilities";
 import {
   collectionRequestRestriction,
@@ -518,14 +518,16 @@ export async function planRoutes(
             sourceTargetMatches((r.target ?? {}) as Record<string, unknown>, body.targetType!, normalizedTarget!),
         );
       }
-      if (!matched) {
-        return previewUnmatchedTarget(
-          pool, actor, providers, effective, body, normalizedTarget, policyBlockers, getCredentialState,
-        );
-      }
-      return previewMatchedSource(
-        pool, actor, providers, effective, body, signQuote, matched, normalizedTarget, policyBlockers, getCredentialState,
-      );
+      const plan = matched
+        ? await previewMatchedSource(pool, actor, providers, effective, body, signQuote, matched, normalizedTarget, policyBlockers, getCredentialState)
+        : await previewUnmatchedTarget(pool, actor, providers, effective, body, normalizedTarget, policyBlockers, getCredentialState);
+      const target = matched ? matched.target : { type: body.targetType, query: body.targetValue };
+      const platform = matched ? matched.platform : body.platform;
+      const researchId = !body.projectId && (platform === "reddit" || platform === "x") && target.type === "search"
+        ? (await pool.query<{ id: string | null }>(`SELECT ${researchIdSql("$1", "$2::text")} AS id`,
+            [actor.userId, target.query])).rows[0].id
+        : null;
+      return { ...plan, researchId };
     },
   );
   api.post(

@@ -1,12 +1,34 @@
 import { Type, type Static } from "@sinclair/typebox";
 import {
   type ContentPlatform, DateTime, Id, Kind, NullableText, Platform,
-  type PublicContentKind, SourceGroup, SourceGroupPattern, SourceLocale, SourceTier, strictMerge,
+  type PublicContentKind, SourceGroup, SourceGroupPattern, SourceLocale, SourceTier, ParamsId, strictMerge,
 } from "./common";
 import { ContentItem } from "./content";
 import { KAIX_COMMENT_POST_CAP, KAIX_MAX_POSTS } from "./collection-budget";
 
 const jobIdPattern = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
+export const RecentJobsQuery = Type.Object(
+  {
+    groupResearch: Type.Optional(Type.Boolean()),
+    researchId: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
+    status: Type.Optional(Type.String({ maxLength: 32 })),
+    sourceId: Type.Optional(Type.String({ format: "uuid" })),
+    projectId: Type.Optional(Type.String({ format: "uuid" })),
+    jobId: Type.Optional(ParamsId.properties.id),
+    mine: Type.Optional(Type.Boolean()),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+    offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 10000 })),
+  },
+  { additionalProperties: false },
+);
+
+export type ResearchJobGroup = {
+  researchId: string | null;
+  researchKeyword: string | null;
+  researchJobCount: number;
+  researchPlatforms: string[];
+};
+
 export const JobStatusQuery = Type.Object({
   ids: Type.String({ maxLength: 3699, pattern: `^${jobIdPattern}(?:,${jobIdPattern}){0,99}$` }),
 }, { additionalProperties: false });
@@ -34,6 +56,7 @@ export type CollectionReceipt = {
 };
 
 export type CollectionQuote = {
+  researchId?: string | null;
   quoteId?: string; expiresAt?: string;
   limits: { personalResources: number | null; personalRequests: number | null;
     channelResources?: number | null; channelRequests?: number | null;

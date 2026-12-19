@@ -4,7 +4,7 @@ import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import { ParamsId } from "../../../packages/contracts/src/common";
-import { JobStatusQuery, type CollectionReceipt, type CollectionStage } from "../../../packages/contracts/src/collection";
+import { RecentJobsQuery, JobStatusQuery, type CollectionReceipt, type CollectionStage } from "../../../packages/contracts/src/collection";
 import { notifyChannel } from "../../platform/pg-notify";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
@@ -13,21 +13,7 @@ import { tryReserveHydrationPost } from "./hydrate";
 import { admitViewerCollection, viewerCollectionDemand } from "./policy";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { providerSupportsRunReconcile } from "./provider-registry";
-import { assertSource, audit, jobStopReason, lockSource } from "./sql";
-
-const RecentJobsQuery = Type.Object(
-  {
-    researchId: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
-    status: Type.Optional(Type.String({ maxLength: 32 })),
-    sourceId: Type.Optional(Type.String({ format: "uuid" })),
-    projectId: Type.Optional(Type.String({ format: "uuid" })),
-    jobId: Type.Optional(ParamsId.properties.id),
-    mine: Type.Optional(Type.Boolean()),
-    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
-    offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 10000 })),
-  },
-  { additionalProperties: false },
-);
+import { assertSource, audit, jobStopReason, lockSource, researchIdSql } from "./sql";
 
 export async function jobRoutes(
   app: FastifyInstance,
@@ -71,12 +57,46 @@ export async function jobRoutes(
     const limit = request.query.limit ?? 30;
     const offset = request.query.offset ?? 0;
     const isAdmin = actor.role === "owner" || actor.role === "admin";
+    const grouped = request.query.groupResearch;
+    if (grouped && actor.clientKind !== "browser") fail(403, "Research history requires a browser session");
     const projectId = request.query.projectId;
     if (projectId && (!listProjectBatches || actor.clientKind !== "browser")) fail(403, "Project job history requires a browser session");
     const batchIds = projectId && listProjectBatches ? await listProjectBatches(pool, actor, projectId) : [];
     const { rows } = await pool.query(
-      `SELECT j.id, j.collection_source_id AS "sourceId", cs.label AS "sourceLabel",
-         research.keyword AS "researchKeyword", research_key.id AS "researchId",
+      `WITH visible AS (
+         SELECT j.id, j.created_at, p.code AS platform, research.keyword, research_key.id AS research_id
+       FROM source_collection_job j
+       JOIN collection_source cs ON cs.id = j.collection_source_id
+       JOIN source p ON p.id = cs.platform_id
+       CROSS JOIN LATERAL (SELECT CASE WHEN $12 AND j.requested_by_user_id=$5 AND j.requested_by_client_kind='browser'
+           AND j.purpose='collect' AND j.operation='radar' AND NOT j.request_json ? 'projectId'
+           AND p.code IN ('reddit','x')
+           THEN COALESCE(j.request_json->>'researchKeyword',
+             CASE WHEN cs.target->>'type'='search' AND
+               (j.request_json#>>'{approval,sourceRevision}'=cs.revision::text OR
+                (cs.revision=1 AND NOT j.request_json ? 'approval'))
+               THEN cs.target->>'query' END)
+         END AS keyword) research
+       CROSS JOIN LATERAL (SELECT ${researchIdSql("j.requested_by_user_id", "research.keyword")} AS id) research_key
+       LEFT JOIN collection_batch cb ON cb.job_id = j.id
+       WHERE ($1::uuid[] IS NULL OR j.collection_source_id = ANY($1::uuid[]))
+         AND ($2::text IS NULL OR j.status = $2)
+         AND ($3::uuid IS NULL OR j.collection_source_id = $3)
+         AND ($4 OR (j.requested_by_user_id = $5 AND j.requested_by_client_kind = 'browser'))
+         AND ($8::uuid IS NULL OR j.request_json->>'projectId' = $8::text OR cb.id=ANY($9::uuid[]))
+         AND ($10::uuid IS NULL OR j.id = $10)
+         AND ($13::text IS NULL OR research_key.id = $13)
+       ), page AS (
+         ${grouped ? `SELECT (array_agg(id ORDER BY created_at DESC, id DESC))[1] AS id,
+           (array_agg(keyword ORDER BY created_at DESC, id DESC))[1] AS keyword,
+           max(research_id) AS research_id, max(created_at) AS created_at, count(*)::int AS "researchJobCount",
+           array_agg(DISTINCT platform ORDER BY platform) AS "researchPlatforms"
+           FROM visible GROUP BY coalesce(research_id, id::text)` : "SELECT id, created_at, keyword, research_id FROM visible"}
+         ORDER BY created_at DESC, id DESC LIMIT $6 OFFSET $7
+       )
+       SELECT j.id, j.collection_source_id AS "sourceId", cs.label AS "sourceLabel",
+         page.keyword AS "researchKeyword", page.research_id AS "researchId",
+         ${grouped ? 'page."researchJobCount", page."researchPlatforms",' : ""}
          p.code AS platform, j.status, j.purpose, j.operation, j.provider,
          j.provider_state->>'phase' AS phase, j.page_size AS "pageSize",
          j.records_processed AS "recordsProcessed", j.records_inserted AS "recordsInserted",
@@ -132,35 +152,17 @@ export async function jobRoutes(
          j.requested_by_client_kind AS "requestedByClientKind",
          cb.id AS "batchId",
          j.request_json->>'projectId' AS "projectId"
-       FROM source_collection_job j
-       JOIN collection_source cs ON cs.id = j.collection_source_id
-       JOIN source p ON p.id = cs.platform_id
-       CROSS JOIN LATERAL (SELECT CASE WHEN $12 AND j.requested_by_user_id=$5 AND j.requested_by_client_kind='browser'
-           AND j.purpose='collect' AND j.operation='radar' AND NOT j.request_json ? 'projectId'
-           AND p.code IN ('reddit','x')
-           THEN COALESCE(j.request_json->>'researchKeyword',
-             CASE WHEN cs.target->>'type'='search' AND
-               (j.request_json#>>'{approval,sourceRevision}'=cs.revision::text OR
-                (cs.revision=1 AND NOT j.request_json ? 'approval'))
-               THEN cs.target->>'query' END)
-         END AS keyword) research
-       CROSS JOIN LATERAL (SELECT encode(sha256(convert_to(
-         j.requested_by_user_id::text || ':' || lower(nullif(trim(research.keyword),'')), 'UTF8')), 'hex') AS id) research_key
-       LEFT JOIN collection_batch cb ON cb.job_id = j.id
-       WHERE ($1::uuid[] IS NULL OR j.collection_source_id = ANY($1::uuid[]))
-         AND ($2::text IS NULL OR j.status = $2)
-         AND ($3::uuid IS NULL OR j.collection_source_id = $3)
-         AND ($4 OR (j.requested_by_user_id = $5 AND j.requested_by_client_kind = 'browser'))
-         AND ($8::uuid IS NULL OR j.request_json->>'projectId' = $8::text OR cb.id=ANY($9::uuid[]))
-         AND ($10::uuid IS NULL OR j.id = $10)
-         AND ($13::text IS NULL OR research_key.id = $13)
-       ORDER BY j.created_at DESC, j.id DESC
-       LIMIT $6 OFFSET $7`,
+       FROM page
+       JOIN source_collection_job j ON j.id=page.id
+       JOIN collection_source cs ON cs.id=j.collection_source_id
+       JOIN source p ON p.id=cs.platform_id
+       LEFT JOIN collection_batch cb ON cb.job_id=j.id
+       ORDER BY j.created_at DESC, j.id DESC`,
       [
         actor.allowedSourceIds,
         request.query.status ?? null,
         request.query.sourceId ?? null,
-        isAdmin && !request.query.mine,
+        isAdmin && !request.query.mine && !grouped,
         actor.userId,
         limit,
         offset,
@@ -208,7 +210,7 @@ export async function jobRoutes(
       };
       return { ...summary, ...receipt, requesterEmail: isAdmin && r.requestedByUserId ? (emails.get(r.requestedByUserId) ?? null) : null };
     });
-    return { jobs, scope: isAdmin ? "all" : "personal" };
+    return { jobs, scope: isAdmin && !grouped ? "all" : "personal" };
   });
   api.get("/v1/source-jobs", { config: { auth: { access: "authenticated", machineScope: "read" } }, schema: { querystring: JobStatusQuery } }, async (request) => {
     const isViewer = request.actor!.role === "viewer";

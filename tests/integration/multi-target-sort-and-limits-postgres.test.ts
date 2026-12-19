@@ -120,6 +120,7 @@ test("tier limits (free=5000, pro=10000, admin Kaix=50000/500 comments), X multi
   assert.equal(xPreview.statusCode, 200, xPreview.body);
   const xp = xPreview.json();
   assert.equal(xp.executable, true);
+  assert.equal(xp.researchId, null);
   assert.equal(xp.fieldPolicy.maxBatchLimit, 50000);
   assert.equal(xp.estimate.requests, 2500);
 
@@ -194,14 +195,23 @@ test("tier limits (free=5000, pro=10000, admin Kaix=50000/500 comments), X multi
   assert.equal(body2.items[2].externalId, "9000042");
 
   // Independent keyword runs share a research identity. Project runs stay separate.
-  for (const platform of ["reddit", "x"]) {
+  const previewIds = await Promise.all(["reddit", "x"].map(async platform => {
+    const preview = await app.inject({
+      method: "POST", url: "/v1/research/collection-plans/preview",
+      headers: { origin: ORIGIN, cookie: ownerCookie },
+      payload: { platform, targetType: "search", targetValue: " SIFTLINE ", from, to, limit: 50000 },
+    });
+    assert.equal(preview.statusCode, 200, preview.body);
+    return preview.json().researchId;
+  }));
+  await Promise.all(["reddit", "x"].map(async platform => {
     const run = await app.inject({
       method: "POST", url: "/v1/research/collection-plans/collect",
       headers: { origin: ORIGIN, cookie: ownerCookie, "idempotency-key": randomUUID() },
-      payload: { platform, targetType: "search", targetValue: platform === "x" ? "siftline" : "Siftline", from, to, limit: platform === "x" ? 50000 : 20 },
+      payload: { platform, targetType: "search", targetValue: platform === "x" ? "siftline" : "Siftline", from, to, limit: 50000 },
     });
     assert.equal(run.statusCode, 200, run.body);
-  }
+  }));
   const recent = async (filter: string) => {
     const response = await app.inject({url: "/v1/source-jobs/recent?mine=true" + filter, headers: {cookie:ownerCookie}});
     assert.equal(response.statusCode, 200, response.body);
@@ -209,8 +219,17 @@ test("tier limits (free=5000, pro=10000, admin Kaix=50000/500 comments), X multi
   };
   const researchId = (await recent(""))[0].researchId;
   assert.match(researchId, /^[a-f0-9]{64}$/);
+  assert.deepEqual(previewIds, [researchId, researchId]);
+  const [head] = await recent("&groupResearch=true&limit=1");
+  assert.equal(head.researchId, researchId);
+  assert.equal(head.researchJobCount, 2);
+  assert.deepEqual(head.researchPlatforms, ["reddit", "x"]);
+  assert.equal((await recent("&groupResearch=true&limit=1&offset=1"))[0].researchId, null);
   const related = await recent("&researchId=" + researchId);
   assert.deepEqual(related.map((job:{platform:string})=>job.platform).sort(), ["reddit","x"]);
+
+  assert.equal(head.id, related[0].id);
+  assert.deepEqual(related.map((job: {targetPosts:number}) => job.targetPosts), [50000, 50000]);
 
   // Old X receipts predate the snapshot. Never infer a keyword after a revision.
   const legacy = related.find((job:{platform:string})=>job.platform==="x");
