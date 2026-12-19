@@ -9,10 +9,10 @@ import { buildScopedSql, resolveAdhocResearchContext, resolveMonitorResearchCont
 import { hasResearchText, type ResearchTextDocument } from "./text-sample";
 
 const SAMPLE_LIMIT = 5_000;
-const BYTE_BUDGET = 16 * 1024 * 1024;
-const FULL_SCOPE_LIMIT = 10_000;
-const FULL_BYTE_BUDGET = 16 * 1024 * 1024;
-const FULL_DOCUMENT_BYTES = 256 * 1024;
+const BYTE_BUDGET = 24 * 1024 * 1024;
+const FULL_SCOPE_LIMIT = 100_000;
+const FULL_BYTE_BUDGET = 192 * 1024 * 1024;
+const FULL_DOCUMENT_BYTES = 512 * 1024;
 export const RESEARCH_SAMPLE_BUDGET_MS = 22_000;
 
 type Stratum = MentionMatrixResponse["sampling"]["strata"][number];
@@ -264,19 +264,26 @@ export async function validateResearchSample(client: PoolClient, actor: Actor, s
 
 export async function readResearchSampleDocuments(client: PoolClient, selection: ResearchSelection, ids: string[]) {
   if (!ids.length) return new Map<string, ResearchTextDocument>();
-  const { rows } = await client.query<Omit<ResearchTextDocument, "title_truncated" | "body_truncated" | "fingerprint"> & {
-    title_length: number | null; body_length: number | null; oversized?: boolean;
-  }>(
-    `SELECT ${documentProjection(selection)} FROM content c JOIN source p ON p.id=c.source_id
-     ${referenceJoin} WHERE c.id=ANY($1::uuid[])`, [ids],
-  );
-  return new Map(rows.map(({ title_length, body_length, oversized, ...document }) => [document.id, {
-    ...document,
-    title_truncated: selection !== "all" && (title_length ?? 0) > 512,
-    body_truncated: selection !== "all" && (body_length ?? 0) > 4000,
-    fingerprint: oversized ? "" : createHash("sha256").update(JSON.stringify([document.title, document.body_text,
-      title_length, body_length, document.author_handle, document.platform, document.thread_kind, document.thread_external_id])).digest("hex"),
-  }]));
+  const out = new Map<string, ResearchTextDocument>();
+  for (let offset = 0; offset < ids.length; offset += 2500) {
+    const batch = ids.slice(offset, offset + 2500);
+    const { rows } = await client.query<Omit<ResearchTextDocument, "title_truncated" | "body_truncated" | "fingerprint"> & {
+      title_length: number | null; body_length: number | null; oversized?: boolean;
+    }>(
+      `SELECT ${documentProjection(selection)} FROM content c JOIN source p ON p.id=c.source_id
+       ${referenceJoin} WHERE c.id=ANY($1::uuid[])`, [batch],
+    );
+    for (const { title_length, body_length, oversized, ...document } of rows) {
+      out.set(document.id, {
+        ...document,
+        title_truncated: selection !== "all" && (title_length ?? 0) > 512,
+        body_truncated: selection !== "all" && (body_length ?? 0) > 4000,
+        fingerprint: oversized ? "" : createHash("sha256").update(JSON.stringify([document.title, document.body_text,
+          title_length, body_length, document.author_handle, document.platform, document.thread_kind, document.thread_external_id])).digest("hex"),
+      });
+    }
+  }
+  return out;
 }
 
 export function describeResearchSample(snapshot: ResearchTextSample): MentionMatrixResponse["sampling"] {

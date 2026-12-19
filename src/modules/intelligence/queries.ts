@@ -23,6 +23,10 @@ export interface RawBucketStats {
   avgEngagementRate: number | null;
   engagementRateSampleSize: number;
   p90Engagement: number | null;
+  medianScore?: number | null;
+  p90Score?: number | null;
+  excludedTop1Score?: number | null;
+  repostCount?: number;
   intentCounts: Record<string, number>;
   topDomains: Array<{ domain: string; count: number; totalEngagement: number }>;
 }
@@ -58,6 +62,9 @@ export interface MonitorPostRow {
   engagementScore: number;
   discussionRatio: number;
   velocityScore: number;
+  storedCommentCount: number;
+  unavailableCommentCount: number;
+  propagationRole: "original" | "self_thread" | "quote" | "repost" | null;
 }
 
 export interface AuthorDirectoryRow {
@@ -101,18 +108,18 @@ function escapeLike(term: string) {
   return term.replace(/[\\%_]/g, "\\$&");
 }
 
-function buildOrderSql(sort?: string): string {
+function buildOrderSql(sort?: string, alias = "c"): string {
   switch (sort) {
     case "score":
-      return "c.metric_score DESC NULLS LAST, COALESCE(c.created_at_source, c.first_seen_at) DESC";
+      return `${alias}.metric_score DESC NULLS LAST, COALESCE(${alias}.created_at_source, ${alias}.first_seen_at) DESC, ${alias}.id DESC`;
     case "comments":
-      return "c.metric_comments DESC NULLS LAST, COALESCE(c.created_at_source, c.first_seen_at) DESC";
+      return `${alias}.metric_comments DESC NULLS LAST, COALESCE(${alias}.created_at_source, ${alias}.first_seen_at) DESC, ${alias}.id DESC`;
     case "views":
-      return "c.metric_views DESC NULLS LAST, COALESCE(c.created_at_source, c.first_seen_at) DESC";
+      return `${alias}.metric_views DESC NULLS LAST, COALESCE(${alias}.created_at_source, ${alias}.first_seen_at) DESC, ${alias}.id DESC`;
     case "newest":
-      return "COALESCE(c.created_at_source, c.first_seen_at) DESC";
+      return `COALESCE(${alias}.created_at_source, ${alias}.first_seen_at) DESC, ${alias}.id DESC`;
     default:
-      return "(c.engagement_score + 0.5 * c.velocity_score) DESC, COALESCE(c.created_at_source, c.first_seen_at) DESC";
+      return `(${alias}.engagement_score + 0.5 * ${alias}.velocity_score) DESC, COALESCE(${alias}.created_at_source, ${alias}.first_seen_at) DESC, ${alias}.id DESC`;
   }
 }
 
@@ -170,6 +177,10 @@ export async function queryScopedBucketStats(
     avg_er: number | null;
     er_sample_size: number;
     p90_eng: number | null;
+    median_score: number | null;
+    p90_score: number | null;
+    excluded_top1_score: number | null;
+    repost_count: number;
     intent_counts: Record<string, number> | null;
     top_domains: Array<{ domain: string; count: number; totalEngagement: number }> | null;
   }>(
@@ -190,6 +201,9 @@ export async function queryScopedBucketStats(
          c.metric_views IS NOT NULL AS has_views,
          c.metric_likes IS NOT NULL AS has_likes,
          (c.metric_score IS NOT NULL OR c.metric_likes IS NOT NULL OR c.metric_comments IS NOT NULL OR c.metric_reposts IS NOT NULL) AS has_engagement,
+         COALESCE(c.metric_score, c.metric_likes) AS raw_score,
+         (COALESCE((c.platform_details->>'isRepost')::boolean, FALSE)
+           OR jsonb_path_exists(c.content_references, '$[*] ? (@.relation == "repost" || @.relation == "retweet")')) AS is_repost,
          COALESCE(c.metric_score, 0) AS metric_score,
          COALESCE(c.metric_comments, 0) AS metric_comments,
          COALESCE(c.metric_views, 0) AS metric_views,
@@ -214,7 +228,12 @@ export async function queryScopedBucketStats(
        ORDER BY c.id
      ),
      bucketed AS (
-       SELECT ${stepExpr} AS bucket_at, * FROM scoped
+       SELECT ${stepExpr} AS bucket_at,
+         CASE WHEN kind <> 'comment' AND raw_score IS NOT NULL
+           THEN ROW_NUMBER() OVER (PARTITION BY ${stepExpr}, platform, (kind <> 'comment' AND raw_score IS NOT NULL) ORDER BY raw_score DESC, id)
+         END AS score_rn,
+         *
+       FROM scoped
      ),
      intents AS (
        SELECT bucket_at, platform, jsonb_object_agg(intent_tag, cnt) AS intent_counts
@@ -276,6 +295,12 @@ export async function queryScopedBucketStats(
        )::float8 AS avg_er,
        COUNT(*) FILTER (WHERE b.kind <> 'comment' AND COALESCE(NULLIF(b.metric_views, 0), NULLIF(b.followers_count, 0)) > 0)::int AS er_sample_size,
        PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY b.engagement_score) FILTER (WHERE b.kind <> 'comment')::float8 AS p90_eng,
+       PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY b.raw_score) FILTER (WHERE b.kind <> 'comment' AND b.raw_score IS NOT NULL)::float8 AS median_score,
+       PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY b.raw_score) FILTER (WHERE b.kind <> 'comment' AND b.raw_score IS NOT NULL)::float8 AS p90_score,
+       CASE WHEN COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.raw_score IS NOT NULL) > 0
+         THEN COALESCE(SUM(b.raw_score) FILTER (WHERE b.kind <> 'comment' AND b.raw_score IS NOT NULL AND b.score_rn > 1), 0)::float8
+       END AS excluded_top1_score,
+       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.is_repost)::int AS repost_count,
        i.intent_counts,
        dm.top_domains
      FROM bucketed b
@@ -306,6 +331,10 @@ export async function queryScopedBucketStats(
     avgEngagementRate: r.avg_er,
     engagementRateSampleSize: r.er_sample_size,
     p90Engagement: r.p90_eng,
+    medianScore: r.median_score,
+    p90Score: r.p90_score,
+    excludedTop1Score: r.excluded_top1_score,
+    repostCount: r.repost_count,
     intentCounts: r.intent_counts ?? {},
     topDomains: r.top_domains ?? [],
   }));
@@ -355,7 +384,38 @@ function mapMonitorPostMetrics(r: import("pg").QueryResultRow) {
   };
 }
 
+function inferMonitorPropagationRole(r: import("pg").QueryResultRow): MonitorPostRow["propagationRole"] {
+  const refs = Array.isArray(r.content_references)
+    ? (r.content_references as Array<{ relation?: string; externalId?: string; authorHandle?: string }>)
+    : [];
+  if (Boolean(r.platform_details?.isRepost) || refs.some((x) => x.relation === "repost" || x.relation === "retweet")) {
+    return "repost";
+  }
+  if (Boolean(r.platform_details?.isQuote) || refs.some((x) => x.relation === "quote" || x.relation === "quoted")) {
+    return "quote";
+  }
+  if (
+    r.platform === "x" &&
+    refs.some(
+      (x) =>
+        (x.relation === "reply_to" || x.relation === "in_reply_to" || x.relation === "thread_root") &&
+        x.externalId &&
+        x.externalId !== r.external_id &&
+        (!x.authorHandle || x.authorHandle.toLowerCase() === String(r.author_handle ?? "").toLowerCase()),
+    )
+  ) {
+    return "self_thread";
+  }
+  return "original";
+}
+
 function mapMonitorPostRow(r: import("pg").QueryResultRow): MonitorPostRow {
+  const storedCommentCount = Number(r.stored_comment_count ?? 0);
+  const removedCommentCount = Number(r.removed_comment_count ?? 0);
+  const unavailableCommentCount = Math.max(
+    removedCommentCount,
+    r.metric_comments != null ? Math.max(0, Number(r.metric_comments) - storedCommentCount) : 0,
+  );
   return {
     id: r.id,
     platform: r.platform,
@@ -378,6 +438,9 @@ function mapMonitorPostRow(r: import("pg").QueryResultRow): MonitorPostRow {
     hasMedia: Boolean(r.has_media),
     primaryMediaUrl: r.primary_media_url ?? null,
     ...mapMonitorPostMetrics(r),
+    storedCommentCount,
+    unavailableCommentCount,
+    propagationRole: inferMonitorPropagationRole(r),
   };
 }
 
@@ -442,11 +505,30 @@ export async function queryMonitorPosts(
          AND ($8::text IS NULL OR c.author_handle = $8)
          AND ($9::text IS NULL OR c.external_domain = $9)${visSql}
        ORDER BY c.id
+     ),
+     page AS (
+       SELECT *, COUNT(*) OVER()::int AS full_count
+       FROM scoped c
+       ORDER BY ${orderSql}
+       LIMIT $10 OFFSET $11
      )
-     SELECT *, COUNT(*) OVER()::int AS full_count
-     FROM scoped c
-     ORDER BY ${orderSql}, c.id
-     LIMIT $10 OFFSET $11`,
+     SELECT p.*,
+       COALESCE(rc.stored_comments, 0)::int AS stored_comment_count,
+       COALESCE(rc.removed_comments, 0)::int AS removed_comment_count
+     FROM page p
+     LEFT JOIN LATERAL (
+       SELECT
+         COUNT(DISTINCT cm.id) FILTER (WHERE cm.availability = 'available')::int AS stored_comments,
+         COUNT(DISTINCT cm.id) FILTER (WHERE cm.availability <> 'available')::int AS removed_comments
+       FROM content cm
+       JOIN content_discovery d ON d.content_id = cm.id
+       WHERE cm.source_id = p.source_id
+         AND cm.kind = 'comment'
+         AND cm.content_references @> jsonb_build_array(jsonb_build_object('externalId', p.external_id, 'relation', 'thread_root'))
+         AND ($1::uuid[] IS NULL OR d.collection_source_id = ANY($1))
+         AND ($2::uuid[] IS NULL OR d.collection_source_id = ANY($2))${visSql}
+     ) rc ON TRUE
+     ORDER BY ${buildOrderSql(input.sort, "p")}`,
     values,
   );
   const totalCount = Number(rows[0]?.full_count ?? 0);
@@ -612,7 +694,14 @@ export async function queryCommunityMatrix(
     ? "post_count DESC, avg_score DESC"
     : input.sort === "comments"
       ? "total_comments DESC, p90_eng DESC"
-      : "p90_eng DESC, total_comments DESC";
+      : input.sort === "rising"
+        ? "rising_delta DESC, post_count DESC"
+        : input.sort === "consistent"
+          ? "active_days DESC, unique_authors DESC, post_count DESC"
+          : input.sort === "controversial"
+            ? "controversy_score DESC NULLS LAST, total_comments DESC"
+            : "p90_eng DESC, total_comments DESC";
+  const midpoint = new Date((input.from.getTime() + input.to.getTime()) / 2).toISOString();
   const values: unknown[] = [
     actor.allowedSourceIds,
     input.sourceIds ?? null,
@@ -620,6 +709,7 @@ export async function queryCommunityMatrix(
     input.to.toISOString(),
     input.limit,
     input.community ?? null,
+    midpoint,
   ];
   const visSql = input.visibility
     ? ` AND ${input.visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
@@ -630,8 +720,9 @@ export async function queryCommunityMatrix(
        SELECT DISTINCT ON (c.id)
          c.community_name,
          c.author_handle,
-         COALESCE(c.metric_score, 0) AS metric_score,
-         COALESCE(c.metric_comments, 0) AS metric_comments,
+         c.metric_score AS raw_score,
+         c.metric_comments AS raw_comments,
+         c.upvote_ratio,
          c.engagement_score,
          c.discussion_ratio,
          NULLIF(c.platform_details->>'subredditSubscribers', '')::bigint AS subscribers,
@@ -655,12 +746,18 @@ export async function queryCommunityMatrix(
        MAX(subscribers) AS subscribers,
        COUNT(*)::int AS post_count,
        COUNT(DISTINCT author_handle) FILTER (WHERE author_handle IS NOT NULL)::int AS unique_authors,
-       ROUND(AVG(metric_score)::numeric, 2)::float8 AS avg_score,
-       ROUND(AVG(metric_comments)::numeric, 2)::float8 AS avg_comments,
-       ROUND(AVG(discussion_ratio)::numeric, 3)::float8 AS avg_discussion_ratio,
+       COALESCE(ROUND(AVG(raw_score)::numeric, 2), 0)::float8 AS avg_score,
+       COALESCE(ROUND(AVG(raw_comments)::numeric, 2), 0)::float8 AS avg_comments,
+       COALESCE(ROUND(AVG(discussion_ratio)::numeric, 3), 0)::float8 AS avg_discussion_ratio,
        PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY engagement_score)::float8 AS p90_eng,
-       SUM(metric_score)::bigint AS total_score,
-       SUM(metric_comments)::bigint AS total_comments,
+       COALESCE(SUM(raw_score), 0)::bigint AS total_score,
+       COALESCE(SUM(raw_comments), 0)::bigint AS total_comments,
+       (COUNT(*) FILTER (WHERE ts >= $7::timestamptz) - COUNT(*) FILTER (WHERE ts < $7::timestamptz))::int AS rising_delta,
+       COUNT(DISTINCT (ts AT TIME ZONE 'UTC')::date)::int AS active_days,
+       AVG(CASE
+         WHEN upvote_ratio IS NOT NULL THEN (1.0 - ABS(upvote_ratio - 0.5) * 2.0)
+         ELSE LEAST(1.0, COALESCE(raw_comments, 0)::float8 / GREATEST(COALESCE(raw_score, 0) + 5, 1))
+       END)::float8 AS controversy_score,
        MAX(ts) AS latest_post_at
      FROM scoped
      GROUP BY community_name

@@ -45,6 +45,12 @@ async function upsertRollupBuckets(db: Pool | PoolClient, rows: readonly UpsertB
       intentCounts: r.stats.intentCounts,
       topDomains: r.stats.topDomains,
       topTerms: r.topTerms,
+      summaryJson: {
+        medianScore: r.stats.medianScore ?? null,
+        p90Score: r.stats.p90Score ?? null,
+        excludedTop1Score: r.stats.excludedTop1Score ?? null,
+        repostCount: r.stats.repostCount ?? 0,
+      },
       eligibleDocumentCount: (r.topTerms[0] as { eligibleDocumentCount?: number } | undefined)?.eligibleDocumentCount ?? 0,
     }),
   );
@@ -53,7 +59,7 @@ async function upsertRollupBuckets(db: Pool | PoolClient, rows: readonly UpsertB
        bucket_at, bucket_size, scope_kind, scope_id, platform,
        post_count, comment_count, unique_authors,
        sum_score, sum_comments, sum_views, sum_likes, sum_reposts, sum_bookmarks,
-       avg_engagement_rate, p90_engagement, intent_counts, top_domains, top_terms,
+       avg_engagement_rate, p90_engagement, intent_counts, top_domains, top_terms, summary_json,
        score_sample_size, comments_sample_size, views_sample_size, likes_sample_size, engagement_sample_size,
        engagement_rate_sample_size, eligible_document_count, method_version, updated_at
      )
@@ -63,7 +69,7 @@ async function upsertRollupBuckets(db: Pool | PoolClient, rows: readonly UpsertB
        (v->>'sumScore')::bigint, (v->>'sumComments')::bigint, (v->>'sumViews')::bigint,
        (v->>'sumLikes')::bigint, (v->>'sumReposts')::bigint, (v->>'sumBookmarks')::bigint,
        (v->>'avgEngagementRate')::float8, (v->>'p90Engagement')::real,
-       v->'intentCounts', v->'topDomains', v->'topTerms',
+       v->'intentCounts', v->'topDomains', v->'topTerms', v->'summaryJson',
        (v->>'scoreSampleSize')::int, (v->>'commentsSampleSize')::int, (v->>'viewsSampleSize')::int,
        (v->>'likesSampleSize')::int, (v->>'engagementSampleSize')::int, (v->>'engagementRateSampleSize')::int, (v->>'eligibleDocumentCount')::int, 'shared-df-v3', NOW()
      FROM UNNEST($1::jsonb[]) AS input(v)
@@ -88,6 +94,7 @@ async function upsertRollupBuckets(db: Pool | PoolClient, rows: readonly UpsertB
        intent_counts = EXCLUDED.intent_counts,
        top_domains = EXCLUDED.top_domains,
        top_terms = EXCLUDED.top_terms,
+       summary_json = EXCLUDED.summary_json,
        eligible_document_count = EXCLUDED.eligible_document_count, method_version = EXCLUDED.method_version,
        updated_at = NOW()`,
     [payload],
@@ -237,6 +244,7 @@ export async function completedRollupBuckets(
     engagement_sample_size: number; engagement_rate_sample_size: number; avg_engagement_rate: number | null;
     p90_engagement: number | null; intent_counts: Record<string, number>;
     top_domains: Array<{ domain: string; count: number; totalEngagement: number }>;
+    summary_json: { medianScore?: number | null; p90Score?: number | null; excludedTop1Score?: number | null; repostCount?: number } | null;
   }>(
     `SELECT * FROM intel_rollup_bucket WHERE scope_kind='monitor' AND scope_id=$1 AND bucket_size=$2
       AND bucket_at >= $3 AND bucket_at < $4 ORDER BY bucket_at, platform`,
@@ -251,7 +259,12 @@ export async function completedRollupBuckets(
       sumBookmarks: Number(r.sum_bookmarks), scoreSampleSize: r.score_sample_size, commentsSampleSize: r.comments_sample_size,
       viewsSampleSize: r.views_sample_size, likesSampleSize: r.likes_sample_size, engagementSampleSize: r.engagement_sample_size,
       engagementRateSampleSize: r.engagement_rate_sample_size, avgEngagementRate: r.avg_engagement_rate,
-      p90Engagement: r.p90_engagement, intentCounts: r.intent_counts, topDomains: r.top_domains,
+      p90Engagement: r.p90_engagement,
+      medianScore: r.summary_json?.medianScore ?? null,
+      p90Score: r.summary_json?.p90Score ?? null,
+      excludedTop1Score: r.summary_json?.excludedTop1Score ?? null,
+      repostCount: r.summary_json?.repostCount ?? 0,
+      intentCounts: r.intent_counts, topDomains: r.top_domains,
     })),
   };
 }

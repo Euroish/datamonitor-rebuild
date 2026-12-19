@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { computePeriodDelta } from "../../src/shared/metrics";
+import { buildOutlierSummaryFromRow } from "../../src/modules/research/trends-outliers";
 import {
   computeEngagementRate,
   computeShareOfVoice,
@@ -53,4 +54,51 @@ test("packXAccountBatches, mergeTopDomains, and extractCooccurringTerms behave d
   );
   assert.ok(terms.some((t) => t.term === "typescript" && t.count === 2));
   assert.ok(!terms.some((t) => t.term === "cursor"));
+});
+
+test("buildOutlierSummaryFromRow computes Pareto curve and guards non-positive totalScore denominators", () => {
+  const normal = buildOutlierSummaryFromRow({
+    total_count: 10,
+    scored_posts: 5,
+    total_score: "1000",
+    sum_abs_score: "1000",
+    top1_score: "800",
+    top3_score: "950",
+    excl_top1_score: "200",
+    excl_top3_score: "50",
+    pareto: [
+      { authorKey: "reddit:alice", count: 5, scoreSum: 850 },
+      { authorKey: "reddit:bob", count: 3, scoreSum: 100 },
+      { authorKey: "reddit:carol", count: 2, scoreSum: 50 },
+    ],
+  });
+  assert.equal(normal.outliers.top1PostSharePct, 80);
+  assert.equal(normal.outliers.top3PostSharePct, 95);
+  assert.equal(normal.outliers.excludedTop1TotalScore, 200);
+  assert.equal(normal.outliers.excludedTop3TotalScore, 50);
+  assert.equal(normal.outliers.top1AuthorSharePct, 50);
+  assert.equal(normal.outliers.top3AuthorSharePct, 100);
+  assert.deepEqual(
+    normal.outliers.paretoAuthors.map((a) => [a.rank, a.cumulativeCountPct, a.cumulativeScorePct]),
+    [[1, 50, 85], [2, 80, 95], [3, 100, 100]],
+  );
+
+  // Downvoted Reddit corpus where net total_score <= 0 must return null score shares while preserving sumAbsScore
+  const downvoted = buildOutlierSummaryFromRow({
+    total_count: 4,
+    scored_posts: 4,
+    total_score: "-15",
+    sum_abs_score: "35",
+    top1_score: "10",
+    top3_score: "0",
+    excl_top1_score: "-25",
+    excl_top3_score: "-15",
+    pareto: [{ authorKey: "reddit:op", count: 2, scoreSum: 10 }],
+  });
+  assert.equal(downvoted.outliers.top1PostSharePct, null);
+  assert.equal(downvoted.outliers.top3PostSharePct, null);
+  assert.equal(downvoted.outliers.sumAbsScore, 35);
+  assert.equal(downvoted.outliers.excludedTop1TotalScore, -25);
+  assert.equal(downvoted.outliers.paretoAuthors[0].cumulativeCountPct, 50);
+  assert.equal(downvoted.outliers.paretoAuthors[0].cumulativeScorePct, null);
 });

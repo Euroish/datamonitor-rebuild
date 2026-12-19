@@ -6,6 +6,7 @@ import type { Actor } from '../../packages/contracts/src/access';
 import { createSnapshotBatch } from '../../src/modules/collection/index';
 import { commitContentBatch, prepareContentBatch } from '../../src/modules/content/index';
 import { bindExistingCommunity, communityDirectoryWindow, readCommunityDirectory, readPrecomputedOverview, seedPrecomputedScopes } from '../../src/modules/intelligence/precomputed';
+import { communityReport } from '../../src/modules/intelligence/community-report';
 import { transaction } from '../../src/storage/db';
 import { batchItem } from '../helpers/content-batch-fixtures';
 import { testDatabase } from '../helpers/database';
@@ -129,4 +130,69 @@ test('legacy directory loads public snapshots once per page and preserves fresh/
   const authenticated=await readCommunityDirectory(db.pool,db.actor,{});
   assert.ok('overview' in authenticated.items[0]);
   assert.equal((authenticated.items[0].overview.scopeCoverage as {reasonCode:string}).reasonCode,'public_snapshot_audience');
+});
+
+test('Market Screener sort and communityReport compute quantiles, outlier exclusions, author roles, thread age, and monitor reconciliation',async t=>{
+  const db=await fixture();t.after(db.close);
+  // Previous window: [2025-12-30T12:00:00Z, 2026-01-01T12:00:00Z)
+  const alpha=await db.add('alpha_sub','shared',db.otherId,[
+    {externalId:'t3_alphaprev',publishedAt:'2025-12-31T10:00:00Z',title:'Old alpha thread',author:{externalId:'a1',handle:'returning_dev',displayName:null,url:null}},
+    {externalId:'t3_alpha1',publishedAt:'2026-01-02T08:00:00Z',title:'Postgres query planner regression',author:{externalId:'a1',handle:'returning_dev',displayName:null,url:null}},
+    {externalId:'t3_alpha2',publishedAt:'2026-01-02T10:00:00Z',title:'Postgres indexing benchmark',author:{externalId:'a2',handle:'poster_only',displayName:null,url:null}},
+    {externalId:'t3_alpha3',publishedAt:'2026-01-02T11:00:00Z',title:'Postgres connection pool tuning',author:{externalId:'a3',handle:'poster_two',displayName:null,url:null}},
+    {externalId:'t1_alphac1',kind:'comment',title:null,publishedAt:'2026-01-02T13:00:00Z',author:{externalId:'a1',handle:'returning_dev',displayName:null,url:null},
+      references:[{kind:'post',externalId:'t3_alpha1',relation:'thread_root'}]},
+    {externalId:'t1_alphac2',kind:'comment',title:null,publishedAt:'2026-01-02T14:00:00Z',author:{externalId:'a4',handle:'commenter_only',displayName:null,url:null},
+      references:[{kind:'post',externalId:'t3_alphaprev',relation:'thread_root'}]},
+    {externalId:'t1_alphac3',kind:'comment',title:null,publishedAt:'2026-01-02T15:00:00Z',author:{externalId:'a4',handle:'commenter_only',displayName:null,url:null},
+      references:[{kind:'post',externalId:'t3_missingroot',relation:'thread_root'}]},
+  ]);
+  await db.pool.query("UPDATE content SET metric_score=CASE external_id WHEN 't3_alpha1' THEN 100 WHEN 't3_alpha2' THEN 20 WHEN 't3_alpha3' THEN 10 ELSE metric_score END WHERE external_id IN ('t3_alpha1','t3_alpha2','t3_alpha3')");
+  await db.pool.query(`INSERT INTO content_observation(content_id,collection_source_id,provider,source_observed_at,fetched_at,time_basis,maturity,metrics,evidence_key)
+    VALUES($1,$2,'kaix','2026-01-03T08:00:00Z','2026-01-03T08:00:00Z','provider_snapshot','refreshed','{"reddit.score":100}','obs-refresh-1')`,[alpha.items[1].id,alpha.sourceId]);
+  await db.add('zzz_rising','shared',db.otherId,[
+    {externalId:'t3_zprev',publishedAt:'2025-12-31T10:00:00Z',title:'Prev post'},
+    {externalId:'t3_z1',publishedAt:'2026-01-02T01:00:00Z',title:'Rust async runtime release'},
+    {externalId:'t3_z2',publishedAt:'2026-01-02T02:00:00Z',title:'Rust async runtime benchmarks'},
+    {externalId:'t3_z3',publishedAt:'2026-01-02T03:00:00Z',title:'Rust async runtime migration'},
+    {externalId:'t3_z4',publishedAt:'2026-01-02T04:00:00Z',title:'Rust async runtime guide'},
+  ]);
+
+  // Market Screener server-side sort='rising' ranks zzz_rising (+300%) above alpha_sub (+200%) even with limit=1
+  const risingPage=await readCommunityDirectory(db.pool,db.actor,{summary:true,...range,sort:'rising',limit:1});
+  assert.equal(risingPage.items[0].subreddit,'zzz_rising');
+  assert.equal(risingPage.items[0].summary.previousPostCount,1);
+  assert.equal(risingPage.items[0].summary.deltaPct,300);
+  assert.ok((risingPage.items[0].summary.topTerms??[]).includes('rust'));
+
+  const heatPage=await readCommunityDirectory(db.pool,db.actor,{summary:true,...range,sort:'heat',limit:2});
+  const alphaDir=heatPage.items.find(x=>x.subreddit==='alpha_sub')!;
+  assert.ok(alphaDir.summary.topDriver && alphaDir.summary.topDriver.scoreSharePct! > 70);
+
+  // Community Report single-pass quantiles, outliers, author roles, reply age, excludeRootIds, and monitor reconciliation
+  const bound=await bindExistingCommunity(db.pool,db.actor,'zzz_rising');
+  const rep=await communityReport(db.pool,db.actor,'alpha_sub',range,{monitorId:bound.monitorId});
+  assert.equal(rep.summary.postCount,3);
+  assert.equal(rep.summary.medianScore,20);
+  assert.equal(rep.summary.excludedTop1Score,30); // 130 - 100
+  assert.equal(rep.summary.excludedTop3Score,0);
+  assert.equal(rep.summary.postersOnly,2);
+  assert.equal(rep.summary.commentersOnly,1);
+  assert.equal(rep.summary.bothPostAndComment,1);
+  assert.equal(rep.summary.returningAuthors,1);
+  assert.equal(rep.summary.newThreadComments,1);
+  assert.equal(rep.summary.oldThreadComments,1);
+  assert.equal(rep.summary.unlocatedRootComments,1);
+  assert.deepEqual(rep.summary.scopeReconciliation,{
+    monitorId:bound.monitorId,
+    intersectionPosts:0,
+    monitorOnlyPosts:4,
+    communityOnlyPosts:3,
+  });
+
+  // Excluding outlier root t3_alpha1 removes both the 100-score post and its reply t1_alphac1
+  const filteredRep=await communityReport(db.pool,db.actor,'alpha_sub',range,{excludeRootIds:'t3_alpha1'});
+  assert.equal(filteredRep.summary.postCount,2);
+  assert.equal(filteredRep.summary.commentCount,2);
+  assert.equal(filteredRep.summary.medianScore,15);
 });

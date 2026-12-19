@@ -56,6 +56,7 @@ interface AggregatedTotals {
     platform: ContentPlatform;
     postCount: number;
     commentCount: number;
+    uniqueAuthors: number;
     sumScore: number | null;
     sumComments: number | null;
     sumViews: number | null;
@@ -64,6 +65,10 @@ interface AggregatedTotals {
     commentsSampleSize: number;
     viewsSampleSize: number;
     likesSampleSize: number;
+    medianScore: number | null;
+    p90Score: number | null;
+    excludedTop1Score: number | null;
+    repostCount: number;
   }>;
 }
 
@@ -102,6 +107,7 @@ function summarizeBucketRows(rows: readonly RawBucketStats[]): AggregatedTotals 
       platform: r.platform,
       postCount: r.postCount,
       commentCount: r.commentCount,
+      uniqueAuthors: r.uniqueAuthors,
       sumScore: r.scoreSampleSize ? r.sumScore : null,
       sumComments: r.commentsSampleSize ? r.sumComments : null,
       sumViews: r.viewsSampleSize ? r.sumViews : null,
@@ -110,6 +116,10 @@ function summarizeBucketRows(rows: readonly RawBucketStats[]): AggregatedTotals 
       commentsSampleSize: r.commentsSampleSize,
       viewsSampleSize: r.viewsSampleSize,
       likesSampleSize: r.likesSampleSize,
+      medianScore: r.medianScore ?? null,
+      p90Score: r.p90Score ?? null,
+      excludedTop1Score: r.excludedTop1Score ?? null,
+      repostCount: r.repostCount ?? 0,
     });
   }
   return {
@@ -124,8 +134,9 @@ function summarizeBucketRows(rows: readonly RawBucketStats[]): AggregatedTotals 
   };
 }
 
-function sampledPeriod(current: number, sampleSize: number) {
-  return sampleSize > 0 ? computePeriodDelta(current, null)
+function sampledPeriod(current: number, sampleSize: number, previous: number | null, prevSampleSize: number) {
+  return sampleSize > 0
+    ? computePeriodDelta(current, previous !== null && prevSampleSize > 0 ? previous : null)
     : { current: null, previous: null, delta: null, deltaPct: null, status: "unknown" as const };
 }
 
@@ -233,7 +244,7 @@ async function getMonitorOverviewSnapshot(
   } else {
     curBuckets = await queryScopedBucketStats(client, { sourceIds, allowedSourceIds: actor.allowedSourceIds, from, to, bucketSize, visibility });
   }
-  const prevBuckets = await queryScopedBucketStats(client, { sourceIds, allowedSourceIds: actor.allowedSourceIds, from: prevFrom, to: from, bucketSize: "1d", visibility });
+  const prevBuckets = await queryScopedBucketStats(client, { sourceIds, allowedSourceIds: actor.allowedSourceIds, from: prevFrom, to: from, bucketSize, visibility });
   const sampleCandidates = await queryScopedTextSamples(client, sourceIds, from, to, 201, visibility);
   const samples = sampleCandidates.slice(0, 200);
   const sources = await listSourcesByIds(client, sourceIds);
@@ -246,9 +257,24 @@ async function getMonitorOverviewSnapshot(
   const cur = summarizeBucketRows(curBuckets);
   const prev = summarizeBucketRows(prevBuckets);
   cur.topTerms = extractCooccurringTerms(samples, targets.map((target) => target.targetValue), 15);
-  // Existing collection records do not establish complete, untruncated coverage
-  // of an arbitrary previous window. A stored sample is not proof of zero.
+  const prevObservedDays = new Set(
+    prevBuckets.filter((b) => b.postCount + b.commentCount > 0).map((b) => b.bucketAt.slice(0, 10)),
+  ).size;
+  const previousWindowCoverage = prevObservedDays === 0
+    ? ("unobserved" as const)
+    : prevObservedDays >= Math.max(1, Math.floor(days * 0.8))
+      ? ("complete" as const)
+      : ("observed_partial" as const);
+  const hasPrev = previousWindowCoverage !== "unobserved";
+  const prevPostByAlignedSlot = new Map(
+    prevBuckets.map((b) => [`${Date.parse(b.bucketAt)}:${b.platform}`, b.postCount]),
+  );
+  const enrichedTimeline = cur.timeline.map((t) => ({
+    ...t,
+    previousPostCount: prevPostByAlignedSlot.get(`${Date.parse(t.bucketAt) - duration}:${t.platform}`) ?? 0,
+  }));
   const totalEngCur = cur.sumScore + cur.sumLikes + 2 * cur.sumComments + 2 * cur.sumReposts;
+  const totalEngPrev = prev.sumScore + prev.sumLikes + 2 * prev.sumComments + 2 * prev.sumReposts;
 
   return {
     monitor,
@@ -257,17 +283,18 @@ async function getMonitorOverviewSnapshot(
     window: { from: from.toISOString(), to: to.toISOString(), previousFrom: prevFrom.toISOString(), days, bucket: bucketSize,
       timeBasis: "published_at_or_first_seen" as const },
     kpis: {
-      posts: computePeriodDelta(cur.postCount, null),
-      comments: sampledPeriod(cur.sumComments, cur.commentsSampleSize),
-      totalEngagement: sampledPeriod(totalEngCur, cur.engagementSampleSize),
-      views: sampledPeriod(cur.sumViews, cur.viewsSampleSize),
+      posts: computePeriodDelta(cur.postCount, hasPrev ? prev.postCount : null),
+      comments: sampledPeriod(cur.sumComments, cur.commentsSampleSize, hasPrev ? prev.sumComments : null, prev.commentsSampleSize),
+      newReplies: computePeriodDelta(cur.commentCount, hasPrev ? prev.commentCount : null),
+      totalEngagement: sampledPeriod(totalEngCur, cur.engagementSampleSize, hasPrev ? totalEngPrev : null, prev.engagementSampleSize),
+      views: sampledPeriod(cur.sumViews, cur.viewsSampleSize, hasPrev ? prev.sumViews : null, prev.viewsSampleSize),
       avgEngagementRate: cur.avgEr,
       engagementRateMethod: "mean_per_post_views_or_followers" as const,
       engagementRateSampleSize: cur.engagementRateSampleSize,
       discussionDepth: cur.commentsSampleSize ? Number((cur.sumComments / cur.commentsSampleSize).toFixed(2)) : null,
       discussionDepthSampleSize: cur.commentsSampleSize,
     },
-    timeline: cur.timeline,
+    timeline: enrichedTimeline,
     shareOfVoice: sov,
     shareOfVoiceMethod: monitor.config.redditKeywordScope === "subreddits" ? "upstream_query_discoveries" as const : "stored_text_match" as const,
     shareOfVoiceNote: monitor.config.redditKeywordScope === "subreddits"
@@ -285,7 +312,7 @@ async function getMonitorOverviewSnapshot(
       model: "stored_sample" as const,
       sampleSize: cur.postCount,
       previousSampleSize: prev.postCount,
-      previousWindowCoverage: "unknown" as const,
+      previousWindowCoverage,
       metricSamples: { score: cur.scoreSampleSize, comments: cur.commentsSampleSize, views: cur.viewsSampleSize,
         likes: cur.likesSampleSize, engagement: cur.engagementSampleSize },
       activeSources: sources.filter((s) => s.state === "active").length,

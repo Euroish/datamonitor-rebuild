@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { runCpuJob, type AnalyticsDocument } from "../../src/modules/research/analytics-engine";
 import type { TextReference } from "../../packages/contracts/src/research-findings";
 
-function document(id:string,body:string):AnalyticsDocument {
+function document(id:string,body:string,extra:Partial<AnalyticsDocument>={}):AnalyticsDocument {
   return {id,body,title:null,platform:"reddit",kind:"post",community:"tools",author:id,language:"en",domain:null,
-    ts:"2026-12-01T00:00:00Z",publishedAt:null,firstSeenAt:"2026-12-01T00:00:00Z",url:null,score:1,likes:null,comments:null,engagement:1,fingerprint:id};
+    ts:"2026-12-01T00:00:00Z",publishedAt:null,firstSeenAt:"2026-12-01T00:00:00Z",url:null,score:1,likes:null,comments:null,engagement:1,fingerprint:id,...extra};
 }
 
 test("pain points separate issues within an intent, deduplicate, and retain explicit source fields",async()=>{
@@ -42,5 +42,143 @@ test("stance scores only the target clause and combines conflicting target claus
     assert.equal(e.rule,"target_clause_lexicon");
     const source=s.target==="甲产品"||s.target==="乙产品"?"😀甲产品优秀，但是乙产品糟糕。":e.reference.contentId==="split"?"Alpha is excellent, but Beta is terrible.":"Alpha is awful; Alpha is great.";
     assert.equal(source.slice(e.reference.start,e.reference.end),e.reference.text);
+  }
+});
+
+test("zero-anaphora contrastive stance, auto-target discovery, per-polarity nodes, and TradingView oscillator",async()=>{
+  const docs=[
+    document("z1","Astra is fast on demos, but crashes constantly and feels unusable in production.",{ts:"2026-12-01T00:00:00Z",score:40,engagement:40}),
+    document("z2","Astra keeps crashing and losing data during production deploys.",{ts:"2026-12-02T00:00:00Z",score:25,engagement:25}),
+    document("z3","Zephyr works great and stays super reliable with zero issues!",{ts:"2026-12-03T00:00:00Z",score:60,engagement:60}),
+    document("z4","Zephyr is seamless, fast, and affordable for daily teams.",{ts:"2026-12-04T00:00:00Z",score:55,engagement:55}),
+    document("z5","Zephyr upgrade was smooth and accurate across benchmarks.",{ts:"2026-12-04T12:00:00Z",score:30,engagement:30}),
+  ];
+  const result=await runCpuJob({module:{id:"sentiment",parameters:{}},documents:docs});
+  const stance=result.data.stance as Array<{target:string;discoverySource?:string;counts:{support:number;oppose:number;mixed:number;unclassified:number}}>;
+  const astra=stance.find(s=>s.target.toLowerCase()==="astra");
+  const zephyr=stance.find(s=>s.target.toLowerCase()==="zephyr");
+  assert.ok(astra && astra.discoverySource==="auto_entity");
+  assert.equal(astra.counts.support,0,"Zero-anaphora post-contrast failure must not score Astra as support");
+  assert.ok(astra.counts.oppose>=1);
+  assert.ok(zephyr && zephyr.counts.support>=3);
+  assert.ok(result.nodes[`stance:${zephyr.target}:support`]?.length>=3);
+  assert.ok(result.nodes[`stance:${astra.target}:oppose`]?.length>=1);
+
+  const osc=result.data.oscillator as Array<{bucket:string;netSentimentIndex:number;emaFast:number;emaSlow:number}>;
+  assert.ok(Array.isArray(osc) && osc.length>=3);
+  assert.ok(osc[0].netSentimentIndex<0);
+  assert.ok(osc.at(-1)!.netSentimentIndex>0);
+  const emotions=result.data.emotions as Array<{tone:string;count:number}>;
+  assert.ok(emotions.some(e=>e.tone==="frustration" && e.count>=1));
+  assert.ok(emotions.some(e=>e.tone==="praise" && e.count>=1));
+});
+
+test("water-bottle product selection roles, incidental quarantine, switchingGraph, and polarity comparison matrix",async()=>{
+  const docs=[
+    document("w1","I am looking for a bottle that must have no straw and fits in dishwashers. HydroFlask gasket leaks everywhere.",{ts:"2026-12-01T00:00:00Z",score:35}),
+    document("w2","HydroFlask keeps leaking in my gym bag and smells musty. Switched from HydroFlask to Owala last month because of leaks.",{ts:"2026-12-08T00:00:00Z",score:50}),
+    document("w3","Replaced my HydroFlask with an Owala bottle — Owala is completely leakproof, strawless chug mode works great and easy to clean.",{ts:"2026-12-15T00:00:00Z",score:42}),
+    document("w4","Should I switch from HydroFlask to Yeti for camping?",{ts:"2026-12-16T00:00:00Z",score:5}),
+    document("inc","This hiking backpack side pocket fits a 1L water bottle and umbrella easily.",{ts:"2026-12-16T02:00:00Z",score:12}),
+  ];
+  const pain=await runCpuJob({module:{id:"pain_points",parameters:{minClusterSize:2}},documents:docs});
+  assert.equal(pain.data.incidentalQuarantinedCount,1);
+  const roles=pain.data.selectionRoles as Array<{role:string;contentCount:number}>;
+  assert.ok(roles.some(r=>r.role==="hard_constraint" && r.contentCount>=1));
+  assert.ok(roles.some(r=>r.role==="failure_defect" && r.contentCount>=2));
+  assert.ok(roles.some(r=>r.role==="incidental_mention" && r.contentCount===1));
+
+  const graph=pain.data.switchingGraph as {edges:Array<{from:string;to:string;count:number}>;nodes:Array<{entity:string;netFlow:number}>};
+  const edge=graph.edges.find(e=>e.from.toLowerCase()==="hydroflask" && e.to.toLowerCase()==="owala");
+  assert.ok(edge && edge.count===2);
+  assert.ok(!graph.edges.some(e=>e.to.toLowerCase()==="yeti"),"Hypothetical question must not emit a switching edge");
+  assert.ok(graph.nodes.find(n=>n.entity.toLowerCase()==="owala")!.netFlow>0);
+  assert.ok(graph.nodes.find(n=>n.entity.toLowerCase()==="hydroflask")!.netFlow<0);
+
+  const comp=await runCpuJob({
+    module:{
+      id:"comparison",
+      parameters:{
+        groups:[
+          {id:"hydro",label:"HydroFlask",aliases:["hydroflask"]},
+          {id:"owala",label:"Owala",aliases:["owala"]},
+        ],
+        attributes:[
+          {id:"seal",aliases:["leak","leaking","leaks","leakproof"],hardConstraint:true},
+        ],
+      },
+    },
+    documents:docs,
+  });
+  const cells=comp.data.cells as Array<{groupId:string;attributeId:string;satisfiedCount:number;conflictCount:number;status:string}>;
+  const hydroSeal=cells.find(c=>c.groupId==="hydro" && c.attributeId==="seal")!;
+  const owalaSeal=cells.find(c=>c.groupId==="owala" && c.attributeId==="seal")!;
+  assert.ok(hydroSeal.conflictCount>=2);
+  assert.equal(hydroSeal.status,"eliminated_hard_constraint");
+  assert.ok(owalaSeal.satisfiedCount>=1);
+  assert.equal(owalaSeal.status,"satisfied");
+  assert.ok((comp.nodes["cell:hydro:seal:conflict"]?.length??0)>=2);
+});
+
+test("X propagation stitches chronological author self-threads, isolates reposts from NLP fit, and preserves UTF-16 spans",async()=>{
+  const root=document("x_root","Step 0: Setting up zero-downtime Postgres logical replication.",{
+    externalId:"tw_100",platform:"x",author:"db_architect",ts:"2026-12-01T10:00:00Z",likes:120,engagement:120,
+  });
+  const selfReplies=Array.from({length:5},(_,i)=>document(`x_self_${i+1}`,`Step ${i+1}: Configure wal_level=logical and verify slot lag metrics under load.`,{
+    externalId:`tw_10${i+1}`,platform:"x",kind:"comment",author:"db_architect",
+    ts:`2026-12-01T10:0${i+1}:00Z`,likes:30,engagement:30,
+    references:[{kind:"post",externalId:"tw_100",relation:"thread_root"},{kind:"post",externalId:`tw_10${i}`,relation:"reply_to"}],
+  }));
+  const quote=document("x_quote","Disagree — logical replication broke our DDL migrations and caused terrible outages.",{
+    externalId:"tw_200",platform:"x",author:"sre_skeptic",ts:"2026-12-01T12:00:00Z",likes:45,engagement:45,
+    platformDetails:{platform:"x",isQuote:true,quotedText:"Step 0: Setting up zero-downtime Postgres logical replication. Super seamless and great!"},
+    references:[{kind:"post",externalId:"tw_100",relation:"quote"}],
+  });
+  const reposts=Array.from({length:25},(_,i)=>document(`x_rt_${i}`,"RT @db_architect: Step 0: Setting up zero-downtime Postgres logical replication.",{
+    externalId:`tw_rt_${i}`,platform:"x",author:`fan_${i}`,ts:"2026-12-01T14:00:00Z",likes:0,reposts:1,engagement:1,
+    platformDetails:{platform:"x",isRepost:true},
+    references:[{kind:"post",externalId:"tw_100",relation:"repost"}],
+  }));
+  const allDocs=[root,...selfReplies,quote,...reposts];
+  const sent=await runCpuJob({module:{id:"sentiment",parameters:{stanceTargets:["logical replication"]}},documents:allDocs,propagationMode:"original_and_quotes"});
+  const prop=sent.data.xPropagation as {originalThreads:number;stitchedSelfReplies:number;quoteCommentaries:number;repostAmplifications:number};
+  assert.equal(prop.originalThreads,1);
+  assert.equal(prop.stitchedSelfReplies,5);
+  assert.equal(prop.quoteCommentaries,1);
+  assert.equal(prop.repostAmplifications,25);
+  // Only 2 NLP-fitted units (1 stitched self-thread + 1 quote rebuttal), not 32!
+  assert.equal(sent.data.sampleCount,2);
+  assert.equal(sent.data.eligibleLanguageCount,2);
+  const stance=(sent.data.stance as Array<{target:string;counts:{oppose:number};evidence:Array<{reference:TextReference}>}>)[0];
+  assert.equal(stance.counts.oppose,1,"Quote commentary must score quoter rebuttal rather than quoted praise");
+  for(const ref of Object.values(sent.nodes).flat()){
+    const src=allDocs.find(d=>d.id===ref.contentId)!;
+    assert.equal((ref.field==="title"?src.title:src.body)?.slice(ref.start,ref.end),ref.text);
+  }
+});
+
+test("NMF topics auto-selects k via NPMI coherence, prunes subsumed unigrams, excludes seed terms, and emits momentum",async()=>{
+  const batteryDocs=Array.from({length:12},(_,i)=>document(`bat_${i}`,"Camera battery life drains fast during 4K recording and overheating shuts down video capture.",{
+    ts:i<3?"2026-12-01T00:00:00Z":"2026-12-10T00:00:00Z",score:20+i,author:`u_bat_${i%6}`,
+  }));
+  const lensDocs=Array.from({length:12},(_,i)=>document(`lens_${i}`,"Camera autofocus hunting in low light portraits and prime lens sharpness at wide aperture.",{
+    ts:"2026-12-02T00:00:00Z",score:15+i,author:`u_lens_${i%5}`,
+  }));
+  const appDocs=Array.from({length:12},(_,i)=>document(`app_${i}`,"Camera bluetooth mobile app pairing fails on firmware transfer and wifi raw sync disconnects.",{
+    ts:"2026-12-05T00:00:00Z",score:10+i,author:`u_app_${i%4}`,
+  }));
+  const res=await runCpuJob({
+    module:{id:"topics",parameters:{phraseLength:2,excludeSeedTerms:true}},
+    documents:[...batteryDocs,...lensDocs,...appDocs],
+    seedTerms:["camera"],
+  });
+  assert.ok((res.data.autoSelectedK as number)>=2 && (res.data.autoSelectedK as number)<=5);
+  assert.equal(typeof res.data.npmiCoherence,"number");
+  const topics=res.data.topics as Array<{label:string;topTerms:Array<{term:string}>;momentum:{status:string;sparkline:Array<{bucket:string;count:number}>};engagement:{sumScore:number|null;uniqueAuthors:number};sentiment:{positive:number;negative:number}}>;
+  assert.ok(topics.length>=2);
+  for(const t of topics){
+    assert.ok(!t.topTerms.some(x=>x.term==="camera"),"Seed query term 'camera' should be excluded from topic descriptors");
+    assert.ok(Array.isArray(t.momentum.sparkline) && t.momentum.sparkline.length>0);
+    assert.ok((t.engagement.sumScore??0)>0 && t.engagement.uniqueAuthors>=2);
   }
 });
