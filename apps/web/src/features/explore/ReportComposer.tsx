@@ -369,15 +369,15 @@ export function ReportHistory() {
       ).data,
   });
   return (
-    <section className="rf-history">
-      <h2>最近的分析报告</h2>
+    <section className="space-y-1.5 text-[12px]">
+      <h2 className="text-[12px] font-semibold text-[var(--color-ink-secondary)]">最近的分析报告</h2>
       {q.isError ? (
         <Button onClick={() => q.refetch()}>读取失败 · 重试</Button>
       ) : q.isPending ? (
         <p>正在读取报告…</p>
-      ) : q.data.items.length ? (
+      ) : (q.data.items ?? []).length ? (
         <div className="max-h-60 overflow-y-auto">
-          {q.data.items.map((r) => (
+          {(q.data.items ?? []).map((r) => (
             <Link to={"/explore/runs/" + r.runId} key={r.runId} state={{ discoverySearch: location.search }}>
               <span>
                 {moduleInfo[r.modules[0].moduleId][0]}

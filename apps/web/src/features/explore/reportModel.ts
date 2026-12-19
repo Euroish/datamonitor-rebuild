@@ -1,5 +1,34 @@
-import type { NeedBucket } from "@/api/contracts";
-import { getNeedBucketMeta } from "./exploreModel";
+import type {
+  AnalyticsOutlierSummary,
+  AnalyticsSentimentOscillatorPoint,
+  AnalyticsTrendPoint,
+  CandidateMatrixCell,
+  MonroeTerm,
+  NeedBucket,
+  OpportunityDisposition,
+  ProductSelectionRole,
+  SwitchingGraph,
+  XPropagationSummary,
+} from "@/api/contracts";
+
+interface NeedBucketMeta {
+  bucket: NeedBucket;
+  label: string;
+  shortLabel: string;
+  colorHex: string;
+}
+
+export const NEED_BUCKET_META: readonly NeedBucketMeta[] = [
+  { bucket: "switching", label: "想换掉 / 寻找替代", shortLabel: "想换掉", colorHex: "#C85A32" },
+  { bucket: "solution_seeking", label: "求推荐 / 找方案", shortLabel: "求推荐", colorHex: "#2557D6" },
+  { bucket: "workflow_friction", label: "流程卡点 / 使用受阻", shortLabel: "流程卡点", colorHex: "#6D4AFF" },
+  { bucket: "pricing_friction", label: "定价摩擦 / 收费不满", shortLabel: "定价摩擦", colorHex: "#C26D1C" },
+  { bucket: "comparison", label: "对比纠结 / 选型权衡", shortLabel: "选型对比", colorHex: "#0F766E" },
+] as const;
+
+export function getNeedBucketMeta(bucket: NeedBucket): NeedBucketMeta {
+  return NEED_BUCKET_META.find((m) => m.bucket === bucket) ?? NEED_BUCKET_META[0]!;
+}
 export const moduleInfo = {
   trends: ["收录趋势", "比较前后窗口，定位变化发生的日期。"],
   facets: ["内容分布", "按平台、社区或内容类型拆开计数。"],
@@ -38,7 +67,7 @@ export const states: Record<string, string> = {
   failed: "分析失败",
   cancelled: "已取消",
 };
-const dimensions: Record<string, string> = {
+export const dimensions: Record<string, string> = {
   platform: "平台",
   community: "社区",
   kind: "内容类型",
@@ -48,7 +77,7 @@ const dimensions: Record<string, string> = {
   intent: "意图",
 };
 export const stamp = (s: string) => s.slice(0, 16).replace("T", " ");
-export type Row = {
+type Row = {
   label: string;
   count: number;
   node?: string;
@@ -59,14 +88,16 @@ export type Row = {
   partial?: boolean;
   anomaly?: boolean;
 };
-type Series = { bucket: string; count: number; isAnomaly: boolean }[];
-type Data = {
+type Series = (AnalyticsTrendPoint & { isAnomaly: boolean })[];
+export type Data = {
   trends: {
     points: Series;
     previous: number | null;
     current: number;
     deltaRatio: number | null;
     baselineState: string;
+    outlierSummary?: AnalyticsOutlierSummary | null;
+    xPropagation?: XPropagationSummary | null;
   };
   facets: Record<
     string,
@@ -76,9 +107,16 @@ type Data = {
     topics: {
       topicIndex: number;
       label: string;
+      cleanTitle?: string | null;
       docCount: number;
       sharePct: number;
-      topTerms: { term: string }[];
+      topTerms: { term: string; logOdds?: number }[];
+      distinctiveTerms?: MonroeTerm[];
+      momentum?: {
+        status: "hot" | "rising" | "emerging" | "steady" | "fading";
+        growthPct?: number | null;
+        sparkline?: number[];
+      } | null;
     }[];
     assignedPopulation: number;
     unassignedCount: number;
@@ -98,6 +136,7 @@ type Data = {
       negative?: number;
       unclassified?: number;
     }[];
+    oscillator?: AnalyticsSentimentOscillatorPoint[];
   };
   pain_points: {
     clusters: {
@@ -105,6 +144,8 @@ type Data = {
       label: string;
       contentCount: number;
       bucket: NeedBucket;
+      productRole?: ProductSelectionRole;
+      disposition?: OpportunityDisposition;
       communities: string[];
       uniqueAuthorCount: number;
       examples: { text: string }[];
@@ -115,6 +156,8 @@ type Data = {
     rawMatchedCount: number;
     duplicateCount: number;
     deduplicatedMatchedCount: number;
+    switchingGraph?: SwitchingGraph | null;
+    candidateMatrix?: CandidateMatrixCell[];
   };
   comparison: {
     cells: {
@@ -123,6 +166,7 @@ type Data = {
       count: number;
       unit: "sentence" | "document";
     }[];
+    candidateMatrix?: CandidateMatrixCell[];
     groupsExact?: { id: string; count: number }[];
     overlaps?: { row: string; column: string; count: number }[];
     groups: {

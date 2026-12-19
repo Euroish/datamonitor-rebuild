@@ -4,12 +4,10 @@ import { AppShell } from "./AppShell";
 import { ReadingPage } from "@/features/reading/ReadingPage";
 
 const DiscoveryWorkspace = lazy(() => import("@/features/explore/DiscoveryWorkspace"));
-const LazyExplorePage = lazy(() => import("@/features/explore/ExplorePage"));
 const LazyCollectionPage = lazy(() => import("@/features/explore/CollectionPage"));
 function ExploreRoute() {
   const [params] = useSearchParams();
   if (params.get("view") === "collect") return <LazyCollectionPage />;
-  if (params.get("view") === "advanced" || params.has("monitorId")) return <LazyExplorePage />;
   return <DiscoveryWorkspace />;
 }
 const LazyOpenTopicsPage = lazy(() => import("@/features/topics/OpenTopicsPage"));

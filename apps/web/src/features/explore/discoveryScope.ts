@@ -82,6 +82,20 @@ export function dailyCounts(window: { from: string; to: string }, timeline: { bu
   return rows;
 }
 
+export function parseComparisonGroups(query?: string): { id: string; label: string; aliases: string[] }[] | undefined {
+  if (!query) return undefined;
+  const parts = query
+    .split(/\s+(?:vs\.?|VS\.?|对比|对照)\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 2);
+  if (parts.length < 2) return undefined;
+  return parts.slice(0, 6).map((label, idx) => ({
+    id: `g${idx}`,
+    label,
+    aliases: [label.toLowerCase()],
+  }));
+}
+
 export function groupResearch<T extends {id:string; researchId?:string|null; researchKeyword?:string|null}>(jobs:T[]) {
   const groups = new Map<string,T[]>();
   for (const job of jobs) {
