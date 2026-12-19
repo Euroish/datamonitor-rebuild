@@ -21,6 +21,13 @@ export type ContentVisibilityResolver = (
   options?: { publicOnly?: boolean },
 ) => BatchMembership;
 
+export type ScopedFilterInput = Filter & {
+  excludeContentIds?: string[];
+  excludeThreadRoots?: string[];
+  excludeAuthors?: string[];
+  propagationMode?: "all" | "original_and_quotes" | "independent_only";
+};
+
 export interface ContentScope {
   id: string;
   revision: number;
@@ -139,7 +146,7 @@ function normalizeCommunityName(raw: string) {
 }
 
 function applyScopeFilter(
-  filter: Filter,
+  filter: ScopedFilterInput,
   bind: (value: unknown) => string,
   discoveryExpr: string,
   where: string[],
@@ -194,14 +201,41 @@ function applyScopeFilter(
     if (filter.signal === "pain") needsSearchDocument = true;
     where.push(buildSignalPredicate(filter.signal, discoveryExpr));
   }
+  if (filter.excludeContentIds?.length) {
+    where.push(`NOT (c.id=ANY(${bind(filter.excludeContentIds)}::uuid[]))`);
+  }
+  if (filter.excludeThreadRoots?.length) {
+    const rootsParam = bind(filter.excludeThreadRoots);
+    where.push(`NOT (
+      c.external_id=ANY(${rootsParam}::text[])
+      OR c.id::text=ANY(${rootsParam}::text[])
+      OR EXISTS (
+        SELECT 1 FROM jsonb_array_elements(c.content_references) ref_ex(v)
+        WHERE ref_ex.v->>'relation' IN ('thread_root','reply_to','repost')
+          AND (
+            ref_ex.v->>'externalId'=ANY(${rootsParam}::text[])
+            OR ref_ex.v->>'externalId' IN (SELECT rc.external_id FROM content rc WHERE rc.id::text=ANY(${rootsParam}::text[]))
+          )
+      )
+    )`);
+  }
+  if (filter.excludeAuthors?.length) {
+    const cleanAuthors = filter.excludeAuthors.map(a => a.trim().replace(/^(?:@|u\/)/i, "").toLowerCase()).filter(Boolean);
+    if (cleanAuthors.length) {
+      where.push(`(c.author_handle IS NULL OR NOT (lower(c.author_handle)=ANY(${bind(cleanAuthors)}::text[])))`);
+    }
+  }
+  if (filter.propagationMode === "independent_only") {
+    where.push(`COALESCE((c.platform_details->>'isRepost')::boolean,false)=false AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(c.content_references) rp_ex(v) WHERE rp_ex.v->>'relation'='repost')`);
+  }
   return needsSearchDocument;
 }
 
 export function compileContentFilter(
   actor: Pick<Actor, "allowedSourceIds"> & Partial<Pick<Actor, "role" | "userId">>,
-  requestFilter: Filter,
+  requestFilter: ScopedFilterInput,
   projectSourceIds?: readonly string[],
-  projectFilter: Filter = {},
+  projectFilter: ScopedFilterInput = {},
   pullOnly = false,
   batchMembership?: BatchMembership,
   fullText = false,

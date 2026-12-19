@@ -24,9 +24,22 @@ export function normalizeScope(input: Scope, principal: string, snapshotAt = new
     if (input[key]) (scope as Record<string, unknown>)[key] = sorted(input[key]);
   }
   if (input.communities) scope.communities = sorted(input.communities.map(c => c.trim().replace(/^r\//i, "").toLowerCase()));
-  if (scope.filters) for (const key of ["kinds", "languages", "domains", "sentiment", "intents"] as const) {
-    const values = scope.filters[key];
-    if (values) (scope.filters as Record<string, unknown>)[key] = sorted(values.map(v => v.toLowerCase()));
+  if (scope.filters) {
+    for (const key of ["kinds", "languages", "domains", "sentiment", "intents"] as const) {
+      const values = scope.filters[key];
+      if (values) (scope.filters as Record<string, unknown>)[key] = sorted(values.map(v => v.toLowerCase()));
+    }
+    if (scope.filters.excludeContentIds) {
+      scope.filters.excludeContentIds = sorted(scope.filters.excludeContentIds);
+    }
+    if (scope.filters.excludeThreadRoots) {
+      scope.filters.excludeThreadRoots = sorted(scope.filters.excludeThreadRoots.map(v => v.trim()).filter(Boolean));
+    }
+    if (scope.filters.excludeAuthors) {
+      scope.filters.excludeAuthors = sorted(
+        scope.filters.excludeAuthors.map(v => v.trim().replace(/^(?:@|u\/)/i, "").toLowerCase()).filter(Boolean),
+      );
+    }
   }
   if (input.authors) scope.authors = input.authors.map(author => {
     if (!author.id && !author.handle) fail(422, "Author requires id or handle");

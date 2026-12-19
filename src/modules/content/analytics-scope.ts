@@ -5,7 +5,7 @@ import type { Filter } from "../../../packages/contracts/src/content";
 import { textFeatureProjectionSql } from "./text-features";
 import { BASELINE30, normalizeScope } from "../../shared/analytics-scope";
 import { fail } from "../../shared/errors";
-import { compileContentFilter, contentSourceTables, contentTables, contentCandidateTables, type BatchMembership } from "./search";
+import { compileContentFilter, contentSourceTables, contentTables, contentCandidateTables, type BatchMembership, type ScopedFilterInput } from "./search";
 
 export type AnalyticsScopeAccess = {
   sourceIds?: string[];
@@ -25,13 +25,17 @@ export async function compileAnalyticsScope(db: Pool | PoolClient, actor: Actor,
   const access = await resolve(db, actor, scope);
   let communities = scope.communities;
   if (scope.universe === "baseline30") communities = communities === undefined ? BASELINE30 : communities.filter(c => BASELINE30.includes(c));
-  const filter: Filter = {
+  const filter: ScopedFilterInput = {
     from: resolvedWindow.from, to: resolvedWindow.to, timeBasis: scope.timeBasis,
     sourceIds: scope.sourceIds, batchIds: scope.batchIds, communities, platforms: scope.platforms,
     expression: scope.query, authors: scope.authors,
     kinds: scope.filters?.kinds, languages: scope.filters?.languages, domains: scope.filters?.domains,
     minScore: scope.filters?.minScore, minLikes: scope.filters?.minLikes,
     minNativeComments: scope.filters?.minNativeComments, metricMissing: scope.filters?.metricMissing,
+    excludeContentIds: scope.filters?.excludeContentIds,
+    excludeThreadRoots: scope.filters?.excludeThreadRoots,
+    excludeAuthors: scope.filters?.excludeAuthors,
+    propagationMode: scope.filters?.propagationMode,
   };
   const compiled = compileContentFilter(actor, filter, access.sourceIds, access.filter, access.pullOnly, access.visibility, options.coverageAll);
   const candidates=options.coverageAll && scope.batchIds?.length

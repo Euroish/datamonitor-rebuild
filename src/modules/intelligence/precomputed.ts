@@ -239,13 +239,16 @@ export function communityDirectoryWindow(input: DirectoryInput) {
 
 export async function readCommunityDirectory(pool:Pool,actor:Actor,input:DirectoryInput & {summary:true}):Promise<CommunityDirectory>;
 export async function readCommunityDirectory(pool:Pool,actor:Actor,input:DirectoryInput):Promise<CommunityDirectory | {items:{subreddit:string;collectionState:string;overview:Record<string,unknown>}[];nextCursor:string|null}>;
-export async function readCommunityDirectory(pool:Pool,actor:Actor,input:DirectoryInput){
+export async function readCommunityDirectory(pool:Pool,actor:Actor,input:DirectoryInput):Promise<CommunityDirectory | {items:{subreddit:string;collectionState:string;overview:Record<string,unknown>}[];nextCursor:string|null}>{
   const range=communityDirectoryWindow(input);
   const monitor=input.monitorId?await loadMonitor(pool,actor,input.monitorId):undefined;
   const sourceIds=monitor?.sourceIds;
   const filter=monitor?.monitor.config.bindingMode==='bind_existing'?{communities:monitor.monitor.config.subreddits}:{};
   const compiled=compileContentFilter(actor,filter,sourceIds,{},false,contentVisibility(actor));
-  const values=[...compiled.values,input.after??'',`%${(input.search??'').replace(/[\\%_]/g,'\\$&').toLowerCase()}%`,(input.limit??100)+1];
+  const useServerSort = Boolean(input.summary && input.sort);
+  const queryAfter = useServerSort ? '' : (input.after ?? '');
+  const queryLimit = useServerSort ? 500 : (input.limit ?? 100) + 1;
+  const values=[...compiled.values,queryAfter,`%${(input.search??'').replace(/[\\%_]/g,'\\$&').toLowerCase()}%`,queryLimit];
   const {rows}=await pool.query<{subreddit:string}>(input.view==='historical'
     ? `WITH names AS MATERIALIZED (
         SELECT DISTINCT c.community_name FROM content c WHERE c.source_id=(SELECT id FROM source WHERE code='reddit')
@@ -268,40 +271,116 @@ export async function readCommunityDirectory(pool:Pool,actor:Actor,input:Directo
           WHERE d.collection_source_id=cs.id AND lower(c.community_name)=lower(cs.target->>'community')
             AND ${compiled.discovery} AND ${compiled.text})
       ORDER BY subreddit LIMIT $${values.length}`,values);
-  const selected=rows.slice(0,input.limit??100);
-  const states=await communityCollectionStates(pool,actor,selected.map(r=>r.subreddit));
-  const nextCursor=rows.length>selected.length?selected.at(-1)!.subreddit:null;
+  const candidates = useServerSort ? rows : rows.slice(0, input.limit ?? 100);
   if(input.summary){
+    if(!candidates.length) return {window:range,items:[],nextCursor:null};
     // community_name is normalized on write; keep the indexed column bare.
-    const scope=compileContentFilter(actor,{...filter,communities:selected.map(r=>r.subreddit),platform:'reddit',kinds:['post','comment'],availableOnly:true,timeBasis:range.timeBasis},sourceIds,{},false,contentVisibility(actor));
+    const prevFromIso = new Date(2 * Date.parse(range.from) - Date.parse(range.to)).toISOString();
+    const scope=compileContentFilter(actor,{...filter,communities:candidates.map(r=>r.subreddit),platform:'reddit',kinds:['post','comment'],availableOnly:true,timeBasis:range.timeBasis},sourceIds,{},false,contentVisibility(actor));
     const bind=(value:unknown)=>'$'+scope.values.push(value);
-    const from=bind(range.from),to=bind(range.to);
-    const {rows:summaries}=await pool.query<{subreddit:string;summary:CommunityDirectorySummary}>(`WITH sample AS MATERIALIZED (
-      SELECT c.id,c.community_name subreddit,c.kind,c.created_at_source,${scope.timeExpression} ts,c.engagement_score,c.velocity_score
+    const prevFromP=bind(prevFromIso),from=bind(range.from),to=bind(range.to);
+    const {rows:summaries}=await pool.query<{subreddit:string;p90_eng:number|null;sum_score:number;active_days:number;controversy:number|null;summary:CommunityDirectorySummary}>(`WITH sample AS MATERIALIZED (
+      SELECT c.id,c.community_name subreddit,c.kind,c.author_handle,c.metric_score,c.upvote_ratio,
+        c.created_at_source,${scope.timeExpression} ts,c.engagement_score,c.velocity_score
       FROM ${contentSourceTables} WHERE ${scope.text}
-        AND ${scope.timeExpression}>=${from}::timestamptz AND ${scope.timeExpression}<${to}::timestamptz
-    ), daily AS (
+        AND ${scope.timeExpression}>=${prevFromP}::timestamptz AND ${scope.timeExpression}<${to}::timestamptz
+    ), daily AS MATERIALIZED (
       SELECT subreddit,(ts AT TIME ZONE 'UTC')::date AS day,
         count(*) FILTER(WHERE kind='post') posts,count(*) FILTER(WHERE kind='comment') comments,
         max(created_at_source) FILTER(WHERE kind='post') post_published,
         max(created_at_source) FILTER(WHERE kind='comment') comment_published
-      FROM sample GROUP BY 1,2
-    ), totals AS (
-      SELECT subreddit,sum(posts) posts,sum(comments) comments,max(post_published) post_published,max(comment_published) comment_published,
-        coalesce(jsonb_agg(jsonb_build_object('day',day,'postCount',posts) ORDER BY day) FILTER(WHERE posts>0),'[]') trend
+      FROM sample WHERE ts>=${from}::timestamptz GROUP BY 1,2
+    ), totals AS MATERIALIZED (
+      SELECT subreddit,sum(posts)::int posts,sum(comments)::int comments,max(post_published) post_published,max(comment_published) comment_published,
+        count(*) FILTER(WHERE posts>0)::int active_days,
+        coalesce(jsonb_agg(jsonb_build_object('day',day,'postCount',posts) ORDER BY day) FILTER(WHERE posts>0),'[]'::jsonb) trend
       FROM daily GROUP BY subreddit
-    ), representatives AS (
-      SELECT DISTINCT ON(subreddit) subreddit,id FROM sample WHERE kind='post'
+    ), stats AS MATERIALIZED (
+      SELECT subreddit,
+        count(*) FILTER(WHERE ts<${from}::timestamptz AND kind='post')::int prev_posts,
+        count(DISTINCT author_handle) FILTER(WHERE ts>=${from}::timestamptz AND author_handle IS NOT NULL)::int unique_authors,
+        coalesce(sum(metric_score) FILTER(WHERE ts>=${from}::timestamptz AND kind='post' AND metric_score IS NOT NULL),0)::float8 sum_score,
+        percentile_cont(0.9) WITHIN GROUP(ORDER BY engagement_score) FILTER(WHERE ts>=${from}::timestamptz AND kind='post')::float8 p90_eng,
+        avg(CASE WHEN upvote_ratio IS NOT NULL THEN 1.0-abs(upvote_ratio-0.5)*2.0 END) FILTER(WHERE ts>=${from}::timestamptz AND kind='post')::float8 controversy
+      FROM sample GROUP BY subreddit
+    ), representatives AS MATERIALIZED (
+      SELECT DISTINCT ON(subreddit) subreddit,id FROM sample WHERE ts>=${from}::timestamptz AND kind='post'
       ORDER BY subreddit,engagement_score+0.5*velocity_score DESC,ts DESC,id
-    ) SELECT s.subreddit,jsonb_build_object('postCount',s.posts,'commentCount',s.comments,
-      'latestPostPublishedAt',s.post_published,'latestCommentPublishedAt',s.comment_published,
-      'representativePost',CASE WHEN r.id IS NOT NULL THEN jsonb_build_object('id',r.id,'title',c.title) END,
-      'trend',s.trend) summary
-      FROM totals s LEFT JOIN representatives r USING(subreddit) LEFT JOIN content c ON c.id=r.id`,scope.values);
-    const byName=new Map(summaries.map(r=>[r.subreddit,r.summary]));
-    return {window:range,items:selected.map(r=>({subreddit:r.subreddit,collectionState:states.get(r.subreddit)??'historical',
-      summary:byName.get(r.subreddit)??{postCount:0,commentCount:0,latestPostPublishedAt:null,latestCommentPublishedAt:null,representativePost:null,trend:[]}})),nextCursor};
+    ), top_drivers AS MATERIALIZED (
+      SELECT DISTINCT ON(subreddit) subreddit,id AS driver_id,metric_score AS driver_score FROM sample
+      WHERE ts>=${from}::timestamptz AND kind='post' AND metric_score IS NOT NULL
+      ORDER BY subreddit,metric_score DESC,ts DESC,id
+    ), subs AS MATERIALIZED (
+      SELECT DISTINCT subreddit FROM sample
+    )
+    SELECT b.subreddit,st.p90_eng,coalesce(st.sum_score,0)::float8 sum_score,coalesce(s.active_days,0)::int active_days,st.controversy,
+      jsonb_build_object('postCount',coalesce(s.posts,0),'commentCount',coalesce(s.comments,0),
+        'previousPostCount',coalesce(st.prev_posts,0),
+        'deltaPct',CASE WHEN coalesce(st.prev_posts,0)>0 THEN round(((coalesce(s.posts,0)-st.prev_posts)::numeric/st.prev_posts)*100,2)::float8 END,
+        'uniqueAuthors',coalesce(st.unique_authors,0),
+        'topDriver',CASE WHEN td.driver_id IS NOT NULL THEN jsonb_build_object('postId',td.driver_id,'title',cd.title,
+          'scoreSharePct',CASE WHEN coalesce(st.sum_score,0)>0 THEN round((greatest(td.driver_score,0)::numeric/st.sum_score::numeric)*100,2)::float8 END) END,
+        'latestPostPublishedAt',s.post_published,'latestCommentPublishedAt',s.comment_published,
+        'representativePost',CASE WHEN r.id IS NOT NULL THEN jsonb_build_object('id',r.id,'title',c.title) END,
+        'trend',coalesce(s.trend,'[]'::jsonb)) summary
+      FROM subs b LEFT JOIN totals s USING(subreddit) LEFT JOIN stats st USING(subreddit)
+      LEFT JOIN representatives r USING(subreddit) LEFT JOIN top_drivers td USING(subreddit)
+      LEFT JOIN content c ON c.id=r.id LEFT JOIN content cd ON cd.id=td.driver_id`,scope.values);
+    const emptySummary=():CommunityDirectorySummary=>({postCount:0,commentCount:0,previousPostCount:0,deltaPct:null,uniqueAuthors:0,topDriver:null,topTerms:[],latestPostPublishedAt:null,latestCommentPublishedAt:null,representativePost:null,trend:[]});
+    const byName=new Map(summaries.map(r=>[r.subreddit,r]));
+    const ordered = candidates.map(r => {
+      const hit = byName.get(r.subreddit);
+      return { subreddit: r.subreddit, summary: hit?.summary ?? emptySummary(), p90: hit?.p90_eng ?? 0, sumScore: hit?.sum_score ?? 0, activeDays: hit?.active_days ?? 0, controversy: hit?.controversy ?? null };
+    });
+    if (useServerSort) {
+      ordered.sort((a, b) => {
+        const score = (x: typeof a) => {
+          switch (input.sort) {
+            case 'posts': return x.summary.postCount;
+            case 'comments': return x.summary.commentCount;
+            case 'rising': return (x.summary.postCount - (x.summary.previousPostCount ?? 0)) * 1000 + (x.summary.deltaPct ?? 0);
+            case 'consistent': return x.activeDays * 10000 + (x.summary.uniqueAuthors ?? 0);
+            case 'controversial': return (x.controversy ?? Math.min(1, x.summary.commentCount / Math.max(x.sumScore + 5, 1))) * 10000 + x.summary.commentCount;
+            default: return x.p90 * 100 + Math.log1p(Math.max(0, x.sumScore));
+          }
+        };
+        return score(b) - score(a) || a.subreddit.localeCompare(b.subreddit);
+      });
+    }
+    const startIdx = useServerSort && input.after ? ordered.findIndex(x => x.subreddit === input.after) + 1 : 0;
+    const pageLimit = input.limit ?? 100;
+    const pageSlice = useServerSort ? ordered.slice(startIdx, startIdx + pageLimit) : ordered;
+    const pageNext = useServerSort
+      ? (startIdx + pageSlice.length < ordered.length ? pageSlice.at(-1)!.subreddit : null)
+      : (rows.length > candidates.length ? candidates.at(-1)!.subreddit : null);
+    const activeSubs = pageSlice.filter(x => x.summary.postCount > 0).map(x => x.subreddit);
+    const termsBySub = new Map<string, string[]>();
+    if (activeSubs.length) {
+      const tScope = compileContentFilter(actor, { ...filter, communities: activeSubs, platform: 'reddit', kinds: ['post'], availableOnly: true, timeBasis: range.timeBasis }, sourceIds, {}, false, contentVisibility(actor));
+      const tFrom = '$' + tScope.values.push(range.from), tTo = '$' + tScope.values.push(range.to);
+      const { rows: titleRows } = await pool.query<{ subreddit: string; title: string | null }>(`SELECT subreddit, title FROM (
+        SELECT c.community_name subreddit, left(c.title, 160) title,
+          row_number() OVER(PARTITION BY c.community_name ORDER BY c.engagement_score DESC, c.id) rn
+        FROM ${contentSourceTables} WHERE ${tScope.text} AND c.title IS NOT NULL
+          AND ${tScope.timeExpression}>=${tFrom}::timestamptz AND ${tScope.timeExpression}<${tTo}::timestamptz
+      ) ranked_titles WHERE rn <= 15`, tScope.values);
+      const grouped = new Map<string, Array<{ title: string | null; excerpt: string | null; hashtags: string[] }>>();
+      for (const tr of titleRows) {
+        const list = grouped.get(tr.subreddit) ?? [];
+        list.push({ title: tr.title, excerpt: null, hashtags: [] });
+        grouped.set(tr.subreddit, list);
+      }
+      for (const [sub, list] of grouped) {
+        termsBySub.set(sub, extractCooccurringTerms(list, [sub], 3).map(t => t.term));
+      }
+    }
+    const states=await communityCollectionStates(pool,actor,pageSlice.map(r=>r.subreddit));
+    return {window:range,items:pageSlice.map(r=>({subreddit:r.subreddit,collectionState:states.get(r.subreddit)??'historical',
+      summary:{...r.summary,topTerms:termsBySub.get(r.subreddit)??[]}})),nextCursor:pageNext};
   }
+  const selected=candidates;
+  const states=await communityCollectionStates(pool,actor,selected.map(r=>r.subreddit));
+  const nextCursor=rows.length>selected.length?selected.at(-1)!.subreddit:null;
   const days=input.window?Number(input.window.slice(0,-1)):input.days??30;
   if(![7,30,90].includes(days))fail(422,'Precomputed windows are 7, 30 or 90 days');
   // Fetch all snapshots in one query. Authenticated readers retain their audience/restriction response.

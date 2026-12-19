@@ -2,27 +2,38 @@ import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { CreateAnalyticsRun, AnalyticsModule } from "../../../packages/contracts/src/analytics";
-import type { Scope } from "../../../packages/contracts/src/analytics-scope";
+import type { QueryExpression, Scope } from "../../../packages/contracts/src/analytics-scope";
 import { compileAnalyticsScope, ensureTextFeatures, contentTables, contentSourceTables } from "../content/index";
 import { loadAuthorizedBatches } from "../collection/index";
 import { resolveAnalyticsScopeAccess } from "./scope";
+import { computeExactTrendsSql } from "./trends-sql";
 import { withResearchRead } from "./read-gate";
 import { canonical } from "../../shared/canonical";
 import { fail } from "../../shared/errors";
-import { REDDIT_FOUNDED_AT } from '../../shared/analytics-scope';
 import { TEXT_FEATURE_VERSION, literalPattern } from "../../shared/text/features";
 import type { AnalyticsDocument } from "./analytics-engine";
-export const ALL_INPUT_BYTES=64*1024*1024;
-export const SAMPLED_INPUT_BYTES=16*1024*1024;
-export const MAX_DOCUMENT_BYTES=256*1024;
+export const ALL_INPUT_BYTES=256*1024*1024;
+export const SAMPLED_INPUT_BYTES=32*1024*1024;
+export const MAX_DOCUMENT_BYTES=512*1024;
 export const analyticsCoverage=(body:Pick<CreateAnalyticsRun,'coverage'>)=>body.coverage??'all';
 export const analyticsHash = (value: unknown) => createHash("sha256").update(canonical(value)).digest("hex");
+
+export function extractQuerySeedTerms(expr?: QueryExpression): string[] {
+  if (!expr) return [];
+  if (expr.op === "not") return [];
+  if ("args" in expr) return [...new Set(expr.args.flatMap((a) => extractQuerySeedTerms(a)))];
+  return [expr.value];
+}
+
+export type ManifestEntry = { id: string; fingerprint: string; engagement: number; ts: string | null; kind: string };
+
 export type AnalyticsInput = {
   scope: Scope; scopeKey: string; snapshotAt: string; aclRevision: string; dataRevision: string;
   acl: { identity: string; batches: string[] }; window: { from: string; to: string; timezone: "UTC"; timeBasis: string };
   supplement?: {batchId:string;jobId:string;sourceId:string;provider:string;matchedCount:number;selectedCount:number};
   total: number; coverage:"sampled"|"all"; sampleLimit:number|null; eligibleTextCount: number; counts: { posts: number; comments: number; articles: number };
-  documents: AnalyticsDocument[]; seed: string; inputBytes: number; truncatedByByteBudget: boolean;
+  documents: AnalyticsDocument[]; manifest?: ManifestEntry[]; dbDigest?: string;
+  seed: string; inputBytes: number; truncatedByByteBudget: boolean;
   strata: Array<{ day: string | null; platform: string; community: string | null; scopeCount: number; sampledCount: number }>;
   exact: Record<string, Record<string, unknown>>; exactParameters: Record<string,string>; beforeFilterTotal: number; fingerprint: string;
 };
@@ -51,22 +62,7 @@ const columns = {platform:"platform",community:"community_name",kind:"kind",lang
 export async function exactAnalyticsModule(db:PoolClient, actor:Actor, scope:Awaited<ReturnType<typeof compileAnalyticsScope>>, module:AnalyticsModule):Promise<Record<string,unknown>> {
   const {cteSql,compiled}=scope;
   if(module.id==="trends"){
-    const p=module.parameters,step=p.bucket==="6h"?21600000:86400000;
-    const {rows}=await db.query<{bucket:Date;count:number}>(`${cteSql} SELECT to_timestamp(floor(extract(epoch FROM ts)/${step/1000})*${step/1000}) AS bucket,COUNT(*)::int count FROM scoped_content GROUP BY 1 ORDER BY 1`,compiled.values);
-    const from=Date.parse(scope.resolvedWindow.from),to=Date.parse(scope.resolvedWindow.to),points=[];
-    const counts=new Map(rows.map(r=>[r.bucket.getTime(),r.count]));
-    for(let at=Math.floor(from/step)*step;at<to;at+=step)points.push({bucket:new Date(at).toISOString(),count:counts.get(at)??0});
-    const sorted=points.map(p=>p.count).sort((a,b)=>a-b),median=sorted[Math.floor(sorted.length/2)]??0;
-    const deviations=sorted.map(c=>Math.abs(c-median)).sort((a,b)=>a-b),mad=deviations[Math.floor(deviations.length/2)]??0;
-    let previous:number|null=null;
-    if(p.baseline!=="none" && (!scope.coverageAll || from-(to-from)>=Date.parse(REDDIT_FOUNDED_AT))){
-      const previousScope=await compileAnalyticsScope(db,actor,{...scope.scope,window:{from:new Date(from-(to-from)).toISOString(),to:new Date(from).toISOString()}},resolveAnalyticsScopeAccess,new Date(scope.snapshotAt),{coverageAll:scope.coverageAll});
-      const result=await db.query<{count:number}>(`${previousScope.cteSql} SELECT COUNT(*)::int count FROM scoped_content`,previousScope.compiled.values); previous=result.rows[0].count;
-    }
-    const current=points.reduce((sum,p)=>sum+p.count,0);
-    return {current,previous,deltaRatio:previous? (current-previous)/Math.abs(previous):null,
-      baselineState:previous===null?"unavailable":previous===0?(current?"new":"flat"):"ready",comparisonBasis:"stored_cohort",coverage:"authorized_stored_records",
-      points:points.map(p=>({...p,robustZ:mad?0.6745*(p.count-median)/mad:null,isAnomaly:points.length>=4&&Math.abs(p.count-median)>(module.parameters.anomalySensitivity??3)*Math.max(1,mad)}))};
+    return computeExactTrendsSql(db, actor, scope, module.parameters);
   }
   if(module.id==="facets"){
     const result:Record<string,unknown>={};
@@ -121,16 +117,22 @@ export async function loadAnalyticsInput(db: PoolClient, actor: Actor, body: Cre
     FROM scoped_content s WHERE EXISTS(SELECT 1 FROM content c WHERE c.id=s.id AND (NULLIF(btrim(LEFT(c.title,512)),'') IS NOT NULL OR NULLIF(btrim(LEFT(c.body_text,4000)),'') IS NOT NULL))
     ), days AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY day ORDER BY rank,md5(id::text || $${compiled.values.length+1})) day_rank FROM ranked)
     SELECT id,day,platform,community_name community,scope_count FROM days ORDER BY day_rank,rank,md5(id::text || $${compiled.values.length+1}) LIMIT ${limit}`, all?compiled.values:[...compiled.values,seed]);
-  if(all && rows.length){const {rows:[size]}=await db.query<{oversized:boolean;bytes:string}>(`SELECT bool_or(COALESCE(octet_length(title),0)+COALESCE(octet_length(body_text),0)>262144) oversized,SUM(COALESCE(octet_length(title),0)::bigint+COALESCE(octet_length(body_text),0))::text bytes FROM content WHERE id=ANY($1::uuid[])`,[rows.map(r=>r.id)]);
-    if(size.oversized||Number(size.bytes)>inputLimit)fail(422,'all_input_budget_exceeded: full coverage requires at most 256KiB/document and 64MiB input; narrow the explicit scope');}
+  if(all && rows.length){
+    let oversized=false,totalBytes=0;
+    for(let offset=0;offset<rows.length;offset+=5000){
+      const {rows:[size]}=await db.query<{oversized:boolean;bytes:string}>(`SELECT bool_or(COALESCE(octet_length(title),0)+COALESCE(octet_length(body_text),0)>${MAX_DOCUMENT_BYTES}) oversized,COALESCE(SUM(COALESCE(octet_length(title),0)::bigint+COALESCE(octet_length(body_text),0)),0)::text bytes FROM content WHERE id=ANY($1::uuid[])`,[rows.slice(offset,offset+5000).map(r=>r.id)]);
+      if(size.oversized)oversized=true;totalBytes+=Number(size.bytes);
+    }
+    if(oversized||totalBytes>inputLimit)fail(422,'all_input_budget_exceeded: full coverage requires at most 512KiB/document and 256MiB input; narrow the explicit scope');
+  }
   const documents:AnalyticsDocument[]=[];
-  for(let offset=0;offset<rows.length;offset+=500)
-    documents.push(...await readAnalyticsDocuments(db,actor,scope,rows.slice(offset,offset+500).map(r=>r.id),all));
+  for(let offset=0;offset<rows.length;offset+=2000)
+    documents.push(...await readAnalyticsDocuments(db,actor,scope,rows.slice(offset,offset+2000).map(r=>r.id),all));
   const byId=new Map(documents.map(d=>[d.id,d]));let inputBytes=0,truncatedByByteBudget=false;
   const selected:AnalyticsDocument[]=[];
   for(const row of rows){const doc=byId.get(row.id)!;const bytes=Buffer.byteLength(JSON.stringify(doc));
     if(inputBytes+bytes>inputLimit){
-      if(all)fail(422,'all_input_budget_exceeded: full serialized input exceeds 64MiB; narrow the explicit scope');
+      if(all)fail(422,'all_input_budget_exceeded: full serialized input exceeds 256MiB; narrow the explicit scope');
       truncatedByByteBudget=true;continue;
     }inputBytes+=bytes;selected.push(doc);}
   if(all && selected.length!==totals.total)fail(409,'All-coverage input manifest must contain every matching record');
@@ -149,16 +151,38 @@ export async function loadAnalyticsInput(db: PoolClient, actor: Actor, body: Cre
   }
   const exact:AnalyticsInput["exact"]={};const exactParameters:Record<string,string>={};for(const m of body.modules){exact[m.id]=await exactAnalyticsModule(db,actor,scope,m);exactParameters[m.id]=analyticsHash(m.parameters);}
   const acl=await permissions(db,actor,[scope.access.revision,scope.access.sourceIds]);
+  const manifest:ManifestEntry[]=selected.map(d=>({id:d.id,fingerprint:d.fingerprint,engagement:d.engagement,ts:d.ts,kind:d.kind}));
+  const dbDigest=await computeDbManifestDigest(db,scope,manifest.map(m=>m.id),all);
   return {scope:{...scope.scope,window:{from:scope.resolvedWindow.from,to:scope.resolvedWindow.to}},scopeKey:scope.scopeKey,snapshotAt:scope.snapshotAt,window:scope.resolvedWindow,
     supplement,acl,coverage:analyticsCoverage(body),sampleLimit:limit,aclRevision:analyticsHash(acl),dataRevision:await analyticsDataRevision(db,actor,scope),total:totals.total,eligibleTextCount:totals.eligible,
-    counts:totals,beforeFilterTotal:beforeFilterTotal??totals.total,exactParameters,documents:selected,seed,inputBytes,truncatedByByteBudget,strata:[...strata.values()],exact,
+    counts:totals,beforeFilterTotal:beforeFilterTotal??totals.total,exactParameters,documents:selected,manifest,dbDigest,seed,inputBytes,truncatedByByteBudget,strata:[...strata.values()],exact,
     fingerprint:analyticsHash([analyticsCoverage(body),scope.scope,scope.resolvedWindow,selected.map(d=>[d.id,d.fingerprint,d.engagement,d.score,d.likes,d.comments] as const).sort(([a],[b])=>a.localeCompare(b)),totals,beforeFilterTotal??totals.total])};
 }
+export async function computeDbManifestDigest(db:PoolClient,scope:Awaited<ReturnType<typeof compileAnalyticsScope>>,ids:string[],full:boolean):Promise<string>{
+  if(!ids.length)return "empty:0";
+  let countSum=0;let xorAcc=0n;let sumAcc=0n;
+  const titleExpr=full?"COALESCE(c.title,'')":"COALESCE(LEFT(c.title,512),'')";
+  const bodyExpr=full?"COALESCE(c.body_text,'')":"COALESCE(LEFT(c.body_text,4000),'')";
+  const tables=scope.compiled.needsSearchDocument?contentTables:contentSourceTables;
+  for(let offset=0;offset<ids.length;offset+=5000){
+    const batch=ids.slice(offset,offset+5000);
+    const {rows:[r]}=await db.query<{cnt:number;bx:string;bs:string}>(
+      `SELECT COUNT(*)::int AS cnt,
+         COALESCE(BIT_XOR(hashtextextended(concat_ws(E'\\x1f',c.id::text,p.code,c.kind,COALESCE(c.community_name,''),COALESCE(c.author_handle,''),COALESCE(c.language,''),COALESCE(c.external_domain,''),COALESCE(to_char(${scope.compiled.timeExpression} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),${titleExpr},${bodyExpr},COALESCE(c.permalink,c.url,'')),0)),0)::text AS bx,
+         COALESCE(SUM(hashtextextended(concat_ws(E'\\x1f',c.id::text,${titleExpr},${bodyExpr}),1)::numeric),0)::text AS bs
+       FROM ${tables} WHERE c.availability='available' AND c.id=ANY($${scope.compiled.values.length+1}::uuid[]) AND ${scope.compiled.text}`,
+      [...scope.compiled.values,batch]);
+    countSum+=r.cnt;xorAcc^=BigInt(r.bx);sumAcc+=BigInt(r.bs.split(".")[0]);
+  }
+  return `${countSum}:${xorAcc.toString(16)}:${sumAcc.toString(16)}`;
+}
 export async function readAnalyticsDocuments(db:PoolClient,_actor:Actor,scope:Awaited<ReturnType<typeof compileAnalyticsScope>>,ids:string[],full:boolean) {
-  const {rows}=await db.query<AnalyticsDocument>(`SELECT c.id,p.code platform,c.kind,c.community_name AS community,c.author_handle author,c.language,c.external_domain domain,
+  if(!ids.length)return [];
+  const {rows}=await db.query<AnalyticsDocument>(`SELECT c.id,c.external_id AS "externalId",p.code platform,c.kind,c.community_name AS community,c.author_handle author,c.language,c.external_domain domain,
     to_char(${scope.compiled.timeExpression} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') ts,c.created_at_source::text AS "publishedAt",c.first_seen_at::text AS "firstSeenAt",COALESCE(c.permalink,c.url) url,
     ${full?"c.title":"LEFT(c.title,512)"} title,${full?"c.body_text":"LEFT(c.body_text,4000)"} body,
-    c.metric_score score,c.metric_likes likes,c.metric_comments comments,c.engagement_score::float8 engagement
+    c.metric_score score,c.metric_likes likes,c.metric_comments comments,c.metric_reposts reposts,c.engagement_score::float8 engagement,
+    c.content_references AS "references",c.platform_details AS "platformDetails"
     FROM ${scope.compiled.needsSearchDocument?contentTables:contentSourceTables} WHERE c.availability='available' AND c.id=ANY($${scope.compiled.values.length+1}::uuid[]) AND ${scope.compiled.text}`,[...scope.compiled.values,ids]);
   return rows.map(d=>({...d,fingerprint:analyticsHash([d.id,d.platform,d.kind,d.community,d.author,d.language,d.domain,d.ts,d.title,d.body,d.url])}));
 }
@@ -166,8 +190,15 @@ export async function validateAnalyticsInput(db:PoolClient,actor:Actor,input:Ana
   const scope=await compileAnalyticsScope(db,actor,input.scope,resolveAnalyticsScopeAccess,new Date(input.snapshotAt),{checkFeatureCoverage:false,coverageAll:input.coverage==='all'});
   const acl=await permissions(db,actor,[scope.access.revision,scope.access.sourceIds]);
   if(acl.identity!==input.acl.identity||input.acl.batches.some(id=>!acl.batches.includes(id)))fail(409,"Analytics authorization changed");
-  const current=await readAnalyticsDocuments(db,actor,scope,input.documents.map(d=>d.id),full);
-  const hashes=new Map(current.map(d=>[d.id,d.fingerprint]));
-  if(current.length!==input.documents.length||input.documents.some(d=>hashes.get(d.id)!==d.fingerprint))fail(409,"Analytics input changed or access was revoked");
+  if(input.dbDigest && (input.manifest?.length ?? input.documents.length) > 0){
+    const ids=(input.manifest ?? input.documents).map(d=>d.id);
+    const currentDigest=await computeDbManifestDigest(db,scope,ids,full);
+    if(currentDigest!==input.dbDigest)fail(409,"Analytics input changed or access was revoked");
+  }else if((input.manifest?.length ?? input.documents.length) > 0){
+    const expected=input.manifest ?? input.documents;
+    const current=await readAnalyticsDocuments(db,actor,scope,expected.map(d=>d.id),full);
+    const hashes=new Map(current.map(d=>[d.id,d.fingerprint]));
+    if(current.length!==expected.length||expected.some(d=>hashes.get(d.id)!==d.fingerprint))fail(409,"Analytics input changed or access was revoked");
+  }
   return {scope,dataRevision:await analyticsDataRevision(db,actor,scope)};
 }

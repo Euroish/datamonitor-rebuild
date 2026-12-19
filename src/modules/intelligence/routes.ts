@@ -11,7 +11,7 @@ import { IdempotencyHeaders, ParamsId } from "../../../packages/contracts/src/co
 import {
   AuthorListQuery, AuthorProfileParams, AuthorProfileQuery, CommunityDeepDiveQuery, CommunityListQuery, CommunityParams,
   IntelMonitor, MonitorCollectBody, MonitorCollectResult, MonitorCreateBody, MonitorEstimate, MonitorKind, MonitorOverviewQuery, MonitorPatchBody, MonitorPlanPreview, MonitorPostsQuery,
-  MonitorFromSourceBody, MonitorScheduleAuthorizationBody, MonitorSync, MonitorSyncQuery,
+  MonitorFromSourceBody, MonitorReadBody, MonitorScheduleAuthorizationBody, MonitorSync, MonitorSyncQuery,
 } from "../../../packages/contracts/src/intelligence";
 import {
   OpenTopicListQuery, OpenTopicListResponse, OpenTopicParams, OpenTopicQuery, OpenTopicResponse,
@@ -29,7 +29,7 @@ import { listOpenTopics, readOpenTopic, readOpenCommunities } from "./open-topic
 import {
   createMonitorFromSource, previewMonitorFromSource, authorizeMonitorSchedule,
   createMonitor, deleteMonitor, estimateMonitorRun, listLegacyMonitorSources, listMonitors,
-  loadMonitor, previewMonitorPlan, reconcileLegacyMonitorSource, triggerMonitorCollect, updateMonitor, type AssertWritableProjectFn,
+  loadMonitor, markMonitorRead, previewMonitorPlan, reconcileLegacyMonitorSource, triggerMonitorCollect, updateMonitor, type AssertWritableProjectFn,
 } from "./sql";
 
 export async function intelligenceRoutes(
@@ -86,6 +86,10 @@ export async function intelligenceRoutes(
   api.get('/v1/intelligence/monitors/:id/sync', {
     config:readAuth,schema:{params:ParamsId,querystring:MonitorSyncQuery,response:{200:MonitorSync}},
   },request=>readMonitorSync(pool,request.actor!,request.params.id,providers,request.query.cursor));
+  api.post('/v1/intelligence/monitors/:id/read', {
+    config:{auth:{access:'authenticated',browserOnly:true}},
+    schema:{params:ParamsId,body:MonitorReadBody,response:{200:Type.Object({monitor:IntelMonitor})}},
+  },request=>markMonitorRead(pool,request.actor!,request.params.id,request.body));
   api.get("/v1/intelligence/monitors/:id",
     { config: readAuth, schema: { params: ParamsId } },
     async (request) => loadMonitor(pool, request.actor!, request.params.id));
@@ -129,7 +133,7 @@ export async function intelligenceRoutes(
   api.get("/v1/intelligence/communities/:subreddit",
     { config: {auth:{access:'public_read',machineScope:'read'}}, schema: { params: CommunityParams, querystring: CommunityDeepDiveQuery } },
     (request) => {
-      const {from,to,window,days,monitorId,timeBasis,evidenceKind,evidenceQuery,evidenceSort,version,day,thread,flair,utcDays,offset}=request.query;
+      const {from,to,window,days,monitorId,excludeRootIds,timeBasis,evidenceKind,evidenceQuery,evidenceSort,version,day,thread,flair,utcDays,offset}=request.query;
       const guest=request.actor!.userId==='00000000-0000-0000-0000-000000000000';
       if ((timeBasis && !from) || Boolean(evidenceKind)!==Boolean(version) ||
           ((day || thread || flair || utcDays || offset!==undefined || evidenceQuery!==undefined || evidenceSort) && !evidenceKind) ||
@@ -137,7 +141,7 @@ export async function intelligenceRoutes(
           (thread && evidenceKind!=='comment') || ((flair || utcDays) && evidenceKind!=='post'))
         fail(422,'Use an absolute community window and matching evidence filters');
       if(from || to){
-        if(!from || !to || window || days || monitorId || Date.parse(to)<=Date.parse(from) || Date.parse(to)-Date.parse(from)>90*86400000)
+        if(!from || !to || window || days || (guest && (monitorId || excludeRootIds)) || Date.parse(to)<=Date.parse(from) || Date.parse(to)-Date.parse(from)>90*86400000)
           fail(422,'Use from and to alone for a community window of up to 90 days');
         const community=request.params.subreddit.replace(/^r\//i,'').toLowerCase();
         const range={from:new Date(from).toISOString(),to:new Date(to).toISOString()};
@@ -145,8 +149,16 @@ export async function intelligenceRoutes(
           : communityReport(pool,request.actor!,community,range,request.query);
       }
       if(request.actor!.userId==='00000000-0000-0000-0000-000000000000') return readOpenCommunities(pool,{community:request.params.subreddit.replace(/^r\//i,'').toLowerCase(),days:request.query.window?Number(request.query.window.slice(0,-1)):request.query.days});
-      if(request.query.window){if(request.query.monitorId)fail(422,'Use analytics/query for a community/monitor intersection');
-        return readPrecomputedOverview(pool,request.actor!,'community',request.params.subreddit.replace(/^r\//i,'').toLowerCase(),Number(request.query.window.slice(0,-1)));}
+      if(request.query.window){
+        const community=request.params.subreddit.replace(/^r\//i,'').toLowerCase();
+        const winDays=Number(request.query.window.slice(0,-1));
+        if(monitorId || excludeRootIds){
+          const toDate=new Date();
+          const fromDate=new Date(toDate.getTime()-winDays*86400000);
+          return communityReport(pool,request.actor!,community,{from:fromDate.toISOString(),to:toDate.toISOString()},request.query);
+        }
+        return readPrecomputedOverview(pool,request.actor!,'community',community,winDays);
+      }
       return getCommunityDeepDive(pool, request.actor!, request.params.subreddit, request.query);
     });
   api.get("/v1/intelligence/admin/legacy-sources",

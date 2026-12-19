@@ -17,7 +17,7 @@ import {
   tokenizeText,
 } from "../../src/shared/text/analysis";
 import { decodeHtmlEntities, stripHtmlToPlainText } from "../../src/shared/text/html";
-import { scoreBilingualSentiment, SENTIMENT_ALGO_VERSION, splitContrastiveClauses } from "../../src/shared/text/sentiment";
+import { classifyEmotionTone, scoreBilingualSentiment, SENTIMENT_ALGO_VERSION, splitContrastiveClauses } from "../../src/shared/text/sentiment";
 import { runSentimentAnalysisTask as runL3SentimentTask } from "../../src/modules/research/algorithms";
 import { detectLanguage } from "../../src/shared/text/language";
 
@@ -284,4 +284,35 @@ test("Shared bilingual sentiment supports AFINN-165, expanded Chinese lexicon, c
   assert.equal(l3.summary.classifiedCount, 1);
   assert.equal(l3.summary.unclassifiedCount, 1);
   assert.equal(l3.items.find((it) => it.contentId === "d1")?.sentimentLabel, "positive");
+});
+
+test("Bilingual sentiment handles ZH left-context modifiers, defect-absence, double-negation, and EN subclause boundaries", () => {
+  // ZH left-context negation + intensifier: "不是很好用" must flip negative rather than boosting positive
+  const zhNegMod = scoreBilingualSentiment("这款杯盖不是很好用，清洗起来非常麻烦。");
+  assert.equal(zhNegMod.label, "negative");
+  assert.ok(zhNegMod.score < -0.15);
+
+  // ZH defect-absence: "没有任何问题", "无异味且完全防漏" must score positive
+  const zhNoIssues = scoreBilingualSentiment("用了半年没有任何问题，无异味且完全防漏。");
+  assert.equal(zhNoIssues.label, "positive");
+  assert.ok(zhNoIssues.score > 0.2);
+
+  // ZH double-negation affirmation: "不得不推荐" must score positive
+  const zhDoubleNeg = scoreBilingualSentiment("这个设计不得不推荐，确实省心。");
+  assert.equal(zhDoubleNeg.label, "positive");
+
+  // EN punctuation-bounded subclauses: "No," answer prefix must not invert "works great"
+  const enReply = scoreBilingualSentiment("No, it works great and stays leak-free with no issues.");
+  assert.equal(enReply.label, "positive");
+  assert.ok(enReply.score > 0.2);
+
+  // EN "not only" must not invert subsequent praise; litotes "not bad" is mildly positive
+  assert.equal(scoreBilingualSentiment("Not only fast, also super reliable in production.").label, "positive");
+  assert.ok(scoreBilingualSentiment("Honestly not bad for the price.").score > 0);
+
+  // Emotion tone classification
+  assert.equal(classifyEmotionTone("Sounds like pure marketing bs and overhyped benchmarks."), "skepticism");
+  assert.equal(classifyEmotionTone("Anyone know how to clean the gasket properly?"), "question");
+  assert.equal(classifyEmotionTone("Gasket keeps leaking everywhere and ruined my laptop!"), "frustration");
+  assert.equal(classifyEmotionTone("Absolutely love this lid, super durable and easy to clean!"), "praise");
 });

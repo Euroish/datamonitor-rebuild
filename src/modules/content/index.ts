@@ -50,5 +50,5 @@ export {
   submitContentTranslations,
   loadVisibleTranslatableItems,
 } from "./translations";
-export type { BatchMembership, ContentVisibilityResolver } from "./search";
+export type { BatchMembership, ContentVisibilityResolver, ScopedFilterInput } from "./search";
 export { createContentTranslationRuntime, pruneContentTranslations, startContentTranslationWorker, readTranslationTask, type ContentTranslationRuntime, type TranslationReference } from './translation-runtime';

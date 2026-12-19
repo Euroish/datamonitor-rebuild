@@ -23,15 +23,22 @@ export interface CpuExecutor {
 
 export function createCpuExecutor(options: { concurrency?: number; maxQueued?: number; maxPreAdmitted?: number } = {}): CpuExecutor {
   const source = __filename.endsWith(".ts");
-  const pools = Array.from({ length: options.concurrency === 1 ? 1 : 2 }, () => new Piscina({
-    filename: join(process.cwd(), source ? "src/platform/cpu-worker.ts" : "dist/src/platform/cpu-worker.js"),
-    name: "run",
-    minThreads: 1,
-    maxThreads: 1,
-    idleTimeout: 60_000,
-    execArgv: source ? ["--require", "tsx/cjs"] : [],
-    resourceLimits: { maxOldGenerationSizeMb: 320, maxYoungGenerationSizeMb: 32 },
-  }));
+  const totalPools = options.concurrency === 1 ? 1 : 2;
+  const pools = Array.from({ length: totalPools }, (_, poolIndex) => {
+    const backgroundPool = totalPools === 1 || poolIndex === 1;
+    return new Piscina({
+      filename: join(process.cwd(), source ? "src/platform/cpu-worker.ts" : "dist/src/platform/cpu-worker.js"),
+      name: "run",
+      minThreads: 1,
+      maxThreads: 1,
+      idleTimeout: 60_000,
+      execArgv: source ? ["--require", "tsx/cjs"] : [],
+      resourceLimits: {
+        maxOldGenerationSizeMb: backgroundPool ? 1024 : 384,
+        maxYoungGenerationSizeMb: backgroundPool ? 64 : 32,
+      },
+    });
+  });
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
   let admitted = 0;

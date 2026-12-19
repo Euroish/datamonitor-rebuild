@@ -17,7 +17,8 @@ import { MODULE_METHODS, documentReference, type ModuleOutput } from './analytic
 
 export async function buildPrecomputedAnalysis(pool:Pool,actor:Actor,scope:Scope,key:string,cpu:CpuExecutor,abort?:AbortSignal){
   const modules:AnalyticsModule[]=[{id:'topics',parameters:{}},{id:'sentiment',parameters:{}},{id:'pain_points',parameters:{}}];
-  const input=await withHeavyRead(signal=>transaction(pool,db=>loadAnalyticsInput(db,actor,{scope,modules,coverage:'sampled',sampling:{mode:'stratified',sampleLimit:500,seed:'precomputed-v3'}}),signal),abort);
+  const adaptiveLimit=scope.universe==='baseline30'?5000:2000;
+  const input=await withHeavyRead(signal=>transaction(pool,db=>loadAnalyticsInput(db,actor,{scope,modules,coverage:'sampled',sampling:{mode:'stratified',sampleLimit:adaptiveLimit,seed:'precomputed-v4'}}),signal),abort);
   const results:Array<{id:string;module:AnalyticsModule;output:ModuleOutput;nodes:Buffer}>=[];
   for(const module of modules){const output=await cpu.run<ModuleOutput>({sourceEntry:'src/modules/research/analytics-engine.ts',compiledEntry:'dist/src/modules/research/analytics-engine.js',workerData:{module,documents:input.documents},timeoutMs:120000,lane:'background'},abort);
     results.push({id:randomUUID(),module,output,nodes:gzipSync(JSON.stringify(output.nodes))});}
