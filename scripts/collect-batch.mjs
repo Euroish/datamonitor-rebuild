@@ -10,21 +10,27 @@ const hash = (data) => createHash("sha256").update(JSON.stringify(data)).digest(
 
 function normalizeTask(task, index) {
   if (!task || typeof task !== "object" ||
-      Object.keys(task).some(key => !["sourceId", "from", "to", "limit", "includeComments", "maxCommentsPerPost", "useFallback"].includes(key))) {
+      Object.keys(task).some(key => !["sourceId", "from", "to", "limit", "includeComments", "maxCommentPosts", "maxCommentsPerPost", "queryHints", "useFallback"].includes(key))) {
     throw new Error(`Invalid task ${index + 1}`);
   }
-  const { sourceId, from, to, limit, includeComments = false, maxCommentsPerPost, useFallback = false } = task;
+  const { sourceId, from, to, limit, includeComments = false, maxCommentPosts, maxCommentsPerPost, queryHints, useFallback = false } = task;
   const start = typeof from === "string" ? Date.parse(from) : NaN;
   const end = typeof to === "string" ? Date.parse(to) : NaN;
   if (typeof sourceId !== "string" || !uuid.test(sourceId) || !Number.isFinite(start) || !Number.isFinite(end) || start >= end ||
-      !Number.isInteger(limit) || limit < 1 || limit > 10_000 ||
+      !Number.isInteger(limit) || limit < 1 || limit > 50_000 ||
       typeof includeComments !== "boolean" || typeof useFallback !== "boolean" ||
-      (maxCommentsPerPost !== undefined && (!Number.isInteger(maxCommentsPerPost) || maxCommentsPerPost < 1 || maxCommentsPerPost > 50))) {
+      (maxCommentPosts !== undefined && (!Number.isInteger(maxCommentPosts) || maxCommentPosts < 1 || maxCommentPosts > 2000)) ||
+      (maxCommentsPerPost !== undefined && (!Number.isInteger(maxCommentsPerPost) || maxCommentsPerPost < 1 || maxCommentsPerPost > 500)) ||
+      (queryHints !== undefined && (!queryHints || typeof queryHints !== "object" || Array.isArray(queryHints)))) {
     throw new Error(`Invalid source, dates, or collection limits in task ${index + 1}`);
   }
   const body = {
     from: new Date(start).toISOString(), to: new Date(end).toISOString(),
-    limit, includeComments, maxCommentsPerPost, useFallback,
+    limit, includeComments,
+    ...(maxCommentPosts !== undefined ? { maxCommentPosts } : {}),
+    ...(maxCommentsPerPost !== undefined ? { maxCommentsPerPost } : {}),
+    ...(queryHints !== undefined ? { queryHints } : {}),
+    useFallback,
   };
   const normalizedSourceId = sourceId.toLowerCase();
   return { sourceId: normalizedSourceId, body, key: `batch:${hash([normalizedSourceId, body])}` };

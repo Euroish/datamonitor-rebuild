@@ -157,7 +157,7 @@ X       ────────────┆       ────            �
 | 问题 | 现有实现 | 目标行为 |
 |---|---|---|
 | Reddit 最近一个月以外取不到 | [Kaix](../../src/connectors/reddit/kaix-content.connector.ts)返回有界列表。new 排序可能回退。日期在本地过滤。dataset offset 只续读同一 Run | 把近月当成用户遇到的可达范围。按任务记录实际最早与最晚发布、上游条件和剩余缺口。近期追新与历史查询并行。重复列表停止原路回购 |
-| Reddit 年窗、全历史和关键词 | [历史扫描器](../../scripts/reddit-history.mjs)按社区和时间枚举 | 把扫描器接入可恢复作业。用获准档案或其他具备时间分页能力的渠道补早期主帖。社区内在完整正文上执行相同条件。跨社区搜索单独声明覆盖的社区全集。缺全站分母时只给已发现数量 |
+| Reddit 年窗、全历史和关键词 | [多趟付费扫描](../../src/connectors/reddit/kaix-pages.ts)结合[备用搜索渠道](../../src/connectors/reddit/red-crawler.ts)按排序、时段与词片/Flair 组合枚举 | 作为可恢复分阶段作业执行。通过正交排序与社区搜索分片突破单列表约千条上限，统一在 `commitContentBatch` 去重补齐。社区内在完整正文上执行相同条件。跨社区搜索单独声明覆盖的社区全集。缺全站分母时只给已发现数量 |
 | 评论和评分长期停在初始值 | 选串、每串数量、最大深度和后续观测是不同条件 | 主帖、回复树、互动快照、删除各有进度。按帖龄安排复查。优先补断裂父链和改变判断的回复。用户选全部回复时继续遍历其余分支。按串记录未访问页和停止原因 |
 | X 默认只见少量结果 | [联网表单](../../apps/web/src/features/explore/LiveExplore.tsx)默认 100，可选 50、100、500。[单任务配置](../../src/modules/collection/config.ts)将 X 和 Kaix 上限设为 10,000。[X 连接器](../../src/connectors/x/twitterapis.ts)已有七天切片及轮转游标 | 搜索目标贯穿所有批次。先遍历每个时间片，再续密集片。保存每片游标、查询版本、已提交边界及终止原因。把作者历史、会话回复、引用和测量各作为独立能力 |
 | X 深页、老帖或会话缺失 | 当前 TwitterAPIs 搜索与官方 X 端点有不同授权、协议和配额 | 分别验明近期、历史、回复、引用、删除和媒体能力。按已获准范围选择渠道。官方近期搜索与全档搜索分开报价。缺权限时保留可读原帖，说明缺哪个分支 |
@@ -317,7 +317,7 @@ X       ────────────┆       ────            �
 | [TradingView 筛选器](https://www.tradingview.com/support/solutions/43000718866-tradingview-stock-screener-trade-smarter-not-harder/) · [自选列表](https://www.tradingview.com/support/solutions/43000745825-mastering-the-tradingview-watchlists/) | 借鉴全表筛选、组内排序和连续切换。使用本站数据与视觉 | 从排行切到跟踪再返回，仍定位同一行和同一日期 |
 | [Trends 数据口径](https://support.google.com/trends/answer/4365533?hl=en) · [关联查询](https://support.google.com/trends/answer/4355000?hl=en) | 分离绝对量、强度、热门和上升。保留可检查的真实分母 | 只有关键词命中集时，图表只给可核验的数量 |
 | [Metabase 下钻](https://www.metabase.com/docs/latest/questions/visualizations/drill-through) · [Datadog 变化解释](https://docs.datadoghq.com/dashboards/graph_insights/watchdog_explains/) · [W3C 复杂图形](https://www.w3.org/WAI/tutorials/images/complex/) | 选择贡献项，排除后重看结果。给出同值表和文字结论 | 从一句判断到原句，再从原句返回同一数据点 |
-| [Arctic Shift](https://github.com/ArthurHeitmann/arctic_shift/blob/master/api/README.md) · [PRAW 评论树](https://github.com/praw-dev/praw/blob/main/praw/models/comment_forest.py) | 借鉴历史时间边界和未展开分支的表示。先验来源权限和删除同步 | 一秒内满页时留下缺口。旧档覆盖已删除 ID 时整批回滚 |
+| [Kaix 多趟扫描](../../src/connectors/reddit/kaix-content.connector.ts) · [PRAW 评论树](https://github.com/praw-dev/praw/blob/main/praw/models/comment_forest.py) | 借鉴多排序/词片分治与未展开评论分支表示。先验来源权限和删除同步 | 单列表触顶时切入正交排序与搜索分片，保留已删除墓碑不回退 |
 | [X 官方搜索](https://docs.x.com/x-api/posts/search/introduction) · [会话 ID](https://docs.x.com/x-api/fundamentals/conversation-id) · [分页](https://docs.x.com/x-api/posts/search/integrate/paginate) | 按渠道独立适配。官方近期搜索为七天，全档另需权限。现用 TwitterAPIs 的七天工作片只表示调度粒度 | 同一个关键词跨多个片续读。只有渠道回执能确认可达范围 |
 | [Dagster 分区回填](https://docs.dagster.io/guides/build/partitions-and-backfills/backfilling-data) · [Airbyte 状态协议](https://docs.airbyte.com/platform/understanding-airbyte/airbyte-protocol/) | 借鉴每片独立推进和提交后更新检查点。沿用现有 PostgreSQL 作业 | 中断一个来源后，其他来源仍可更新。恢复时从该来源最后已提交位置继续 |
 

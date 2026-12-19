@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { buildXTimeSlices, twitterApis, validateXCompiledQuery, X_MAX_QUERY_BYTES } from "../../src/connectors/x/twitterapis";
+import { ContentProviderError } from "../../src/connectors/shared/content-provider.interface";
+import { classifyJobFailure } from "../../src/modules/collection/runner";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import type { CollectionSource, JsonValue } from "../../packages/contracts/src/source-content";
 
@@ -352,4 +354,105 @@ test("Kaix defaults to new/all for bounded samples, independent of window length
     assert.equal(supplemental.sort, sort);
     assert.equal(supplemental.time, time);
   }
+});
+
+test("twitterApis classifies 502/503 as retryable pre-start rejections, 429 as uncharged non-unknown, and 500 as unknown (INV-003)", async () => {
+  const src = xSource();
+  const mockDbSrc = { state: "active", primary_provider: "twitterapis", platform: "x", schedule: { enabled: false } };
+  for (const status of [502, 503]) {
+    const provider = twitterApis(
+      { SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "test-key" },
+      async () => new Response("gateway busy", { status, headers: { "retry-after": "7" } }),
+    );
+    let caught: unknown;
+    await assert.rejects(
+      provider.collectPage({ source: src, from: "2026-11-18T00:00:00.000Z", to: now, limit: 20, checkpoint: null }),
+      (err) => { caught = err; return true; },
+    );
+    assert.ok(caught instanceof ContentProviderError);
+    assert.equal(caught.retryable, true);
+    assert.equal(caught.retryAfterSeconds, 7);
+    assert.equal(caught.startOutcome?.confirmedPreStartRejection, true);
+    const plan = classifyJobFailure([provider], { provider: "twitterapis", purpose: "collect", pages_committed: 0, page_request_attempts: 1 }, mockDbSrc, provider, "starting", false, caught);
+    assert.equal(plan.retryStart, true);
+    assert.equal(plan.unknown, false);
+  }
+
+  const rateLimited = twitterApis(
+    { SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "test-key" },
+    async () => new Response("rate limited", { status: 429, headers: { "retry-after": "12" } }),
+  );
+  let err429: unknown;
+  await assert.rejects(
+    rateLimited.collectPage({ source: src, from: "2026-11-18T00:00:00.000Z", to: now, limit: 20, checkpoint: null }),
+    (err) => { err429 = err; return true; },
+  );
+  const plan429 = classifyJobFailure([rateLimited], { provider: "twitterapis", purpose: "collect", pages_committed: 0, page_request_attempts: 1 }, mockDbSrc, rateLimited, "starting", false, err429);
+  assert.equal(plan429.unknown, false);
+
+  const ambiguous = twitterApis(
+    { SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "test-key" },
+    async () => new Response("internal error", { status: 500 }),
+  );
+  let err500: unknown;
+  await assert.rejects(
+    ambiguous.collectPage({ source: src, from: "2026-11-18T00:00:00.000Z", to: now, limit: 20, checkpoint: null }),
+    (err) => { err500 = err; return true; },
+  );
+  const plan500 = classifyJobFailure([ambiguous], { provider: "twitterapis", purpose: "collect", pages_committed: 0, page_request_attempts: 1 }, mockDbSrc, ambiguous, "starting", false, err500);
+  assert.equal(plan500.retryStart, false);
+  assert.equal(plan500.unknown, true);
+});
+
+test("twitterApis adaptively sub-slices stalled slices when page budget remains and hydrates conversation_id replies", async () => {
+  const seenQueries: string[] = [];
+  const provider = twitterApis(
+    { SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "test-key" },
+    async (raw) => {
+      const q = new URL(String(raw)).searchParams.get("query")!;
+      seenQueries.push(q);
+      if (q.includes("conversation_id:")) {
+        return Response.json({
+          tweets: [
+            { id: "1900000000000000001", conversation_id: "1900000000000000001", text: "root", created_at: "2026-11-20T12:00:00.000Z", author: { username: "alice" } },
+            { id: "1900000000000000099", conversation_id: "1900000000000000001", in_reply_to_status_id: "1900000000000000001", is_reply: true, text: "great reply", created_at: "2026-11-20T13:00:00.000Z", author: { username: "bob" } },
+          ],
+          has_more: false,
+        });
+      }
+      if (seenQueries.length === 1) {
+        return Response.json({
+          tweets: [{ id: "1900000000000000001", conversation_id: "1900000000000000001", text: "first", created_at: "2026-11-20T12:00:00.000Z", reply_count: 15, favorite_count: 50, author: { username: "alice" } }],
+          has_more: true,
+          next_cursor: "cur_1",
+        });
+      }
+      if (seenQueries.length === 2) {
+        // Stalled cursor on page 2 with plenty of maxPages left -> triggers adaptive sub-slice to 2026-11-19T12:00:00Z!
+        return Response.json({
+          tweets: [{ id: "1900000000000000002", conversation_id: "1900000000000000002", text: "second", created_at: "2026-11-19T12:00:00.000Z", reply_count: 0, author: { username: "carol" } }],
+          has_more: true,
+          next_cursor: "cur_1",
+        });
+      }
+      return Response.json({ tweets: [], has_more: false });
+    },
+  );
+  const src = xSource();
+  const from = "2026-11-16T00:00:00.000Z";
+  const to = "2026-11-22T00:00:00.000Z";
+  const req = { source: src, from, to, limit: 20, maxPages: 10, includeComments: true, maxCommentPosts: 5, maxCommentsPerPost: 10 };
+  const p1 = await provider.collectPage({ ...req, checkpoint: null });
+  const p2 = await provider.collectPage({ ...req, checkpoint: p1.nextCheckpoint });
+  assert.equal(p2.warning, null, "adaptive sub-slice resolves cursor stall when budget remains");
+  assert.equal((p2.nextCheckpoint as { cursor: string | null }).cursor, null);
+  const p3 = await provider.collectPage({ ...req, checkpoint: p2.nextCheckpoint });
+  assert.match(seenQueries[2]!, new RegExp(`until_time:${Date.parse("2026-11-19T12:00:00.000Z") / 1000}\\b`));
+  assert.equal((p3.nextCheckpoint as { phase?: string })?.phase, "hydrate_replies");
+  assert.equal(p3.continueAfterLimit, true);
+  const p4 = await provider.collectPage({ ...req, checkpoint: p3.nextCheckpoint });
+  assert.equal(p4.items.length, 1);
+  assert.equal(p4.items[0]?.externalId, "1900000000000000099");
+  assert.ok(p4.items[0]?.references.some((r) => r.relation === "thread_root" && r.externalId === "1900000000000000001"));
+  assert.equal(p4.nextCheckpoint, null);
 });

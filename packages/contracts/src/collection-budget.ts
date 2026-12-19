@@ -6,12 +6,37 @@ export const providerBudgetBounds = {
   minimumIntervalMs: { minimum: 0, maximum: 3_600_000 },
 } as const;
 
-export type CollectionOptions = { includeComments?: boolean; maxCommentPosts?: number; maxCommentsPerPost?: number };
+export type CollectionOptions = {
+  includeComments?: boolean;
+  maxCommentPosts?: number;
+  maxCommentsPerPost?: number;
+  from?: string;
+  to?: string;
+  queryHints?: { sort?: string; timeRange?: string };
+  pinnedSort?: boolean;
+  hasCommunityQuery?: boolean;
+};
+
+export const X_REPLY_BATCH_CONVERSATIONS = 12;
+export const X_REPLY_THREAD_CAP = 240;
+
+export function xReplyHydrationBudget(limit: number, request: CollectionOptions) {
+  if (!request.includeComments) return { threads: 0, batches: 0, pagesPerBatch: 0, replyPages: 0 };
+  const threads = Math.min(limit, request.maxCommentPosts ?? 36, X_REPLY_THREAD_CAP);
+  if (threads <= 0) return { threads: 0, batches: 0, pagesPerBatch: 0, replyPages: 0 };
+  const batches = Math.ceil(threads / X_REPLY_BATCH_CONVERSATIONS);
+  const perThread = Math.min(request.maxCommentsPerPost ?? 10, 40);
+  const pagesPerBatch = Math.max(1, Math.min(4, Math.ceil(perThread / 20)));
+  return { threads, batches, pagesPerBatch, replyPages: batches * pagesPerBatch };
+}
 
 export function requestedCommentLimit(provider: string, targetType: string, pageSize: number, request: CollectionOptions) {
   if (targetType === "post") {
     if (provider === "kaix") return Math.min(pageSize, request.maxCommentsPerPost ?? 50);
     if (provider === "red_crawler") return pageSize;
+  }
+  if (provider === "twitterapis") {
+    return request.includeComments ? Math.min(request.maxCommentsPerPost ?? 10, 40) : undefined;
   }
   return request.includeComments ? request.maxCommentsPerPost ?? 15 : undefined;
 }
@@ -24,23 +49,101 @@ export function collectionBatchLimit(provider?: string, target?: string) {
 
 export const KAIX_FANOUT_PAGE_SIZE = 250;
 export const KAIX_FANOUT_COMMUNITIES = 5;
-export const KAIX_COMMENT_POST_CAP = 1000;
+export const KAIX_COMMENT_POST_CAP = 2000;
 export const KAIX_LARGE_SAMPLE = { posts: 10000, threads: 500, perThread: 50 } as const;
-export const KAIX_COMMENT_BATCH_SIZE = 25;
+export const KAIX_COMMENT_BATCH_SIZE = 40;
+export const KAIX_SWEEP_PASS_CAP = 2500;
+export const KAIX_RANK_PASS_SIZE = 1000;
+export const KAIX_DYNAMIC_FLAIR_SHARDS = 2;
+export const KAIX_SUBREDDIT_SEARCH_SHARDS = [
+  "what OR how",
+  "why OR should",
+  "review OR experience",
+  "help OR issue OR fix",
+  "best OR vs OR recommend",
+] as const;
+
+export type KaixSweepPass = {
+  kind: "listing" | "shard" | "flair";
+  sort: "new" | "hot" | "top";
+  time: "month" | "year" | "all";
+  keyword?: string;
+  maxItems: number;
+};
+
+export function buildKaixSweepPasses(
+  targetType: string,
+  limit: number,
+  request: CollectionOptions = {},
+): KaixSweepPass[] {
+  const fromMs = request.from ? Date.parse(request.from) : NaN;
+  const toMs = request.to ? Date.parse(request.to) : NaN;
+  const windowDays = Number.isFinite(fromMs) && Number.isFinite(toMs) && toMs > fromMs
+    ? (toMs - fromMs) / 86_400_000
+    : 0;
+  const pinned = Boolean(request.pinnedSort || request.queryHints?.sort);
+  const isCommunity = targetType === "community";
+  const multiPass = !pinned && isCommunity && (limit > 1000 || windowDays > 14);
+  if (!multiPass) {
+    return [{ kind: "listing", sort: "new", time: "all", maxItems: limit }];
+  }
+
+  const passes: KaixSweepPass[] = [
+    { kind: "listing", sort: "new", time: "all", maxItems: Math.min(limit, KAIX_SWEEP_PASS_CAP) },
+    { kind: "listing", sort: "hot", time: "all", maxItems: Math.min(limit, KAIX_RANK_PASS_SIZE) },
+  ];
+  if (windowDays === 0 || windowDays >= 14) {
+    passes.push({ kind: "listing", sort: "top", time: "month", maxItems: Math.min(limit, KAIX_RANK_PASS_SIZE) });
+  }
+  if ((windowDays === 0 && limit >= 3000) || windowDays >= 45) {
+    passes.push({ kind: "listing", sort: "top", time: "year", maxItems: Math.min(limit, KAIX_RANK_PASS_SIZE) });
+  }
+  if ((windowDays === 0 && limit >= 5000) || windowDays >= 180) {
+    passes.push({ kind: "listing", sort: "top", time: "all", maxItems: Math.min(limit, KAIX_RANK_PASS_SIZE) });
+  }
+
+  if (isCommunity && !request.hasCommunityQuery && limit >= 3000 && windowDays >= 30) {
+    const shardSort: "new" | "top" = windowDays >= 90 ? "top" : "new";
+    const shardTime: "year" | "all" = windowDays >= 365 ? "all" : "year";
+    for (const shard of KAIX_SUBREDDIT_SEARCH_SHARDS) {
+      passes.push({ kind: "shard", sort: shardSort, time: shardTime, keyword: shard, maxItems: KAIX_RANK_PASS_SIZE });
+    }
+    for (let i = 0; i < KAIX_DYNAMIC_FLAIR_SHARDS; i++) {
+      passes.push({ kind: "flair", sort: "top", time: shardTime, maxItems: KAIX_RANK_PASS_SIZE });
+    }
+  }
+  return passes;
+}
 
 export function kaixCollectionBudget(targetType: string, limit: number, request: CollectionOptions) {
+  const passes = buildKaixSweepPasses(targetType, limit, request);
+  const sweepPasses = passes.length;
+  const discoveryRows = passes.reduce((sum, p) => sum + p.maxItems, 0);
   const fanoutPages = targetType === "search" && limit > KAIX_FANOUT_PAGE_SIZE ? KAIX_FANOUT_COMMUNITIES : 0;
   const hydratePosts = request.includeComments && (targetType === "search" || targetType === "community")
     ? Math.min(limit, request.maxCommentPosts ?? 50, KAIX_COMMENT_POST_CAP)
     : 0;
-  const requests = 1 + fanoutPages + Math.ceil(hydratePosts / KAIX_COMMENT_BATCH_SIZE);
-  const rows = limit + fanoutPages * KAIX_FANOUT_PAGE_SIZE + hydratePosts * (1 + (request.maxCommentsPerPost ?? 15));
+  const requests = sweepPasses + fanoutPages + Math.ceil(hydratePosts / KAIX_COMMENT_BATCH_SIZE);
+  const rows = discoveryRows + fanoutPages * KAIX_FANOUT_PAGE_SIZE + hydratePosts * (1 + (request.maxCommentsPerPost ?? 15));
   // Include sampled rows that local filters or deduplication may discard, and
   // charge the re-fetched roots even though hydration only commits comments.
-  return { fanoutPages, hydratePosts, requests, personalResources: rows, systemResources: rows + requests };
+  return { sweepPasses, fanoutPages, hydratePosts, requests, personalResources: rows, systemResources: rows + requests };
 }
 
 export function viewerCollectionDemand(provider: string, targetType: string, limit: number, request: CollectionOptions, singleRun = false) {
+  if (provider === "twitterapis") {
+    const reply = !singleRun && (targetType === "search" || targetType === "account")
+      ? xReplyHydrationBudget(limit, request)
+      : undefined;
+    const commentLimit = requestedCommentLimit(provider, targetType, limit, request);
+    return {
+      provider,
+      limit,
+      resources: limit + (reply ? reply.replyPages * 20 : 0),
+      includeComments: commentLimit !== undefined,
+      maxCommentsPerPost: commentLimit,
+    };
+  }
   const staged = provider === "kaix" && !singleRun ? kaixCollectionBudget(targetType, limit, request) : undefined;
   const commentLimit = requestedCommentLimit(provider, targetType, limit, request);
   const resources = provider === "kaix" && commentLimit !== undefined

@@ -1,8 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { DatabaseError, type Pool, type PoolClient, type QueryResultRow } from "pg";
 import type { CollectionStage } from "../../../packages/contracts/src/collection";
+import { xReplyHydrationBudget } from "../../../packages/contracts/src/collection-budget";
 import type { Actor } from "../../../packages/contracts/src/access";
+import type { JsonValue } from "../../../packages/contracts/src/common";
 import type { CollectedPage, ContentProvider } from "../../connectors/shared/content-provider.interface";
+import { packXConversationBatches } from "../../connectors/x/twitterapis";
 import { createCpuExecutor, CpuExecutorBusyError, type CpuExecutor } from "../../platform/cpu-executor";
 import { AppError, fail } from "../../shared/errors";
 import { notifyChannel } from "../../platform/pg-notify";
@@ -45,8 +48,12 @@ function resolveCommittedBatchVisibility(rawProjectVis: unknown, projectId: unkn
 }
 
 function capsPrimaryItems(job: QueryResultRow, providers: readonly ContentProvider[]) {
+  const phase = job.checkpoint && typeof job.checkpoint === "object" && !Array.isArray(job.checkpoint)
+    ? (job.checkpoint as Record<string, unknown>).phase : undefined;
+  if (phase === "hydrate_comments" || phase === "hydrate_replies") return false;
   return job.purpose === "collect" && job.operation !== "hydrate" &&
-    !Array.isArray(job.request_json?.externalIds) && providerCapsPrimaryTargets(job.provider, providers);
+    !Array.isArray(job.request_json?.externalIds) &&
+    (providerCapsPrimaryTargets(job.provider, providers) || (job.provider === "kaix" && job.max_pages > 1));
 }
 
 async function selectCappedItems(db: Pool | PoolClient, job: QueryResultRow, source: QueryResultRow, page: CollectedPage) {
@@ -86,7 +93,7 @@ async function preparePage(executor: CpuExecutor, job: PreparePageJob, leaseSign
       const reply = await executor.run<PreparePageReply>({
         sourceEntry: "src/modules/collection/prepare-page-worker.ts",
         compiledEntry: "dist/src/modules/collection/prepare-page-worker.js",
-        workerData: job, timeoutMs: 10_000, lane: "interactive", preAdmitted: true,
+        workerData: job, timeoutMs: 30_000, lane: "interactive", preAdmitted: true,
       }, leaseSignal);
       if (!reply.ok) throw new AppError(reply.statusCode, reply.message);
       if (reply.page.raw) reply.page.raw.compressed = Buffer.from(reply.page.raw.compressed);
@@ -231,6 +238,7 @@ async function commitCollectedPage(
   times:{connected:number;locked:number},commitLease:{locked:boolean},
 ) {
   times.connected=performance.now();
+  await client.query("SET LOCAL lock_timeout = '15s'");
   const finishingSource = await lockSource(client, workerActor, source.id, false);
   const current = (
     await client.query(
@@ -243,6 +251,27 @@ async function commitCollectedPage(
 
   if(current.provider_state.dispatchId && page.creditsUsed!==undefined){
     await client.query("UPDATE source_purchase_receipt SET actual=$2,settlement_reference='provider-page-credits' WHERE dispatch_id=$1 AND unit='credits' AND actual IS NULL",[current.provider_state.dispatchId,page.creditsUsed]);
+  }
+  if (current.provider_state.dispatchId && !page.runChunk?.hasMore) {
+    const chunkObj = page.runChunk?.state && typeof page.runChunk.state === "object" && !Array.isArray(page.runChunk.state)
+      ? (page.runChunk.state as Record<string, unknown>) : null;
+    const usageUsd = chunkObj?.usageTotalUsd ?? current.provider_state?.usageTotalUsd;
+    const settledRunId = chunkObj?.runId ?? current.provider_state?.runId ?? current.provider_run_id;
+    if (typeof usageUsd === "number" && Number.isFinite(usageUsd) && usageUsd >= 0 && typeof settledRunId === "string" && settledRunId) {
+      await client.query(
+        `UPDATE source_purchase_receipt
+         SET actual=LEAST(reserved, ROUND($2::numeric, 6)), settlement_reference=$3
+         WHERE dispatch_id=$1 AND unit='USD' AND actual IS NULL`,
+        [current.provider_state.dispatchId, Math.max(0, usageUsd), `apify:run:${settledRunId}:usageTotalUsd`],
+      );
+    } else if (job.provider === "twitterapis") {
+      await client.query(
+        `UPDATE source_purchase_receipt
+         SET actual=reserved, settlement_reference='http-200-fixed-tariff'
+         WHERE dispatch_id=$1 AND provider='twitterapis' AND actual IS NULL`,
+        [current.provider_state.dispatchId],
+      );
+    }
   }
 
   // Recheck the exact prepared membership after taking the source/job locks.
@@ -296,7 +325,8 @@ async function commitCollectedPage(
     });
   }
   const diag = page.diagnostics;
-  const primaryAccepted = acceptedItems.filter((item) => item.kind === source.content_kind).length;
+  const isSecondaryHydration = job.checkpoint?.phase === "hydrate_comments" || job.checkpoint?.phase === "hydrate_replies";
+  const primaryAccepted = isSecondaryHydration ? 0 : acceptedItems.filter((item) => item.kind === source.content_kind).length;
   const accounting = mergeJobAccounting(current.result_summary, {
     commentSample: diag?.commentSample,
     rawScanned: diag?.rawScanned ?? page.items.length,
@@ -392,22 +422,54 @@ async function commitCollectedPage(
     ? accounting.acceptedPrimary
     : capsPrimary ? totalJobPrimaryAccepted : job.records_processed + acceptedItems.length;
   const reachedTargetLimit = acceptedForLimit !== null && acceptedForLimit >= targetLimit;
+
+  let effectiveCheckpoint: JsonValue = page.nextCheckpoint;
+  let effectiveContinueAfterLimit = Boolean(page.continueAfterLimit);
+  if (effectiveCheckpoint && typeof effectiveCheckpoint === "object" && !Array.isArray(effectiveCheckpoint)) {
+    const cpObj = effectiveCheckpoint as Record<string, unknown>;
+    if (cpObj.phase === "sweep_passes" && acceptedForLimit !== null && acceptedForLimit < targetLimit) {
+      effectiveCheckpoint = { ...(cpObj as Record<string, JsonValue>), acceptedCount: acceptedForLimit };
+    }
+    if (reachedTargetLimit && !effectiveContinueAfterLimit) {
+      if ((cpObj.phase === "sweep_passes" || cpObj.phase === "fanout") && Array.isArray(cpObj.candidates) && cpObj.candidates.length > 0) {
+        const postIds = cpObj.candidates
+          .map((c) => (c && typeof c === "object" ? (c as { id?: unknown }).id : null))
+          .filter((id): id is string => typeof id === "string");
+        effectiveCheckpoint = postIds.length ? { phase: "hydrate_comments", postIds, missingComments: false } : null;
+        effectiveContinueAfterLimit = postIds.length > 0;
+      } else if (job.provider === "twitterapis" && Array.isArray(cpObj.replyCandidates) && cpObj.replyCandidates.length > 0) {
+        const ids = cpObj.replyCandidates
+          .map((c) => (c && typeof c === "object" ? (c as { id?: unknown }).id : null))
+          .filter((id): id is string => typeof id === "string");
+        const batches = packXConversationBatches(ids);
+        const replyBudget = xReplyHydrationBudget(targetLimit, job.request_json ?? {});
+        effectiveCheckpoint = batches.length ? {
+          phase: "hydrate_replies", batches, batchIndex: 0, cursor: null,
+          batchPages: 0, maxPagesPerBatch: replyBudget.pagesPerBatch || 1,
+        } : null;
+        effectiveContinueAfterLimit = batches.length > 0;
+      } else {
+        effectiveCheckpoint = null;
+      }
+    }
+  }
+
   const nextPage =
     !runFailure && finishingSource.state === "active" &&
     job.provider !== "feed" &&
-    page.nextCheckpoint !== null &&
+    effectiveCheckpoint !== null &&
     job.pages_committed + 1 < job.max_pages &&
     (scheduled
       ? Boolean(finishingSource.schedule.enabled)
-      : job.purpose === "collect" && (page.continueAfterLimit || !reachedTargetLimit));
+      : job.purpose === "collect" && (effectiveContinueAfterLimit || !reachedTargetLimit));
 
   const stopReason = runFailure
     ? "failed"
     : nextPage
       ? "in_progress_page"
-      : (job.purpose === "collect" && reachedTargetLimit && !page.continueAfterLimit)
+      : (job.purpose === "collect" && reachedTargetLimit && !effectiveContinueAfterLimit)
         ? "limit_reached"
-        : job.provider === "kaix" && page.nextCheckpoint === null ? "bounded_sample"
+        : job.provider === "kaix" && effectiveCheckpoint === null ? "bounded_sample"
         : page.exhausted
           ? (accounting.inWindowMatched === 0 && accounting.filteredOutOfWindow > 0
               ? "post_filter_zero"
@@ -442,7 +504,7 @@ async function commitCollectedPage(
       coverage='partial',exhausted=$7,finished_at=CASE WHEN NOT $9 THEN now() END,
       lease_token=NULL,lease_until=NULL,next_run_at=now(),
       request_duration_ms=request_duration_ms+$10 WHERE id=$1 AND lease_token=$2`,
-    [job.id, token, page.nextCheckpoint, acceptedItems.length, counts.added, counts.updated, page.exhausted, summary, nextPage, elapsedMs,
+    [job.id, token, effectiveCheckpoint, acceptedItems.length, counts.added, counts.updated, page.exhausted, summary, nextPage, elapsedMs,
       committedState ? JSON.stringify(committedState) : null, runFailure],
   );
   const interval = computeNextScheduleInterval(job, finishingSource.schedule, page, counts.added);
@@ -506,7 +568,7 @@ export async function prepareAndCommitPage(
           prepared.batches, acceptedItems, prepared.raw, elapsedMs, providers, onBatchCommitted, times, commitLease), leaseSignal);
       } catch (error) {
         commitLease.locked = false;
-        if (attempt >= 2 || leaseSignal.aborted) throw error;
+        if (attempt >= 4 || leaseSignal.aborted) throw error;
         if (error instanceof CollectionSelectionChanged) {
           input = await prepare();
           continue;
@@ -514,7 +576,7 @@ export async function prepareAndCommitPage(
         // PostgreSQL aborted this transaction. Reuse the purchased page; the next
         // transaction rechecks the lease and membership under the source/job locks.
         if (!(error instanceof DatabaseError) || !["55P03", "40P01"].includes(error.code ?? "")) throw error;
-        await sleep(100 * 2 ** attempt + Math.random() * 100, undefined, { signal: leaseSignal });
+        await sleep(200 * 2 ** attempt + Math.random() * 150, undefined, { signal: leaseSignal });
         continue;
       }
       console.info(JSON.stringify({

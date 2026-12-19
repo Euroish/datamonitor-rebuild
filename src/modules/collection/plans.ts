@@ -225,7 +225,13 @@ async function previewMatchedSource(
     ?? queryHintsRestriction(providerName, matched.target.type, body.queryHints)
     ?? compiledQueryRestriction(providerName, matched.target, matched.content_kind ?? "post", body.from, body.to, body.queryHints);
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
-  const { maxPages, requests, systemResources, personalResources, commentSample } = collectionDemand(providerName, provider, matched.target.type, body);
+  const targetMeta = {
+    pinnedSort: Boolean(matched.target?.sort),
+    hasCommunityQuery: Boolean(matched.target?.type === "community" && matched.target?.query),
+  };
+  const { maxPages, requests, systemResources, personalResources, commentSample } = collectionDemand(
+    providerName, provider, matched.target.type, { ...body, ...targetMeta },
+  );
   const estimate = { requests, systemResources, personalResources, commentSample };
   const canApprove = actor.role !== "viewer" && actor.clientKind === "browser" && providerName === "kaix" &&
     ["community", "search"].includes(matched.target.type) && matched.content_kind === "post" &&
@@ -273,7 +279,7 @@ async function previewMatchedSource(
       (b.code === "scope_limit" && (!isViewer || (Date.parse(body.to)-Date.parse(body.from))/86400000 <= effective.maxLookbackDays + 0.05)));
     if (spend && canResize && blockers.length && limits.personalRequests !== 0) {
       details.alternatives = affordableSelections(matched.target.type, body, spend, capacity, limits.personalResources,
-        fieldPolicy.maxBatchLimit, fieldPolicy.maxCommentsPerPost);
+        fieldPolicy.maxBatchLimit, fieldPolicy.maxCommentsPerPost, targetMeta);
       if (details.alternatives.length) for (const b of blockersByStage) b.nextAction = "resize";
     }
   }

@@ -116,11 +116,13 @@ test("comment score filtering is independent of post thresholds, including stage
     type: "community", community: "fixture", minLikes: 100, minComments: 5, minCommentScore: 10,
   } }), limit: 5000, includeComments: true, maxCommentsPerPost: 50 };
   const seed = await f.connector.collectPage({ ...request, checkpoint: null, execution: f.execution() });
-  assert.equal(f.requests[0].input?.maxItems, 5000);
+  assert.equal(f.requests[0].input?.maxItems, 2500);
   assert.equal(f.requests[0].input?.includeComments, false);
   assert.equal(seed.items.length, 1);
+  assert.equal((seed.nextCheckpoint as { phase?: string })?.phase, "sweep_passes");
+  const hydrateCheckpoint: JsonValue = { phase: "hydrate_comments", postIds: ["t3_root123"], missingComments: false };
   const h = fixture([receipt("SUCCEEDED"), [root, ...replies]]);
-  const hydrated = await h.connector.collectPage({ ...request, checkpoint: seed.nextCheckpoint, execution: h.execution() });
+  const hydrated = await h.connector.collectPage({ ...request, checkpoint: hydrateCheckpoint, execution: h.execution() });
   assert.deepEqual(hydrated.items.map(i => i.externalId), ["t1_equal", "t1_high"]);
   assert.equal(h.requests[0].input?.commentSort, "top");
   assert.doesNotMatch(hydrated.warning ?? "", /no comment records/);
@@ -280,10 +282,62 @@ test("community hydration caps and batches highest-comment posts; rejects malfor
   const paid = f.requests.flatMap(({ input }) => input ? [input] : []);
   const ids = posts.slice(5).reverse().map(p => p.fullName);
   assert.deepEqual(paid.map(input => input.mode), ["subreddit", "post", "post"]);
-  assert.deepEqual(paid[1].postUrls, ids.slice(0, 25));
-  assert.deepEqual(paid[2].postUrls, ids.slice(25));
+  assert.deepEqual(paid[1].postUrls, ids.slice(0, 40));
+  assert.deepEqual(paid[2].postUrls, ids.slice(40));
   assert.equal(first.continueAfterLimit, true);
   assert.equal(last.nextCheckpoint, null);
+});
+
+test("multi-pass 365d community sweep runs orthogonal rankings, lexical shards, dynamic flairs, and usageTotalUsd", async () => {
+  const from = "2025-11-16T12:00:00.000Z";
+  const p0 = [
+    { ...post("n1", { numComments: 12 }), linkFlairText: "Hardware" },
+    { ...post("n2", { numComments: 4 }), linkFlairText: "Hardware" },
+    { ...post("n3", { numComments: 8 }), linkFlairText: "Discussion" },
+  ];
+  const steps: unknown[] = [];
+  // 12 discovery passes + 1 comment hydration run = 13 runs
+  for (let i = 0; i < 13; i++) {
+    steps.push({ data: { id: `run${i}`, defaultDatasetId: `ds${i}`, status: "SUCCEEDED", usageTotalUsd: 0.0725 } });
+    steps.push(i === 0 ? p0 : i === 12 ? [{ ...comment, linkId: p0[0].fullName, parentId: p0[0].fullName }] : [post(`pass${i}item`)]);
+  }
+  const f = fixture(steps);
+  const request = {
+    source: sourceFixture({ target: { type: "community", community: "fixture" } }),
+    from,
+    to: now,
+    limit: 5000,
+    includeComments: true,
+    maxCommentPosts: 2,
+    maxCommentsPerPost: 10,
+  };
+  let checkpoint: JsonValue | null = null;
+  let lastPage;
+  for (let i = 0; i < 13; i++) {
+    lastPage = await f.connector.collectPage({
+      ...request,
+      checkpoint,
+      execution: { ...f.execution(), state: { phase: "starting" } },
+    });
+    assert.equal((lastPage.runChunk?.state as { usageTotalUsd?: number })?.usageTotalUsd, 0.0725);
+    checkpoint = lastPage.nextCheckpoint;
+    if (!checkpoint) break;
+  }
+  const inputs = f.requests.flatMap((r) => (r.input ? [r.input] : []));
+  assert.equal(inputs.length, 13);
+  assert.deepEqual(inputs.slice(0, 5).map((inp) => `${inp.mode}:${inp.sort}:${inp.time}`), [
+    "subreddit:new:all",
+    "subreddit:hot:all",
+    "subreddit:top:month",
+    "subreddit:top:year",
+    "subreddit:top:all",
+  ]);
+  assert.equal(inputs[5].mode, "search");
+  assert.equal(inputs[5].keyword, "what OR how");
+  assert.equal(inputs[10].keyword, 'flair:"Hardware"');
+  assert.equal(inputs[11].keyword, 'flair:"Discussion"');
+  assert.equal(inputs[12].mode, "post");
+  assert.equal(lastPage?.nextCheckpoint, null);
 });
 
 test("paid kaix run persists identifiers, polls without another POST and keeps native OR matches", async () => {

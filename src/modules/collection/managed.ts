@@ -59,8 +59,12 @@ export async function bindSourceForMonitor(client: PoolClient, sourceId: string)
   if (source.delivery_mode !== 'pull' || source.usage_domain !== 'research' || source.content_kind !== 'post' || source.user_managed)
     fail(422, 'Tracking requires a pull-based social research source');
   if (!source.monitor_managed && !source.schedule.enabled) {
+    const isX = source.primary_provider === "twitterapis" || source.primary_provider === "scrapebadger";
+    const defaults = isX
+      ? '{"pageSize":20,"maxPages":10,"overlapSeconds":900}'
+      : '{"pageSize":100,"maxPages":1,"overlapSeconds":3600}';
     await client.query(`UPDATE collection_source SET monitor_managed=true,
-      schedule=schedule||'{"pageSize":50,"maxPages":1}'::jsonb,revision=revision+1,updated_at=now() WHERE id=$1`, [sourceId]);
+      schedule=schedule||$2::jsonb,revision=revision+1,updated_at=now() WHERE id=$1`, [sourceId, defaults]);
   }
   return sourceFromRow(source);
 }
@@ -169,11 +173,15 @@ export async function enqueueCollectionForSource(
   if (purchaseBatch && providerName !== purchaseBatch.provider) fail(409, "Provider does not match the machine key's purchase batch");
   if ((body.projectId || projectVisibility) && await isCollectionBudgetDisabled(client, providerName))
     fail(409, "System channel budget is disabled or zero");
+  const targetMeta = {
+    pinnedSort: Boolean(source.target?.sort),
+    hasCommunityQuery: Boolean(source.target?.type === "community" && source.target?.query),
+  };
   const { pageSize, maxPages, personalResources, systemResources } = collectionDemand(providerName,
-    providers.find(p => p.capability.provider === providerName && p.capability.platform === source.platform), source.target.type, body);
+    providers.find(p => p.capability.provider === providerName && p.capability.platform === source.platform), source.target.type, { ...body, ...targetMeta });
   await admitViewerCollection(client, actor, {
     sourceId: source.id, from: body.from, to: body.to, useFallback: body.useFallback,
-    ...viewerCollectionDemand(providerName, source.target.type, body.limit, body),
+    ...viewerCollectionDemand(providerName, source.target.type, body.limit, { ...body, ...targetMeta }),
   });
   const storedRequest = {
     ...requested,

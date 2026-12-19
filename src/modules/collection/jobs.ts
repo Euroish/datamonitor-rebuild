@@ -12,7 +12,7 @@ import { getUserEmailsByIds } from "../access/index";
 import { tryReserveHydrationPost } from "./hydrate";
 import { admitViewerCollection, viewerCollectionDemand } from "./policy";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
-import { providerSupportsRunReconcile } from "./provider-registry";
+import { isApifyProvider, providerCredentialVendor, providerSupportsRunReconcile } from "./provider-registry";
 import { assertSource, audit, jobStopReason, lockSource, researchIdSql } from "./sql";
 
 export async function jobRoutes(
@@ -114,7 +114,7 @@ export async function jobRoutes(
          j.provider_state->'datasetOffset' AS "datasetOffset",
          COALESCE(j.purchase_batch_id=j.id AND j.requested_by_user_id=$5 AND j.requested_by_client_kind='browser'
            AND j.purpose='collect' AND j.provider='kaix',false) AS "ownApproval",
-         COALESCE(j.checkpoint->>'phase'='hydrate_comments' AND j.provider_run_id IS NULL AND j.provider_state->>'runId' IS NULL
+         COALESCE(j.checkpoint->>'phase' IN ('hydrate_comments','sweep_passes','fanout') AND j.provider_run_id IS NULL AND j.provider_state->>'runId' IS NULL
            AND j.pages_committed>0 AND j.pages_committed<j.max_pages
            AND jsonb_array_length(j.provider_state->'completedRuns')=j.pages_committed
            AND (j.request_json#>>'{approval,sourceRevision}')::int=cs.revision,false) AS "nextGroup",
@@ -284,7 +284,9 @@ export async function jobRoutes(
         const terminalKnownRun = job && "confirmedRemoteTerminal" in request.body &&
           ["failed", "cancelled"].includes(job.status) && job.provider_state.phase === "running" &&
           (job.provider_state.runId || job.provider_run_id);
-        if (!job || !providerSupportsRunReconcile(job.provider, providers) || job.leased ||
+        const supportsRun = job ? providerSupportsRunReconcile(job.provider, providers) : false;
+        const supportsHttpReceipt = Boolean(job && !supportsRun && providerCredentialVendor(job.provider, providers) !== null && unknownStart && !("runId" in request.body));
+        if (!job || (!supportsRun && !supportsHttpReceipt) || job.leased ||
             ("confirmedRemoteRunAbsent" in request.body && job.provider_state.dispatchSettled !== true) ||
             (!unknownStart && !terminalKnownRun))
           fail(409, "Job has no reconcilable Apify receipt");
@@ -299,11 +301,20 @@ export async function jobRoutes(
         } else {
           const absent = "confirmedRemoteRunAbsent" in request.body;
           if(absent&&job.provider_state.dispatchId)await client.query("UPDATE source_purchase_receipt SET actual=0,settlement_reference='admin-confirmed-no-run' WHERE job_id=$1 AND dispatch_id=$2 AND actual IS NULL",[job.id,job.provider_state.dispatchId]);
+          else if (supportsHttpReceipt && job.provider_state.dispatchId) {
+            await client.query("UPDATE source_purchase_receipt SET actual=reserved,settlement_reference='admin-confirmed-terminal' WHERE job_id=$1 AND dispatch_id=$2 AND actual IS NULL",[job.id,job.provider_state.dispatchId]);
+          }
           await client.query(
             `UPDATE source_collection_job SET status=CASE WHEN status='cancelled' THEN 'cancelled' ELSE 'failed' END,
               provider_state=provider_state||jsonb_build_object('phase','resolved','resolution',$2::text,'resolvedAt',now()),
               lease_token=NULL,lease_until=NULL,finished_at=COALESCE(finished_at,now()) WHERE id=$1`,
             [job.id, absent ? "remote_run_absent_confirmed" : "remote_terminal_confirmed"],
+          );
+          await client.query(
+            `UPDATE collection_source SET automatic_collection_blocked=FALSE WHERE id=$1
+             AND NOT EXISTS (SELECT 1 FROM source_collection_job WHERE collection_source_id=$1
+               AND provider_state->>'phase' IN ('starting','unknown'))`,
+            [found.collection_source_id],
           );
           await audit(client, request.actor!, absent ? "collection.reconcile_absent" : "collection.reconcile_terminal", job.id);
         }
@@ -390,15 +401,25 @@ export async function jobRoutes(
             // Between paid pages there is no current Run. Only the original buyer can
             // explicitly authorize the next unstarted page after settling prior receipts.
             const actor = request.actor!;
-            const nextStage = action === "continue" && request.body.acknowledgePotentialCharge === true &&
+            const checkpointPhase = job.checkpoint && typeof job.checkpoint === "object" && !Array.isArray(job.checkpoint)
+              ? (job.checkpoint as Record<string, unknown>).phase : undefined;
+            const nextKaixStage = action === "continue" && request.body.acknowledgePotentialCharge === true &&
               job.provider === "kaix" && job.status === "cancelled" && job.purpose === "collect" &&
-              !phase && !job.provider_run_id && !job.provider_state.runId && job.checkpoint?.phase === "hydrate_comments" &&
+              !phase && !job.provider_run_id && !job.provider_state.runId &&
+              ["hydrate_comments", "sweep_passes", "fanout"].includes(String(checkpointPhase)) &&
               job.pages_committed > 0 && job.pages_committed < job.max_pages &&
               job.provider_state.completedRuns?.length === job.pages_committed &&
               actor.userId === job.requested_by_user_id && actor.clientKind === job.requested_by_client_kind &&
               (actor.clientKind === "machine" ? job.purchase_batch_id === actor.sessionId :
                 actor.role !== "viewer" && job.purchase_batch_id === job.id && job.request_json.approval?.sourceRevision === source.revision);
-            if (nextStage) {
+            const nextHttpStage = action === "continue" && request.body.acknowledgePotentialCharge === true &&
+              !isApifyProvider(job.provider, providers) && providerCredentialVendor(job.provider, providers) !== null &&
+              ["failed", "cancelled"].includes(job.status) && job.purpose === "collect" &&
+              !unresolved && !job.provider_run_id && !job.provider_state.runId &&
+              job.checkpoint !== null && job.pages_committed > 0 && job.pages_committed < job.max_pages &&
+              actor.userId === job.requested_by_user_id && actor.clientKind === job.requested_by_client_kind;
+            const nextStage = nextKaixStage || nextHttpStage;
+            if (nextKaixStage) {
               const { rows: [ledger] } = await client.query(
                 `SELECT count(*)::int AS settled FROM source_purchase_receipt
                  WHERE job_id=$1 AND purchase_batch_id=$2 AND actual IS NOT NULL`, [job.id, job.purchase_batch_id]);
@@ -434,7 +455,7 @@ export async function jobRoutes(
           next_run_at=NOW(),lease_token=NULL,lease_until=NULL,finished_at=NULL,error=NULL,page_request_attempts=CASE WHEN $4 THEN page_request_attempts ELSE 0 END WHERE id=$1`,
               [
                 job.id,
-                resume || nextStage ? job.provider_state : {},
+                resume || nextKaixStage ? job.provider_state : {},
                 resume ? job.provider_run_id : null,
                 resume,
               ],

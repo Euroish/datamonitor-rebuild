@@ -160,16 +160,21 @@ export function collectionRequestRestriction(
   target: string,
   input: { limit: number; includeComments?: boolean; maxCommentPosts?: number; maxCommentsPerPost?: number },
 ): string | undefined {
-  if (input.maxCommentPosts !== undefined &&
-      (!input.includeComments || provider !== "kaix" || !["community", "search"].includes(target)))
-    return "Comment thread sampling requires a Kaix community or search with comments enabled";
+  if (
+    input.maxCommentPosts !== undefined &&
+    (!input.includeComments || !(
+      (provider === "kaix" && ["community", "search"].includes(target)) ||
+      (provider === "twitterapis" && ["search", "account"].includes(target))
+    ))
+  )
+    return "Comment thread sampling requires a Kaix community/search or X search/account with comments enabled";
   const maxBatch = collectionBatchLimit(provider, target);
   if (input.limit > maxBatch) return `${provider} supports up to ${maxBatch} items per task`;
   if (provider === "kaix" && input.maxCommentsPerPost !== undefined && input.maxCommentsPerPost > 500)
     return "Kaix supports up to 500 comments per post per task";
-  if ((provider === "twitterapis" || provider === "scrapebadger") && input.includeComments)
-    return "X collection does not collect comments";
-  if (provider === "red_crawler" && (input.limit > (target === "post" ? 50 : 100) || (input.includeComments && target !== "post")))
+  if (provider === "scrapebadger" && input.includeComments)
+    return "X ScrapeBadger collection does not collect comments";
+  if (provider === "red_crawler" && (input.limit > (target === "post" ? 500 : 1000) || (input.includeComments && target !== "post")))
     return "red_crawler supports one bounded search or post comment run per task";
   if (platform === "web" && (input.limit > 100 || input.includeComments))
     return "Web collection supports up to 100 articles per task";

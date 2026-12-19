@@ -14,6 +14,13 @@ async function pendingHydrationSources(pool: Pool, excluded: readonly string[]):
      JOIN intel_monitor_source ms ON ms.collection_source_id=cs.id
      JOIN intel_monitor m ON m.id=ms.monitor_id
      WHERE m.kind='community_bundle' AND m.enabled AND ms.hydration_revision < cs.discovery_revision
+       AND NOT cs.automatic_collection_blocked
+       AND (NOT COALESCE((SELECT bp.batch_only FROM source_billing_price bp WHERE bp.provider=cs.primary_provider), false)
+         OR (m.automatic_authorized AND EXISTS (
+           SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
+           WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=cs.primary_provider
+             AND COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id), 0) + bp.fixed_upper <= pb.limit_usd
+         )))
        AND NOT (cs.id=ANY($2::uuid[]))
      ORDER BY cs.id LIMIT $1`, [batchSize, excluded],
   );

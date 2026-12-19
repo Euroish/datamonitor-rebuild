@@ -16,7 +16,7 @@ import { tryReserveHydrationPost } from "./hydrate";
 import { findActor, getUserRoleStatus } from "../access/index";
 import { isViewerJobStillAuthorized, recordUserExecutedRequest, requestedCommentLimit } from "./policy";
 import {
-  isApifyProvider, providerCredentialVendor,
+  isApifyProvider,
   listApifyProviderNames,
   listBudgetedSocialProviders,
 } from "./provider-registry";
@@ -219,7 +219,13 @@ async function admitJobDispatch(
   const refresh = Array.isArray(job.request_json.externalIds);
   const hydrate = job.operation === "hydrate";
   const stagedKaix = job.provider === "kaix" && !refresh && !hydrate && job.purpose === "collect" && job.max_pages > 1;
-  const stage = stagedKaix ? kaixPageScope(source.target.type, job.page_size, job.request_json, job.checkpoint) : null;
+  const stage = stagedKaix ? kaixPageScope(source.target.type, job.page_size, {
+    ...job.request_json,
+    from: job.from_at.toISOString(),
+    to: job.to_at.toISOString(),
+    pinnedSort: Boolean(source.target?.sort),
+    hasCommunityQuery: Boolean(source.target?.type === "community" && source.target?.query),
+  }, job.checkpoint) : null;
   const resources = stage
     ? 1 + stage.maxRows
     : providerResourceReservation({
@@ -308,13 +314,10 @@ async function admitJobDispatch(
       [job.id, token, job.provider, resources],
     );
     if (deferred.rowCount) return false;
-    const vendor=providerCredentialVendor(job.provider,providers);
-    if((vendor==='twitterapis'||vendor==='scrapebadger') && (await client.query(
-      "SELECT 1 FROM source_collection_job WHERE id<>$1 AND provider IN ('twitterapis','scrapebadger') AND status='running' AND lease_until>now() AND provider_state->>'phase'='starting' LIMIT 1",[job.id])).rowCount){
-      await client.query("UPDATE source_collection_job SET status='queued',next_run_at=now()+interval '2 seconds',lease_token=NULL,lease_until=NULL,attempts=attempts-1 WHERE id=$1 AND lease_token=$2",[job.id,token]);return false;
-    }
     let batchId = job.purchase_batch_id;
-    const monitorPurchase = job.purpose === 'scheduled' && job.provider === 'kaix'
+    const apifyJob = isApifyProvider(job.provider, providers);
+    const autoMonitorId = hydrate && typeof job.request_json?.autoMonitorId === "string" ? job.request_json.autoMonitorId : undefined;
+    const monitorPurchase = job.purpose === 'scheduled' && apifyJob
       ? (await client.query<{ id: string; schedule_purchase_batch_id: string }>(`SELECT m.id,m.schedule_purchase_batch_id
           FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id JOIN app_user u ON u.id=m.owner_user_id
           WHERE ms.collection_source_id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'
@@ -322,7 +325,13 @@ async function admitJobDispatch(
             AND (CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END IS NULL
               OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END<=now())
             AND ($2::uuid IS NULL OR m.schedule_purchase_batch_id=$2)
-          ORDER BY m.id LIMIT 1`, [source.id, batchId, currentSource.target, currentSource.primary_provider])).rows[0] : undefined;
+          ORDER BY m.id LIMIT 1`, [source.id, batchId, currentSource.target, currentSource.primary_provider])).rows[0]
+      : autoMonitorId && apifyJob
+        ? (await client.query<{ id: string; schedule_purchase_batch_id: string }>(`SELECT m.id,m.schedule_purchase_batch_id
+            FROM intel_monitor m JOIN app_user u ON u.id=m.owner_user_id
+            WHERE m.id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'`,
+            [autoMonitorId])).rows[0]
+        : undefined;
     if (monitorPurchase) batchId = monitorPurchase.schedule_purchase_batch_id;
     if (job.purpose === "scheduled" && job.provider === "kaix" && hooks.automaticSourceIds && !monitorPurchase) {
       const buyer = hooks.scheduledKaixKey && await findActor(client, hooks.scheduledKaixKey, "machine");
@@ -378,7 +387,7 @@ async function admitJobDispatch(
     const dispatchId=quote?randomUUID():undefined;
     if(quote&&dispatchId)await recordPurchase(client,dispatchId,job.id,job.provider,quote);
     const startingState = { phase: "starting", ...(dispatchId ? { dispatchId } : {}),
-      ...(job.provider === "kaix" && quote?.unit === "USD" ? { maxTotalChargeUsd: quote.actorChargeMaximum ?? quote.maximum } : {}),
+      ...(apifyJob && quote?.unit === "USD" ? { maxTotalChargeUsd: quote.actorChargeMaximum ?? quote.maximum } : {}),
       ...(monitorAuthorized ? { monitorAuthorized } : {}), ...(completedRuns.length ? { completedRuns } : {}) };
     const updated = await client.query(
       `UPDATE source_collection_job SET provider_state=$4,error=NULL,purchase_batch_id=$5,

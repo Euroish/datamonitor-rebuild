@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ContentAuthor, ContentMedia, ContentReference } from "../../../packages/contracts/src/content";
 import type { JsonValue, PublicContentKind } from "../../../packages/contracts/src/common";
 import type { SourceCapability, SourceTarget } from "../../../packages/contracts/src/collection";
+import { X_REPLY_BATCH_CONVERSATIONS, xReplyHydrationBudget } from "../../../packages/contracts/src/collection-budget";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
 import { fail } from "../../shared/errors";
 import { readBoundedJson } from "../shared/bounded-json";
@@ -306,26 +307,101 @@ export function buildXTimeSlices(fromMs: number, toMs: number): Array<{ from: nu
   return slices;
 }
 
-type XSliceProgress = { cursor: string | null; exhausted: boolean; stopped: boolean; pages: number };
+export type XSliceProgress = {
+  from?: number;
+  to?: number;
+  cursor: string | null;
+  exhausted: boolean;
+  stopped: boolean;
+  pages: number;
+  oldestSeenMs?: number | null;
+};
+
+export type XReplyCandidate = { id: string; replies: number; likes: number };
+
+export function selectXReplyThreads(pool: XReplyCandidate[], limit: number): XReplyCandidate[] {
+  if (limit <= 0 || pool.length === 0) return [];
+  const byId = new Map<string, XReplyCandidate>();
+  for (const c of pool) {
+    if (!tweetId(c.id) || c.replies <= 0) continue;
+    const prev = byId.get(c.id);
+    if (!prev || c.replies > prev.replies || (c.replies === prev.replies && c.likes > prev.likes)) {
+      byId.set(c.id, c);
+    }
+  }
+  return [...byId.values()]
+    .sort((a, b) => b.replies - a.replies || b.likes - a.likes || a.id.localeCompare(b.id))
+    .slice(0, limit);
+}
+
+export function packXConversationBatches(ids: string[]): string[][] {
+  const valid = [...new Set(ids.filter((id) => Boolean(tweetId(id))))];
+  const batches: string[][] = [];
+  let current: string[] = [];
+  for (const id of valid) {
+    const next = [...current, id];
+    const query = `(${next.map((v) => `conversation_id:${v}`).join(" OR ")}) -is:retweet`;
+    if (current.length > 0 && (next.length > X_REPLY_BATCH_CONVERSATIONS || Buffer.byteLength(query, "utf8") > X_MAX_QUERY_BYTES)) {
+      batches.push(current);
+      current = [id];
+    } else {
+      current = next;
+    }
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
+function parseRetryAfterSeconds(header: string | null, status: number): number {
+  if (header && /^\d{1,4}$/.test(header.trim())) {
+    const parsed = Number(header.trim());
+    if (parsed >= 1 && parsed <= 120) return parsed;
+  }
+  return status === 429 ? 15 : 5;
+}
+
+function parseReplyCandidates(raw: unknown, maxThreads: number): XReplyCandidate[] {
+  if (!Array.isArray(raw) || maxThreads <= 0) return [];
+  const out: XReplyCandidate[] = [];
+  for (const entry of raw) {
+    const c = object(entry);
+    const id = tweetId(c.id);
+    const replies = nonNegInt(c.replies);
+    const likes = nonNegInt(c.likes) ?? 0;
+    if (id && replies && replies > 0) out.push({ id, replies, likes });
+  }
+  return selectXReplyThreads(out, maxThreads);
+}
 
 function parseXSliceCheckpoint(
   cp: Record<string, unknown>,
-  sliceCount: number,
+  baseSlices: Array<{ from: number; to: number }>,
 ): { sliceIndex: number; slices: XSliceProgress[]; incomplete: boolean } {
+  const sliceCount = baseSlices.length;
   if (cp.mode === "round_robin" && Array.isArray(cp.slices) && cp.slices.length === sliceCount) {
-    const slices: XSliceProgress[] = cp.slices.map((entry) => {
+    const slices: XSliceProgress[] = cp.slices.map((entry, idx) => {
       const s = object(entry);
+      const base = baseSlices[idx]!;
+      const customFrom = typeof s.from === "number" && Number.isFinite(s.from) ? s.from : undefined;
+      const customTo = typeof s.to === "number" && Number.isFinite(s.to) ? s.to : undefined;
+      const validBounds = customFrom !== undefined && customTo !== undefined &&
+        customFrom >= base.from && customTo <= base.to && customFrom < customTo;
+      const oldest = typeof s.oldestSeenMs === "number" && Number.isFinite(s.oldestSeenMs) ? s.oldestSeenMs : null;
       return {
+        ...(validBounds ? { from: customFrom, to: customTo } : {}),
         cursor: string(s.cursor),
         exhausted: s.exhausted === true,
         stopped: s.stopped === true,
         pages: typeof s.pages === "number" && Number.isInteger(s.pages) && s.pages >= 0 ? s.pages : 0,
+        ...(oldest !== null ? { oldestSeenMs: oldest } : {}),
       };
     });
     const rawIdx = typeof cp.sliceIndex === "number" && Number.isInteger(cp.sliceIndex) ? cp.sliceIndex : 0;
     const sliceIndex = Math.max(0, Math.min(rawIdx, sliceCount - 1));
     // Older checkpoints marked budget-capped slices as exhausted, so their completion is unknown.
-    const incomplete = cp.version === 2 || cp.version === 3 ? cp.incomplete === true : slices.some((s) => s.exhausted);
+    const incomplete = cp.version === 2 || cp.version === 3 || cp.version === 4
+      ? cp.incomplete === true
+      : slices.some((s) => s.exhausted);
     return { sliceIndex, slices, incomplete };
   }
   // Backward compatibility with legacy sequential checkpoints { sliceIndex, slicePage, cursor }.
@@ -368,24 +444,72 @@ function formatXPage(
   limit: number,
   body: Record<string, unknown>,
   warning: string | null,
-  sliceState?: { sliceIndex: number; slices: XSliceProgress[]; incomplete: boolean; maxPages?: number },
+  sliceState?: {
+    sliceIndex: number;
+    slices: XSliceProgress[];
+    baseSlices: Array<{ from: number; to: number }>;
+    incomplete: boolean;
+    maxPages?: number;
+  },
+  singleBounds?: { from: number; to: number; pages: number; prevOldestMs: number | null; maxPages?: number },
 ): CollectedPage {
   const next = string(body.next_cursor);
   const hasNextInSlice = next !== null && body.has_more !== false;
+  const stalled = body.has_more !== false &&
+    ((next !== null && next === "SAME_CURSOR") || (body.has_more === true && next === null));
+  void stalled;
+  let pageOldestMs: number | null = null;
+  for (const item of matched) {
+    const ms = Date.parse(item.publishedAt ?? "");
+    if (Number.isFinite(ms) && (pageOldestMs === null || ms < pageOldestMs)) pageOldestMs = ms;
+  }
 
   if (sliceState && sliceState.slices.length > 1) {
     const sliceCount = sliceState.slices.length;
+    const totalPagesAfter = sliceState.slices.reduce((sum, s) => sum + s.pages, 0) + 1;
+    const budgetRemains = !sliceState.maxPages || totalPagesAfter < sliceState.maxPages;
+    let subSliced = false;
+
     const updatedSlices: XSliceProgress[] = sliceState.slices.map((s, idx) => {
       if (idx !== sliceState.sliceIndex) return { ...s };
+      const base = sliceState.baseSlices[idx]!;
+      const curFrom = s.from ?? base.from;
+      const curTo = s.to ?? base.to;
       const nextPages = s.pages + 1;
+      const prevOldest = s.oldestSeenMs ?? null;
+      const oldestSeenMs = pageOldestMs !== null
+        ? (prevOldest !== null ? Math.min(prevOldest, pageOldestMs) : pageOldestMs)
+        : prevOldest;
+      const stalledWarning = warning === "TwitterAPIs pagination cursor is missing or did not advance";
+      const advancingDense = !warning && hasNextInSlice && nextPages >= 25 &&
+        pageOldestMs !== null && (prevOldest === null || pageOldestMs < prevOldest);
+      const canSubSlice = budgetRemains && oldestSeenMs !== null &&
+        oldestSeenMs > curFrom + 3_600_000 && oldestSeenMs < curTo - 1_000 &&
+        (advancingDense || (stalledWarning && nextPages >= 2));
+
+      if (canSubSlice) {
+        subSliced = true;
+        return {
+          from: curFrom,
+          to: oldestSeenMs,
+          cursor: null,
+          exhausted: false,
+          stopped: false,
+          pages: nextPages,
+          oldestSeenMs: null,
+        };
+      }
       return {
+        ...(s.from !== undefined && s.to !== undefined ? { from: s.from, to: s.to } : {}),
         cursor: !warning && hasNextInSlice ? next : null,
         exhausted: !warning && !hasNextInSlice,
         stopped: Boolean(warning),
         pages: nextPages,
+        ...(oldestSeenMs !== null ? { oldestSeenMs } : {}),
       };
     });
 
+    const effectiveWarning = subSliced ? null : warning;
     // Visit the full window before returning to a dense slice; the worker enforces the total budget.
     const order = xSliceOrder(sliceCount, sliceState.maxPages);
     const position = order.indexOf(sliceState.sliceIndex);
@@ -403,25 +527,61 @@ function formatXPage(
         items: matched.slice(0, limit),
         nextCheckpoint: {
           mode: "round_robin",
-          version: 3,
-          incomplete: sliceState.incomplete || Boolean(warning),
+          version: 4,
+          incomplete: sliceState.incomplete || Boolean(effectiveWarning),
           sliceIndex: nextSliceIndex,
           slices: updatedSlices,
         },
         exhausted: false,
         coverage: "partial" as const,
-        warning,
+        warning: effectiveWarning,
       };
     }
 
-    const incomplete = sliceState.incomplete || Boolean(warning);
+    const incomplete = sliceState.incomplete || Boolean(effectiveWarning);
     return {
       items: matched.slice(0, limit),
       nextCheckpoint: null,
       exhausted: !incomplete && updatedSlices.every((s) => s.exhausted),
       coverage: "partial" as const,
-      warning: warning ?? (incomplete ? "Earlier slice completion is unknown or incomplete" : null),
+      warning: effectiveWarning ?? (incomplete ? "Earlier slice completion is unknown or incomplete" : null),
     };
+  }
+
+  if (singleBounds) {
+    const nextPages = singleBounds.pages + 1;
+    const budgetRemains = !singleBounds.maxPages || nextPages < singleBounds.maxPages;
+    const oldestSeenMs = pageOldestMs !== null
+      ? (singleBounds.prevOldestMs !== null ? Math.min(singleBounds.prevOldestMs, pageOldestMs) : pageOldestMs)
+      : singleBounds.prevOldestMs;
+    const stalledWarning = warning === "TwitterAPIs pagination cursor is missing or did not advance";
+    const advancingDense = !warning && hasNextInSlice && nextPages >= 25 &&
+      pageOldestMs !== null && (singleBounds.prevOldestMs === null || pageOldestMs < singleBounds.prevOldestMs);
+    if (
+      budgetRemains && oldestSeenMs !== null &&
+      oldestSeenMs > singleBounds.from + 3_600_000 && oldestSeenMs < singleBounds.to - 1_000 &&
+      (advancingDense || (stalledWarning && nextPages >= 2))
+    ) {
+      return {
+        items: matched.slice(0, limit),
+        nextCheckpoint: { to: oldestSeenMs, cursor: null, pages: nextPages, oldestSeenMs: null },
+        exhausted: false,
+        coverage: "partial" as const,
+        warning: null,
+      };
+    }
+    if (!warning && hasNextInSlice) {
+      const hasSubState = singleBounds.pages > 0 || singleBounds.prevOldestMs !== null;
+      return {
+        items: matched.slice(0, limit),
+        nextCheckpoint: hasSubState
+          ? { ...(singleBounds.to ? { to: singleBounds.to } : {}), cursor: next, pages: nextPages, ...(oldestSeenMs !== null ? { oldestSeenMs } : {}) }
+          : (nextPages >= 2 && oldestSeenMs !== null ? { cursor: next, pages: nextPages, oldestSeenMs } : { cursor: next }),
+        exhausted: false,
+        coverage: "partial" as const,
+        warning: null,
+      };
+    }
   }
 
   return {
@@ -477,37 +637,115 @@ export function twitterApis(
       return payload.map((row) => normalizeTweet(row, sourceId, fetchedAt));
     },
     async collectPage(request: CollectContentPageRequest) {
-      if (!capability.enabled || request.includeComments)
-        throw new ContentProviderError("TwitterAPIs requires networking and credentials and does not collect comments", false);
+      if (!capability.enabled)
+        throw new ContentProviderError("TwitterAPIs requires networking and credentials", false);
       const target = normalizeXTarget(request.source.target, request.source.contentKind);
       const url = new URL("https://api.twitterapis.com/twitter/tweet/advanced_search");
       const from = Date.parse(request.from), to = Date.parse(request.to);
       const cp = object(request.checkpoint);
+      const replyBudget = xReplyHydrationBudget(request.limit, request);
+
+      const fetchJsonPage = async (query: string, product: "Top" | "Latest", pageCursor: string | null) => {
+        url.searchParams.set("query", query);
+        url.searchParams.set("product", product);
+        if (pageCursor) url.searchParams.set("cursor", pageCursor);
+        else url.searchParams.delete("cursor");
+        const timeoutSignal = AbortSignal.timeout(timeout);
+        const signal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal;
+        const response = await fetchPage(url, { headers: { Authorization: `Bearer ${resolveKey()}` }, signal, redirect: "error" });
+        if (!response.ok) {
+          const retryAfter = parseRetryAfterSeconds(response.headers.get("retry-after"), response.status);
+          await response.body?.cancel();
+          if (response.status === 502 || response.status === 503) {
+            throw new ContentProviderError(`TwitterAPIs returned HTTP ${response.status}`, true, retryAfter, response.status,
+              { confirmedPreStartRejection: true, outcomeUnknown: false });
+          }
+          if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+            throw new ContentProviderError(`TwitterAPIs returned HTTP ${response.status}`, false, retryAfter, response.status, { outcomeUnknown: false });
+          }
+          throw new ContentProviderError(`TwitterAPIs returned HTTP ${response.status}`, false, 30, response.status);
+        }
+        const parsed = object(await readBoundedJson(response, X_MAX_RESPONSE_BYTES, "TwitterAPIs"));
+        if (!Array.isArray(parsed.tweets) || parsed.error || (parsed.next_cursor != null && typeof parsed.next_cursor !== "string"))
+          throw new ContentProviderError("Invalid TwitterAPIs response envelope", false);
+        return parsed as Record<string, unknown> & { tweets: unknown[] };
+      };
+
+      if (cp.phase === "hydrate_replies") {
+        const rawBatches = Array.isArray(cp.batches) ? cp.batches : [];
+        const batches = rawBatches.filter((b): b is string[] =>
+          Array.isArray(b) && b.length > 0 && b.length <= X_REPLY_BATCH_CONVERSATIONS && b.every((id) => Boolean(tweetId(id))));
+        const batchIndex = typeof cp.batchIndex === "number" && Number.isInteger(cp.batchIndex) ? cp.batchIndex : -1;
+        const batchPages = typeof cp.batchPages === "number" && Number.isInteger(cp.batchPages) && cp.batchPages >= 0 ? cp.batchPages : 0;
+        const maxPagesPerBatch = typeof cp.maxPagesPerBatch === "number" && Number.isInteger(cp.maxPagesPerBatch) && cp.maxPagesPerBatch >= 1
+          ? Math.min(4, cp.maxPagesPerBatch) : 1;
+        const replyCursor = string(cp.cursor);
+        if (!batches.length || batchIndex < 0 || batchIndex >= batches.length) {
+          throw new ContentProviderError("Invalid TwitterAPIs reply hydration checkpoint", false);
+        }
+        const activeBatch = batches[batchIndex]!;
+        const rootSet = new Set(activeBatch);
+        const replyQuery = `(${activeBatch.map((id) => `conversation_id:${id}`).join(" OR ")}) -is:retweet`;
+        if (Buffer.byteLength(replyQuery, "utf8") > X_MAX_QUERY_BYTES) {
+          throw new ContentProviderError("TwitterAPIs reply hydration query exceeds byte limit", false);
+        }
+        const body = await fetchJsonPage(replyQuery, "Top", replyCursor);
+        const fetchedAt = new Date().toISOString();
+        const normalized = body.tweets.slice(0, 20).map((row) => normalizeTweet(row, request.source.id, fetchedAt));
+        const replies: CollectedContent[] = [];
+        for (const item of normalized) {
+          if (rootSet.has(item.externalId)) continue;
+          const convId = item.platformDetails.platform === "x" && typeof item.platformDetails.conversationId === "string"
+            ? item.platformDetails.conversationId
+            : item.references.find((r) => r.relation === "thread_root" || r.relation === "reply_to")?.externalId ?? null;
+          if (!convId || !rootSet.has(convId)) continue;
+          if (!item.references.some((r) => r.relation === "thread_root" && r.externalId === convId)) {
+            item.references.push({ relation: "thread_root", kind: "post", externalId: convId });
+          }
+          replies.push(item);
+        }
+        const next = string(body.next_cursor);
+        const warning = xPageWarning(body, body.tweets.length, replies.length, 20, replyCursor);
+        const hasNextInBatch = !warning && next !== null && body.has_more !== false && batchPages + 1 < maxPagesPerBatch;
+        const nextCheckpoint: JsonValue | null = hasNextInBatch
+          ? { phase: "hydrate_replies", batches, batchIndex, cursor: next, batchPages: batchPages + 1, maxPagesPerBatch }
+          : batchIndex + 1 < batches.length
+            ? { phase: "hydrate_replies", batches, batchIndex: batchIndex + 1, cursor: null, batchPages: 0, maxPagesPerBatch }
+            : null;
+        const queryHash = createHash("sha256").update(replyQuery).digest("hex").slice(0, 16);
+        return {
+          items: replies, nextCheckpoint, continueAfterLimit: nextCheckpoint !== null,
+          exhausted: false, coverage: "partial" as const, warning,
+          rawCapture: {
+            kind: "x_page", requestKey: `x:${request.source.id}:${queryHash}:replies:b${batchIndex}:p${batchPages}:${replyCursor ?? "start"}`,
+            runId: null, actorBuild: null, executionSpecHash: queryHash, rowOffset: 0, rowCount: body.tweets.length,
+            normalizerVersion: X_NORMALIZER_VERSION, fetchedAt, payload: body.tweets as JsonValue,
+          },
+          diagnostics: {
+            rawScanned: body.tweets.length, parsedValid: normalized.length, inWindowMatched: replies.length,
+            filteredOutOfWindow: normalized.length - replies.length, timeWindowMode: "native",
+          },
+        };
+      }
       const slices = buildXTimeSlices(from, to);
       const sliceCount = slices.length;
       const multiSlice = sliceCount > 1;
-      const parsedSlices = multiSlice ? parseXSliceCheckpoint(cp, sliceCount) : null;
+      const parsedSlices = multiSlice ? parseXSliceCheckpoint(cp, slices) : null;
       const sliceIndex = parsedSlices?.sliceIndex ?? 0;
-      const activeSlice = slices[sliceIndex] ?? { from, to };
+      const baseSlice = slices[sliceIndex] ?? { from, to };
+      const singleCustomTo = !multiSlice && typeof cp.to === "number" && Number.isFinite(cp.to) && cp.to > from && cp.to <= to
+        ? cp.to : undefined;
+      const activeSlice = parsedSlices
+        ? { from: parsedSlices.slices[sliceIndex]!.from ?? baseSlice.from, to: parsedSlices.slices[sliceIndex]!.to ?? baseSlice.to }
+        : { from, to: singleCustomTo ?? to };
       const cursor = parsedSlices ? parsedSlices.slices[sliceIndex]!.cursor : string(cp.cursor);
       const compiled = validateXCompiledQuery(target, activeSlice.from, activeSlice.to);
       if (compiled.error) {
         throw new ContentProviderError(compiled.error, false);
       }
-      url.searchParams.set("query", compiled.query);
-      url.searchParams.set("product", target.sort === "top" || target.sort === "hot" ? "Top" : "Latest");
       const limit = Math.min(request.limit, 20);
-      if (cursor) url.searchParams.set("cursor", cursor);
-      const timeoutSignal = AbortSignal.timeout(timeout);
-      const signal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal;
-      const response = await fetchPage(url, { headers: { Authorization: `Bearer ${resolveKey()}` }, signal, redirect: "error" });
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new ContentProviderError(`TwitterAPIs returned HTTP ${response.status}`, false, 30, response.status);
-      }
-      const body = object(await readBoundedJson(response, X_MAX_RESPONSE_BYTES, "TwitterAPIs"));
-      if (!Array.isArray(body.tweets) || body.error || (body.next_cursor != null && typeof body.next_cursor !== "string"))
-        throw new ContentProviderError("Invalid TwitterAPIs response envelope", false);
+      const product = target.sort === "top" || target.sort === "hot" ? "Top" : "Latest";
+      const body = await fetchJsonPage(compiled.query, product, cursor);
       const fetchedAt = new Date().toISOString();
       const rawTweets = body.tweets.slice(0, 20);
       const tweets = rawTweets.map((row) => normalizeTweet(row, request.source.id, fetchedAt));
@@ -517,17 +755,52 @@ export function twitterApis(
       // Enforce exact per-slice half-open bounds locally after second-level query expansion.
       const matched = tweets.filter((tweet) => isTweetInScope(tweet, activeSlice.from, activeSlice.to, allowedHandles));
       const sliceWarning = xPageWarning(body, body.tweets.length, matched.length, limit, cursor);
+      const singlePages = !multiSlice
+        ? (typeof cp.pages === "number" && Number.isInteger(cp.pages) && cp.pages >= 0 ? cp.pages : (cursor ? 1 : 0))
+        : 0;
+      const singlePrevOldest = !multiSlice && typeof cp.oldestSeenMs === "number" && Number.isFinite(cp.oldestSeenMs) ? cp.oldestSeenMs : null;
       const formatted = formatXPage(
         matched,
         limit,
         body,
         sliceWarning,
-        parsedSlices ? { ...parsedSlices, maxPages: request.maxPages } : undefined,
+        parsedSlices ? { ...parsedSlices, baseSlices: slices, maxPages: request.maxPages } : undefined,
+        !multiSlice ? { from: activeSlice.from, to: activeSlice.to, pages: singlePages, prevOldestMs: singlePrevOldest, maxPages: request.maxPages } : undefined,
       );
-      const slicePageNumber = parsedSlices ? parsedSlices.slices[sliceIndex]!.pages : 0;
+
+      let nextCheckpoint = formatted.nextCheckpoint;
+      let continueAfterLimit = false;
+      if (replyBudget.threads > 0) {
+        const candidates = parseReplyCandidates(cp.replyCandidates, replyBudget.threads);
+        for (const item of matched.slice(0, limit)) {
+          const replies = item.observation.metrics["x.replies"] ?? 0;
+          if (replies > 0) {
+            const convId = item.platformDetails.platform === "x" && typeof item.platformDetails.conversationId === "string"
+              ? item.platformDetails.conversationId : item.externalId;
+            candidates.push({ id: convId, replies, likes: item.observation.metrics["x.likes"] ?? 0 });
+          }
+        }
+        const selected = selectXReplyThreads(candidates, replyBudget.threads);
+        if (nextCheckpoint && typeof nextCheckpoint === "object" && !Array.isArray(nextCheckpoint) && selected.length > 0) {
+          nextCheckpoint = { ...(nextCheckpoint as Record<string, JsonValue>), replyCandidates: selected };
+        } else if (nextCheckpoint === null && selected.length > 0) {
+          const batches = packXConversationBatches(selected.map((c) => c.id));
+          if (batches.length > 0) {
+            nextCheckpoint = {
+              phase: "hydrate_replies", batches, batchIndex: 0, cursor: null,
+              batchPages: 0, maxPagesPerBatch: replyBudget.pagesPerBatch,
+            };
+            continueAfterLimit = true;
+          }
+        }
+      }
+
+      const slicePageNumber = parsedSlices ? parsedSlices.slices[sliceIndex]!.pages : singlePages;
       const queryHash = createHash("sha256").update(compiled.query).digest("hex").slice(0, 16);
       return {
         ...formatted,
+        nextCheckpoint,
+        ...(continueAfterLimit ? { continueAfterLimit: true } : {}),
         rawCapture: {
           kind: "x_page",
           requestKey: `x:${request.source.id}:${queryHash}:s${sliceIndex}:p${slicePageNumber}:${cursor ?? "start"}`,
@@ -550,7 +823,7 @@ export function twitterApis(
           sliceCount,
           sliceFrom: new Date(activeSlice.from).toISOString(),
           sliceTo: new Date(activeSlice.to).toISOString(),
-          ...(sliceWarning ? { sliceWarning } : {}),
+          ...(formatted.warning ? { sliceWarning: formatted.warning } : {}),
         },
       };
     },

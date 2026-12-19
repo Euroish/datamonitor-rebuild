@@ -56,10 +56,11 @@ export function classifyJobFailure(
   const providerError = error instanceof ContentProviderError ? error : undefined;
   const httpStatus = providerError?.httpStatus;
   const transient = isTransientCollectionError(error);
-  const confirmedCapacity = httpStatus === 402 && providerError?.startOutcome?.confirmedPreStartRejection === true;
+  const confirmedCapacity = providerError?.startOutcome?.confirmedPreStartRejection === true &&
+    (httpStatus === 402 || (!isApifyProvider(job.provider, providers) && (httpStatus === 502 || httpStatus === 503)));
   const rejected = httpStatus === 402
     ? confirmedCapacity || providerError?.startOutcome?.outcomeUnknown === false
-    : httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408;
+    : confirmedCapacity || (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408);
   const uncharged = rejected;
   const paidStart = (provider?.capability.automaticRequestReplay === false || isApifyProvider(job.provider, providers)) &&
     phase === "starting" && !hasRunId;
@@ -118,8 +119,9 @@ export async function handleJobError(
   }
   const plan = classifyJobFailure(providers, { ...job, provider_state: state }, failedSource, provider, phase, hasRunId, error);
   if (plan.retryStart || plan.retryRead) {
+    const baseRetry = error instanceof ContentProviderError ? error.retryAfterSeconds : 25;
     const retryAfter = plan.retryRejectedCapacity
-      ? Math.min(175, 25 * 2 ** (job.page_request_attempts - 1)) + Math.random() * 5
+      ? Math.min(175, baseRetry * 2 ** Math.max(0, job.page_request_attempts - 1)) + Math.random() * 5
       : error instanceof ContentProviderError ? error.retryAfterSeconds : 30;
     const freeBackoff = !vendor ? Math.min(3600, 15 * 2 ** Math.min(job.page_request_attempts, 7)) * (0.5 + Math.random()/2) : 0;
     const retryState = plan.retryRead
@@ -234,7 +236,8 @@ export function assertProviderReadyForJob(
 ): asserts provider is ContentProvider {
   if (!provider?.capability.enabled) fail(422, "Provider is disabled");
   const phase = job.provider_state.phase;
-  const maxAttempts = isApifyProvider(provider.capability.provider, providers) ? 6 : 3;
+  const maxAttempts = isApifyProvider(provider.capability.provider, providers) ||
+    providerCredentialVendor(provider.capability.provider, providers) !== null ? 6 : 3;
   if (job.page_request_attempts >= maxAttempts && phase !== "running" && phase !== "reading") {
     fail(409, "Page request attempt limit reached");
   }

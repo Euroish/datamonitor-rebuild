@@ -221,7 +221,11 @@ export async function provisionMonitorSources(
   await client.query("DELETE FROM intel_monitor_target WHERE monitor_id=$1", [monitorId]);
 
   for (const spec of plan.specs) {
-    const input = { ...spec.sourceInput, schedule: { enabled: false, pageSize: 50, maxPages: 1 } };
+    const isX = spec.sourceInput.primaryProvider === "twitterapis" || spec.sourceInput.primaryProvider === "scrapebadger";
+    const schedule = isX
+      ? { enabled: false, pageSize: 20, maxPages: 10, overlapSeconds: 900 }
+      : { enabled: false, pageSize: 100, maxPages: 1, overlapSeconds: 3600 };
+    const input = { ...spec.sourceInput, schedule };
     const cs = config.sourceId
       ? (createMissingSources ? await bindSourceForMonitor(client, config.sourceId) : (await listSourcesByIds(client,[config.sourceId]))[0])
       : createMissingSources ? await ensureManagedSource(client, providers, input)

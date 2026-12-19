@@ -32,7 +32,14 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
         AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider=ANY($3::text[]))
           OR EXISTS (SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
             WHERE ms.collection_source_id=cs.id AND m.enabled AND m.automatic_authorized
-              AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)))
+              AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
+              AND (NOT COALESCE((SELECT bp.batch_only FROM source_billing_price bp WHERE bp.provider=cs.primary_provider),false)
+                OR EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
+                  WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=cs.primary_provider
+                    AND COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id),0)+bp.fixed_upper<=pb.limit_usd)
+                OR NOT EXISTS (SELECT 1 FROM source_collection_job prev
+                  WHERE prev.collection_source_id=cs.id AND prev.purpose='scheduled' AND prev.status='cancelled'
+                    AND prev.created_at>=m.updated_at))))
     ), provider_readiness AS MATERIALIZED (
       SELECT primary_provider, cost, provider_ready_at(primary_provider, cost) <= now() AS is_ready
       FROM provider_costs
@@ -64,7 +71,14 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
         AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider=ANY($3::text[]))
           OR EXISTS (SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
             WHERE ms.collection_source_id=cs.id AND m.enabled AND m.automatic_authorized
-              AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)))
+              AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
+              AND (NOT COALESCE((SELECT bp.batch_only FROM source_billing_price bp WHERE bp.provider=cs.primary_provider),false)
+                OR EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
+                  WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=cs.primary_provider
+                    AND COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id),0)+bp.fixed_upper<=pb.limit_usd)
+                OR NOT EXISTS (SELECT 1 FROM source_collection_job prev
+                  WHERE prev.collection_source_id=cs.id AND prev.purpose='scheduled' AND prev.status='cancelled'
+                    AND prev.created_at>=m.updated_at))))
         AND NOT EXISTS (SELECT 1 FROM source_collection_job j WHERE j.collection_source_id=cs.id
           AND j.status IN ('queued','retrying','running') AND j.operation<>'hydrate')
       ORDER BY cs.next_due_at,cs.id LIMIT 32 FOR UPDATE OF cs SKIP LOCKED

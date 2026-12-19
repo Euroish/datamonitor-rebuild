@@ -39,7 +39,8 @@ function micros(value: string) {
 }
 
 export function affordableSelections(target: string, body: ResearchPlanPreviewRequest, spend: SpendWindow,
-  capacity: Awaited<ReturnType<typeof kaixCapacity>>, personal: number | null, postCap: number, depthCap: number) {
+  capacity: Awaited<ReturnType<typeof kaixCapacity>>, personal: number | null, postCap: number, depthCap: number,
+  targetMeta?: { pinnedSort?: boolean; hasCommunityQuery?: boolean }) {
   const alternatives: CollectionQuote["alternatives"] = [];
   const depth = Math.min(body.maxCommentsPerPost ?? 15, depthCap);
   function fit(threads: boolean, upper: number) {
@@ -48,7 +49,9 @@ export function affordableSelections(target: string, body: ResearchPlanPreviewRe
       const n = Math.floor((low + upper) / 2);
       const selection = threads ? { limit: body.limit, includeComments: true, maxCommentPosts: n, maxCommentsPerPost: depth }
         : { limit: n, includeComments: false };
-      const { requests, systemResources, personalResources } = kaixCollectionBudget(target, selection.limit, selection);
+      const { requests, systemResources, personalResources } = kaixCollectionBudget(target, selection.limit, {
+        from: body.from, to: body.to, queryHints: body.queryHints, ...targetMeta, ...selection,
+      });
       const cost = micros(spend.fixed) * BigInt(requests) + micros(spend.resource) * BigInt(systemResources);
       if (requests > (capacity.requests ?? Infinity) || systemResources > (capacity.resources ?? Infinity) ||
           personalResources > (personal ?? Infinity) || cost > micros(spend.accountRemaining)) {

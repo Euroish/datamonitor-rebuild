@@ -191,7 +191,7 @@ export const SourceSchedule = Type.Object({
   initialLookbackHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 48 })),
   maxCatchupHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 48 })),
   pageSize: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
-  maxPages: Type.Optional(Type.Integer({ minimum: 1, maximum: 5 })),
+  maxPages: Type.Optional(Type.Integer({ minimum: 1, maximum: 25 })),
 }, { additionalProperties: false });
 
 export const SourceInput = Type.Object(

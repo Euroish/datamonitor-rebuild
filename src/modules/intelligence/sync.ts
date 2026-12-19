@@ -105,7 +105,7 @@ export async function readMonitorSync(pool:Pool,actor:Actor,id:string,providers:
     if(run?.error) add(run.status==='queued'||run.status==='retrying'?'job_deferred':'last_run_failed',run.error,source.id);
   }
   await Promise.all([...costs].map(async([provider,cost])=>{
-    const admission=await purchaseAdmission(pool,provider,cost,{providers,batchId:provider==='kaix'?m.schedule_purchase_batch_id:null});
+    const admission=await purchaseAdmission(pool,provider,cost,{providers,batchId:['kaix','red_crawler'].includes(provider)?m.schedule_purchase_batch_id:null});
     if(admission.blocker) {
       const message=admission.blocker;
       const code=message.includes('approved purchase batch')?'purchase_authorization_required'

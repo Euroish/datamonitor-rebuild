@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from 'pg';
-import { providerCredentialVendor } from './provider-registry';
+import { isApifyProvider, providerCredentialVendor } from './provider-registry';
 import type { ContentProvider } from '../../connectors/shared/content-provider.interface';
 import type { Actor } from '../../../packages/contracts/src/access';
 import { fail } from '../../shared/errors';
@@ -35,8 +35,8 @@ export async function purchaseAdmission(db: Pool | PoolClient, provider: string,
   if (!budget.available) return { quote: null, spend, blocker: `Provider ${provider} account spend budget is exhausted (including unsettled reservations)` };
   const quote: Quote = { account, unit: price.unit, maximum: price.maximum };
   if (options.batchId || options.quoteNewBatch) {
-    if (provider !== 'kaix' || price.unit !== 'USD' || !price.actor_charge_maximum) {
-      return { quote: null, blocker: 'Purchase batch requires a Kaix USD tariff with a platform fee allowance and positive Actor cap' };
+    if (!isApifyProvider(provider, options.providers) || price.unit !== 'USD' || !price.actor_charge_maximum) {
+      return { quote: null, blocker: 'Purchase batch requires an Apify USD tariff with a platform fee allowance and positive Actor cap' };
     }
     if (!options.batchId) return { quote: { ...quote, actorChargeMaximum: price.actor_charge_maximum }, blocker: null, spend };
     const { rows: [batch] } = await db.query<{ limit_usd: string }>(`SELECT limit_usd FROM source_purchase_batch

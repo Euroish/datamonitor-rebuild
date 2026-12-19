@@ -50,7 +50,7 @@ export async function main() {
     const automaticCollectionEnabled = process.env.SOURCE_AUTOMATIC_COLLECTION_ENABLED === "true";
     const automaticSourceIds = (process.env.SOURCE_AUTOMATIC_SOURCE_IDS ?? "").split(",").map(id => id.trim()).filter(Boolean);
     // Current automatic comment hydration uses paid Reddit providers.
-    const monitors = startMonitorRefreshWorker(pool, providers, onError, false);
+    const monitors = startMonitorRefreshWorker(pool, providers, onError, automaticCollectionEnabled);
     started.push(() => monitors.stop());
     const collection = startWorker(pool, providers, onError, {
       cpuExecutor: cpu,

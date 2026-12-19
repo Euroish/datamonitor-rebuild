@@ -72,7 +72,8 @@ export class ApifyClient {
       ) });
       const url = new URL(start ? `https://api.apify.com/v2/acts/${actor}/runs` : `https://api.apify.com/v2/actor-runs/${oldId}`);
       if (start) url.search = new URLSearchParams({ ...(build ? { build } : {}),
-        ...(actor === "kaix~reddit-scraper" && typeof saved?.maxTotalChargeUsd === "string" ? { maxTotalChargeUsd: saved.maxTotalChargeUsd } : {}),
+        ...((actor === "kaix~reddit-scraper" || actor.startsWith("red_crawler~")) && typeof saved?.maxTotalChargeUsd === "string"
+          ? { maxTotalChargeUsd: saved.maxTotalChargeUsd } : {}),
         waitForFinish: "0", restartOnError: "false" }).toString();
       const response = await this.json(url, start ? { method: "POST", body: JSON.stringify(input) } : {},
         signal, start ? 65_000 : 20_000, start);
@@ -85,9 +86,13 @@ export class ApifyClient {
     if (!runId || !datasetId || !/^[A-Za-z0-9]{1,64}$/.test(runId) || !/^[A-Za-z0-9]{1,64}$/.test(datasetId) ||
         (typeof oldId === "string" && oldId !== runId) || (saved?.datasetId && saved.datasetId !== datasetId))
       throw new ContentProviderError("Invalid Apify run receipt; inspect provider console", false);
+    const rawUsage = run?.usageTotalUsd ?? saved?.usageTotalUsd;
+    const usageTotalUsd = typeof rawUsage === "number" && Number.isFinite(rawUsage) && rawUsage >= 0
+      ? rawUsage : undefined;
     const actualBuild = {
       ...(typeof run?.buildId === "string" ? { runBuildId: run.buildId } : {}),
       ...(typeof run?.buildNumber === "string" ? { runBuildNumber: run.buildNumber } : {}),
+      ...(usageTotalUsd !== undefined ? { usageTotalUsd } : {}),
     };
     const status = String(run?.status);
     if (!hasTerminalReceipt) await execution.saveState({ phase: "running", runId, datasetId, remoteStatus: status, ...actualBuild });

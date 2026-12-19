@@ -5,6 +5,7 @@ import { buildApp } from "../../apps/api/src/app";
 import { bootstrapOwner, createSession } from "../../src/modules/access/sql";
 import { pruneCollectionJobs, startWorker, workOnce } from "../../src/modules/collection/dispatch";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
+import { twitterApis } from "../../src/connectors/x/twitterapis";
 import { scheduleDueSourcesOnce } from "../../src/modules/collection/schedule";
 import { authorizeScheduledSourceDispatch } from "../../src/modules/intelligence/index";
 import { webSource } from "../../src/connectors/web/sources";
@@ -83,31 +84,31 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   assert.equal(quota.effectivePolicy.dailyResources, null);
   const large = { ...plan, limit: 10000, includeComments: true, maxCommentPosts: 500, maxCommentsPerPost: 50 };
   const quote = (await app.inject({ method: "POST", url: path+"preview", headers, payload: large })).json();
-  assert.deepEqual(quote.purchase, { unit: "USD", maximum: "26.250000", approval: "batch", sourceRevision: revision });
-  assert.deepEqual(quote.estimate.commentSample, { threads: 500, perThread: 50, requests: 20 });
-  await db.pool.query("UPDATE source_billing_account SET daily_limit=3.75 WHERE account='apify'");
+  assert.deepEqual(quote.purchase, { unit: "USD", maximum: "18.750000", approval: "batch", sourceRevision: revision });
+  assert.deepEqual(quote.estimate.commentSample, { threads: 500, perThread: 50, requests: 13 });
+  await db.pool.query("UPDATE source_billing_account SET daily_limit=5.00 WHERE account='apify'");
   const reduced = (await app.inject({ method:"POST",url:path+"preview",headers,payload:large })).json();
   assert.equal(reduced.executable, false);
   assert.equal(reduced.limits.pendingReserved,"1.250000");
   assert.equal(reduced.blockersByStage[0].code,"account_capacity");
-  assert.deepEqual(reduced.alternatives.map((a:{requests:number;maxCommentPosts?:number})=>[a.requests,a.maxCommentPosts]), [[2,25],[1,undefined]]);
+  assert.deepEqual(reduced.alternatives.map((a:{requests:number;maxCommentPosts?:number})=>[a.requests,a.maxCommentPosts]), [[3,40],[2,undefined]]);
   await db.pool.query("UPDATE source_billing_account SET daily_limit=10000 WHERE account='apify'");
   const batchKey = randomUUID();
   const submit = (maximumStarts: number) => app.inject({ method: "POST", url: path+"approve-once",
     headers: { ...headers, "idempotency-key": batchKey },
     payload: { ...large, quoteId:quote.quoteId, maximumStarts, maximumUsd: quote.purchase.maximum, sourceRevision: revision } });
-  assert.equal((await submit(20)).statusCode, 409);
-  const accepted = await submit(21);
+  assert.equal((await submit(14)).statusCode, 409);
+  const accepted = await submit(15);
   assert.equal(accepted.statusCode, 200, accepted.body);
-  assert.equal((await submit(21)).json().jobId, accepted.json().jobId);
+  assert.equal((await submit(15)).json().jobId, accepted.json().jobId);
   assert.deepEqual((await db.pool.query(`SELECT j.max_pages,b.limit_usd FROM source_collection_job j
     JOIN source_purchase_batch b ON b.id=j.purchase_batch_id WHERE j.id=$1`, [accepted.json().jobId])).rows,
-    [{ max_pages: 21, limit_usd: "26.250000" }]);
+    [{ max_pages: 15, limit_usd: "18.750000" }]);
 
   const id = accepted.json().jobId;
   const recent = async () => (await app.inject({url:"/v1/source-jobs/recent?jobId="+id,headers})).json().jobs[0];
   assert.equal((await recent()).canPause,true);
-  await db.pool.query("UPDATE source_billing_account SET daily_limit=3.75 WHERE account='apify'");
+  await db.pool.query("UPDATE source_billing_account SET daily_limit=5.00 WHERE account='apify'");
   const tick = async () => {
     await db.pool.query("UPDATE source_collection_job SET next_run_at=now() WHERE id=$1", [id]);
     assert.equal(await workOnce(db.pool, [kaix]), true);
@@ -116,9 +117,9 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   assert.equal((await action("pause")).statusCode,200);
   assert.equal(await workOnce(db.pool,[kaix]),false);
   assert.equal((await action("resume")).statusCode,200);
-  await tick(); await tick(); await tick(); await tick(); await tick();
+  await tick(); await tick(); await tick(); await tick(); await tick(); await tick(); await tick();
   const stopped = await recent();
-  assert.deepEqual([stopped.resumeAction, stopped.completedGroups, stopped.remainingThreads],["reconcile",1,25]);
+  assert.deepEqual([stopped.resumeAction, stopped.completedGroups, stopped.remainingThreads],["reconcile",1,10]);
   const resume = (acknowledgePotentialCharge: boolean) => app.inject({ method: "POST", url: "/v1/source-jobs/"+id+"/continue",
     headers, payload: { acknowledgePotentialCharge } });
   assert.equal((await resume(true)).statusCode, 409);
@@ -132,12 +133,12 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   assert.equal(row.status, "succeeded");
   assert.equal(row.result_summary.stopReason, "bounded_sample");
   assert.equal(row.provider_state.completedRuns[0].runId, "sampleRun2");
-  assert.equal(caps.length, 4);
-  assert.deepEqual(groups.map(g=>g.length),[25,25]);
+  assert.equal(caps.length, 5);
+  assert.deepEqual(groups.map(g=>g.length),[40,10]);
   assert.equal(new Set(groups.flat()).size,50);
   await db.pool.query("UPDATE source_purchase_receipt SET actual=0.2,settlement_reference='invoice2' WHERE job_id=$1 AND actual IS NULL",[id]);
   const receipt = (await app.inject({url:"/v1/source-jobs/recent?jobId="+id,headers})).json().jobs[0];
-  assert.deepEqual(receipt.costPerInsertedEligibleText,{unit:"USD",amount:"0.0080000000"});
+  assert.deepEqual(receipt.costPerInsertedEligibleText,{unit:"USD",amount:"0.0100000000"});
 
   const keySession = await createSession(db.pool, admin.id, "machine", ["collect"], [sourceId], 1);
   await db.pool.query("INSERT INTO source_purchase_batch VALUES ($1,'kaix',2.50)", [keySession.id]);
@@ -153,10 +154,10 @@ test("owner approves one private Kaix community run with a fixed ceiling and an 
   };
   await db.pool.query("UPDATE app_session SET scopes='{read}' WHERE id=$1",[keySession.id]);
   await schedule();
-  assert.equal(caps.length,4);
+  assert.equal(caps.length,5);
   await db.pool.query("UPDATE app_session SET scopes='{collect}' WHERE id=$1",[keySession.id]);
   await schedule();
-  assert.equal(caps.length,5);
+  assert.equal(caps.length,6);
   assert.equal((await db.pool.query(`SELECT 1 FROM source_purchase_receipt r JOIN source_collection_job j ON j.id=r.job_id
     JOIN intel_monitor_source ms ON ms.collection_source_id=j.collection_source_id JOIN intel_monitor m ON m.id=ms.monitor_id
     WHERE j.purpose='scheduled' AND r.purchase_batch_id=$1 AND j.purchase_batch_id=$1 AND m.next_due_at>now()`,[keySession.id])).rowCount,1);
@@ -1431,4 +1432,116 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
     assert.equal(await tick(), false);
     assert.equal(starts.length - before, 1);
   });
+});
+
+test("PG16 auto-settles Kaix usageTotalUsd and X fixed receipts, retries X 503 pre-start, reconciles X unknown, and gates batch_only schedules", async (t) => {
+  const db = await testDatabase();
+  await bootstrapOwner(db.pool, "fixture-password-123", "owner@auto-settle.test");
+  await db.pool.query(`
+    UPDATE source_provider_budget SET enabled=true, daily_requests=100, monthly_requests=1000, minimum_interval_ms=0 WHERE provider IN ('kaix','twitterapis');
+    UPDATE source_billing_price SET fixed_upper=1.25, platform_overhead_upper=0.25, batch_only=true WHERE provider='kaix';
+    UPDATE source_billing_price SET fixed_upper=0.0008, resource_upper=0, batch_only=false WHERE provider='twitterapis';
+  `);
+
+  const kaix = new KaixContentConnector({ networkEnabled: true, apiToken: "synthetic-token" }, async (_url, init) => {
+    if (init?.method === "POST") {
+      return Response.json({ data: { id: "autoRun1", defaultDatasetId: "autoDs1", status: "SUCCEEDED", usageTotalUsd: 0.0725 } });
+    }
+    return Response.json([{ type: "post", id: "settled1", subreddit: "space", createdUtc: Date.now() / 1000 - 300, title: "Settled post", numComments: 0 }]);
+  });
+
+  let xCall = 0;
+  let forceAmbiguous500 = false;
+  const x = twitterApis({ SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "fixture" }, async () => {
+    xCall++;
+    if (forceAmbiguous500) return new Response("upstream crash", { status: 500 });
+    if (xCall === 1) return new Response("gateway unavailable", { status: 503, headers: { "retry-after": "1" } });
+    return Response.json({
+      tweets: [{ id: "1900000000000000123", text: "resilient x post", created_at: new Date(Date.now() - 300_000).toISOString(), author: { username: "alice" } }],
+      has_more: false,
+    });
+  });
+
+  const providers = [kaix, x];
+  const app = await buildApp({ pool: db.pool, sessionSecret: "auto-settle-secret-".repeat(3), origin, secureCookies: false, providers });
+  t.after(() => app.close());
+  t.after(db.close);
+
+  const login = await app.inject({ method: "POST", url: "/v1/auth/login", headers: { origin }, payload: { email: "owner@auto-settle.test", password: "fixture-password-123" } });
+  const headers = { origin, cookie: login.headers["set-cookie"]!.toString().split(";")[0] };
+  const ownerId = (await db.pool.query<{ id: string }>("SELECT id FROM app_user WHERE email='owner@auto-settle.test'")).rows[0]!.id;
+
+  // 1. Schedule gate: batch_only Kaix monitor without schedule_purchase_batch_id records 1 diagnostic cancel then stops spinning
+  const kaixSrcRes = await app.inject({
+    method: "POST", url: "/v1/sources", headers,
+    payload: { platform: "reddit", primaryProvider: "kaix", deliveryMode: "pull", contentKind: "post", label: "r/space", target: { type: "community", community: "space" } },
+  });
+  assert.equal(kaixSrcRes.statusCode, 200, kaixSrcRes.body);
+  const kaixSrc = kaixSrcRes.json().source;
+  const monId = randomUUID();
+  await db.pool.query(
+    "INSERT INTO intel_monitor(id,owner_user_id,automatic_authorized,enabled,kind,name,next_due_at) VALUES ($1,$2,true,true,'community_bundle','Gated',now())",
+    [monId, ownerId],
+  );
+  await db.pool.query(
+    "INSERT INTO intel_monitor_source(monitor_id,collection_source_id,authorization_scope) VALUES ($1,$2,jsonb_build_object('target',$3::jsonb,'provider','kaix'))",
+    [monId, kaixSrc.id, JSON.stringify(kaixSrc.target)],
+  );
+  await db.pool.query(`UPDATE collection_source SET schedule='{"enabled":true,"maxPages":1}', next_due_at=now() WHERE id=$1`, [kaixSrc.id]);
+  assert.equal((await scheduleDueSourcesOnce(db.pool, providers, [])).enqueuedCount, 1);
+  assert.equal(await workOnce(db.pool, providers, undefined, undefined, { automaticCollectionEnabled: true, automaticSourceIds: [], authorizeScheduledSourceDispatch }), true);
+  await db.pool.query("UPDATE collection_source SET next_due_at=now() WHERE id=$1", [kaixSrc.id]);
+  assert.equal((await scheduleDueSourcesOnce(db.pool, providers, [])).enqueuedCount, 0, "batch_only monitor without purchase batch must not spin repeated cancelled jobs");
+
+  // Authorize $5.00 batch -> now scheduleDueSourcesOnce enqueues and auto-settles $0.0725 instead of holding $1.25!
+  await db.pool.query("INSERT INTO source_purchase_batch(id,provider,limit_usd) VALUES ($1,'kaix',5.00)", [monId]);
+  await db.pool.query("UPDATE intel_monitor SET schedule_purchase_batch_id=$1, updated_at=now() WHERE id=$1", [monId]);
+  assert.equal((await scheduleDueSourcesOnce(db.pool, providers, [])).enqueuedCount, 1);
+  assert.equal(await workOnce(db.pool, providers, undefined, undefined, { automaticCollectionEnabled: true, automaticSourceIds: [], authorizeScheduledSourceDispatch }), true);
+  await db.pool.query("UPDATE source_collection_job SET next_run_at=now() WHERE collection_source_id=$1", [kaixSrc.id]);
+  assert.equal(await workOnce(db.pool, providers, undefined, undefined, { automaticCollectionEnabled: true, automaticSourceIds: [], authorizeScheduledSourceDispatch }), true);
+  const kaixReceipt = (await db.pool.query("SELECT actual::text, settlement_reference FROM source_purchase_receipt WHERE provider='kaix'")).rows[0];
+  assert.deepEqual(kaixReceipt, { actual: "0.072500", settlement_reference: "apify:run:autoRun1:usageTotalUsd" });
+
+  // 2. X 503 pre-start gateway rejection settles 0, retries automatically, and HTTP 200 settles fixed tariff
+  const xSrcRes = await app.inject({
+    method: "POST", url: "/v1/sources", headers,
+    payload: { platform: "x", primaryProvider: "twitterapis", deliveryMode: "pull", contentKind: "post", label: "X resilient", target: { type: "search", query: "resilient" } },
+  });
+  assert.equal(xSrcRes.statusCode, 200, xSrcRes.body);
+  const xSrc = xSrcRes.json().source;
+  const xCollect = await app.inject({
+    method: "POST", url: `/v1/sources/${xSrc.id}/collect`,
+    headers: { ...headers, "idempotency-key": randomUUID() },
+    payload: { from: new Date(Date.now() - 3600_000).toISOString(), to: new Date().toISOString(), limit: 20 },
+  });
+  assert.equal(xCollect.statusCode, 200, xCollect.body);
+  const xJobId = xCollect.json().jobId as string;
+  assert.equal(await workOnce(db.pool, providers), true); // 503 -> retrying (not unknown!)
+  const after503 = (await db.pool.query("SELECT status, provider_state FROM source_collection_job WHERE id=$1", [xJobId])).rows[0];
+  assert.equal(after503.status, "retrying");
+  await db.pool.query("UPDATE source_collection_job SET next_run_at=now() WHERE id=$1", [xJobId]);
+  assert.equal(await workOnce(db.pool, providers), true); // 200 OK -> succeeded & receipt settled!
+  const xReceipts = (await db.pool.query("SELECT actual::text, settlement_reference FROM source_purchase_receipt WHERE job_id=$1 ORDER BY settlement_reference", [xJobId])).rows;
+  assert.deepEqual(xReceipts, [
+    { actual: "0.000000", settlement_reference: "confirmed-prestart-rejection" },
+    { actual: "0.000800", settlement_reference: "http-200-fixed-tariff" },
+  ]);
+
+  // 3. Ambiguous X 500 enters unknown (INV-003) and is reconcilable via /v1/source-jobs/:id/reconcile to unblock the source
+  forceAmbiguous500 = true;
+  const xAmb = await app.inject({
+    method: "POST", url: `/v1/sources/${xSrc.id}/collect`,
+    headers: { ...headers, "idempotency-key": randomUUID() },
+    payload: { from: new Date(Date.now() - 7200_000).toISOString(), to: new Date().toISOString(), limit: 20 },
+  });
+  const xAmbId = xAmb.json().jobId as string;
+  assert.equal(await workOnce(db.pool, providers), true);
+  assert.equal((await db.pool.query("SELECT automatic_collection_blocked FROM collection_source WHERE id=$1", [xSrc.id])).rows[0].automatic_collection_blocked, true);
+  const rec = await app.inject({
+    method: "POST", url: `/v1/source-jobs/${xAmbId}/reconcile`, headers,
+    payload: { confirmedRemoteRunAbsent: true },
+  });
+  assert.equal(rec.statusCode, 200, rec.body);
+  assert.equal((await db.pool.query("SELECT automatic_collection_blocked FROM collection_source WHERE id=$1", [xSrc.id])).rows[0].automatic_collection_blocked, false);
 });

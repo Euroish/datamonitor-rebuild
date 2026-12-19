@@ -1,4 +1,10 @@
-import { type CollectionOptions, kaixCollectionBudget, providerResourceReservation, viewerCollectionDemand } from "../../../packages/contracts/src/collection-budget";
+import {
+  type CollectionOptions,
+  kaixCollectionBudget,
+  providerResourceReservation,
+  viewerCollectionDemand,
+  xReplyHydrationBudget,
+} from "../../../packages/contracts/src/collection-budget";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 
 export function collectionDemand(
@@ -11,7 +17,10 @@ export function collectionDemand(
     : providerName === "scrapebadger" ? Math.min(input.limit, 100)
     : input.limit;
   const kaix = providerName === "kaix" ? kaixCollectionBudget(targetType, input.limit, input) : undefined;
-  const maxPages = kaix?.requests ?? Math.ceil(input.limit / pageSize);
+  const xReply = providerName === "twitterapis" && (targetType === "search" || targetType === "account")
+    ? xReplyHydrationBudget(input.limit, input)
+    : undefined;
+  const maxPages = kaix?.requests ?? (Math.ceil(input.limit / pageSize) + (xReply?.replyPages ?? 0));
   const systemResources = kaix && kaix.requests > 1 ? kaix.systemResources : maxPages * (provider
     ? providerResourceReservation({ provider: providerName, targetType, pageSize,
         includeComments: input.includeComments, maxCommentsPerPost: input.maxCommentsPerPost,
@@ -20,7 +29,11 @@ export function collectionDemand(
   const commentSample = kaix?.hydratePosts ? {
     threads: kaix.hydratePosts,
     perThread: input.maxCommentsPerPost ?? 15,
-    requests: kaix.requests - kaix.fanoutPages - 1,
+    requests: kaix.requests - kaix.fanoutPages - kaix.sweepPasses,
+  } : xReply?.threads ? {
+    threads: xReply.threads,
+    perThread: Math.min(input.maxCommentsPerPost ?? 10, 40),
+    requests: xReply.replyPages,
   } : undefined;
   return { pageSize, maxPages, requests: maxPages, systemResources, commentSample,
     personalResources: viewerCollectionDemand(providerName, targetType, input.limit, input).resources };
