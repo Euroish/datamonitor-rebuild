@@ -40,12 +40,12 @@ export function ReportResults({
   const [selectedNode, setSelectedNode] = useState<{ nodeId: string; label: string } | null>(null);
 
   const q = useQuery({
-    queryKey: ["report-result", id, resultId, authGeneration],
+    queryKey: ["report-result", id, moduleId, resultId, authGeneration],
     staleTime: Infinity,
     retry: false,
     queryFn: async ({ signal }) =>
       (
-        await apiRequest<Result>(`/analytics/runs/${id}/results/${resultId}`, {
+        await apiRequest<Result>(`/analytics/runs/${id}/results?module=${encodeURIComponent(moduleId)}`, {
           authGeneration,
           signal,
         })
