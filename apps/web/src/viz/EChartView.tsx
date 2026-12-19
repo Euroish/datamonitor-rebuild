@@ -1,9 +1,21 @@
-import { BarChart, LineChart } from "echarts/charts";
 import {
+  BarChart,
+  BoxplotChart,
+  CustomChart,
+  HeatmapChart,
+  LineChart,
+  ScatterChart,
+} from "echarts/charts";
+import {
+  BrushComponent,
   DataZoomComponent,
   GridComponent,
+  LegendComponent,
   MarkAreaComponent,
+  MarkLineComponent,
+  MarkPointComponent,
   TooltipComponent,
+  VisualMapComponent,
 } from "echarts/components";
 import * as echarts from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
@@ -13,10 +25,19 @@ import type { EChartsCoreOption } from "echarts/core";
 echarts.use([
   LineChart,
   BarChart,
+  HeatmapChart,
+  ScatterChart,
+  BoxplotChart,
+  CustomChart,
   DataZoomComponent,
   GridComponent,
   TooltipComponent,
+  LegendComponent,
   MarkAreaComponent,
+  MarkLineComponent,
+  MarkPointComponent,
+  VisualMapComponent,
+  BrushComponent,
   CanvasRenderer,
 ]);
 
@@ -25,6 +46,7 @@ interface EChartClickEvent {
   nodeId?: string;
   name: string;
   seriesName?: string;
+  value?: unknown;
 }
 
 interface EChartViewProps {
@@ -33,15 +55,13 @@ interface EChartViewProps {
   preserveZoom?: boolean;
   onZoomChange?: (zoomed: boolean) => void;
   ariaLabel: string;
-  onHoverIndex?: (index:number|null)=>void;
+  onHoverIndex?: (index: number | null) => void;
   onPointClick?: (event: EChartClickEvent) => void;
 }
 
 /**
- * Modular ECharts Canvas wrapper (lazy-loaded off the Reading route).
- * - Uses ResizeObserver for fluid responsive reflow.
- * - Strictly calls chart.dispose() on unmount to prevent Canvas memory leaks.
- * - Zero network requests on hover; reads only already-loaded projection data.
+ * Modular ECharts 6.1 Canvas wrapper (lazy-loaded into `vendor-echarts`).
+ * Supports Line, Bar, Heatmap, Scatter, Boxplot, Custom Dumbbell/Gantt, VisualMap, and Brush.
  */
 export function EChartView({
   option,
@@ -73,26 +93,32 @@ export function EChartView({
       dataIndex?: number;
       name?: string;
       seriesName?: string;
+      value?: unknown;
     }) => {
       if (typeof params.dataIndex === "number") {
+        const record =
+          params.data && typeof params.data === "object"
+            ? (params.data as { nodeId?: string })
+            : null;
         clickHandlerRef.current?.({
           dataIndex: params.dataIndex,
-          nodeId: (params.data as { nodeId?: string } | null)?.nodeId,
+          nodeId: record?.nodeId,
           name: params.name ?? "",
           seriesName: params.seriesName,
+          value: params.value,
         });
       }
     };
     chart.on("click", handleClick);
-    chart.on("updateAxisPointer", event=>{
-      const {axesInfo} = event as {axesInfo?:{axisDim:string;value:number}[]};
-      hover.current?.(axesInfo?.find(a=>a.axisDim==="x")?.value ?? null);
+    chart.on("updateAxisPointer", (event) => {
+      const { axesInfo } = event as { axesInfo?: { axisDim: string; value: number }[] };
+      hover.current?.(axesInfo?.find((a) => a.axisDim === "x")?.value ?? null);
     });
-    chart.on("globalout",()=>hover.current?.(null));
+    chart.on("globalout", () => hover.current?.(null));
     chart.on("datazoom", () => {
       if (!zoomHandlerRef.current) return;
-      const zoom = chart.getOption().dataZoom as {start:number;end:number}[];
-      zoomHandlerRef.current(zoom.some(z => z.start > 0 || z.end < 100));
+      const zoom = chart.getOption().dataZoom as { start: number; end: number }[];
+      zoomHandlerRef.current(zoom.some((z) => z.start > 0 || z.end < 100));
     });
 
     const resizeObserver = new ResizeObserver(() => {

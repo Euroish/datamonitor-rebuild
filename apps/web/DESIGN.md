@@ -59,11 +59,11 @@
 
 | 组件 | 输入和交互 | 技术选择 |
 |---|---|---|
-| CommunityRail / PostLedger | 社区、原生分数、已收录回复、上游计数和覆盖。切排序保留选中帖 | 复用 TanStack Query 与 Table；普通帖子优先语义列表 |
-| ThreadTree / BranchGap | 父 ID、已展开分支、游标和缺口。左键回父级，右键展开，Enter 定位 | 保留层级语义。长树用 [TanStack Virtual](https://github.com/TanStack/virtual/blob/main/packages/virtual-core/src/index.ts) 测量变高行。焦点行和返回锚点保持挂载 |
-| AuthorSequence / MethodStep | 作者原帖、步骤、代码、引用、失败条件。每步可独立收藏 | 复用 React Router 地址状态、Base UI 弹层和原文组件。正文保留可选择文本 |
-| EvidenceRail / RevisionDiff | 节点、原文版本、当前授权。并排查看两版，撤权时移除内容 | TanStack Query 按主体、范围、版本隔离。页面切换取消过期读取 |
-| CoverageStrip / LinkedPlot | 时间桶、缺口、当前选择。大图与原文表共用时间选区 | 小趋势用 SVG。密集曲线、矩阵和刷选按需加载 ECharts。Canvas 同步提供表格 |
+| WorkspaceTerminalFrame | 左自选/目录栏、中多图分析画布、右可收起证据核对栏，`[` / `]` 快捷键切换，窄屏回退抽屉 | 基于 `react-resizable-panels` 持久化分栏比例，保证中央图表密度 |
+| CommunityRail / MarketScreenerTable | 社区标的、微火花线、较前窗 Δ%、可读评论、独立作者、头部集中度与供给状态 | 复用 TanStack Table v9 与 TanStack Virtual 支撑高密度全市场筛查 |
+| TvMultiPaneChart / MicroSparkline | 主指标曲线、前窗虚线基线、异常/已读针标、副图柱状量能、时间刷选与底部覆盖条 | 基于 TradingView `lightweight-charts` v5 Canvas 双面板同步十字线，列表行用无状态 SVG 火花线 |
+| EvidenceRail / ProvenanceBadge | 图表选区引用、SHA-256 命中高亮、正反例切分、行内展开讨论串与一键排除极值重算 | 中央画布零原文堆砌，统一由虚拟化右侧证据栏按需读取与核验 |
+| Structural Charts (`viz/charts/*`) | 水平完整标签排行、头部贡献瀑布、日分位数带、零轴立场与情绪震荡、极性热力矩阵、哑铃图与来源覆盖甘特 | 按需懒加载 ECharts 6，所有 Canvas 图提供可键盘访问的数据明细与选区联动 |
 
 界面用路由表达可分享选择，用组件状态表达临时悬停。共享链接只保留获准对象的标识，打开时重新验权。私有检索词与正文留在受控状态中。
 

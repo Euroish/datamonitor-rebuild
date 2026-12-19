@@ -1,15 +1,11 @@
 import { useState } from "react";
-import {
-  useInfiniteQuery,
-  useMutation,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { Link } from "react-router";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { KAIX_COMMENT_BATCH_SIZE } from "@contracts/collection-budget";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { apiRequest } from "@/api/client";
-import type { ContentListResponse } from "@/api/contracts";
 import { Button } from "@/ui/Button";
+import { ProvenanceBadge } from "@/ui/EvidenceRail";
+import { BatchEvidenceDrawer, CollectionStageFunnel } from "./CollectionAnalyticsWidgets";
 import { type Job, windowYield } from "./collectionModel";
 
 const gaps: Record<string, string> = {
@@ -44,58 +40,6 @@ const stops: Record<string, string> = {
 };
 const utc = (date: string | null) =>
   date ? new Date(date).toISOString().slice(0, 19).replace("T", " ") : "—";
-function BatchEvidence({ batchId }: { batchId: string }) {
-  const { authGeneration } = useAuthSession();
-  const q = useInfiniteQuery({
-    queryKey: ["batch-evidence", authGeneration, batchId],
-    initialPageParam: null as string | null,
-    queryFn: async ({ pageParam, signal }) =>
-      (
-        await apiRequest<ContentListResponse>("/content", {
-          query: {
-            batchIds: batchId,
-            availableOnly: true,
-            limit: 20,
-            cursor: pageParam,
-          },
-          signal,
-          authGeneration,
-        })
-      ).data,
-    getNextPageParam: (page) => page.nextCursor,
-    retry: false,
-  });
-  return (
-    <div className="space-y-2">
-      {q.isPending && "正在读取本批原文…"}
-      {q.isError && (
-        <button onClick={() => void q.refetch()}>原文读取失败 · 重试</button>
-      )}
-      {q.data?.pages[0]?.items.length === 0 && "本批暂无可读原文"}
-      {q.data?.pages
-        .flatMap((p) => p.items)
-        .map((item) => (
-          <Link
-            key={item.id}
-            className="block truncate underline"
-            to={"/read?item=" + item.id}
-          >
-            {item.publishedAt?.slice(0, 10)} ·{" "}
-            {item.title || item.text || "查看原文"}
-          </Link>
-        ))}
-      {q.hasNextPage && (
-        <Button
-          disabled={q.isFetchingNextPage}
-          onClick={() => void q.fetchNextPage()}
-        >
-          更多原文
-        </Button>
-      )}
-    </div>
-  );
-}
-
 export function Receipt({ job: j }: { job: Job }) {
   const { authGeneration } = useAuthSession();
   const client = useQueryClient();
@@ -145,6 +89,7 @@ export function Receipt({ job: j }: { job: Job }) {
           {Math.ceil(remaining / KAIX_COMMENT_BATCH_SIZE)} 组（{remaining} 串）
         </p>
       ) : null}
+      <CollectionStageFunnel job={j} />
       <details>
         <summary className="cursor-pointer underline">
           核对范围、费用与分组回执
@@ -203,15 +148,15 @@ export function Receipt({ job: j }: { job: Job }) {
         {!j.stages && <p>缺少分组记录，以上为整批汇总。</p>}
       </details>
       {j.batchId && (
-        <button
-          className="underline"
-          aria-expanded={read}
-          onClick={() => setRead(!read)}
-        >
-          {read ? "收起" : "查看"}本批可读原文
-        </button>
+        <>
+          <ProvenanceBadge
+            count={j.recordsInserted + j.recordsUpdated}
+            summary="在证据栏核对本批可读原文"
+            onClick={() => setRead(true)}
+          />
+          <BatchEvidenceDrawer batchId={j.batchId} open={read} onClose={() => setRead(false)} />
+        </>
       )}
-      {j.batchId && read && <BatchEvidence batchId={j.batchId} />}
       {j.resumeAction === "reconcile" && <p>等待对账 · 保留已收录内容</p>}
       {j.canPause && (
         <Button

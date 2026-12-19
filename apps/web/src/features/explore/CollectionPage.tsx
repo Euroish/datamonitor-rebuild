@@ -17,6 +17,9 @@ import { collectionBatchLimit, KAIX_COMMENT_BATCH_SIZE, KAIX_COMMENT_POST_CAP, K
 import { apiRequest, ApiError } from "@/api/client";
 import { pricePlan, startExploration, canExplore, QuoteChanged, QuoteActions } from "./CollectionQuote";
 import { Receipt } from "./CollectionReceipt";
+import { CollectionOverviewGantt, CollectionQuotaStrip } from "./CollectionAnalyticsWidgets";
+import { CoverageGanttStrip } from "@/viz/charts/CoverageGanttStrip";
+import { buildCalendarDays } from "@/viz/models/chartModels";
 import type {
   ResearchPlanPreviewRequest as Plan,
 } from "@/api/contracts";
@@ -129,28 +132,26 @@ function Coverage({ source }: { source: CollectionSource }) {
   const job = data.scheduled[0];
   const totals = data.daily.reduce<[number, number, number]>((sum, d) =>
     [sum[0] + d.posts, sum[1] + d.comments, sum[2] + d.articles], [0, 0, 0]);
+  const calDays = buildCalendarDays(data.from, data.to);
   return (
-    <div>
+    <div className="space-y-2.5">
       <div className="cl-filters">
         {["7", "30", "90"].map(n => (
           <button type="button" key={n} aria-pressed={days === n} onClick={() => setDays(n)}>{n} 天</button>
         ))}
       </div>
-      <details>
-        <summary className="cursor-pointer py-2">
-          {data.daily.length} 天有收录 · {totals[0]} 帖 / {totals[1]} 评论 / {totals[2]} 文章
-        </summary>
-        <p>按本来源首次发现日统计可见内容（UTC，含今天）</p>
-        <div className="max-h-48 overflow-y-auto">
-          {Array.from({ length: Number(days) }, (_, i) => {
-            const date = new Date(Date.parse(data.to) - i * 86400000).toISOString().slice(0, 10);
-            const row = data.daily.find(d => d.day === date);
-            return <p key={date} className="tabular-nums">{date} · {row
-              ? row.posts + " 帖 / " + row.comments + " 评论 / " + row.articles + " 文章"
-              : "无可见新增"}</p>;
-          })}
-        </div>
-      </details>
+      <CoverageGanttStrip
+        title={`${data.daily.length} 天有收录 · ${totals[0]} 帖 / ${totals[1]} 评论 / ${totals[2]} 文章`}
+        subtitle="UTC 自然日收录热力切片"
+        calendarDays={calDays}
+        rows={[{
+          sourceId: source.id,
+          label: source.label,
+          statusLabel: source.schedule?.enabled ? "定时" : "手动",
+          isHealthy: !source.automaticCollectionBlocked,
+          days: data.daily,
+        }]}
+      />
       {data.progress.map(p => <p key={p.lane}>
         {{scheduled:"定时更新",discovery:"帖子发现",comments:"补评论",metrics:"互动更新"}[p.lane]}
         {" · 最近成功 "}{p.lastSuccessAt ? dateLabel(p.lastSuccessAt) : "暂无"}
@@ -715,25 +716,13 @@ function useAllowance() {
   });
 }
 
-export function ScopeCollection({ target, term, range, comments, onJob, onClose }: {
-  target: "community" | "search"; term: string; range: { from: string; to: string };
-  comments: boolean; onJob: (id: string) => void; onClose: () => void;
-}) {
-  const allowance = useAllowance();
-  return <Drawer open title="补采 Reddit 讨论" onOpenChange={open => { if (!open) onClose(); }}>
-    <p className="text-sm">按下方目标与时段取数，提交的内容按当前分析条件筛选。报价后由你确认。</p>
-    {allowance.isError ? <Trouble error={allowance.error}/> : !allowance.data ? <p role="status">正在读取额度…</p> :
-      <PlanForm fixed={{ ...range, comments, target }} initialSite="reddit" term={term} days={7}
-        allowance={allowance.data} onBack={onClose} onJob={onJob}/>}
-  </Drawer>;
-}
-
 function Sources({ onJob }: { onJob: (id: string) => void }) {
   const { authGeneration } = useAuthSession();
   const { state } = useLocation();
   const [term, setTerm] = useState<string>(state?.term ?? "");
   const [filter, setFilter] = useState<string>(state?.platform ?? "");
   const [monitorOnly, setMonitorOnly] = useState(Boolean(state?.sourceIds));
+  const [gapFixed, setGapFixed] = useState<{ from: string; to: string; comments: boolean; target: "community" | "search" } | undefined>();
   const [selected, select] = useState<string | undefined>(
     state?.sourceIds?.length === 1 ? state.sourceIds[0] :
       state?.term && state?.platform !== "web" ? "new" : undefined,
@@ -801,7 +790,26 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
       ? undefined
       : (available.find((s) => s.id === selected) ?? available[0]);
   return (
-    <div className="cl-grid" data-detail={!!selected}>
+    <>
+      <CollectionQuotaStrip allowance={allowance.data} />
+      <CollectionOverviewGantt
+        sources={available}
+        onSelectSource={(sid) => {
+          setGapFixed(undefined);
+          select(sid);
+        }}
+        onSelectGap={({ sourceId, day }) => {
+          const targetSrc = sources.data.find((x) => x.id === sourceId);
+          select(sourceId);
+          setGapFixed({
+            from: `${day}T00:00:00.000Z`,
+            to: new Date(Date.parse(`${day}T00:00:00.000Z`) + 86_400_000).toISOString(),
+            comments: false,
+            target: targetSrc?.target.type === "community" ? "community" : "search",
+          });
+        }}
+      />
+      <div className="cl-grid" data-detail={!!selected}>
       <section className="cl-directory">
         <div className="cl-tools">
           <label>
@@ -903,16 +911,21 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
         </div>
       </section>
       <PlanForm
-        key={current?.id ?? initialSite + term}
+        key={(current?.id ?? initialSite + term) + (gapFixed?.from ?? "")}
+        fixed={gapFixed}
         source={current}
         initialSite={initialSite}
         days={state?.days ?? 7}
         term={term.trim()}
         allowance={allowance.data}
-        onBack={() => select(undefined)}
+        onBack={() => {
+          setGapFixed(undefined);
+          select(undefined);
+        }}
         onJob={onJob}
       />
     </div>
+    </>
   );
 }
 
@@ -1161,12 +1174,20 @@ function Batches({ jobId, sourceId }: { jobId?: string; sourceId?: string }) {
           </Link>
         )}
         {chosen.length > 1 && (
-          <Button
-            variant="primary"
-            onClick={() => setAnalysis(batchAnalysis(chosen, false))}
-          >
-            分析所选 {chosen.length} 批
-          </Button>
+          <div className="flex items-center gap-2">
+            <Link
+              to={`/explore?batchIds=${chosen.map((c) => c.id).join(",")}`}
+              className="cl-link"
+            >
+              在研究工作台联立分析 {chosen.length} 批 ↗
+            </Link>
+            <Button
+              variant="primary"
+              onClick={() => setAnalysis(batchAnalysis(chosen, false))}
+            >
+              自定义报告 ({chosen.length} 批)
+            </Button>
+          </div>
         )}
       </div>
       {!jobId && !sourceId && (
@@ -1261,6 +1282,12 @@ function Batches({ jobId, sourceId }: { jobId?: string; sourceId?: string }) {
                       连同已有内容分析
                     </Button>
                   )}
+                  <Link
+                    to={`/explore?batchIds=${b.id}`}
+                    className="cl-link mr-2 text-xs"
+                  >
+                    研究台深挖 ↗
+                  </Link>
                   <Button
                     variant="primary"
                     onClick={() => setAnalysis(batchAnalysis([b], false))}

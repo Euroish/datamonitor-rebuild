@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
-  Library,
-  ChartNoAxesCombined,
-  Database,
   Bookmark,
+  ChartNoAxesCombined,
   Compass,
+  Database,
   Flame,
   Inbox,
+  Library,
   Rss,
   Sparkles,
 } from "lucide-react";
@@ -15,22 +15,22 @@ import { Link, useLocation } from "react-router";
 import { rssSubscriptionsQueryOptions } from "@/api/queries";
 import { useAuthSession } from "./AuthSessionProvider";
 
-
 export const navItems = [
   { key: "reading", to: "/read", label: "发现", icon: Compass },
   { key: "feed", to: "/feed", label: "信息流", icon: Inbox },
   { key: "explore", to: "/explore", label: "研究", icon: ChartNoAxesCombined },
-  { key: "collect", to: "/collect", label: "数据采集", icon: Database },
   { key: "monitors", to: "/monitors", label: "跟踪", icon: Activity },
+  { key: "collect", to: "/collect", label: "采集", icon: Database },
 ] as const;
+
 export type WorkspaceMode = (typeof navItems)[number]["key"];
 
-const READING_VIEWS = [
-  { key: "topics", label: "社区行情", icon: ChartNoAxesCombined, to: "/topics" },
+export const FEED_CHANNELS = [
+  { key: "foryou", label: "为你推荐", icon: Inbox, to: "/feed" },
   { key: "hot", label: "热门讨论", icon: Flame, to: "/read?mode=hot&lane=social" },
   { key: "stories", label: "热点故事", icon: Sparkles, to: "/stories" },
-  { key: "saved", label: "已收藏", icon: Library, to: "/read?mode=saved" },
   { key: "following", label: "我的关注", icon: Bookmark, to: "/read?mode=following" },
+  { key: "saved", label: "已收藏", icon: Library, to: "/read?mode=saved" },
 ] as const;
 
 export function AppContextSidebar({
@@ -47,29 +47,15 @@ export function AppContextSidebar({
   const location = useLocation();
   const { authGeneration, isAuthenticated } = useAuthSession();
   const params = new URLSearchParams(location.search);
-  const currentMode = mode === "feed" ? params.get("mode") ?? "foryou" : location.pathname.split("/")[1];
-  const rssQuery = useQuery(
-    rssSubscriptionsQueryOptions(authGeneration, isAuthenticated),
-  );
-
+  const currentChannel =
+    location.pathname === "/stories" ? "stories" : (params.get("mode") ?? "foryou");
+  const rssQuery = useQuery(rssSubscriptionsQueryOptions(authGeneration, isAuthenticated));
   const liveSubscriptions = rssQuery.data?.items ?? [];
 
   return (
-    <div
-      data-slot="context-navigator"
-      className="flex h-full flex-col bg-[var(--color-sidebar)] select-none"
-    >
-      <div className="flex h-12 shrink-0 items-center justify-between px-4">
-        <div className="flex items-baseline gap-2">
-          <span className="text-[14px] font-semibold tracking-[-0.02em] text-[var(--color-ink)]">
-            Openfield
-          </span>
-          <span className="text-[11.5px] text-[var(--color-ink-muted)]">{navItems.find(item=>item.key===mode)?.label}</span>
-        </div>
-      </div>
-
+    <div data-slot="context-navigator" className="flex h-full flex-col bg-[var(--color-sidebar)] select-none">
       {showModeTabs ? (
-        <div className="grid grid-cols-5 gap-1 px-3 pb-3">
+        <div className="grid grid-cols-5 gap-1 px-3 pt-2 pb-3">
           {navItems.map((tab) => (
             <Link
               key={tab.key}
@@ -87,92 +73,79 @@ export function AppContextSidebar({
         </div>
       ) : null}
 
-      <div className="flex-1 space-y-5 overflow-y-auto px-2.5 pb-4">
-            <nav aria-label="阅读分类" className="space-y-0.5">
-              {READING_VIEWS.map((item) => {
-                const Icon = item.icon;
-                const active = currentMode === item.key;
-                return (
-                  <Link
-                    key={item.key}
-                    to={item.to}
-                    onClick={onNavigate}
-                    className={`flex h-9 items-center justify-between rounded-[10px] px-2.5 text-[13px] transition-all ${
-                      active
-                        ? "bg-[var(--color-surface)] font-medium text-[var(--color-ink)] shadow-[var(--shadow-tile)]"
-                        : "text-[var(--color-ink-secondary)] hover:bg-white/55 hover:text-[var(--color-ink)]"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Icon
-                        className={`size-[15px] ${
-                          active ? "text-[var(--color-accent)]" : "text-[var(--color-ink-muted)]"
-                        }`}
-                      />
-                      <span>{item.label}</span>
-                    </span>
-                  </Link>
-                );
-              })}
-            </nav>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between px-2">
-                <span className="text-[11.5px] font-medium text-[var(--color-ink-muted)]">
-                  我的订阅源
+      <div className="flex-1 space-y-4 overflow-y-auto px-2.5 pb-4">
+        <nav aria-label="信息流频道" className="space-y-0.5">
+          {FEED_CHANNELS.map((item) => {
+            const Icon = item.icon;
+            const active = currentChannel === item.key;
+            return (
+              <Link
+                key={item.key}
+                to={item.to}
+                onClick={onNavigate}
+                className={`flex h-9 items-center justify-between rounded-[10px] px-2.5 text-[13px] transition-all ${
+                  active
+                    ? "bg-[var(--color-surface)] font-medium text-[var(--color-ink)] shadow-[var(--shadow-tile)]"
+                    : "text-[var(--color-ink-secondary)] hover:bg-white/55 hover:text-[var(--color-ink)]"
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className={`size-[15px] ${active ? "text-[var(--color-accent)]" : "text-[var(--color-ink-muted)]"}`} />
+                  <span>{item.label}</span>
                 </span>
+              </Link>
+            );
+          })}
+        </nav>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between px-2">
+            <span className="text-[11.5px] font-medium text-[var(--color-ink-muted)]">RSS 订阅源</span>
+            <button
+              type="button"
+              onClick={() => {
+                onNavigate?.();
+                onOpenRssDrawer?.();
+              }}
+              aria-label="管理订阅源"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)]"
+            >
+              <Rss className="size-3" />
+              <span>+ 订阅</span>
+            </button>
+          </div>
+          {liveSubscriptions.length > 0 ? (
+            <div className="space-y-0.5">
+              {liveSubscriptions.slice(0, 8).map((sub) => (
                 <button
+                  key={sub.id}
                   type="button"
                   onClick={() => {
                     onNavigate?.();
                     onOpenRssDrawer?.();
                   }}
-                  aria-label="管理订阅源"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-[var(--color-accent)] transition-colors hover:bg-[var(--color-accent-soft)]"
+                  className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-[9px] px-2 text-left text-[12.5px] text-[var(--color-ink-secondary)] hover:bg-white/55 hover:text-[var(--color-ink)]"
                 >
-                  <Rss className="size-3" />
-                  <span>+ 订阅</span>
+                  <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-[6px] bg-[var(--color-inset)] text-[10px] font-semibold text-[var(--color-ink)]">
+                    {(sub.label || "R").slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="truncate">{sub.label}</span>
                 </button>
-              </div>
-              {liveSubscriptions.length > 0 ? (
-                <div className="space-y-0.5">
-                  {liveSubscriptions.slice(0, 8).map((sub) => (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      onClick={() => {
-                        onNavigate?.();
-                        onOpenRssDrawer?.();
-                      }}
-                      className="flex h-8.5 w-full cursor-pointer items-center justify-between rounded-[9px] px-2 text-left text-[12.5px] text-[var(--color-ink-secondary)] transition-colors hover:bg-white/55 hover:text-[var(--color-ink)]"
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-[6px] bg-[var(--color-inset)] text-[10px] font-semibold text-[var(--color-ink)]">
-                          {(sub.label || "R").slice(0, 1).toUpperCase()}
-                        </span>
-                        <span className="truncate">{sub.label}</span>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onNavigate?.();
-                    onOpenRssDrawer?.();
-                  }}
-                  className="w-full cursor-pointer rounded-[10px] bg-white/55 px-3 py-2.5 text-left text-[12px] text-[var(--color-ink-muted)] transition-colors hover:bg-white hover:text-[var(--color-ink)]"
-                >
-                  {isAuthenticated
-                    ? "还没有 RSS 订阅，点此添加或导入 OPML"
-                    : "登录后可订阅个人 RSS 源并导入 OPML"}
-                </button>
-              )}
+              ))}
             </div>
-      </div>
-      <div className="shrink-0 px-3.5 py-3 text-[11px] text-[var(--color-ink-subtle)]">
-        ⌘K 搜索 · J/K 切帖 · [ 收起栏
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                onNavigate?.();
+                onOpenRssDrawer?.();
+              }}
+              className="w-full cursor-pointer rounded-[10px] bg-white/55 px-3 py-2 text-left text-[12px] text-[var(--color-ink-muted)] hover:bg-white hover:text-[var(--color-ink)]"
+            >
+              {isAuthenticated ? "添加个人 RSS 源或导入 OPML" : "登录后可订阅个人 RSS 源"}
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

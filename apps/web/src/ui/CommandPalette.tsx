@@ -94,7 +94,7 @@ export function CommandPalette({
                 <Command.Input
                   value={rawQuery}
                   onValueChange={setRawQuery}
-                  placeholder="输入社区名、Reddit 链接或帖子关键词…"
+                  placeholder="输入 r/社区、@作者、关键词、产品对比或粘贴链接…"
                   className="h-12 w-full bg-transparent text-[14px] text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)] outline-none"
                 />
                 <kbd className="shrink-0 rounded-[6px] bg-[var(--color-inset)] px-1.5 py-0.5 font-sans text-[11px] text-[var(--color-ink-muted)]">
@@ -108,12 +108,43 @@ export function CommandPalette({
                 </Command.Empty>
 
                 {name && (
+                  <>
+                    <Command.Item
+                      value={"community:" + name}
+                      onSelect={() => runAndClose(() => navigate("/communities/" + name))}
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium data-[selected=true]:bg-[var(--color-inset)]"
+                    >
+                      <Compass className="size-4 text-[var(--color-accent)]" />
+                      <span>打开 r/{name} 单标的行情终端</span>
+                    </Command.Item>
+                    <Command.Item
+                      value={"explore-community:" + name}
+                      onSelect={() =>
+                        runAndClose(() =>
+                          navigate(`/explore?communities=${encodeURIComponent(name)}`),
+                        )
+                      }
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-[13px] data-[selected=true]:bg-[var(--color-inset)]"
+                    >
+                      <Sparkles className="size-4 text-[var(--color-primary)]" />
+                      <span>在研究工作台中深度分析 r/{name}</span>
+                    </Command.Item>
+                  </>
+                )}
+                {/^@[a-z0-9_]{2,40}$/i.test(rawQuery.trim()) && (
                   <Command.Item
-                    value={"community:" + name}
-                    onSelect={() => runAndClose(() => navigate("/communities/" + name))}
-                    className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-3 text-sm font-medium data-[selected=true]:bg-[var(--color-inset)]"
+                    value={"author:" + rawQuery.trim()}
+                    onSelect={() =>
+                      runAndClose(() =>
+                        navigate(
+                          `/authors/x/${encodeURIComponent(rawQuery.trim().slice(1))}`,
+                        ),
+                      )
+                    }
+                    className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium data-[selected=true]:bg-[var(--color-inset)]"
                   >
-                    <Compass className="size-4" />打开 r/{name} 社区全貌
+                    <Compass className="size-4 text-[var(--color-accent)]" />
+                    <span>查看 X 作者档案 {rawQuery.trim()}</span>
                   </Command.Item>
                 )}
                 {liveHits.length > 0 ? (
@@ -180,12 +211,12 @@ export function CommandPalette({
                     <span>探索讨论</span>
                   </Command.Item>
                   <Command.Item
-                    value="社区广场 公开话题 免登录"
-                    onSelect={() => runAndClose(() => navigate("/topics"))}
+                    value="发现 社区行情 市场筛选器 screener"
+                    onSelect={() => runAndClose(() => navigate("/read"))}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <Compass className="size-4 text-[var(--color-ink-secondary)]" />
-                    <span>社区广场</span>
+                    <span>发现 · 社区行情筛选器</span>
                   </Command.Item>
                   <Command.Item
                     value="全部推荐 信息流"

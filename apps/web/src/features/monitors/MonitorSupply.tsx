@@ -5,6 +5,8 @@ import type { MonitorEstimate } from "@contracts/intelligence";
 import type { SourceCoverage, SourceTarget } from "@contracts/collection";
 import { apiRequest } from "@/api/client";
 import { useAuthSession } from "@/app/AuthSessionProvider";
+import { CoverageGanttStrip, type CoverageGanttRow } from "@/viz/charts/CoverageGanttStrip";
+import { buildCalendarDays } from "@/viz/models/chartModels";
 import { supplyLabel, type Stored } from "../reading/community";
 import { monitorBlocker } from "./parseMonitorPrompt";
 import { coverageGroups, sourceHistory } from "./supply";
@@ -49,8 +51,26 @@ export function MonitorSupply({ sources, enabled, days, communityBundle }: {
   const bound = new Set(sources.flatMap(s => s.target.type === "community" ? [s.target.community.toLowerCase()] : []));
   const missing = baseline.data?.communities.filter(c => !bound.has(c.subreddit.toLowerCase()));
   const ordered = [...sources].sort((a,b) => targetLabel(a.target).localeCompare(targetLabel(b.target)));
+  const firstCov = history.find(q => q.data)?.data;
+  const calDays = firstCov ? buildCalendarDays(firstCov.from, firstCov.to) : [];
+  const allDaily = history.flatMap(q => q.data?.daily ?? []);
+  const ganttRows: CoverageGanttRow[] = ordered.map(s => ({
+    sourceId: s.sourceId,
+    label: targetLabel(s.target),
+    statusLabel: !enabled ? "暂停" : s.automaticEligible ? "正常" : "受阻",
+    isHealthy: enabled && s.automaticEligible,
+    days: allDaily.filter(d => d.sourceId === s.sourceId),
+  }));
   return (
     <section aria-label="来源执行与收录" className="space-y-3">
+      {calDays.length > 0 && ganttRows.length > 0 && (
+        <CoverageGanttStrip
+          title={`跟踪来源 × UTC 自然日覆盖甘特 (${sources.length})`}
+          subtitle="深浅代表当日入库量，空白格表示当日无新入库或空窗"
+          calendarDays={calDays}
+          rows={ganttRows}
+        />
+      )}
       <h3 className="font-semibold">来源执行与收录 · {sources.length}</h3>
       <p className={muted}>UTC · 定时任务单列。近 {days} 个自然日按来源首次收录统计，含手动采集；同一内容可被多个来源收录。</p>
       {communityBundle && missing && missing.length > 0 && (

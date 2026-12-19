@@ -42,7 +42,7 @@ function Documents() {
   }, [doc?.title]);
   return (
     <>
-      <p className="folio">资料库 / 文档</p>
+      <p className="folio">产品文档</p>
       <h1>{doc?.title ?? "产品文档"}</h1>
       {query.isPending ? (
         <p role="status">正在读取文档…</p>

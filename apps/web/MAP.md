@@ -6,15 +6,15 @@
 |---|---|
 | 公开首页与指南 | `editorial/atlas.ts`、`src/public.tsx`、[PublicSite](src/features/publication/PublicSite.tsx)、[ProductHome](src/features/publication/ProductHome.tsx) |
 | 文档与账户 | [PublicationRoute](src/features/publication/PublicationRoute.tsx)、[Operations](src/features/publication/Operations.tsx) |
-| `/read` 发现、`/feed` 信息流 | [ReadingPage](src/features/reading/ReadingPage.tsx) 组织范围与选文，`FeedListPane` 渲染候选，`ReaderPane` 读详情 |
-| 故事、话题、社区、作者 | [ReadingLibrary](src/features/reading/ReadingLibrary.tsx)、[CommunityView](src/features/reading/CommunityView.tsx)；发布专题及详情走 [OpenTopicsPage](src/features/topics/OpenTopicsPage.tsx) |
-| `/explore` | [ExplorePage](src/features/explore/ExplorePage.tsx) 组织范围，`ReportComposer` 选择模块；独立入口 `/collect` 进入 [CollectionPage](src/features/explore/CollectionPage.tsx) |
-| `/explore/runs/:id` | [ReportPage](src/features/explore/ReportPage.tsx) 恢复任务与导出，`ReportResults` 组织结果与引文，[reportModel](src/features/explore/reportModel.ts) 解释指标，[ReportPlot](src/features/explore/ReportPlot.tsx) 负责图表及明细 |
-| `/monitors` | [MonitorsPage](src/features/monitors/MonitorsPage.tsx)、`MonitorWizardDrawer`、`MonitorTrend` |
+| `/read` 行情发现、`/feed` 信息流 | [ReadingPage](src/features/reading/ReadingPage.tsx) 组织路由切换，[MarketDiscoverWorkspace](src/features/reading/MarketDiscoverWorkspace.tsx) 与 [MarketScreenerTable](src/features/reading/MarketScreenerTable.tsx) 提供全市场社区行情筛查，`FeedListPane` 与 `ReaderPane` 承载信息流沉浸阅读 |
+| 故事、话题、社区、作者 | [ReadingLibrary](src/features/reading/ReadingLibrary.tsx)、单标的多图终端 [CommunityView](src/features/reading/CommunityView.tsx) 与 [CommunityAnalyticsGrid](src/features/reading/CommunityAnalyticsGrid.tsx)；公开专题走 [OpenTopicsPage](src/features/topics/OpenTopicsPage.tsx) |
+| `/explore` | 统一研究工作台 [DiscoveryWorkspace](src/features/explore/DiscoveryWorkspace.tsx) 联立一阶库存时序与二阶多图流 [AnalysisStream](src/features/explore/AnalysisStream.tsx)，非阻塞联网核价见 [LiveExplore](src/features/explore/LiveExplore.tsx)，参数编排见 [ReportComposer](src/features/explore/ReportComposer.tsx)；独立入口 `/collect` 进入 [CollectionPage](src/features/explore/CollectionPage.tsx) |
+| `/explore/runs/:id` | [ReportPage](src/features/explore/ReportPage.tsx) 与 [ReportRunWorkspace](src/features/explore/ReportRunWorkspace.tsx) 恢复任务与导出，[ReportResults](src/features/explore/ReportResults.tsx) 驱动证据核对，[reportModel](src/features/explore/reportModel.ts) 解释指标，[ReportPlot](src/features/explore/ReportPlot.tsx) 渲染多维图表 |
+| `/monitors` | 自选观察列表与未读异动终端 [MonitorsPage](src/features/monitors/MonitorsPage.tsx)、[MonitorWatchlistOverview](src/features/monitors/MonitorWatchlistOverview.tsx)、[MonitorDetailCanvas](src/features/monitors/MonitorDetailCanvas.tsx)、[Tracking](src/features/monitors/Tracking.tsx) 与 `MonitorWizardDrawer` |
 
 ## 页面入口与数据范围
 
-从 [AppShell](src/app/AppShell.tsx) 查主导航。从 [CommandPalette](src/ui/CommandPalette.tsx) 查搜索和快捷操作。路由定义可分享的对象和视图。页面请求使用当前登录身份。改造顺序和验收见[交付计划第 6 节](../../docs/plans/product.md)。
+从 [AppShell](src/app/AppShell.tsx) 与 [WorkspaceDock](src/app/WorkspaceDock.tsx) 查五大工作区导航，三栏可拖拽终端容器见 [WorkspaceTerminalFrame](src/ui/WorkspaceTerminalFrame.tsx)，统一虚拟化证据核对栏见 [EvidenceRail](src/ui/EvidenceRail.tsx)。从 [CommandPalette](src/ui/CommandPalette.tsx) 查全局标的与研究跳转。路由定义可分享的对象和视图。改造顺序和验收见[交付计划第 6 节](../../docs/plans/product.md)。
 
 ## 平台改造切入点
 
@@ -29,4 +29,4 @@
 
 从 `src/api/client.ts` 查请求。再查 `queries.ts`、页面请求、响应类型和图表。用同一提交的 [共享契约](../../packages/contracts/src/)、注册路由和 OpenAPI 核对字段。
 
-用同一范围核对 `/analytics/query`、`/analytics/runs/:id/results`、证据和导出。检查时间依据、计量单位、分母、缺测与来源权限。图形入口包括 [EditorialCharts](src/viz/EditorialCharts.tsx) 与 [EChartView](src/viz/EChartView.tsx)。
+用同一范围核对 `/analytics/query`、`/analytics/runs/:id/results`、证据和导出。检查时间依据、计量单位、分母、缺测与来源权限。时序多面板入口见 [TvMultiPaneChart](src/viz/tv/TvMultiPaneChart.tsx) 与 [MicroSparkline](src/viz/tv/MicroSparkline.tsx)，结构与对比图表入口见 [EChartView](src/viz/EChartView.tsx)、[HorizontalRankBar](src/viz/charts/HorizontalRankBar.tsx)、[ContributionWaterfallChart](src/viz/charts/ContributionWaterfallChart.tsx)、[QuantileBandChart](src/viz/charts/QuantileBandChart.tsx)、[DivergingStanceChart](src/viz/charts/DivergingStanceChart.tsx)、[MatrixHeatmapChart](src/viz/charts/MatrixHeatmapChart.tsx)、[DumbbellChart](src/viz/charts/DumbbellChart.tsx) 与 [CoverageGanttStrip](src/viz/charts/CoverageGanttStrip.tsx)。

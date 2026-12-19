@@ -1,396 +1,215 @@
-import { useState } from "react";
-import { EditorialBars, EditorialTrend } from "@/viz/EditorialCharts";
-import { DataTable } from "@/ui/DataTable";
+import { ContributionWaterfallChart } from "@/viz/charts/ContributionWaterfallChart";
+import { DivergingStanceChart } from "@/viz/charts/DivergingStanceChart";
+import { HorizontalRankBar } from "@/viz/charts/HorizontalRankBar";
 import {
-  moduleInfo,
-  stamp,
-  type Result,
-  type ResultModule,
-  type Row,
-} from "./reportModel";
+  buildAnalyticsTvSeries,
+  buildDivergingStanceRows,
+} from "@/viz/models/chartModels";
+import { MicroSparkline } from "@/viz/tv/MicroSparkline";
+import { TvMultiPaneChart } from "@/viz/tv/TvMultiPaneChart";
+import { ReportComparisonView } from "./ReportComparisonChart";
+import { ReportPainPointsView } from "./ReportPainComparisonCharts";
+import { dimensions, type Result, type ResultModule } from "./reportModel";
 
-type Props = {
-  module: ResultModule;
-  rows: Row[];
-  window: Result["window"];
-  table: boolean;
-  selected?: string;
-  open: (node: string, label: string) => void;
+const MOMENTUM_BADGE: Record<string, string> = {
+  hot: "🔥 热门",
+  rising: "↗ 升温",
+  emerging: "✨ 新兴",
+  steady: "平稳",
+  fading: "↘ 回落",
 };
-const rowLabel = (r: Row) => [r.group, r.label].filter(Boolean).join(" · ");
-const rowKey = (r: Row) => JSON.stringify([r.group, r.node, r.label]);
-const day = 86400000;
-function timeBuckets(window: Result["window"], step: number) {
-  const result = [];
-  const from = Date.parse(window.from),
-    to = Date.parse(window.to);
-  for (let t = Math.floor(from / step) * step; t < to; t += step) {
-    const bucketAt = new Date(t).toISOString();
-    result.push({
-      bucketAt,
-      label: step === day ? bucketAt.slice(0, 10) : stamp(bucketAt),
-      isPartial: t < from || t + step > to,
-    });
-  }
-  return result;
-}
-
-function ComparisonMatrix({
-  data,
-  overlap,
-  selected,
-  choose,
-  nodes,
-}: {
-  data: Extract<ResultModule, { moduleId: "comparison" }>["data"];
-  overlap: boolean;
-  selected?: string;
-  nodes: Set<string>;
-  choose: (node: string, label: string) => void;
-}) {
-  const cols = overlap
-    ? data.groups
-    : [...new Set(data.cells.map((c) => c.attributeId))].map((id) => ({
-        id,
-        label: id,
-      }));
-  const entries = overlap
-    ? (data.overlaps ?? [])
-    : data.cells.map((c) => ({
-        row: c.groupId,
-        column: c.attributeId,
-        count: c.count,
-      }));
-  const max = Math.max(1, ...entries.map((e) => e.count));
-  const unit = overlap
-    ? "条内容"
-    : data.cells[0]?.unit === "sentence"
-      ? "句"
-      : "条内容";
-  return (
-    <div
-      className="rf-matrix"
-      tabIndex={0}
-      role="region"
-      aria-label={overlap ? "样本重叠" : "属性共现"}
-    >
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">对象 / {unit}</th>
-            {cols.map((c) => (
-              <th scope="col" key={c.id}>
-                {c.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {data.groups.map((g) => (
-            <tr key={g.id}>
-              <th scope="row">{g.label}</th>
-              {cols.map((c) => {
-                const count = entries.find(
-                  (e) => e.row === g.id && e.column === c.id,
-                )?.count;
-                const node = `cell:${g.id}:${c.id}`,
-                  label = `${g.label} × ${c.label}`;
-                const enabled =
-                  !overlap &&
-                  nodes.has(node) &&
-                  count !== undefined &&
-                  count > 0;
-                return (
-                  <td
-                    key={c.id}
-                    data-level={
-                      count == null ? "missing" : Math.ceil((count / max) * 4)
-                    }
-                  >
-                    {enabled ? (
-                      <button
-                        type="button"
-                        aria-label={`${label} · ${count} ${unit}，查看原文`}
-                        aria-pressed={selected === node}
-                        onClick={() => choose(node, label)}
-                      >
-                        {count.toLocaleString()}
-                      </button>
-                    ) : (
-                      (count?.toLocaleString() ?? "—")
-                    )}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
 
 export function ReportPlot({
-  module: m,
-  rows,
+  module,
   window,
-  table,
   selected,
-  open,
-}: Props) {
-  const [choice, setChoice] = useState("");
-  const [detail, setDetail] = useState(0);
-  const title = moduleInfo[m.moduleId][0];
-  const nodes = new Set(m.evidenceRefs.map((ref) => ref.nodeId));
-  const canOpen = (r: Row) => !!r.node && nodes.has(r.node) && r.count > 0;
-  const choose = (row: Row) => {
-    if (canOpen(row)) open(row.node!, row.evidenceLabel ?? rowLabel(row));
-  };
-  const groups = [
-    ...new Set(rows.map((r) => r.group).filter((g): g is string => !!g)),
-  ];
-  const group = groups.includes(choice) ? choice : groups[0];
-  const shown = group ? rows.filter((r) => r.group === group) : rows;
-  const active = shown.find((r) => r.node === selected && selected);
-  const matrix =
-    m.moduleId === "comparison" && group !== "入样" && group !== "范围内收录";
-  const topic = m.moduleId === "topics" ? m.data.topics[detail] : undefined;
-  const pain =
-    m.moduleId === "pain_points" ? m.data.clusters[detail] : undefined;
-  return (
-    <div className="rf-plot">
-      {groups.length > 1 && (
-        <div className="rf-groups" role="group" aria-label={title + "分组"}>
-          {groups.map((g) => (
-            <button
-              key={g}
-              type="button"
-              aria-pressed={g === group}
-              onClick={() => setChoice(g)}
-            >
-              {g}
-            </button>
-          ))}
-        </div>
-      )}
-      {table ? (
-        <div className="rf-scroll">
-          <DataTable<Row>
-            ariaLabel={title + "同值表"}
-            data={shown}
-            getRowId={rowKey}
-            activeRowId={active ? rowKey(active) : null}
-            columns={[
-              {
-                accessorKey: "label",
-                header: m.moduleId === "trends" ? "时间（UTC）" : "分组",
-                cell: ({ row: { original: r } }) =>
-                  canOpen(r) ? (
-                    <button className="rf-link" onClick={() => choose(r)}>
-                      {r.label}
-                    </button>
-                  ) : (
-                    r.label
-                  ),
-              },
-              {
-                accessorKey: "count",
-                header: `数量（${shown[0]?.unit ?? "条"}）`,
-                meta: { align: "right" },
-                cell: (i) => i.row.original.count.toLocaleString(),
-              },
-              ...(shown.some((r) => r.note)
-                ? [{ accessorKey: "note", header: "说明" }]
-                : []),
-            ]}
-          />
-        </div>
-      ) : m.moduleId === "trends" ? (
-        <EditorialTrend
-          title={title}
-          metrics={[
-            {
-              label:
-                m.parameters?.bucket === "6h" ? "每六小时收录" : "每日收录",
-              unit: "条",
-              total: m.data.current,
-              points: rows.map((r) => ({
-                label: r.label,
-                bucketAt: r.node!,
-                value: r.count,
-                isPartial: r.partial,
-                isAnomaly: r.anomaly,
-                canSelect: canOpen(r),
-              })),
-            },
-          ]}
-          selected={selected}
-          onSelect={(node) => choose(rows.find((r) => r.node === node)!)}
-        />
-      ) : matrix && m.moduleId === "comparison" ? (
-        <ComparisonMatrix
-          data={m.data}
-          overlap={group === "样本重叠"}
-          selected={selected}
-          choose={open}
-          nodes={nodes}
-        />
-      ) : (
-        <>
-          <p className="rf-meta">
-            {group ?? title} · {shown[0]?.unit ?? "条"}
-            {group?.startsWith("立场 ·")
-              ? " · 选择任一立场，查看该对象所有命中分句"
-              : ""}
-          </p>
-          <EditorialBars
-            key={group}
-            title={group ?? title}
-            items={shown.map((r) => ({
-              key: rowKey(r),
-              label: r.label,
-              value: r.count,
-              unit: r.unit,
-              canSelect: canOpen(r),
-            }))}
-            selected={active && !active.evidenceLabel ? rowKey(active) : null}
-            onSelect={(key) => choose(shown.find((r) => rowKey(r) === key)!)}
-          />
-        </>
-      )}
-      {!table &&
-        m.moduleId === "sentiment" &&
-        group === "情绪" &&
-        m.data.trend.length > 0 && (
-          <>
-            <h3>分时情绪</h3>
-            <EditorialTrend
-              title="分时情绪"
-              metrics={(
-                ["positive", "neutral", "negative", "unclassified"] as const
-              ).map((k, i) => {
-                const byTime = new Map(m.data.trend.map((p) => [p.bucket, p]));
-                return {
-                  label: ["正向", "中性", "负向", "未分类"][i]!,
-                  unit: "条",
-                  total:
-                    m.data.counts.find((c) => c.label === k)?.count ?? null,
-                  points: timeBuckets(
-                    window,
-                    m.parameters?.bucket === "6h" ? 21600000 : day,
-                  ).map((p) => {
-                    const t = byTime.get(p.bucketAt);
-                    // The service emits sparse label counts within each observed bucket.
-                    return { ...p, value: t ? (t[k] ?? 0) : null };
-                  }),
-                };
-              })}
-            />
-          </>
-        )}
-      {(topic || pain) && (
-        <section className="rf-detail">
-          <label>
-            {topic ? "主题详情" : "问题原句"}
-            <select
-              value={detail}
-              onChange={(e) => setDetail(Number(e.target.value))}
-            >
-              {rows.map((r, i) => (
-                <option key={r.node} value={i}>
-                  {i + 1}. {r.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <p className="rf-meta">{rows[detail]?.note}</p>
-          {topic && m.moduleId === "topics" && (
-            <>
-              <p>{topic.topTerms.map((t) => t.term).join(" · ")}</p>
-              {m.data.timeSeries.length > 0 && (
-                <TopicDays
-                  series={m.data.timeSeries.filter(
-                    (t) => t.topicIndex === topic.topicIndex,
-                  )}
-                />
-              )}
-            </>
-          )}
-          {pain && (
-            <>
-              {pain.examples[0] && (
-                <blockquote>{pain.examples[0].text}</blockquote>
-              )}
-              <dl>
-                {(["expectation", "constraint", "alternative"] as const).map(
-                  (k, i) => (
-                    <div key={k}>
-                      <dt>{["期望", "约束", "替代方案"][i]}</dt>
-                      <dd>{pain[k]?.text ?? "未提及"}</dd>
-                    </div>
-                  ),
-                )}
-              </dl>
-            </>
-          )}
-          {canOpen(rows[detail]!) && (
-            <button className="rf-link" onClick={() => choose(rows[detail]!)}>
-              查看这组原文
-            </button>
-          )}
-        </section>
-      )}
-      {m.moduleId === "comparison" &&
-        group === "入样" &&
-        m.data.groups.some((g) => g.distinctiveTerms?.length) && (
-          <details className="rf-case">
-            <summary>各组区分词 · 组内出现比例</summary>
-            {m.data.groups.map((g) => (
-              <div key={g.id}>
-                <strong>{g.label}</strong>
-                <p>
-                  {g.distinctiveTerms
-                    ?.map((t) => `${t.term} ${t.inGroupPct}%`)
-                    .join(" · ") || "—"}
-                </p>
-              </div>
-            ))}
-          </details>
-        )}
-    </div>
-  );
-}
-function TopicDays({
-  series,
+  choose,
 }: {
-  series: { bucket: string; count: number }[];
+  module: ResultModule;
+  window: Result["window"];
+  selected?: string;
+  choose: (node: string, label: string) => void;
 }) {
-  const [show, setShow] = useState(false);
-  const items = series
-    .slice()
-    .sort((a, b) => a.bucket.localeCompare(b.bucket))
-    .map((p) => ({ key: p.bucket, label: p.bucket, value: p.count }));
-  return (
-    <details
-      className="rf-case"
-      onToggle={(e) => setShow(e.currentTarget.open)}
-    >
-      <summary>按日查看 · 仅列有记录的日期（UTC）</summary>
-      {show && (
-        <>
-          <EditorialBars title="主题每日入样数" items={items} />
-          <div className="rf-scroll">
-            <DataTable
-              ariaLabel="主题每日入样数"
-              data={items}
-              columns={[
-                { accessorKey: "label", header: "日期" },
-                { accessorKey: "value", header: "入样数（条）" },
-              ]}
+  void window;
+  const nodes = new Set(module.evidenceRefs.map((r) => r.nodeId));
+
+  switch (module.moduleId) {
+    case "trends": {
+      const { data } = module;
+      const built = buildAnalyticsTvSeries(data.points);
+      const hasIntensity = data.points.some((p) => p.per1000Posts != null);
+      const seriesList = [
+        { id: "count", label: "收录条数", unit: "条", volumeLabel: "独立作者", points: built.countSeries },
+        ...(hasIntensity
+          ? [{ id: "intensity", label: "千帖强度 ‰", unit: "‰", points: built.intensitySeries }]
+          : []),
+      ];
+      const os = data.outlierSummary;
+      const xp = data.xPropagation;
+      return (
+        <div className="space-y-3.5">
+          <TvMultiPaneChart
+            title="收录趋势与基线对比"
+            subtitle={`本期 ${data.current.toLocaleString("zh-CN")} 条${data.previous != null ? ` · 前窗 ${data.previous.toLocaleString("zh-CN")} 条` : ""}`}
+            seriesList={seriesList}
+            selectedBucket={selected?.startsWith("bucket:") ? selected.slice(7) : null}
+            onSelectBucket={(b) => {
+              const node = `bucket:${b}`;
+              if (nodes.has(node)) choose(node, b.slice(0, 10));
+            }}
+            height={250}
+          />
+          {os && os.paretoAuthors.length > 0 && (
+            <ContributionWaterfallChart
+              title="作者与头部帖贡献集中度 (Pareto)"
+              subtitle={`首帖占总互动 ${os.top1PostSharePct != null ? `${Math.round(os.top1PostSharePct)}%` : "—"} · 头部作者占 ${os.top1AuthorSharePct != null ? `${Math.round(os.top1AuthorSharePct)}%` : "—"}`}
+              unit="条"
+              totalValue={data.current}
+              previousValue={data.previous}
+              slices={os.paretoAuthors.slice(0, 3).map((a, idx) => ({
+                id: a.authorKey,
+                label: `@${a.authorKey}`,
+                value: a.count,
+                isOutlierHead: idx === 0,
+              }))}
             />
-          </div>
-        </>
-      )}
-    </details>
-  );
+          )}
+          {xp && (
+            <div className="grid grid-cols-3 gap-2.5 rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-3 text-[12px]">
+              <div>
+                <div className="text-[11px] text-[var(--color-ink-tertiary)]">原创讨论串</div>
+                <strong className="text-[16px] tabular-nums">{xp.originalThreads}</strong>
+              </div>
+              <div>
+                <div className="text-[11px] text-[var(--color-ink-tertiary)]">引用评论扩展</div>
+                <strong className="text-[16px] tabular-nums">{xp.quoteCommentaries}</strong>
+              </div>
+              <div>
+                <div className="text-[11px] text-[var(--color-ink-tertiary)]">独立复现声量</div>
+                <strong className="text-[16px] tabular-nums">{xp.independentReplications}</strong>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    case "facets": {
+      const entries = Object.entries(module.data).filter(([dim]) => Object.hasOwn(dimensions, dim));
+      return (
+        <div className="grid gap-3.5 lg:grid-cols-2">
+          {entries.map(([dim, d]) => {
+            const total = d.items.reduce((s, i) => s + i.count, 0) + d.otherCount;
+            return (
+              <HorizontalRankBar
+                key={dim}
+                title={`${dimensions[dim]}分布`}
+                unit="条"
+                denominator={total || null}
+                selectedKey={selected ?? null}
+                items={d.items.slice(0, 10).map((i) => {
+                  const node = `facet:${dim}:${i.value ?? "unknown"}`;
+                  return {
+                    key: node,
+                    label: i.value ?? "未标注",
+                    value: i.count,
+                    canSelect: nodes.has(node),
+                  };
+                })}
+                onSelect={(node) => nodes.has(node) && choose(node, `${dimensions[dim]}样本`)}
+              />
+            );
+          })}
+        </div>
+      );
+    }
+
+    case "topics": {
+      const { topics, fitPopulation, timeSeries } = module.data;
+      return (
+        <div className="space-y-3.5">
+          <HorizontalRankBar
+            title="主题簇份额与动量排行"
+            subtitle={`建模样本 ${fitPopulation.toLocaleString("zh-CN")} 条 · 点击主题条查看代表原文`}
+            unit="条"
+            denominator={fitPopulation || null}
+            selectedKey={selected ?? null}
+            items={topics.map((t) => {
+              const node = `topic:${t.topicIndex}`;
+              return {
+                key: node,
+                label: t.cleanTitle || t.label,
+                value: t.docCount,
+                sharePct: t.sharePct,
+                badgeText: t.momentum ? MOMENTUM_BADGE[t.momentum.status] : null,
+                canSelect: nodes.has(node),
+              };
+            })}
+            onSelect={(node) => {
+              const idx = Number(node.split(":")[1]);
+              const found = topics.find((t) => t.topicIndex === idx);
+              if (nodes.has(node)) choose(node, found?.cleanTitle || found?.label || "主题样本");
+            }}
+          />
+          {topics.length > 0 && (
+            <div className="grid gap-2 sm:grid-cols-2">
+              {topics.slice(0, 6).map((t) => {
+                const node = `topic:${t.topicIndex}`;
+                const spark =
+                  t.momentum?.sparkline ??
+                  timeSeries.filter((s) => s.topicIndex === t.topicIndex).map((s) => s.count);
+                return (
+                  <button
+                    key={t.topicIndex}
+                    type="button"
+                    onClick={() => nodes.has(node) && choose(node, t.cleanTitle || t.label)}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] px-3 py-2 text-left text-[12px] hover:border-[var(--color-accent)]"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold text-[var(--color-ink)]">
+                        {t.cleanTitle || t.label}
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] text-[var(--color-ink-tertiary)]">
+                        {t.topTerms.slice(0, 4).map((w) => w.term).join(" · ")}
+                      </div>
+                    </div>
+                    {spark.length > 1 && <MicroSparkline values={spark} width={68} height={22} />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    case "sentiment": {
+      const { counts, stance, oscillator } = module.data;
+      const rows = buildDivergingStanceRows(stance, counts);
+      return (
+        <DivergingStanceChart
+          title="对象立场零轴对称分布 & 情绪震荡指标"
+          subtitle="点击正向/负向条核对具体评价语境"
+          rows={rows}
+          oscillator={oscillator}
+          onSelectStance={(nodeId, label) => {
+            if (nodes.has(nodeId)) choose(nodeId, label);
+            else {
+              const fallback = [...nodes].find((n) => n.startsWith("stance:") || n.startsWith("sentiment:"));
+              if (fallback) choose(fallback, label);
+            }
+          }}
+        />
+      );
+    }
+
+    case "pain_points":
+      return <ReportPainPointsView module={module} selected={selected} nodes={nodes} choose={choose} />;
+
+    case "comparison":
+      return <ReportComparisonView module={module} selected={selected} nodes={nodes} choose={choose} />;
+
+    case "evidence":
+      return null;
+  }
 }

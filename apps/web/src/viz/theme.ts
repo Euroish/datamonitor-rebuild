@@ -3,7 +3,7 @@
  * Warm stone typography, whisper-soft horizontal gridlines, restrained data hues.
  */
 
-export interface VizTheme {
+interface VizTheme {
   series: readonly [string, string, string, string, string, string];
   ink: string;
   inkSecondary: string;

@@ -7,7 +7,7 @@ import type { StoryFeed, StoryInsights } from '@contracts/content-stories';
 import { apiRequest, pollAccepted } from '@/api/client';
 import { useAuthSession } from '@/app/AuthSessionProvider';
 import { Button } from '@/ui/Button';
-import {EditorialBars} from '@/viz/EditorialCharts';
+import { HorizontalRankBar } from '@/viz/charts/HorizontalRankBar';
 import { CommunityView } from './CommunityView';
 
 const row = 'tactile-press block rounded-[var(--radius-tile)] px-4 py-3 hover:bg-[var(--color-inset)] focus-visible:outline-2';
@@ -21,7 +21,7 @@ const select=(value:object)=>{const n=new URLSearchParams(params);n.set('evidenc
 const label=(bucket:string)=>bucket.slice(0,16).replace('T',' ')+' UTC';
 return <section className="space-y-4 pt-3">
   <p className={caption} role="status">{q.isError?'概览读取失败':q.isPending?'正在读取概览…':q.data.scopeCoverage.state==='ready'?`窗口内收录 ${q.data.scopeCoverage.totalScopedCount?.toLocaleString()} 条`:'当前范围暂无可用快照'}{q.data?.window && ' · '+q.data.window.from.slice(0,10)+' — '+q.data.window.to.slice(0,10)+' UTC'}{q.data?.freshness?.state==='stale'?' · 上次统计':''}</p>
-  {points.length>0&&<><EditorialBars title="分时收录量" items={points.map(p=>({key:p.bucket,label:label(p.bucket),value:p.count}))} selected={points.find(p=>JSON.stringify(p.evidenceRef)===ref)?.bucket} onSelect={k=>select(points.find(p=>p.bucket===k)!.evidenceRef)}/>
+  {points.length>0&&<><HorizontalRankBar title="分时收录量" items={points.map(p=>({key:p.bucket,label:label(p.bucket),value:p.count}))} selectedKey={points.find(p=>JSON.stringify(p.evidenceRef)===ref)?.bucket ?? null} onSelect={k=>select(points.find(p=>p.bucket===k)!.evidenceRef)}/>
     <details><summary className="cursor-pointer text-sm">查看同值表 · {points.length} 个时间点</summary><table className="w-full text-left text-sm"><thead><tr><th>时间（UTC）</th><th>收录数</th><th>证据</th></tr></thead><tbody>{points.map(p=><tr key={p.bucket}><td>{label(p.bucket)}</td><td>{p.count}</td><td><button className="tactile-press py-1 underline" onClick={()=>select(p.evidenceRef)}>查看原文</button></td></tr>)}</tbody></table></details></>}
   {ref&&<div aria-live="polite">{evidence.isError?'原文读取失败，请重新选择时间点。':evidence.isPending?'正在打开原文…':<Articles items={evidence.data.items.map(i=>({id:i.contentId,title:i.title??null}))}/>}</div>}
   {q.data?.communities && <section aria-label="社区调度情况">
@@ -49,9 +49,9 @@ export function Component() {
   const {subreddit,platform,handle} = useParams();
   const {isAuthenticated,openAuthPrompt} = useAuthSession();
   const stories = useLocation().pathname === "/stories";
-  if (subreddit) return <main className="h-full overflow-y-auto bg-[var(--color-paper)]">
+  if (subreddit) return <div className="h-full w-full overflow-hidden bg-[var(--color-paper)]">
     <CommunityView key={subreddit} subreddit={subreddit}/>
-  </main>;
+  </div>;
   if (!stories && !handle) return <Plaza/>;
   return <main className="h-full overflow-y-auto bg-[var(--color-canvas)] p-2 sm:p-10">
     <div className="mx-auto max-w-3xl space-y-5 rounded-[var(--radius-sheet)] bg-[var(--color-paper)] p-4 break-words shadow-[var(--shadow-sheet)] sm:p-8">

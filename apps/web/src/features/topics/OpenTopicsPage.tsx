@@ -29,7 +29,7 @@ import {
   useTranslationPreference,
 } from "@/features/translation/useContentTranslations";
 import { Badge } from "@/ui/Badge";
-import { EditorialBars } from "@/viz/EditorialCharts";
+import { HorizontalRankBar } from "@/viz/charts/HorizontalRankBar";
 import { Button } from "@/ui/Button";
 import { SkeletonBlock } from "@/ui/Skeleton";
 import { StateNotice } from "@/ui/StateNotice";
@@ -482,7 +482,7 @@ export default function OpenTopicsPage() {
                   ) : null}
                 </div>
 
-                <EditorialBars title="近 7 天每日帖子数柱状图" unit="篇帖子" items={topicDetail.buckets.map(b=>({key:b.day,label:formatDayShort(b.day),value:b.count}))} selected={activeDay} onSelect={handleToggleDay}/>
+                <HorizontalRankBar title="近 7 天每日帖子数" unit="篇帖子" items={topicDetail.buckets.map(b=>({key:b.day,label:formatDayShort(b.day),value:b.count}))} selectedKey={activeDay} onSelect={handleToggleDay}/>
               </div>
 
               {showCommunities ? (
@@ -500,7 +500,7 @@ export default function OpenTopicsPage() {
                       <Badge variant="neutral">前 8 个</Badge>
                     ) : null}
                   </div>
-                  <EditorialBars title="各社区收录帖子数" items={communityRows} selected={activeCommunity} onSelect={handleToggleCommunity} unit="篇帖子"/>
+                  <HorizontalRankBar title="各社区收录帖子数" items={communityRows} selectedKey={activeCommunity} onSelect={handleToggleCommunity} unit="篇帖子"/>
                 </div>
               ) : null}
             </div>

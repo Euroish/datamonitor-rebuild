@@ -11,6 +11,11 @@ import type {
   Actor,
 } from "@contracts/access";
 import type {
+  AnalyticsOutlierSummary,
+  AnalyticsSentimentOscillatorPoint,
+  AnalyticsTrendPoint,
+} from "@contracts/analytics";
+import type {
   CollectionSourcePreview,
   ResearchCollectionRestriction,
   ResearchPlanCollectRequest,
@@ -24,6 +29,9 @@ import type {
   UserRssSubscriptionPatch,
   UserRssSubscriptionQuota,
 } from "@contracts/collection";
+import type {
+  Stored as CommunityStoredReport,
+} from "@contracts/community";
 import type {
   Content,
   ContentTranslationBatchResponse,
@@ -42,6 +50,7 @@ import type {
   MonitorConfigValue,
   MonitorCreateBody,
   MonitorKindValue,
+  MonitorOverview,
   MonitorPlanPreview,
 } from "@contracts/intelligence";
 import type {
@@ -51,56 +60,47 @@ import type {
   OpenTopicSavedQueryValue,
 } from "@contracts/open-topics";
 import type {
-  L3SentimentSummary,
-  L3TopicSummary,
-  ResearchEvidenceExportQuery,
-  ResearchTaskEvidenceQuery,
-  ResearchTaskResultRecord,
-  ResearchTaskStatusRecord,
-  ResearchTaskTypeValue,
-  ResearchTranslations,
-} from "@contracts/research";
-import type {
-  DeepDiscoverySummary,
+  CandidateMatrixCell,
+  MonroeTerm,
   NeedBucket,
-  NeedFinding,
-  TextReference,
+  OpportunityDisposition,
+  ProductSelectionRole,
+  SwitchingGraph,
+  XPropagationSummary,
 } from "@contracts/research-findings";
 
-export type ResearchTranslationsDto = Static<typeof ResearchTranslations>;
-export type ResearchTaskEvidenceQueryValue = Static<typeof ResearchTaskEvidenceQuery>;
-export type ResearchEvidenceExportFormat = NonNullable<
-  Static<typeof ResearchEvidenceExportQuery>["format"]
->;
+export type MonitorOverviewDto = Static<typeof MonitorOverview>;
 
 export type {
   Actor,
+  AnalyticsOutlierSummary,
+  AnalyticsSentimentOscillatorPoint,
+  AnalyticsTrendPoint,
+  CandidateMatrixCell,
   CollectionSourcePreview,
+  CommunityStoredReport,
   ContentTranslationDto,
   ContentTranslationVariantValue,
-  DeepDiscoverySummary,
   FeedCardDto,
   FeedEventTypeValue,
   FeedModeValue,
   IntelMonitorDto,
-  L3SentimentSummary,
-  L3TopicSummary,
   MonitorConfigValue,
   MonitorKindValue,
+  MonroeTerm,
   NeedBucket,
-  NeedFinding,
+  OpportunityDisposition,
   OpenTopicQueryValue,
   OpenTopicSavedQueryValue,
+  ProductSelectionRole,
   ResearchCollectionRestriction,
   ResearchPlanCollectRequest,
   ResearchPlanPreviewRequest,
-  ResearchTaskResultRecord,
-  ResearchTaskStatusRecord,
-  ResearchTaskTypeValue,
   SourceTarget,
-  TextReference,
+  SwitchingGraph,
   TranslationFragmentDto,
   UserRssSubscriptionDto,
+  XPropagationSummary,
 };
 
 export type RegistrationStartRequest = Static<typeof AccountEmailStart>;
@@ -120,13 +120,11 @@ export type UserRssSubscriptionQuotaDto = Static<typeof UserRssSubscriptionQuota
 export type MonitorCreateRequest = Static<typeof MonitorCreateBody>;
 export type MonitorPlanPreviewDto = Static<typeof MonitorPlanPreview>;
 
-/** Exact response payload of GET /v1/content/:id */
 export interface ContentDetailResponse {
   content: ContentRecordDto;
   translation: ContentTranslationDto | null;
 }
 
-/** Exact response payload of GET /v1/content/:id/thread */
 export interface ContentThreadNode {
   item: ContentRecordDto;
   depth: number;
@@ -143,18 +141,16 @@ export interface ContentThreadResponse {
   capped: boolean;
 }
 
-/** Exact item shape of GET /v1/intelligence/monitors/:id/posts (src/modules/intelligence/analytics.ts) */
 export interface UserRssUnsubscribeResponse {
   deleted: true;
   sourcePaused: boolean;
   quota: UserRssSubscriptionQuotaDto;
 }
 
-/** Exact response payload of POST /v1/research/collection-plans/preview (src/modules/collection/plans.ts) */
 export interface ResearchPlanPreviewResponse extends Partial<import("@contracts/collection").CollectionQuote> {
   requiresPreparation?: boolean;
   resolutionStatus: "matched_source" | "blocked" | "needs_admin_source" | "on_demand_available";
-  purchase?: ({unit: string; maximum: string} & ({approval:"once" | "batch";sourceRevision:number}|{approval?:undefined})) | null;
+  purchase?: ({ unit: string; maximum: string } & ({ approval: "once" | "batch"; sourceRevision: number } | { approval?: undefined })) | null;
   executable: boolean;
   matchedSource: {
     id: string;
@@ -205,35 +201,11 @@ export interface ResearchPlanPreviewResponse extends Partial<import("@contracts/
   };
 }
 
-/** Exact response payload of POST /v1/research/collection-plans/collect */
 export interface ResearchPlanCollectResponse {
   jobId: string;
   sourceId: string;
 }
 
-/** Exact response payload of POST /v1/{research|intelligence/monitors/:id/research}/discovery/preview */
-export interface ResearchTaskListResponse {
-  dataVersion: string;
-  tasks: ResearchTaskStatusRecord[];
-}
-
-export interface ResearchTaskEnvelope {
-  task: ResearchTaskStatusRecord;
-}
-
-export interface ResearchTaskResultEnvelope {
-  result: ResearchTaskResultRecord;
-}
-
-export interface ResearchDiscoveryEvidenceResponse {
-  task: ResearchTaskStatusRecord;
-  total: number;
-  limit: number;
-  offset: number;
-  items: NeedFinding[];
-}
-
-/** Exact response payload of GET /v1/auth/session (src/modules/access/routes.ts) */
 export interface AuthSessionResponse {
   user: Actor | null;
   publicRead: boolean;
@@ -242,25 +214,21 @@ export interface AuthSessionResponse {
   mfaActive?: boolean;
 }
 
-/** Exact response payload of GET /v1/intelligence/monitors */
 export interface MonitorsListResponse {
   monitors: IntelMonitorDto[];
 }
 
-/** Exact response payload of GET /v1/content */
 export interface ContentListResponse {
   items: ContentRecordDto[];
   nextCursor: string | null;
 }
 
-/** Login response: 200 completed OR 202 MFA challenge */
 export interface LoginChallengeResponse {
   mfaRequired?: boolean;
   challenge?: string;
   user?: Actor;
 }
 
-/** Exact response payload of POST /v1/workspace/queries */
 export interface SavedQueryRecord {
   id: string;
   name: string;

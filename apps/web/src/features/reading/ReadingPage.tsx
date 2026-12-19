@@ -28,16 +28,30 @@ import {
   type ReadingItem,
 } from "./types";
 
-// The market and reader stay independent of the ECharts workspace.
-const Market = lazy(()=>import("../publication/ProductHome").then(m=>({default:m.ProductHome})));
+const Market = lazy(() =>
+  import("./MarketDiscoverWorkspace").then((m) => ({
+    default: m.MarketDiscoverWorkspace,
+  })),
+);
 
 export function ReadingPage() {
   const [params] = useSearchParams();
-  const {authGeneration,status} = useAuthSession();
-  if(useLocation().pathname === "/feed" || params.has("mode") || params.has("item") || params.has("lane")) return <ReaderWorkspace/>;
-  const loading = <p className="p-6" role="status">正在读取发现页…</p>;
-  if(status==="loading") return loading;
-  return <Suspense fallback={loading}><Market workspace key={authGeneration+":"+params.toString()}/></Suspense>;
+  const { authGeneration, status } = useAuthSession();
+  if (
+    useLocation().pathname === "/feed" ||
+    params.has("mode") ||
+    params.has("item") ||
+    params.has("lane")
+  ) {
+    return <ReaderWorkspace />;
+  }
+  const loading = <p className="p-6" role="status">正在打开市场行情工作台…</p>;
+  if (status === "loading") return loading;
+  return (
+    <Suspense fallback={loading}>
+      <Market key={authGeneration} />
+    </Suspense>
+  );
 }
 
 function ReaderWorkspace() {

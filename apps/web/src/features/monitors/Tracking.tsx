@@ -6,6 +6,7 @@ import type { IntelMonitorDto, MonitorCreateRequest, MonitorPlanPreviewDto } fro
 import { apiRequest, createIdempotencyKey } from "@/api/client";
 import { createMonitor, monitorsListQueryOptions, previewMonitorPlan } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
+import { MicroSparkline } from "@/viz/tv/MicroSparkline";
 import { monitorBlocker } from "./parseMonitorPrompt";
 
 const root = "/intelligence/monitors";
@@ -102,17 +103,70 @@ function status(d:MonitorSyncDto) {
   return d.nextDueAt ? "按计划更新" : "等待排期";
 }
 
+export function useMarkMonitorRead() {
+  const { authGeneration } = useAuthSession();
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (payload: { id: string; dataVersion?: string | null }) =>
+      apiRequest(`${root}/${payload.id}/read`, {
+        method: "POST",
+        authGeneration,
+        body: {
+          readAt: new Date().toISOString(),
+          ...(payload.dataVersion ? { dataVersion: payload.dataVersion } : {}),
+        },
+      }),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["intelligence", "monitors"] }),
+  });
+}
+
 export function MonitorRow({monitor,selected,onSelect}:{monitor:IntelMonitorDto;selected:boolean;onSelect:()=>void}) {
   const q = useSync(monitor.id,false);
   const d = q.data;
-  return <button type="button" aria-pressed={selected} onClick={onSelect}>
-    <strong>{monitor.name}</strong>
-    <span>{monitor.sourceCount} 来源 · 每 {monitor.scheduleIntervalHours} 小时</span>
-    <span className="track-state" data-running={d?.enabled && (!!active(d) || !d.blockers.length)}>
-      {d ? status(d) : q.isError ? "同步中断" : "同步中"}
-      {d && (d.lastScheduledSuccessAt ? " · 成功 "+time(d.lastScheduledSuccessAt) : " · 暂无定时成功记录")}
-    </span>
-  </button>;
+  const unread = monitor.unreadDelta?.insertedPosts ?? 0;
+  const delta = monitor.unreadDelta?.deltaPct ?? null;
+  const spark = monitor.unreadDelta?.sparkline ?? [];
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onSelect}
+      className={`flex w-full flex-col gap-1 rounded-lg border px-2.5 py-2 text-left text-[12px] transition-colors ${
+        selected
+          ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]/55"
+          : "border-transparent hover:bg-[var(--color-surface-hover)]"
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-1.5 font-semibold text-[var(--color-ink)]">
+          {unread > 0 && <i className="h-2 w-2 shrink-0 rounded-full bg-teal-600" aria-label="有未读异动" />}
+          <span className="truncate">{monitor.name}</span>
+        </span>
+        {unread > 0 ? (
+          <span className="shrink-0 rounded bg-teal-700/12 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-teal-800 tabular-nums">
+            +{unread}
+          </span>
+        ) : delta !== null ? (
+          <span className={`shrink-0 font-mono text-[10.5px] tabular-nums ${delta >= 0 ? "text-emerald-700" : "text-rose-700"}`}>
+            {delta >= 0 ? `+${Math.round(delta)}%` : `${Math.round(delta)}%`}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex items-center justify-between gap-2">
+        <span className="truncate text-[11px] text-[var(--color-ink-tertiary)]">
+          {d ? status(d) : q.isError ? "同步中断" : "同步中"} · {monitor.sourceCount}源/{monitor.scheduleIntervalHours}h
+        </span>
+        {spark.length > 1 && (
+          <MicroSparkline
+            values={spark}
+            width={54}
+            height={16}
+            tone={(delta ?? 0) > 5 ? "up" : (delta ?? 0) < -5 ? "down" : "accent"}
+          />
+        )}
+      </div>
+    </button>
+  );
 }
 
 export function SyncStrip({monitor,kaix,onData,selected=false}:{monitor:IntelMonitorDto;kaix?:boolean;onData?:()=>void;selected?:boolean}) {
