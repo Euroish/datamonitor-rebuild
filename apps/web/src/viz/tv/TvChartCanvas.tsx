@@ -214,7 +214,24 @@ export function TvChartCanvas({
       );
     }
 
-    // Attach v5 createSeriesMarkers for anomalies, selected day, and lastReadAt pin
+    // Attach v5 createSeriesMarkers for non-overlapping top anomalies, selected day, and lastReadAt pin
+    const minSec = ordered[0]?.sec ?? 0;
+    const maxSec = ordered[ordered.length - 1]?.sec ?? minSec;
+    const minLabelGapSec = Math.max(86_400, Math.floor((maxSec - minSec) * 0.16));
+    const anomalyCandidates = ordered
+      .filter(({ pt }) => pt.value !== null && (pt.isAnomaly || pt.markerText))
+      .sort((a, b) => (b.pt.value ?? 0) - (a.pt.value ?? 0));
+    const labeledAnomalySecs = new Set<number>();
+    const dotAnomalySecs = new Set<number>();
+    for (const cand of anomalyCandidates) {
+      const tooClose = [...labeledAnomalySecs].some((s) => Math.abs(s - cand.sec) < minLabelGapSec);
+      if (!tooClose && labeledAnomalySecs.size < 3) {
+        labeledAnomalySecs.add(cand.sec);
+      } else if (dotAnomalySecs.size < 5 && ![...labeledAnomalySecs, ...dotAnomalySecs].some((s) => Math.abs(s - cand.sec) < minLabelGapSec * 0.45)) {
+        dotAnomalySecs.add(cand.sec);
+      }
+    }
+
     const markers: SeriesMarker<Time>[] = [];
     ordered.forEach(({ sec, pt }) => {
       if (pt.value === null) return;
@@ -226,13 +243,20 @@ export function TvChartCanvas({
           color: VIZ_THEME.ink,
           text: "已选",
         });
-      } else if (pt.isAnomaly || pt.markerText) {
+      } else if (labeledAnomalySecs.has(sec)) {
         markers.push({
           time: toUtcTime(sec),
           position: "aboveBar",
           shape: pt.markerShape ?? "circle",
           color: pt.markerColor ?? "#C85A32",
           text: pt.markerText ?? "异动",
+        });
+      } else if (dotAnomalySecs.has(sec)) {
+        markers.push({
+          time: toUtcTime(sec),
+          position: "aboveBar",
+          shape: "circle",
+          color: pt.markerColor ?? "#C85A32",
         });
       } else if (
         lastReadTimeSec &&
