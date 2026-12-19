@@ -223,13 +223,14 @@ Kaix 分阶段采购在评论页派发前取消时，原采购 Machine Key 或�
 |---|---|
 | `GET /analytics/modules` | 返回七模块、参数 schema、方法和预算 |
 | `GET /explore/overview` | 读取 30 社区与 union 的预计算结果 |
-| `GET /intelligence/communities`、`/:subreddit` | 按权限读取社区目录与详情，预计算结果受可用范围和就绪状态约束 |
+| `GET /intelligence/communities`、`/:subreddit` | 按权限读取社区目录与详情（支持 `rising`/`consistent`/`controversial` 排序、分位数、头部剔除重算与范围对账） |
 | `POST /intelligence/communities/:subreddit/monitor` | 幂等绑定存量；采集启用单独确认 |
-| monitor overview/posts | 采用同一 Scope、指标和证据协议 |
-| `POST /analytics/query` | 自定义多维精确聚合；200 结果或 202/runId |
-| `POST /analytics/runs` | 接收 Scope、一个或多个 modules、抽样参数和 coverage |
+| `POST /intelligence/monitors/:id/read` | 记录用户跟踪已读时间与 `dataVersion`，刷新未读变化游标 |
+| monitor overview/posts | 采用同一 Scope、指标和证据协议（分离 `newReplies` 与平台累计 `comments`） |
+| `POST /analytics/query` | 自定义多维精确聚合（可选时间序列与社区基数千帖分母）；200 结果或 202/runId |
+| `POST /analytics/runs` | 接收 Scope（含 `excludeContentIds`/`excludeThreadRoots`/`propagationMode`）、modules、抽样参数和 coverage |
 | `GET /analytics/runs`、`/:id` | 列出运行与逐模块阶段、进度和失败 |
-| `GET /analytics/runs/:id/results` | 按 module 读取一个或多个结果 |
+| `GET /analytics/runs/:id/results` | 按 `module` 读取结果（含 NPMI 自动选 `k` 主题动量、情绪震荡器、有向换用图、候选极性矩阵与 X 自回复串） |
 | `POST /analytics/runs/:id/cancel`、`/retry` | 取消未完成模块或重试失败模块 |
 | `GET /analytics/evidence` | 按 evidenceRef 与游标返回原帖、评论和 span |
 | `GET /analytics/runs/:id/export` | 导出所选模块与原文证据 |
