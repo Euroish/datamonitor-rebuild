@@ -34,7 +34,7 @@ export async function tryReserveHydrationPost(
   if (!lock.acquired) return false;
   const { rowCount } = await client.query(
     `SELECT 1 FROM source_collection_job WHERE ($2::uuid IS NULL OR id<>$2)
-     AND (status IN ('queued','running','retrying') OR provider_state->>'phase' IN ('starting','unknown','running','reading'))
+     AND (status IN ('queued','running','retrying') OR provider_state->>'phase' IN ('starting','unknown'))
      AND ((operation='hydrate' AND request_json->>'postId'=$1)
        OR (provider='kaix' AND purpose='collect' AND checkpoint->>'phase'='hydrate_comments' AND checkpoint->'postIds' ? $1
          AND ($3::timestamptz IS NULL OR provider_state->>'runId' IS NOT NULL
