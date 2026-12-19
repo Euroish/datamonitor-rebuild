@@ -50,6 +50,25 @@ export type Stored = {
     fallbackCount: number;
     previousPosts: number;
     previousComments: number;
+    postersOnly?: number;
+    commentersOnly?: number;
+    bothPostAndComment?: number;
+    unknownAuthorPosts?: number;
+    unknownAuthorComments?: number;
+    returningAuthors?: number;
+    medianScore?: number | null;
+    p90Score?: number | null;
+    excludedTop1Score?: number | null;
+    excludedTop3Score?: number | null;
+    newThreadComments?: number;
+    oldThreadComments?: number;
+    unlocatedRootComments?: number;
+    scopeReconciliation?: {
+      monitorId: string;
+      intersectionPosts: number;
+      monitorOnlyPosts: number;
+      communityOnlyPosts: number;
+    };
   };
   trend: Pick<Point, "day" | "postCount" | "commentCount" | "sumComments">[];
   buckets: (Point & Required<Pick<Point, "postLateCount" | "commentLateCount">> & {
@@ -57,6 +76,16 @@ export type Stored = {
     scoredPosts: number;
     reportedPosts: number;
     topScore: { id: string; title: string | null; score: number } | null;
+    medianScore?: number | null;
+    p90Score?: number | null;
+    excludedTop1Score?: number | null;
+    excludedTop3Score?: number | null;
+    top3Posts?: { id: string; title: string | null; score: number }[];
+    uniqueAuthors?: number;
+    newThreadComments?: number;
+    oldThreadComments?: number;
+    observedScoreDelta?: number | null;
+    observedScorePairs?: number;
   })[];
   flairs: { flair: string; count: number; days: Record<string, number> }[];
   postingHeatmap: {
@@ -108,6 +137,11 @@ export type Report = Stored | Published;
 export type CommunityDirectorySummary = {
   postCount: number;
   commentCount: number;
+  previousPostCount?: number;
+  deltaPct?: number | null;
+  uniqueAuthors?: number;
+  topDriver?: { postId: string; title: string | null; scoreSharePct: number | null } | null;
+  topTerms?: string[];
   latestPostPublishedAt: string | null;
   latestCommentPublishedAt: string | null;
   representativePost: { id: string; title: string | null } | null;

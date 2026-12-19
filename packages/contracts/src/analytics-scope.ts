@@ -26,6 +26,14 @@ export const Scope = Type.Object({
     minScore: Type.Optional(Type.Number()), minLikes: Type.Optional(Type.Number({ minimum: 0 })), minNativeComments: Type.Optional(Type.Number({ minimum: 0 })),
     metricMissing: Type.Optional(Type.Union([Type.Literal("exclude"), Type.Literal("include")])),
     sentiment: Type.Optional(Strings), intents: Type.Optional(Strings), classificationVersion: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
+    excludeContentIds: Type.Optional(Ids),
+    excludeThreadRoots: Type.Optional(Strings),
+    excludeAuthors: Type.Optional(Strings),
+    propagationMode: Type.Optional(Type.Union([
+      Type.Literal("all"),
+      Type.Literal("original_and_quotes"),
+      Type.Literal("independent_only"),
+    ])),
   })),
 });
 export type Scope = Static<typeof Scope>;
@@ -35,4 +43,6 @@ export const AnalyticsQuery = Type.Object({
   metrics: Type.Optional(Type.Array(Type.Literal("count"), { maxItems: 1 })),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
   execution: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("instant"), Type.Literal("async")])),
+  includeTimeline: Type.Optional(Type.Boolean()),
+  includeUniverseDenominator: Type.Optional(Type.Boolean()),
 });

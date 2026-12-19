@@ -1,6 +1,44 @@
 import type { ContentPlatform } from "./common";
 
 export type NeedBucket = "switching" | "solution_seeking" | "workflow_friction" | "pricing_friction" | "comparison";
+export type ProductSelectionRole = "purchase_intent" | "usage_feedback" | "failure_defect" | "hard_constraint" | "incidental_mention";
+export type OpportunityDisposition = "unverified_need" | "has_viable_alternative" | "isolated_defect" | "conflicting_experiences";
+
+export interface SwitchingGraph {
+  nodes: Array<{ entity: string; outCount: number; inCount: number; netFlow: number; uniqueAuthors: number }>;
+  edges: Array<{ from: string; to: string; count: number; uniqueAuthors: number; reasons: string[]; evidenceRefs: TextReference[] }>;
+}
+
+export interface CandidateMatrixCell {
+  groupId: string;
+  attributeId: string;
+  count: number;
+  satisfiedCount: number;
+  conflictCount: number;
+  negatedExclusionCount: number;
+  unknownCount: number;
+  uniqueAuthors: number;
+  status: "satisfied" | "conflict" | "mixed" | "eliminated_hard_constraint" | "unverified";
+  supportingRefsPrefix?: string;
+  conflictRefsPrefix?: string;
+}
+
+export interface XPropagationSummary {
+  originalThreads: number;
+  stitchedSelfReplies: number;
+  quoteCommentaries: number;
+  independentReplications: number;
+  repostAmplifications: number;
+  timelineTracks: Array<{
+    id: string;
+    track: "originator" | "quote_commentary" | "independent_replication";
+    ts: string;
+    author: string | null;
+    conversationId: string | null;
+    quoteTargetId: string | null;
+    repostCount: number;
+  }>;
+}
 export interface TextReference {
   contentId: string;
   field: "title" | "body_text";

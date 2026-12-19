@@ -137,9 +137,22 @@ export const IntelMonitor = Type.Object({
   sourceCount: Type.Integer({ minimum: 0 }),
   targetCount: Type.Integer({ minimum: 0 }),
   lastSuccessAt: Type.Union([DateTime, Type.Null()]),
+  lastReadAt: Type.Optional(Type.Union([DateTime, Type.Null()])),
+  lastReadDataVersion: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  unreadDelta: Type.Optional(Type.Object({
+    insertedPosts: Type.Integer({ minimum: 0 }),
+    revisedItems: Type.Integer({ minimum: 0 }),
+    deltaPct: Type.Union([Type.Number(), Type.Null()]),
+    sparkline: Type.Array(Type.Number()),
+  })),
   createdAt: DateTime,
   updatedAt: DateTime,
 });
+
+export const MonitorReadBody = Type.Object({
+  dataVersion: Type.Optional(Type.String({ maxLength: 128 })),
+  readAt: Type.Optional(DateTime),
+}, { additionalProperties: false });
 
 export const MonitorCollectBody = Type.Object({
   lookbackHours: Type.Optional(Type.Integer({ minimum: 1, maximum: 720 })),
@@ -195,7 +208,9 @@ export const MonitorOverview = Type.Object({
   window: Type.Object({ from: DateTime, to: DateTime, previousFrom: DateTime, days: Type.Integer(),
     bucket: Type.Union([Type.Literal("6h"), Type.Literal("1d")]), timeBasis: Type.Literal("published_at_or_first_seen") }),
   kpis: Type.Object({
-    posts: MonitorPeriodValue, comments: MonitorPeriodValue, totalEngagement: MonitorPeriodValue, views: MonitorPeriodValue,
+    posts: MonitorPeriodValue, comments: MonitorPeriodValue,
+    newReplies: Type.Optional(MonitorPeriodValue),
+    totalEngagement: MonitorPeriodValue, views: MonitorPeriodValue,
     avgEngagementRate: NullableNumber, engagementRateMethod: Type.Literal("mean_per_post_views_or_followers"),
     engagementRateSampleSize: SampleCount,
     discussionDepth: NullableNumber, discussionDepthSampleSize: SampleCount,
@@ -204,6 +219,9 @@ export const MonitorOverview = Type.Object({
     bucketAt: DateTime, platform: Platform, postCount: SampleCount, commentCount: SampleCount,
     sumScore: NullableNumber, sumComments: NullableNumber, sumViews: NullableNumber, sumLikes: NullableNumber,
     scoreSampleSize: SampleCount, commentsSampleSize: SampleCount, viewsSampleSize: SampleCount, likesSampleSize: SampleCount,
+    medianScore: Type.Optional(NullableNumber), p90Score: Type.Optional(NullableNumber),
+    excludedTop1Score: Type.Optional(NullableNumber), uniqueAuthors: Type.Optional(SampleCount),
+    repostCount: Type.Optional(SampleCount), previousPostCount: Type.Optional(SampleCount),
   })),
   shareOfVoice: Type.Array(Type.Object({ label: Type.String(), role: Type.String(), mentions: SampleCount,
     engagement: Type.Number(), volumeShare: Type.Number(), weightedShare: Type.Number() })),
@@ -228,7 +246,7 @@ export const MonitorOverview = Type.Object({
     p90Engagement: Type.Number(), totalScore: Type.Number(), totalComments: Type.Number(), latestPostAt: Type.Union([DateTime, Type.Null()]) })),
   coverage: Type.Object({
     model: Type.Literal("stored_sample"), sampleSize: SampleCount, previousSampleSize: SampleCount,
-    previousWindowCoverage: Type.Literal("unknown"),
+    previousWindowCoverage: Type.Union([Type.Literal("unknown"), Type.Literal("unobserved"), Type.Literal("observed_partial"), Type.Literal("complete")]),
     metricSamples: Type.Object({ score: SampleCount, comments: SampleCount, views: SampleCount, likes: SampleCount, engagement: SampleCount }),
     activeSources: SampleCount, totalSources: SampleCount, failedSources: SampleCount, lastSuccessAt: Type.Union([DateTime, Type.Null()]),
   }),
@@ -278,7 +296,7 @@ export const CommunityListQuery = Type.Object({
   window: Type.Optional(Type.Union([Type.Literal('7d'),Type.Literal('30d'),Type.Literal('90d')])),
   monitorId: Type.Optional(Id),
   days: Type.Optional(Type.Integer({ minimum: 1, maximum: 90 })),
-  sort: Type.Optional(Type.Union([Type.Literal("heat"), Type.Literal("posts"), Type.Literal("comments")])),
+  sort: Type.Optional(Type.Union([Type.Literal("heat"), Type.Literal("posts"), Type.Literal("comments"), Type.Literal("rising"), Type.Literal("consistent"), Type.Literal("controversial")])),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
 }, { additionalProperties: false });
 
@@ -302,6 +320,7 @@ export const CommunityDeepDiveQuery = Type.Object({
   window: Type.Optional(Type.Union([Type.Literal('7d'),Type.Literal('30d'),Type.Literal('90d')])),
   days: Type.Optional(Type.Integer({ minimum: 1, maximum: 90 })),
   monitorId: Type.Optional(Id),
+  excludeRootIds: Type.Optional(Type.String({ maxLength: 1200 })),
 }, { additionalProperties: false });
 
 export type IntelMonitorDto = Static<typeof IntelMonitor>;

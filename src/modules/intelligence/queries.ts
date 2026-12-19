@@ -601,7 +601,7 @@ export async function queryCommunityMatrix(
     sourceIds?: readonly string[];
     from: Date;
     to: Date;
-    sort?: "heat" | "posts" | "comments";
+    sort?: "heat" | "posts" | "comments" | "rising" | "consistent" | "controversial";
     community?: string;
     limit: number;
     visibility?: BatchMembership;

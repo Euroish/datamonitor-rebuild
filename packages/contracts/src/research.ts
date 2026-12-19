@@ -627,10 +627,21 @@ export interface L3SentimentSummary {
 export interface L3TopicItem {
   topicIndex: number;
   label: string;
+  cleanTitle?: string;
   topTerms: Array<{ term: string; weight: number }>;
   docCount: number;
   sharePct: number;
   avgScore: number;
+  engagement?: { sumScore: number; medianScore: number | null; p90Score: number | null; uniqueAuthors: number };
+  momentum?: {
+    beforeCount: number;
+    afterCount: number;
+    growthPct: number | null;
+    deltaSharePctPoints: number;
+    status: "hot" | "rising" | "emerging" | "steady" | "fading";
+    sparkline: Array<{ bucket: string; count: number }>;
+  };
+  sentiment?: { positive: number; neutral: number; negative: number; unclassified: number; netPolarity: number };
   representativeIds: string[];
   representativeExcerpts: Array<{ contentId: string; title: string | null; excerpt: string; platform: string }>;
 }
@@ -640,7 +651,16 @@ export interface L3TopicSummary {
   algorithmVersion: string;
   sampleCount: number;
   vocabularySize: number;
-  solver?: { nIter: number; converged: boolean; requestedTopics: number; requestedMaxVocab: number };
+  solver?: {
+    nIter: number;
+    converged: boolean;
+    requestedTopics: number;
+    requestedMaxVocab: number;
+    autoSelectedK?: boolean;
+    coherenceNpmi?: number;
+    candidateScores?: Array<{ k: number; coherenceNpmi: number; redundancy: number; score: number }>;
+    lowConfidenceUnassignedCount?: number;
+  };
   numTopics: number;
   unassignedCount: number;
   topics: L3TopicItem[];
