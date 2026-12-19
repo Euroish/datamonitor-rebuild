@@ -12,6 +12,7 @@ interface TurnstileApi {
       size: string;
       callback: (token: string) => void;
       "expired-callback": () => void;
+      "timeout-callback": () => void;
       "error-callback": () => boolean;
     },
   ) => string;
@@ -27,10 +28,12 @@ declare global {
 export function Turnstile({
   siteKey,
   action = "register",
+  requested = false,
   onProof,
 }: {
   siteKey: string;
   action?: "register" | "reset" | "verify";
+  requested?: boolean;
   onProof: (token: string) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
@@ -41,6 +44,12 @@ export function Turnstile({
     let widget: string | undefined;
     let cancelled = false;
     setStatus("loading");
+
+    const fail = () => {
+      if (cancelled) return;
+      onProof("");
+      setStatus("failed");
+    };
 
     const renderWidget = () => {
       if (cancelled || !container.current || !window.turnstile) return;
@@ -61,10 +70,9 @@ export function Turnstile({
           setStatus("ready");
           onProof("");
         },
+        "timeout-callback": fail,
         "error-callback": () => {
-          if (cancelled) return true;
-          onProof("");
-          setStatus("failed");
+          fail();
           return true;
         },
       });
@@ -82,9 +90,7 @@ export function Turnstile({
     script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
     script.async = true;
     script.onload = renderWidget;
-    script.onerror = () => {
-      if (!cancelled) setStatus("failed");
-    };
+    script.onerror = fail;
     document.head.append(script);
 
     return () => {
@@ -99,21 +105,26 @@ export function Turnstile({
   return (
     <div data-slot="registration-verification" className="space-y-2">
       <div ref={container} className="min-h-[65px]" />
-      {status === "loading" ? (
-        <p className="text-[12px] text-[var(--color-ink-muted)]">正在加载安全验证组件…</p>
-      ) : null}
+
       {status === "verified" ? (
         <p className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--color-positive)]">
           <CheckCircle2 className="size-3.5" />
           <span>安全验证已通过</span>
         </p>
-      ) : null}
-      {status === "failed" ? (
+      ) : (
         <div
-          role="alert"
+          role={status === "failed" || requested ? "alert" : "status"}
           className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] bg-[var(--color-inset)] px-3 py-2 text-[12.5px] text-[var(--color-ink-secondary)]"
         >
-          <span>安全验证加载失败，请重试。</span>
+          <span className="min-w-0 flex-1">
+            {status === "failed"
+              ? "安全验证失败或超时，请重新加载。"
+              : status === "loading"
+                ? requested ? "安全验证仍在加载，请稍候或重新加载。" : "正在加载安全验证…"
+                : requested
+                  ? "请先完成上方安全验证，再点击「发送验证码」。"
+                  : "如出现复选框，请勾选以完成安全验证。"}
+          </span>
           <Button
             size="xs"
             variant="secondary"
@@ -126,7 +137,7 @@ export function Turnstile({
             重新加载
           </Button>
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

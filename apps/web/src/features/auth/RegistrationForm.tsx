@@ -33,6 +33,7 @@ export function RegistrationForm({
   const [email, setEmail] = useState(initialEmail);
   const [invite, setInvite] = useState("");
   const [proof, setProof] = useState("");
+  const [verificationRequested, setVerificationRequested] = useState(false);
   const [proofGeneration, setProofGeneration] = useState(0);
   const [challengeId, setChallengeId] = useState<string | null>(null);
   const [cooldownSec, setCooldownSec] = useState(0);
@@ -58,6 +59,12 @@ export function RegistrationForm({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (submitting) return;
+    if (!challengeId && !proof) {
+      setVerificationRequested(true);
+      return;
+    }
+    setVerificationRequested(false);
     const signal = controller.current!.signal;
     if (challengeId && password.length < MIN_PASSWORD_LEN) {
       setError(`密码至少需要 ${MIN_PASSWORD_LEN} 个字符（当前 ${password.length} 个）。`);
@@ -246,12 +253,17 @@ export function RegistrationForm({
             />
           </label>
           </details>
-          <Turnstile key={proofGeneration} siteKey={siteKey} onProof={setProof} />
+          <Turnstile
+            key={proofGeneration}
+            siteKey={siteKey}
+            onProof={setProof}
+            requested={verificationRequested}
+          />
           <div className="flex items-center justify-end gap-2 pt-1">
             <Button variant="ghost" size="sm" disabled={submitting} onClick={onBack}>
               返回登录
             </Button>
-            <Button type="submit" variant="primary" size="sm" disabled={submitting || !proof}>
+            <Button type="submit" variant="primary" size="sm" disabled={submitting}>
               {submitting ? "提交中…" : "发送验证码"}
             </Button>
           </div>
