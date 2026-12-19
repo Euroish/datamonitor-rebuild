@@ -111,7 +111,9 @@ function cleanEntityName(raw: string): string | null {
   }
   if (cleaned.length < 2 || cleaned.length > 36) return null;
   if (ENTITY_STOP.has(cleaned.toLowerCase())) return null;
-  if (/^\d+$/.test(cleaned)) return null;
+  if (!/[A-Za-z\u4e00-\u9fff]{2,}/.test(cleaned)) return null;
+  if (/^(?:about|around|nearly|over|under|almost|approx|version|ver|step|tier|day|week|month|year|page|part)\b/i.test(cleaned)) return null;
+  if (/^\d+(?:[.,:/-]\d+)*(?:\s*(?:gb|mb|kb|tb|ms|s|sec|min|hr|hz|w|kw|v|mah|mm|cm|ml|oz|lb|kg|fps|tok|t\/s|%|x|k|m|b))?$/i.test(cleaned)) return null;
   return cleaned;
 }
 
@@ -135,7 +137,7 @@ export function extractSwitchingTransitions(
   const transitions: Array<{ from: string; to: string; reason: string | null }> = [];
   const patterns: Array<{ re: RegExp; reverse?: boolean }> = [
     {
-      re: /\b(?:switched|migrated|moved|went)\s+from\s+(?<from>[A-Za-z0-9][\w.+/-]{1,24}(?:\s+[A-Z0-9][\w.+/-]{1,24})?)\s+to\s+(?<to>[A-Za-z0-9][\w.+/-]{1,24}(?:\s+[A-Z0-9][\w.+/-]{1,24})?)/giu,
+      re: /\b(?:switched|migrated|moved)\s+from\s+(?<from>[A-Za-z\u4e00-\u9fff][\w.+/-]{1,24}(?:\s+[A-Z0-9][\w.+/-]{1,24})?)\s+to\s+(?<to>[A-Za-z\u4e00-\u9fff][\w.+/-]{1,24}(?:\s+[A-Z0-9][\w.+/-]{1,24})?)/giu,
     },
     {
       re: /\b(?:replaced|swapped|ditched|dropped)\s+(?:my\s+|our\s+|the\s+)?(?<from>[A-Za-z0-9][\w.+/-]{1,24}(?:\s+[A-Z0-9][\w.+/-]{1,24})?)\s+(?:with|for)\s+(?:a\s+|an\s+|the\s+)?(?<to>[A-Za-z0-9][\w.+/-]{1,24}(?:\s+[A-Z0-9][\w.+/-]{1,24})?)/giu,

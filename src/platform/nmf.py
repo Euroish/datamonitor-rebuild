@@ -40,8 +40,6 @@ def fit_nmf(matrix, k: int, seed: int):
                 init="nndsvda",
                 batch_size=2048,
                 max_iter=120,
-                alpha_W=0.005,
-                l1_ratio=0.5,
                 random_state=seed,
             )
         else:
@@ -52,8 +50,6 @@ def fit_nmf(matrix, k: int, seed: int):
                 random_state=seed,
                 max_iter=200,
                 tol=1e-4,
-                alpha_W=0.005 if n_docs >= 30 else 0.0,
-                l1_ratio=0.5 if n_docs >= 30 else 0.0,
             )
         w_mat = model.fit_transform(matrix)
         h_mat = model.components_

@@ -345,8 +345,9 @@ export async function runTopicDiscoveryTask(
   } else if (activeCount < 10) {
     requestedK = Math.min(3, Math.max(2, Math.floor(activeCount / 2)));
   } else {
-    const kLow = Math.max(2, options.autoKRange?.[0] ?? 2);
-    const kHigh = Math.min(options.autoKRange?.[1] ?? Math.min(10, Math.max(3, Math.round(Math.sqrt(activeCount / 2)))), V - 1, Math.max(kLow, Math.floor(activeCount / 3)));
+    const defaultLow = activeCount >= 80 ? 5 : activeCount >= 25 ? 3 : 2;
+    const kLow = Math.max(2, options.autoKRange?.[0] ?? defaultLow);
+    const kHigh = Math.min(options.autoKRange?.[1] ?? Math.min(10, Math.max(4, Math.round(Math.sqrt(activeCount / 2)))), V - 1, Math.max(kLow, Math.floor(activeCount / 3)));
     requestedK = Math.max(kLow, Math.min(kHigh, 5));
     if (kHigh > kLow) candidateKs = Array.from({ length: kHigh - kLow + 1 }, (_, idx) => kLow + idx);
   }
