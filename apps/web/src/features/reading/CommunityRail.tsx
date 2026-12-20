@@ -34,13 +34,13 @@ export function CommunityRail({ name }: { name: string }) {
     <nav className="flex h-full flex-col bg-[var(--color-surface-muted)] text-[13px]" aria-label="切换社区">
       <div className="flex items-center justify-between border-b border-[var(--color-border-subtle)] px-3 py-2.5">
         <span className="text-[11px] font-semibold tracking-wider text-[var(--color-ink-tertiary)] uppercase">
-          社区标的
+          活跃社区
         </span>
         <Link
           to="/read"
           className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--color-accent)] hover:underline"
         >
-          行情筛查 <ArrowUpRight className="h-3 w-3" />
+          社区总览 <ArrowUpRight className="h-3 w-3" />
         </Link>
       </div>
 
@@ -101,7 +101,7 @@ export function CommunityRail({ name }: { name: string }) {
             to={`/read?q=${encodeURIComponent(query)}`}
             className="mt-1 block rounded-md px-2.5 py-1.5 text-[12px] text-[var(--color-accent)] hover:underline"
           >
-            在行情台搜索 “{query}” ↗
+            在发现页搜索 “{query}” ↗
           </Link>
         )}
 

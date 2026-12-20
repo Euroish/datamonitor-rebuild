@@ -121,8 +121,6 @@ export function useMarkMonitorRead() {
 }
 
 export function MonitorRow({monitor,selected,onSelect}:{monitor:IntelMonitorDto;selected:boolean;onSelect:()=>void}) {
-  const q = useSync(monitor.id,false);
-  const d = q.data;
   const unread = monitor.unreadDelta?.insertedPosts ?? 0;
   const delta = monitor.unreadDelta?.deltaPct ?? null;
   const spark = monitor.unreadDelta?.sparkline ?? [];
@@ -131,15 +129,15 @@ export function MonitorRow({monitor,selected,onSelect}:{monitor:IntelMonitorDto;
       type="button"
       aria-pressed={selected}
       onClick={onSelect}
-      className={`flex w-full flex-col gap-1 rounded-lg border px-2.5 py-2 text-left text-[12px] transition-colors ${
+      className={`flex w-full cursor-pointer flex-col gap-1 rounded-[var(--radius-control)] border px-2.5 py-2 text-left text-[12px] transition-colors ${
         selected
-          ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]/55"
-          : "border-transparent hover:bg-[var(--color-surface-hover)]"
+          ? "border-[var(--color-primary)] bg-[var(--color-accent-soft)]/65"
+          : "border-transparent hover:bg-[var(--color-paper)]"
       }`}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-1.5 font-semibold text-[var(--color-ink)]">
-          {unread > 0 && <i className="h-2 w-2 shrink-0 rounded-full bg-teal-600" aria-label="有未读异动" />}
+          {unread > 0 && <i className="h-2 w-2 shrink-0 rounded-full bg-teal-600" aria-label="有未读新增" />}
           <span className="truncate">{monitor.name}</span>
         </span>
         {unread > 0 ? (
@@ -153,8 +151,8 @@ export function MonitorRow({monitor,selected,onSelect}:{monitor:IntelMonitorDto;
         ) : null}
       </div>
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[11px] text-[var(--color-ink-tertiary)]">
-          {d ? status(d) : q.isError ? "同步中断" : "同步中"} · {monitor.sourceCount}源/{monitor.scheduleIntervalHours}h
+        <span className="truncate text-[11px] text-[var(--color-ink-muted)]">
+          {monitor.enabled ? `运行中 · ${monitor.sourceCount} 源 / ${monitor.scheduleIntervalHours}h` : `已暂停 · ${monitor.sourceCount} 源`}
         </span>
         {spark.length > 1 && (
           <MicroSparkline
@@ -196,26 +194,36 @@ export function SyncStrip({monitor,kaix,onData,selected=false}:{monitor:IntelMon
   const confirm = d.enabled && d.blockers.some(b=>b.code==="schedule_confirmation_required");
   const issues = d.blockers.filter(b=>!["schedule_disabled","schedule_confirmation_required","purchase_authorization_required"].includes(b.code));
   return <div className="tracking-strip" data-busy={!!busy}>
-    <div className="tracking-line">
-      <strong role="status">{query.isError?"同步中断 · 上次状态":state}</strong>
-      <span>{last ? "最近一轮 · "+({succeeded:"完成",failed:"失败",running:"执行中",queued:"排队中"}[last.status] ?? last.status)+
-        " · 新增 "+last.inserted+" · 修订 "+last.revised : "还没有定时采集记录"}</span>
-      {!selected && <Link to={"/monitors?m="+id}>{monitor.name} ↗</Link>}
-    </div>
-    <div className="sync-times">
-      <span>定时成功 {time(d.lastScheduledSuccessAt)}</span>
-      <span>定时新增 {time(d.lastNewContentAt)}</span>
-      {d.lastRevisionAt && <span>定时修订 {time(d.lastRevisionAt)}</span>}
-      {d.enabled && d.nextDueAt && !d.blockers.length && <span>下次计划 {time(d.nextDueAt)}</span>}
-      <span>分析 · {({ready:"已更新",pending:"计算中",failed:"失败",not_requested:"尚未生成"})[d.analysis.state]} {time(d.analysis.updatedAt)}</span>
-      <span>UTC</span>
+    <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold ${d.enabled ? "bg-[var(--color-positive-soft)] text-[var(--color-positive)]" : "bg-[var(--color-inset)] text-[var(--color-ink-secondary)]"}`}>
+          <i className={`inline-block size-1.5 rounded-full ${d.enabled ? "bg-[var(--color-positive)]" : "bg-[var(--color-ink-muted)]"}`} />
+          {query.isError ? "同步异常" : state}
+        </span>
+        <span className="text-[var(--color-ink-secondary)]">
+          {last
+            ? `最近更新：新增 ${last.inserted.toLocaleString("zh-CN")} 条${last.revised > 0 ? ` · 刷新 ${last.revised} 条` : ""}`
+            : "等待首次自动更新"}
+        </span>
+        {d.lastScheduledSuccessAt && (
+          <span className="text-[11px] text-[var(--color-ink-muted)]">
+            · 上次同步 {time(d.lastScheduledSuccessAt)} UTC
+          </span>
+        )}
+        {d.enabled && d.nextDueAt && !d.blockers.length && (
+          <span className="text-[11px] text-[var(--color-ink-muted)]">
+            · 下次计划 {time(d.nextDueAt)}
+          </span>
+        )}
+        {!selected && <Link className="font-medium text-[var(--color-primary)] hover:underline" to={"/monitors?m="+id}>{monitor.name} ↗</Link>}
+      </div>
+      <span className="text-[11px] text-[var(--color-ink-muted)]">
+        分析状态：{({ready:"已就绪",pending:"计算中",failed:"需重试",not_requested:"待生成"})[d.analysis.state]}
+      </span>
     </div>
     {d.enabled && !confirm && !!issues.length && <p className="sync-block">{[...new Set(issues.map(b=>reasons[b.code] ?? monitorBlocker(b.message)))].join(" · ")}</p>}
     {confirm ? <ConfirmSchedule key={monitor.revision} monitor={monitor}/> :
-      kaix && d.enabled && (d.scheduleAuthorization && state!=="待批准费用" ?
-        <details><summary>定时采购 · 剩余 ${Number(d.scheduleAuthorization.remainingUsd)} / 总上限 ${Number(d.scheduleAuthorization.maximumUsd)}</summary>
-          <Authorization key={monitor.revision} monitor={monitor}/>
-        </details> : <Authorization key={monitor.revision} monitor={monitor}/>)}
+      kaix && d.enabled && (!d.scheduleAuthorization || state==="待批准费用") ? <Authorization key={monitor.revision} monitor={monitor}/> : null}
   </div>;
 }
 

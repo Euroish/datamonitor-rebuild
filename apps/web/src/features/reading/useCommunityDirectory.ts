@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest, ApiError } from "@/api/client";
 import { monitorsListQueryOptions } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
@@ -40,9 +40,9 @@ export function useCommunityDirectory(
   return useInfiniteQuery({
     queryKey: ["communities", view, search, days, sort ?? "default", authGeneration],
     enabled: enabled && status !== "loading" && (days === undefined || isAuthenticated),
-    staleTime: 60_000,
-    refetchOnWindowFocus: true,
-    refetchInterval: 180_000,
+    staleTime: 180_000,
+    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
     retry: (failures, error) =>
       days !== undefined && failures === 0 && error instanceof ApiError && error.status === 503,
     initialPageParam: { after: "" } as Cursor,

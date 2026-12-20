@@ -17,6 +17,7 @@ import {
 } from "@/features/translation/useContentTranslations";
 import { Drawer } from "@/ui/Drawer";
 import { FeedListPane } from "./FeedListPane";
+import { HotTrendsBoard } from "./HotTrendsBoard";
 import { ReaderPane } from "./ReaderPane";
 import { savedAnnotationsOptions, useFavorite } from "./useFavorite";
 import { DEMO_READING_ITEMS } from "./demoFixtures";
@@ -37,15 +38,22 @@ const Market = lazy(() =>
 export function ReadingPage() {
   const [params] = useSearchParams();
   const { authGeneration, status } = useAuthSession();
+  const pathname = useLocation().pathname;
   if (
-    useLocation().pathname === "/feed" ||
+    (pathname === "/feed" && !params.has("mode") && !params.has("item") && !params.has("lane")) ||
+    params.get("mode") === "trending"
+  ) {
+    return <HotTrendsBoard variant="full" />;
+  }
+  if (
+    pathname === "/feed" ||
     params.has("mode") ||
     params.has("item") ||
     params.has("lane")
   ) {
     return <ReaderWorkspace />;
   }
-  const loading = <p className="p-6" role="status">正在打开市场行情工作台…</p>;
+  const loading = <p className="p-6 text-sm text-[var(--color-ink-secondary)]" role="status">正在加载社区发现…</p>;
   if (status === "loading") return loading;
   return (
     <Suspense fallback={loading}>

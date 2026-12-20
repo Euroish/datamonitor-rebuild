@@ -85,21 +85,21 @@ export function MonitorWatchlistOverview({
         <div className="flex flex-col justify-between rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-3">
           <div className="text-[11px] text-[var(--color-ink-tertiary)]">快速新增自选</div>
           <Button size="sm" onClick={onOpenWizard}>
-            <Plus className="mr-1 h-3.5 w-3.5" /> 新建跟踪标的
+            <Plus className="mr-1 h-3.5 w-3.5" /> 新建监测主题
           </Button>
         </div>
       </div>
 
       {monitors.length === 0 ? (
         <div className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-6 text-center text-[13px] text-[var(--color-ink-secondary)]">
-          暂无持续跟踪计划。点击上方「新建跟踪标的」即可按周期自动收录 Reddit 社区、账号或关键词变化。
+          暂无持续跟踪计划。点击上方「新建监测主题」即可按周期自动收录 Reddit 社区、账号或关键词变化。
         </div>
       ) : (
         <div className="overflow-x-auto rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)]">
           <table className="w-full border-collapse text-left text-[12.5px] tabular-nums">
             <thead>
               <tr className="border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-muted)] text-[11px] text-[var(--color-ink-tertiary)]">
-                <th className="px-3.5 py-2.5">跟踪标的</th>
+                <th className="px-3.5 py-2.5">监测对象</th>
                 <th className="px-3 py-2.5">调度状态</th>
                 <th className="px-3 py-2.5">近期走势</th>
                 <th className="px-3 py-2.5 text-right">未读新增</th>
@@ -161,7 +161,7 @@ export function MonitorWatchlistOverview({
                         onClick={() => onSelectMonitor(m.id)}
                         className="text-[11.5px] font-medium text-[var(--color-accent)] hover:underline"
                       >
-                        进入终端 →
+                        查看详情 →
                       </button>
                     </td>
                   </tr>

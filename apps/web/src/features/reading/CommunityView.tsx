@@ -144,7 +144,7 @@ function CommunityTerminalWorkspace({ name, range, days, live }: { name: string;
         )}
       >
         <div className="space-y-3.5 p-3.5">
-          {main.isPending && <p role="status" className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-6 text-sm text-[var(--color-ink-secondary)]">正在加载 r/{name} 行情与分布…</p>}
+          {main.isPending && <p role="status" className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-6 text-sm text-[var(--color-ink-secondary)]">正在加载 r/{name} 讨论趋势与分布…</p>}
           {main.isError && <div className="flex items-center justify-between rounded-xl border border-[var(--color-danger)]/30 bg-[var(--color-surface-elevated)] p-4 text-sm"><span>读取 r/{name} 失败。</span><Button size="sm" onClick={() => void main.refetch()}>重试</Button></div>}
           {isAuthenticated && report && !points(report).length && (
             <div className="space-y-3 rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-4">
@@ -156,7 +156,7 @@ function CommunityTerminalWorkspace({ name, range, days, live }: { name: string;
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] px-4 py-3 text-[13px]">
               <span>当前为公开预览曲线；登录后可解锁分位数带、极值瀑布、标签矩阵与讨论串核对。</span>
               <div className="flex items-center gap-2">
-                <Button size="sm" onClick={() => openAuthPrompt()}>登录解锁完整终端</Button>
+                <Button size="sm" onClick={() => openAuthPrompt()}>登录查看完整数据</Button>
                 <Button size="sm" variant="secondary" onClick={() => setEvidenceOpen(true)}>核对公开样本 ({report.evidence.length})</Button>
               </div>
             </div>

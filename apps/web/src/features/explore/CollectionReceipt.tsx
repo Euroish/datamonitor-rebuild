@@ -40,7 +40,7 @@ const stops: Record<string, string> = {
 };
 const utc = (date: string | null) =>
   date ? new Date(date).toISOString().slice(0, 19).replace("T", " ") : "—";
-export function Receipt({ job: j }: { job: Job }) {
+export function Receipt({ job: j, compact = false }: { job: Job; compact?: boolean }) {
   const { authGeneration } = useAuthSession();
   const client = useQueryClient();
   const [read, setRead] = useState(false);
@@ -70,6 +70,57 @@ export function Receipt({ job: j }: { job: Job }) {
     .sort()
     .at(-1);
   const remaining = j.remainingThreads;
+  if (compact) {
+    const totalSaved = j.recordsInserted + j.recordsUpdated;
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] tabular-nums">
+        <div className="flex flex-wrap items-center gap-2 text-[var(--color-ink-secondary)]">
+          <span>
+            已入库 <strong className="font-semibold text-[var(--color-ink)]">{j.recordsInserted.toLocaleString("zh-CN")}</strong> 条新内容
+            {j.recordsUpdated > 0 ? ` · 更新 ${j.recordsUpdated.toLocaleString("zh-CN")} 条` : ""}
+          </span>
+          {j.acceptedPosts != null ? (
+            <span className="text-[var(--color-ink-muted)]">
+              （主帖 {j.acceptedPosts.toLocaleString("zh-CN")}
+              {j.acceptedComments != null ? ` · 评论 ${j.acceptedComments.toLocaleString("zh-CN")}` : ""}）
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {j.batchId && totalSaved > 0 ? (
+            <>
+              <ProvenanceBadge
+                count={totalSaved}
+                summary="核对本批原文"
+                onClick={() => setRead(true)}
+              />
+              <BatchEvidenceDrawer batchId={j.batchId} open={read} onClose={() => setRead(false)} />
+            </>
+          ) : null}
+          {j.canPause && (
+            <Button size="sm" variant="secondary" disabled={action.isPending} onClick={() => action.mutate("pause")}>
+              暂停采集
+            </Button>
+          )}
+          {j.resumeAction === "resume" && (
+            <Button size="sm" variant="primary" disabled={action.isPending} onClick={() => action.mutate("resume")}>
+              继续采集
+            </Button>
+          )}
+          {j.resumeAction === "continue_run" && (
+            <Button size="sm" variant="primary" disabled={action.isPending} onClick={() => action.mutate("continue")}>
+              续读下一批
+            </Button>
+          )}
+          {j.resumeAction === "confirm_next_group" && (
+            <Button size="sm" variant="primary" disabled={action.isPending} onClick={() => action.mutate("continue")}>
+              继续补采剩余 {remaining} 串
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="w-full min-w-0 space-y-2 text-sm tabular-nums">
       {j.targetPosts != null && j.acceptedPosts != null && (

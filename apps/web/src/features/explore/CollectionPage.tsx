@@ -785,6 +785,7 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
       : (filter as keyof typeof targetTypes) ||
         parseBackfillTarget(term)?.platform ||
         "reddit";
+  const [showMatrix, setShowMatrix] = useState(false);
   const current =
     selected === "new"
       ? undefined
@@ -792,23 +793,47 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
   return (
     <>
       <CollectionQuotaStrip allowance={allowance.data} />
-      <CollectionOverviewGantt
-        sources={available}
-        onSelectSource={(sid) => {
-          setGapFixed(undefined);
-          select(sid);
-        }}
-        onSelectGap={({ sourceId, day }) => {
-          const targetSrc = sources.data.find((x) => x.id === sourceId);
-          select(sourceId);
-          setGapFixed({
-            from: `${day}T00:00:00.000Z`,
-            to: new Date(Date.parse(`${day}T00:00:00.000Z`) + 86_400_000).toISOString(),
-            comments: false,
-            target: targetSrc?.target.type === "community" ? "community" : "search",
-          });
-        }}
-      />
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] px-4 py-3 text-[12.5px] shadow-[var(--shadow-xs)]">
+        <div className="flex flex-wrap items-center gap-2">
+          <strong className="text-[13.5px] text-[var(--color-ink)]">快速开始采集或补采</strong>
+          <span className="text-[var(--color-ink-muted)]">在左侧选择已有来源补齐缺口，或点击右侧「新目标」立即添加社区 / 关键词 / RSS。</span>
+          {gapFixed?.from ? (
+            <span className="rounded-full bg-[var(--color-accent-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--color-primary)]">
+              已定位补采日期：{gapFixed.from.slice(0, 10)} UTC
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="primary" onClick={() => { setGapFixed(undefined); select("new"); }}>
+            <Plus size={14} /> 新建采集目标
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => setShowMatrix((v) => !v)}>
+            {showMatrix ? "收起 30 天覆盖矩阵" : "查看 30 天缺口矩阵（点选补采）"}
+          </Button>
+        </div>
+      </div>
+      {showMatrix && (
+        <div className="mb-3">
+          <CollectionOverviewGantt
+            sources={available}
+            onSelectSource={(sid) => {
+              setGapFixed(undefined);
+              select(sid);
+            }}
+            onSelectGap={({ sourceId, day }) => {
+              const targetSrc = sources.data.find((x) => x.id === sourceId);
+              select(sourceId);
+              setGapFixed({
+                from: `${day}T00:00:00.000Z`,
+                to: new Date(Date.parse(`${day}T00:00:00.000Z`) + 86_400_000).toISOString(),
+                comments: false,
+                target: targetSrc?.target.type === "community" ? "community" : "search",
+              });
+              setShowMatrix(false);
+            }}
+          />
+        </div>
+      )}
       <div className="cl-grid" data-detail={!!selected}>
       <section className="cl-directory">
         <div className="cl-tools">

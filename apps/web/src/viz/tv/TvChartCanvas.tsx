@@ -144,7 +144,7 @@ export function TvChartCanvas({
         secondsVisible: false,
       },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
-      handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
+      handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: true },
     });
 
     const primarySeries = chart.addSeries(
@@ -154,8 +154,8 @@ export function TvChartCanvas({
         lineWidth: 2,
         topColor: hexToRgba(primaryColor, 0.24),
         bottomColor: hexToRgba(primaryColor, 0.01),
-        crosshairMarkerRadius: 4.5,
-        lastValueVisible: true,
+        crosshairMarkerRadius: 5,
+        lastValueVisible: false,
         priceLineVisible: false,
         priceFormat: { type: "volume" },
       },
@@ -200,7 +200,7 @@ export function TvChartCanvas({
           priceScaleId: "left",
           color: secondaryColor,
           lineWidth: 2,
-          lastValueVisible: true,
+          lastValueVisible: false,
           priceLineVisible: false,
         },
         0,

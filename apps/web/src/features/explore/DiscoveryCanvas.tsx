@@ -1,11 +1,16 @@
 import { Globe2 } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { lazy, Suspense, useEffect, useMemo } from "react";
 import { Link } from "react-router";
 import { Button } from "@/ui/Button";
 import type { AnalyticsEvidenceRef, EvidenceRailItem } from "@/ui/EvidenceRail";
 import { HorizontalRankBar } from "@/viz/charts/HorizontalRankBar";
 import { parseBucketTimeSec } from "@/viz/models/chartModels";
+import type { ResearchClusterNode } from "@/viz/three/Research3DCluster";
 import { TvMultiPaneChart } from "@/viz/tv/TvMultiPaneChart";
+
+const LazyResearch3D = lazy(() =>
+  import("@/viz/three/Research3DCluster").then((m) => ({ default: m.Research3DCluster })),
+);
 import { AnalysisStream } from "./AnalysisStream";
 import {
   dailyCounts,
@@ -177,8 +182,8 @@ export function DiscoveryActiveCanvas({
         </div>
         <div className="flex items-center gap-2.5">
           {scope.filters.community && (
-            <Link to={`/communities/${scope.filters.community}?days=${scope.days}`} className="text-[12px] font-medium text-[var(--color-accent)] hover:underline">
-              r/{scope.filters.community} 终端 ↗
+            <Link to={`/communities/${scope.filters.community}?days=${scope.days}`} className="text-[12px] font-medium text-[var(--color-primary)] hover:underline">
+              r/{scope.filters.community} 社区主页 ↗
             </Link>
           )}
           <button type="button" onClick={onOpenTier1Evidence} className="text-[12px] font-medium text-[var(--color-accent)] hover:underline">
@@ -199,7 +204,7 @@ export function DiscoveryActiveCanvas({
         height={240}
       />
 
-      <div className="grid gap-3.5 lg:grid-cols-2">
+      <div className="grid gap-3.5 xl:grid-cols-3">
         <HorizontalRankBar
           title="平台来源结构"
           unit="条"
@@ -230,6 +235,41 @@ export function DiscoveryActiveCanvas({
             onOpenTier1Evidence();
           }}
         />
+        <Suspense fallback={<div className="flex h-[240px] items-center justify-center rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] text-xs text-[var(--color-ink-muted)]">正在载入 3D 结构星云…</div>}>
+          <LazyResearch3D
+            centerLabel={title}
+            totalCount={data.count}
+            height={240}
+            nodes={[
+              ...data.platforms.map(
+                (p): ResearchClusterNode => ({
+                  key: `platform:${p.key}`,
+                  label: (platforms as Record<string, string>)[p.key] ?? p.key,
+                  value: p.count,
+                  group: "platform",
+                }),
+              ),
+              ...data.kinds.map(
+                (k): ResearchClusterNode => ({
+                  key: `kind:${k.key}`,
+                  label: (kinds as Record<string, string>)[k.key] ?? k.key,
+                  value: k.count,
+                  group: "kind",
+                }),
+              ),
+            ]}
+            onSelectNode={(node) => {
+              if (node.group === "platform") {
+                const k = node.key.replace("platform:", "");
+                onChangeFilter({ platform: scope.filters.platform === k ? "" : k });
+              } else if (node.group === "kind") {
+                const k = node.key.replace("kind:", "");
+                onChangeFilter({ kind: scope.filters.kind === k ? "" : k });
+              }
+              onOpenTier1Evidence();
+            }}
+          />
+        </Suspense>
       </div>
 
       <AnalysisStream

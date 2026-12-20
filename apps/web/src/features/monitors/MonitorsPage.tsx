@@ -72,7 +72,9 @@ export default function MonitorsPage() {
   const estimate = useQuery({
     queryKey: ["monitor", "admission", monitor?.id, monitor?.revision, authGeneration],
     enabled: Boolean(monitor) && isAuthenticated,
-    refetchInterval: 60_000,
+    staleTime: 180_000,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
     retry: false,
     queryFn: async ({ signal }) =>
       (
