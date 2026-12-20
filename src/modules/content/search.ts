@@ -239,6 +239,7 @@ export function compileContentFilter(
   pullOnly = false,
   batchMembership?: BatchMembership,
   fullText = false,
+  firstSeenMode: "scalar" | "join" = "scalar",
 ) {
   const values: unknown[] = [];
   const bind = (value: unknown) => {
@@ -283,8 +284,16 @@ export function compileContentFilter(
   const tables = sourceFilters.length
     ? "content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id"
     : "content_discovery d";
-  const firstSeenExpression = `(SELECT MIN(d.first_fetched_at) FROM ${tables} WHERE ${discoveryExpr})`;
-  const where = [
+  // A facet range can reference the same scoped minimum in both bounds, the
+  // UTC-day filter and the bucket. first_fetched_at is NOT NULL, so a null
+  // minimum means there was no authorized discovery, even on a dated item.
+  const discoveryJoin = firstSeenMode === "join"
+    ? `JOIN LATERAL (SELECT MIN(d.first_fetched_at) AS first_seen FROM ${tables}
+        WHERE ${discoveryExpr}) discovery_time ON true`
+    : "";
+  const firstSeenExpression = discoveryJoin ? "discovery_time.first_seen"
+    : `(SELECT MIN(d.first_fetched_at) FROM ${tables} WHERE ${discoveryExpr})`;
+  const where = discoveryJoin ? ["discovery_time.first_seen IS NOT NULL"] : [
     // Keep complete-manifest authorization parameterized by the current content
     // PK: flattening a large batch into a nested-loop semi-join repeats the batch.
     `EXISTS(SELECT 1 FROM ${tables} WHERE ${discoveryExpr}${fullText?' OFFSET 0':''})`,
@@ -297,6 +306,7 @@ export function compileContentFilter(
   const timeExpression = timeBasis === "collected" ? firstSeenExpression
     : timeBasis === "published_at_or_first_seen" ? `COALESCE(c.created_at_source,${firstSeenExpression})` : "c.created_at_source";
   return {
+    discoveryJoin,
     firstSeenExpression,
     timeExpression,
     text: where.join(" AND "),
@@ -391,7 +401,7 @@ export function matchingNodes(compiled: ReturnType<typeof compileContentFilter>,
     : compiled.needsSearchDocument ? contentTables : contentSourceTables;
   return `SELECT c.id,${compiled.timeExpression} AS created_at_source,c.kind,p.code AS platform,
       ${threadAware ? "COALESCE(root.id,c.id) AS anchor_id,root.id IS NULL AND ref.value IS NOT NULL AS context_missing" : "c.id AS anchor_id,FALSE AS context_missing"}
-    FROM ${tables}
+    FROM ${tables} ${compiled.discoveryJoin}
     ${threadAware ? `LEFT JOIN LATERAL (
         SELECT value FROM jsonb_array_elements(c.content_references) r(value)
         WHERE value->>'relation'='thread_root' LIMIT 1

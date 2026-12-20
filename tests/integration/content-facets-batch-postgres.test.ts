@@ -4,8 +4,8 @@ import test from 'node:test';
 import type { Pool } from 'pg';
 import type { Actor } from '../../packages/contracts/src/access';
 import { contentVisibility, createSnapshotBatch } from '../../src/modules/collection/index';
-import { commitContentBatch, prepareContentBatch } from '../../src/modules/content/index';
-import { contentFacets } from '../../src/modules/content/facets';
+import { commitContentBatch, prepareContentBatch, readContentRevision } from '../../src/modules/content/index';
+import { contentFacets, createFacetReader } from '../../src/modules/content/facets';
 import { transaction } from '../../src/storage/db';
 import { batchItem } from '../helpers/content-batch-fixtures';
 import { testDatabase } from '../helpers/database';
@@ -95,4 +95,53 @@ test('single-batch facets bound content PK lookups to batch membership instead o
   const scans=flatten(rows[0]['QUERY PLAN'][0].Plan).filter(plan=>plan['Relation Name']==='content');
   const examined=scans.reduce((n,plan)=>n+(plan['Actual Rows']+(plan['Rows Removed by Filter']??0))*plan['Actual Loops'],0);
   assert.ok(examined<=db.items.length,`content access examined ${examined} rows for a ${db.items.length}-member batch`);
+});
+
+test('facet windows use the earliest authorized discovery, including undated content', async t => {
+  const db = await fixture();
+  t.after(db.close);
+  const read = createFacetReader(db.pool, undefined, contentVisibility);
+  const collected = {
+    from: '2025-01-04T00:00:00Z', to: '2025-01-05T00:00:00Z', timeBasis: 'collected' as const,
+    utcDays: '2025-01-04',
+  };
+  // One post has both Jan 3 and Jan 4 discoveries. Narrowing the machine's
+  // source set changes its minimum, even for the same user and time range.
+  assert.equal((await read(db.actor, collected)).count, 0);
+  const machine = { ...db.actor, clientKind: 'machine' as const, allowedSourceIds: [db.otherSource] };
+  assert.equal((await read(machine, collected)).count, 1);
+  assert.equal((await read({ ...machine, allowedSourceIds: [db.sourceId] }, collected)).count, 0);
+  const fallback = { ...range, availableOnly: true, timeBasis: 'published_at_or_first_seen' as const };
+  const visible = await read(db.actor, fallback);
+  assert.deepEqual(visible.timeline.map(point => point.count), [1, 2, 1]);
+  const other = { ...db.actor, userId: db.otherId };
+  assert.equal((await read(other, fallback)).count, 1);
+  await db.pool.query("UPDATE collection_batch SET visibility='shared' WHERE id=$1", [db.batchId]);
+  assert.equal((await read(other, fallback)).count, 4);
+  await db.pool.query("UPDATE collection_batch SET visibility='private' WHERE id=$1", [db.batchId]);
+  assert.equal((await read(other, fallback)).count, 1);
+});
+
+test("visibility revisions follow commit order across concurrent writers and ignore rollbacks", async t => {
+  const db = await fixture();
+  t.after(db.close);
+  const before = await readContentRevision(db.pool);
+  const middle = await transaction(db.pool, async first => {
+    await first.query("UPDATE collection_batch SET visibility='shared' WHERE id=$1", [db.batchId]);
+    assert.equal(await readContentRevision(db.pool), before);
+    await transaction(db.pool, async second => {
+      await second.query("SET LOCAL lock_timeout='1s'");
+      await second.query("DELETE FROM content_discovery WHERE collection_source_id=$1", [db.otherSource]);
+    });
+    return readContentRevision(db.pool);
+  });
+  assert.notEqual(middle, before);
+  const after = await readContentRevision(db.pool);
+  assert.notEqual(after, middle);
+  await assert.rejects(transaction(db.pool, async client => {
+    await client.query("DELETE FROM collection_batch_item WHERE batch_id=$1", [db.batchId]);
+    assert.notEqual(await readContentRevision(client), after);
+    throw new Error("roll back withdrawal");
+  }), /roll back withdrawal/);
+  assert.equal(await readContentRevision(db.pool), after);
 });

@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import type { Static } from "@sinclair/typebox";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { ContentFacets, ContentFacetsQuery } from "../../../packages/contracts/src/content";
 import { fail } from "../../shared/errors";
+import { SwrCache } from "../../shared/swr-cache";
+import { readContentRevision } from "./read-revision";
 import {
   compileContentFilter,
   matchingNodes,
@@ -13,6 +16,7 @@ import {
 } from "./search";
 
 type Facets = Static<typeof ContentFacets>;
+type FacetQuery = Static<typeof ContentFacetsQuery>;
 type FacetRow = {
   bucket: Date | null;
   grouping: number;
@@ -43,13 +47,13 @@ function reduceFacetRows(rows: FacetRow[]): Facets {
   return { ...total, timeline: [...timeline.values()], distributions, coverage: "stored_sample" };
 }
 
-export async function contentFacets(
+async function facetStatement(
   pool: Pool | PoolClient,
   actor: Actor,
-  query: Static<typeof ContentFacetsQuery>,
+  query: FacetQuery,
   resolveProjectScope?: ContentScopeResolver,
   resolveContentVisibility?: ContentVisibilityResolver,
-): Promise<Facets> {
+) {
   const { projectId, bucket = "day", ...filter } = query;
   const span = Date.parse(filter.to) - Date.parse(filter.from);
   if (!Number.isFinite(span) || span <= 0 || span > 90 * 86_400_000) {
@@ -59,6 +63,8 @@ export async function contentFacets(
     ? await (resolveProjectScope ?? (() => fail(500, "Project scope resolver is unavailable")))(pool, actor, projectId)
     : undefined;
   const pullOnly = Boolean(project && !project.batchMembership && !filter.deliveryMode && !project.include_push_in_trends);
+  const useFirstSeen = [filter, project?.filter].some(scope =>
+    scope?.timeBasis === "collected" || scope?.timeBasis === "published_at_or_first_seen");
   const compiled = compileContentFilter(
     actor,
     filter,
@@ -66,22 +72,38 @@ export async function contentFacets(
     project?.filter,
     pullOnly,
     project?.batchMembership ?? resolveContentVisibility?.(actor),
+    false,
+    useFirstSeen ? "join" : "scalar",
   );
   const threadAware = filter.threadAware ?? project?.thread_aware ?? false;
-  // A single batch is an ID-sized scope, not a time-range scan of all content.
-  // Keep compileContentFilter intact: membership is only a candidate bound.
-  const batchCandidates = filter.batchIds?.length === 1
+  // Candidate IDs bound the work only. The full discovery predicate still
+  // enforces same-source membership and the actual first visible discovery.
+  const batchIds = filter.batchIds ?? project?.filter.batchIds;
+  const batchCandidates = batchIds
     ? `batch_candidates AS MATERIALIZED (
-        SELECT content_id AS id FROM collection_batch_item WHERE batch_id=$${compiled.values.push(filter.batchIds[0])}::uuid
-      ),` : '';
+        SELECT ${batchIds.length === 1 ? "" : "DISTINCT"} content_id AS id FROM collection_batch_item
+        WHERE batch_id=ANY($${compiled.values.push(batchIds)}::uuid[])
+      ),` : "";
+  if (!batchCandidates && (filter.timeBasis === "collected" || filter.timeBasis === "published_at_or_first_seen")) {
+    const start = `$${compiled.values.push(filter.from)}::timestamptz`;
+    const end = `$${compiled.values.push(filter.to)}::timestamptz`;
+    const published = filter.timeBasis === "published_at_or_first_seen";
+    // An in-window minimum implies at least one in-window discovery. Never
+    // restrict the MIN itself, since earlier visible discoveries must win.
+    compiled.text += ` AND c.id IN (
+      ${published ? `SELECT id FROM content WHERE created_at_source >= ${start} AND created_at_source < ${end} UNION ALL` : ""}
+      SELECT d.content_id FROM content_discovery d
+      ${published ? "JOIN content undated ON undated.id=d.content_id AND undated.created_at_source IS NULL" : ""}
+      WHERE d.first_fetched_at >= ${start} AND d.first_fetched_at < ${end}
+    )`;
+  }
   const interval = compiled.values.push(bucket === "day" ? "1 day" : "6 hours");
   // Roll up the small bucket/platform/kind cube once. Thread counts are not
   // additive across buckets, so that path retains distinct anchors at each level.
   const cells = threadAware ? "matches" : "(SELECT bucket,platform,kind,count(*) AS n FROM matches GROUP BY 1,2,3) cells";
   const counts = threadAware ? "count(DISTINCT anchor_id) AS count, count(*) AS matched"
     : "COALESCE(sum(n),0) AS count, COALESCE(sum(n),0) AS matched";
-  const { rows } = await pool.query<FacetRow>(
-    `WITH ${batchCandidates} matches AS (
+  const sql = `WITH ${batchCandidates} matches AS (
       SELECT date_bin($${interval}::interval, created_at_source, TIMESTAMPTZ '2000-01-01 00:00:00+00') AS bucket,
         platform, kind, anchor_id
       FROM (${matchingNodes(compiled, threadAware, batchCandidates ? 'batch_candidates' : undefined)}) matched
@@ -89,10 +111,36 @@ export async function contentFacets(
     SELECT bucket, platform, kind, GROUPING(bucket, platform, kind) AS grouping, ${counts}
     FROM ${cells}
     GROUP BY GROUPING SETS ((), (bucket), (bucket, platform), (platform), (kind))
-    ORDER BY grouping DESC, bucket, platform, kind`,
-    compiled.values,
-  );
+    ORDER BY grouping DESC, bucket, platform, kind`;
+  return { sql, values: compiled.values, projectId, projectRevision: project?.revision };
+}
+
+async function aggregateFacets(pool: Pool | PoolClient, statement: Awaited<ReturnType<typeof facetStatement>>) {
+  const { rows } = await pool.query<FacetRow>(statement.sql, statement.values);
   return reduceFacetRows(rows);
+}
+
+// Direct callers may use an open transaction. Never publish their snapshots.
+export async function contentFacets(...args: Parameters<typeof facetStatement>): Promise<Facets> {
+  return aggregateFacets(args[0], await facetStatement(...args));
+}
+
+export function createFacetReader(
+  pool: Pool,
+  resolveProjectScope?: ContentScopeResolver,
+  resolveContentVisibility?: ContentVisibilityResolver,
+) {
+  const cache = new SwrCache<Facets>({ maxEntries: 64, freshMs: 10_000, staleMs: 20_000 });
+  return async (actor: Actor, query: FacetQuery) => {
+    // Resolve project access on every request. Both SQL and bindings matter:
+    // identical URLs may have different private batch and machine constraints.
+    const statement = await facetStatement(pool, actor, query, resolveProjectScope, resolveContentVisibility);
+    const revision = await readContentRevision(pool);
+    const key = createHash("sha256").update(JSON.stringify([
+      actor.userId, actor.role, actor.clientKind, actor.allowedSourceIds, revision, statement,
+    ])).digest("hex");
+    return cache.get(key, () => aggregateFacets(pool, statement));
+  };
 }
 
 export async function summarizeScopedContent(
