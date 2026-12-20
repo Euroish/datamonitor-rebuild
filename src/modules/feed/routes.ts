@@ -9,6 +9,7 @@ import type { ContentVisibilityResolver } from "../content/index";
 import type { CpuExecutor } from "../../platform/cpu-executor";
 import type { ContentTranslationRuntime } from "../content/index";
 import { storyRoutes } from "./story-routes";
+import { TrendingResponse, trendingReader } from "./trending";
 import { fail } from "../../shared/errors";
 import {
   getFeedAdminSummary,
@@ -42,6 +43,11 @@ export async function feedRoutes(
 
   api.get("/v1/feed/stream", { config: publicReadAuth, schema: { querystring: FeedStreamQuery, response: { 200: FeedStreamResponse } } },
     (request) => readFeedStream(pool, request.actor!, request.query, parseExcludeIds(request.query.excludeIds), resolveContentVisibility, translator));
+  const trending = trendingReader(shutdown);
+  api.get("/v1/feed/trending", { config: publicReadAuth, schema: { response: { 200: TrendingResponse } } }, () => {
+    if (process.env.SOURCE_NETWORK_ENABLED !== "true") fail(503, "Web collection is disabled");
+    return trending();
+  });
   api.get("/v1/feed/hot", { config: publicReadAuth, schema: { querystring: FeedHotQuery, response: { 200: FeedHotResponse } } },
     (request) => readFeedHotBoard(pool, request.actor!, request.query, resolveContentVisibility, translator));
   api.post("/v1/feed/events", { config: viewerWrite, schema: { body: FeedEventBatchBody } }, (request) => {

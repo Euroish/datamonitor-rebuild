@@ -9,6 +9,7 @@
 - 模块为 trends、facets、topics、sentiment、pain_points、comparison、evidence。统计覆盖完整 Scope；文本返回覆盖模式、完整总体与实际输入数。all 使用所有获准匹配记录及完整正文，topics/sentiment/pain_points/evidence 消费同一冻结清单。
 - pain_points.clusters 按意图内的词项相似度聚类，返回簇 ID、标签、原始/去重内容数、作者、社区、词项与 MMR 代表句。minClusterSize 约束簇内去重内容数；groupByCommunity 开启后各平台社区分别聚类。expectation/constraint/alternative 为原句 TextReference 或 null。
 - sentiment.stance 采用 target_clause_lexicon，只评分显式包含目标的分句。同一内容同一目标有正负分句时标为 mixed。两个模块使用新方法版本隔离旧缓存。证据引用带 runId/resultId/moduleId/nodeId；GET /analytics/evidence 的 ref 参数使用该对象的 JSON 字符串。
+- 普通运行的 ref 可附 `snapshotId`，其值须等于结果的 `inputSnapshotId`（复用冻结输入时可能与 runId 不同）。预计算引用应原样回传模块签发的 `evidenceRefs` 或统计节点的 `evidenceRef`。深度分析使用 `<scopeKey>:<7|30|90>` 与结果 UUID，统计节点使用 `overview:<token>` 与 `statistics`。不要用顶层 overview 快照替换模块快照。
 - GET /analytics/runs/:id/export?format=json|markdown 流式导出所选结果与冻结原文，末尾保留完整标记。证据读重验权限与投影，并返回获准父上下文和已存高分评论。
 - POST /analytics/query 支持 execution=async；auto 的派生过滤交给 Worker。instant 在特征缺失时返回 feature_pending。classificationVersion 为 bilingual-clauses-need-v1。
 - 主题使用 scikit-learn 1.7.2。numTopics=2..12、maxVocab=50..1500、phraseLength=1..3；solver 回执包含实际迭代、收敛与请求上界。
@@ -101,6 +102,25 @@
 - readerPolicy=primary/updates/catalog/links/media 独立于 usageDomain/feedLane。info 默认 primary，可显式选择其他策略。updates 的 alpha/beta/rc/nightly 同来源同日合并。Hot 稀疏时逐级扩窗，返回 effectiveWindow。
 - following 要求登录，SQL 截断前限定 RSS 订阅或显式关注分组，与当前来源和内容权限取交集。无关注返回空。bookmarked 读取 workspace。
 - `/feed/hot` 为独立榜单。Stories 的真实路径是 `/content/stories` 和 `/content/stories/insights`。insights 当前返回内存异步 `202` 与 Retry-After，窗口缓存/分析 Map 随进程失效。普通 Feed 读取有效译文缓存。
+- `GET /v1/feed/trending` 无参数，权限为 `public_read`，Machine Key 需 `read`。固定顺序为 hn、github、bilibili、lobsters、dev、google-us。各榜保留上游顺序，最多 20 条，rank 从 1 开始。heat 为平台原生指标，跨榜不可直接比较，界面可直接展示 heatLabel。
+
+```ts
+type TrendingResponse = {
+  updatedAt: string
+  boards: Array<{
+    id: string, platform: string, title: string, subtitle: string
+    updatedAt: string | null, status: "ok" | "stale" | "unavailable"
+    items: Array<{
+      id: string, rank: number, title: string, url: string, heat: number, heatLabel: string
+      summary?: string, tag?: string, author?: string, commentCount?: number
+      thumbnailUrl?: string, publishedAt?: string
+    }>
+  }>
+}
+```
+
+所有时间均为 ISO 8601 UTC。顶层 updatedAt 是本轮刷新时间，各榜 updatedAt 是最近成功获取时间。进程内缓存 3 分钟，并发请求共用一次刷新。每个上游限时 5 秒，失败时保留不足 1 小时的旧榜并标记 stale。无可用数据的榜返回 unavailable、null 时间和空 items，其他榜照常展示。关闭 `SOURCE_NETWORK_ENABLED` 时接口返回 503。
+
 - 公共 legacy canonical 投影排除含 monitor_only 或人工开放话题发现的内容，保护跨来源富化字段。登录原文入口使用账号权限。公开来源名单、订阅和机器来源范围分别生效。
 - `/open/topics` 默认 7 天、目录最多 30；`/:slug` 可同时指定 from/to，最多 90 天。仅显式上架主题可见。
 - 人工开放话题只返回白名单标题、摘要、链接、社区及帖子日桶；内容须满足全部 discovery/provider 来源许可、有效共享批次及私有批次隔离。字段来源缺失时排除。body、作者、媒体、评论与互动保持受限。
