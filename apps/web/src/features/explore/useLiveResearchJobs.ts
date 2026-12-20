@@ -1,13 +1,12 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { useSearchParams } from "react-router";
-import { apiRequest } from "@/api/client";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { pending, type Job } from "./collectionModel";
-import { groupResearch, liveScope } from "./discoveryScope";
+import { groupResearch } from "./discoveryScope";
+import { jobPage, nextHistoryPage } from "./researchHistory";
 
-function isJobActive(j: Job) {
-  return pending(j.status) && !j.paused && j.phase !== "unknown";
+export function isJobActive(j: Job) {
+  return (j.researchActiveCount ?? 0) > 0 || (pending(j.status) && !j.paused && j.phase !== "unknown");
 }
 
 export function jobStatusText(j: Job) {
@@ -22,101 +21,63 @@ export function jobStatusText(j: Job) {
           : "已停止";
 }
 
-export function useLiveResearchJobs(jobId: string | null) {
+export function useLiveResearchJobs(jobId: string | null, researchIdParam: string | null) {
   const { authGeneration, isAuthenticated } = useAuthSession();
-  const [params] = useSearchParams();
   const client = useQueryClient();
-
   const history = useQuery({
-    queryKey: ["live-jobs", authGeneration, null],
+    queryKey: ["live-jobs", authGeneration, "grouped-research"],
     enabled: isAuthenticated,
     staleTime: 60_000,
     retry: false,
-    queryFn: async ({ signal }) =>
-      (
-        await apiRequest<{ jobs: Job[] }>("/source-jobs/recent", {
-          query: { mine: true, limit: 100 },
-          signal,
-          authGeneration,
-        })
-      ).data.jobs,
-    refetchInterval: (q) => (q.state.data?.some(isJobActive) ? 3500 : 60_000),
+    queryFn: async ({ signal }) => (await jobPage(authGeneration, signal, {
+      mine: true, groupResearch: true, purpose: "research",
+    }, 0, 12)).jobs,
+    refetchInterval: (q) => q.state.data?.some(isJobActive) ? 3500 : 60_000,
   });
 
   const detail = useQuery({
-    queryKey: ["live-jobs", authGeneration, jobId, "selected"],
+    queryKey: ["live-jobs", authGeneration, "job", jobId],
     enabled: Boolean(jobId) && isAuthenticated,
     retry: false,
-    queryFn: async ({ signal }) =>
-      (
-        await apiRequest<{ jobs: Job[] }>("/source-jobs/recent", {
-          query: { jobId: jobId!, mine: true, limit: 1 },
-          signal,
-          authGeneration,
-        })
-      ).data.jobs,
-    refetchInterval: (q) => (q.state.data?.some(isJobActive) ? 3500 : false),
+    queryFn: async ({ signal }) => (await jobPage(authGeneration, signal, {
+      jobId: jobId!, mine: true, groupResearch: true,
+    }, 0, 1)).jobs,
+    refetchInterval: (q) => q.state.data?.some(isJobActive) ? 3500 : false,
   });
-
-  const rows = (history.data ?? [])
-    .map((j) => (j.id === jobId ? (detail.data?.[0] ?? j) : j))
-    .filter(
-      (j) => ["reddit", "x"].includes(j.platform) && ["collect", "scheduled"].includes(j.purpose),
-    );
-  const selected = jobId ? detail.data?.[0] : undefined;
-  if (selected && !rows.some((j) => j.id === jobId)) rows.unshift(selected);
-
-  const recentGroups = groupResearch(rows);
-  const currentGroup = jobId ? (recentGroups.find((g) => g.some((j) => j.id === jobId)) ?? []) : [];
-  const researchId = currentGroup[0]?.researchId;
-
-  const related = useQuery({
-    queryKey: ["live-jobs", authGeneration, "research", researchId],
+  const selected = detail.data?.[0];
+  const researchId = researchIdParam || selected?.researchId || null;
+  const summary = useQuery({
+    queryKey: ["live-jobs", authGeneration, "summary", researchId],
     enabled: Boolean(researchId) && isAuthenticated,
     retry: false,
-    queryFn: async ({ signal }) =>
-      (
-        await apiRequest<{ jobs: Job[] }>("/source-jobs/recent", {
-          query: { researchId, mine: true, limit: 100 },
-          signal,
-          authGeneration,
-        })
-      ).data.jobs,
-    refetchInterval: (q) => (q.state.data?.some(isJobActive) ? 3500 : 60_000),
+    queryFn: async ({ signal }) => (await jobPage(authGeneration, signal, {
+      researchId: researchId!, mine: true, groupResearch: true,
+    }, 0, 1)).jobs,
+    refetchInterval: (q) => q.state.data?.some(isJobActive) ? 3500 : 60_000,
   });
+  const aggregate = researchId ? summary.data?.[0] : selected;
+  const activeJob = selected ?? aggregate;
+  const running = Boolean((aggregate && isJobActive(aggregate)) || (selected && isJobActive(selected)));
+  const related = useInfiniteQuery({
+    queryKey: ["live-jobs", authGeneration, "research", researchId],
+    enabled: Boolean(researchId) && isAuthenticated && (aggregate?.researchJobCount ?? 0) > 1,
+    retry: false,
+    initialPageParam: 0,
+    getNextPageParam: nextHistoryPage,
+    queryFn: ({ signal, pageParam }) => jobPage(authGeneration, signal, {
+      researchId: researchId!, mine: true,
+    }, pageParam),
+    refetchInterval: running ? 3500 : 60_000,
+  });
+  const rows = [...(history.data ?? [])];
+  if (aggregate) {
+    const index = rows.findIndex((row) => researchId ? row.researchId === researchId : row.id === aggregate.id);
+    if (index < 0) rows.unshift(aggregate);
+    else rows[index] = aggregate;
+  }
 
-  const group = researchId ? (related.data ?? []) : currentGroup;
-  const activeJob = group[0] ?? selected;
-  const running = group.some(isJobActive);
-  const channel = ["reddit", "x"].includes(params.get("channel") ?? "")
-    ? params.get("channel")!
-    : "";
-  const visible = channel ? group.filter((j) => j.platform === channel) : group;
-  const evidenceJobs = visible
-    .filter(
-      (j) => j.batchId && j.from && j.to && (j.recordsProcessed > 0 || j.status === "succeeded"),
-    )
-    .slice(0, 100);
-  const batches = evidenceJobs.map((j) => j.batchId!).sort();
-  const community =
-    activeJob?.status === "succeeded" && params.get("scope") !== "batch"
-      ? (activeJob.communityScope ?? undefined)
-      : undefined;
-
-  const resolvedLiveScope = evidenceJobs.length
-    ? liveScope(
-        batches.length === 1 ? batches[0]! : batches,
-        new Date(Math.min(...evidenceJobs.map((j) => Date.parse(j.from!)))).toISOString(),
-        new Date(Math.max(...evidenceJobs.map((j) => Date.parse(j.to!)))).toISOString(),
-        params.get("kind") ?? "",
-        params.get("day") ?? "",
-        community,
-      )
-    : null;
-
-  const revision = group
-    .map((j) => [j.id, j.status, j.recordsProcessed, j.pagesCommitted].join(":"))
-    .join(",");
+  const revision = aggregate && [aggregate.id, aggregate.status, aggregate.researchActiveCount,
+    aggregate.researchTotalItems, aggregate.pagesCommitted].join(":");
   useEffect(() => {
     if (!revision) return;
     for (const key of ["discover-counts", "discover-originals"]) {
@@ -128,16 +89,13 @@ export function useLiveResearchJobs(jobId: string | null) {
   }, [authGeneration, client, revision]);
 
   return {
-    recentGroups,
-    group,
+    recentGroups: groupResearch(rows),
+    aggregate,
+    related,
     activeJob,
+    activeResearchId: researchId,
     running,
-    batches,
-    resolvedLiveScope,
-    isError: history.isError || detail.isError,
-    refetch: () => {
-      void history.refetch();
-      void detail.refetch();
-    },
+    loading: Boolean(jobId && detail.isPending) || Boolean(researchId && summary.isPending),
+    error: detail.error ?? summary.error,
   };
 }

@@ -1,6 +1,7 @@
 import type { CollectionSource, SourceCoverage } from "@contracts/collection";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ShieldCheck } from "lucide-react";
+import { useState } from "react";
 import { apiRequest } from "@/api/client";
 import type { ContentListResponse } from "@/api/contracts";
 import { useAuthSession } from "@/app/AuthSessionProvider";
@@ -133,18 +134,19 @@ export function CollectionOverviewGantt({
   onSelectSource: (sourceId: string) => void;
 }) {
   const { authGeneration } = useAuthSession();
+  const [basis, setBasis] = useState<"published" | "fetched">("published");
   const topSources = sources.slice(0, 20);
   const idsCsv = topSources.map((s) => s.id).join(",");
 
   const cov = useQuery({
-    queryKey: ["collection-overview-gantt", authGeneration, idsCsv],
+    queryKey: ["collection-overview-gantt", authGeneration, idsCsv, basis],
     enabled: topSources.length > 0,
     staleTime: 60_000,
     retry: false,
     queryFn: async ({ signal }) =>
       (
         await apiRequest<SourceCoverage>("/sources/coverage", {
-          query: { ids: idsCsv, days: "30" },
+          query: { ids: idsCsv, days: "30", basis },
           authGeneration,
           signal,
         })
@@ -162,10 +164,33 @@ export function CollectionOverviewGantt({
   }));
 
   return (
-    <div className="mb-4">
+    <div className="mb-4 space-y-2">
+      <div className="flex items-center justify-end gap-1.5 text-[11.5px]">
+        <span className="text-[var(--color-ink-muted)]">时间口径：</span>
+        {(
+          [
+            ["published", "发布日"],
+            ["fetched", "抓取日"],
+          ] as const
+        ).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={basis === value}
+            onClick={() => setBasis(value)}
+            className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11.5px] font-medium transition-colors ${
+              basis === value
+                ? "border-[var(--color-primary)] bg-[var(--color-accent-soft)] text-[var(--color-primary)]"
+                : "border-[var(--color-border)] bg-[var(--color-paper)] text-[var(--color-ink-secondary)] hover:border-[var(--color-primary)]"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       <CoverageGanttStrip
-        title={`活跃来源 × 近 30 天 UTC 收录覆盖矩阵 (${topSources.length})`}
-        subtitle="点击任意空白缺口格，自动带入该来源与当日时间窗进行定向补采核价"
+        title={`活跃来源 × 近 30 天 UTC ${basis === "published" ? "发布日" : "抓取日"}覆盖矩阵 (${topSources.length})`}
+        subtitle={basis === "published" ? "缺少发布时间时按同来源首次抓取日。点击空白格，按该日补采核价。" : "按同来源首次抓取日统计。点击空白格，按该日补采核价。"}
         calendarDays={calDays}
         rows={rows}
         onSelectGap={({ sourceId, day }) => onSelectGap({ sourceId, day })}

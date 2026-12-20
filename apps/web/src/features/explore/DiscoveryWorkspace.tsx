@@ -1,8 +1,10 @@
+import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { WorkspaceTerminalFrame } from "@/ui/WorkspaceTerminalFrame";
+import { dateLabel, publicationWindow } from "./collectionModel";
 import { Receipt } from "./CollectionReceipt";
 import { DiscoveryActiveCanvas } from "./DiscoveryCanvas";
 import { DiscoveryLeftRail, DiscoveryTopBar } from "./DiscoveryControls";
@@ -10,13 +12,14 @@ import {
   DiscoveryEvidencePane,
   type ActiveEvidenceSelection,
 } from "./DiscoveryEvidencePane";
-import { discoveryScope, liveScope } from "./discoveryScope";
+import { cleanResearchLabel, discoveryScope, historyScope, historyWindow } from "./discoveryScope";
+import { resolveBatchHistory } from "./researchHistory";
 import { LiveExplore } from "./LiveExplore";
 import { DiscoveryEmptyState } from "./useInventoryFacets";
 import { jobStatusText, useLiveResearchJobs } from "./useLiveResearchJobs";
 
 export default function DiscoveryWorkspace() {
-  const { isAuthenticated, status, openAuthPrompt } = useAuthSession();
+  const { authGeneration, isAuthenticated, status, openAuthPrompt } = useAuthSession();
   const [params, setParams] = useSearchParams();
   const [now] = useState(Date.now);
   const [livePanelOpen, setLivePanelOpen] = useState(false);
@@ -38,6 +41,8 @@ export default function DiscoveryWorkspace() {
   }, [params, setParams, now]);
 
   const liveJobId = params.get("liveJob");
+  const researchIdParam = params.get("researchId");
+  const hasLiveResearch = Boolean(liveJobId || researchIdParam);
   const batchIdsParam = params.get("batchIds");
   const monitorIdParam = params.get("monitorId");
   const propagationRaw = params.get("propagation");
@@ -46,40 +51,65 @@ export default function DiscoveryWorkspace() {
       ? propagationRaw
       : "all";
 
-  const liveTracker = useLiveResearchJobs(liveJobId);
+  const liveTracker = useLiveResearchJobs(liveJobId, researchIdParam);
 
+  const { aggregate, related, activeResearchId } = liveTracker;
+  const batchIds = useMemo(() => [...new Set(batchIdsParam?.split(",").filter(Boolean))], [batchIdsParam]);
+  const batchJobId = params.get("jobId") ?? undefined;
+  const explicitWindow = historyWindow(params, undefined, now);
+  const needsBatchDates = !hasLiveResearch && batchIds.length > 0 && batchIds.length <= 100 && !explicitWindow;
+  const batchHistory = useQuery({
+    queryKey: ["collection", authGeneration, "batches", "history", batchIds, batchJobId],
+    enabled: needsBatchDates && isAuthenticated,
+    retry: false,
+    queryFn: ({ signal }) => resolveBatchHistory(batchIds, authGeneration, signal, batchJobId),
+  });
+  const isHistory = Boolean(hasLiveResearch || batchIdsParam);
   const scope = useMemo(() => {
-    if (liveJobId && liveTracker.resolvedLiveScope) return liveTracker.resolvedLiveScope;
-    if (batchIdsParam) {
-      const ids = batchIdsParam.split(",").filter(Boolean);
-      const base = discoveryScope(params, now);
-      return liveScope(
-        ids.length === 1 ? ids[0]! : ids,
-        base.window.from,
-        base.window.to,
-        params.get("kind") ?? "",
-        params.get("day") ?? "",
-      );
+    if (!isHistory) return discoveryScope(params, now);
+    if (!isAuthenticated) return null;
+    if (hasLiveResearch && !aggregate) return null;
+    const dates = publicationWindow(aggregate ? [aggregate] : batchHistory.data ?? []);
+    const window = historyWindow(params, dates, now);
+    if (!window) return null;
+    if (activeResearchId) return historyScope({ researchId: activeResearchId }, window, params);
+    if (aggregate?.status === "succeeded" && aggregate.communityScope && params.get("scope") !== "batch") {
+      return historyScope({ community: aggregate.communityScope }, window, params);
     }
-    return discoveryScope(params, now);
-  }, [liveJobId, liveTracker.resolvedLiveScope, batchIdsParam, params, now]);
+    const ids = aggregate ? (aggregate.batchId ? [aggregate.batchId] : []) : batchIds;
+    if (!ids.length || ids.length > 100) return null;
+    return historyScope({ batchIds: ids }, window, params);
+  }, [isHistory, isAuthenticated, hasLiveResearch, aggregate, batchHistory.data, activeResearchId, batchIds, params, now]);
 
   const hasActiveScope = Boolean(
     params.get("q")?.trim() ||
       params.get("community")?.trim() ||
-      liveJobId ||
+      hasLiveResearch ||
       batchIdsParam ||
       monitorIdParam,
   );
 
   const title =
-    liveTracker.activeJob?.researchKeyword ||
-    liveTracker.activeJob?.sourceLabel ||
-    (scope.filters.community ? `r/${scope.filters.community}` : scope.filters.query) ||
+    (liveTracker.activeJob
+      ? cleanResearchLabel(
+          liveTracker.activeJob.researchKeyword || liveTracker.activeJob.sourceLabel,
+        ) || liveTracker.activeJob.sourceLabel
+      : undefined) ||
+    (scope?.filters.community ? `r/${scope.filters.community}` : scope?.filters.query) ||
     (batchIdsParam ? "选定采集批次" : monitorIdParam ? "持续跟踪样本" : "全库探索");
 
   const changeFilter = (fields: Record<string, string>) => {
     const next = new URLSearchParams(params);
+    if ("days" in fields || "q" in fields) {
+      next.delete("from");
+      next.delete("to");
+      next.delete("day");
+    }
+    if ("q" in fields) {
+      next.delete("monitorId");
+      next.delete("jobId");
+    }
+    if ("platform" in fields) next.delete("channel");
     for (const [k, v] of Object.entries(fields)) v ? next.set(k, v) : next.delete(k);
     setEvidenceSel(null);
     setParams(next, { replace: true });
@@ -100,6 +130,7 @@ export default function DiscoveryWorkspace() {
         <DiscoveryLeftRail
           recentGroups={liveTracker.recentGroups}
           activeJobId={liveJobId}
+          activeResearchId={liveTracker.activeResearchId}
           isAuthenticated={isAuthenticated}
           onSignIn={() => openAuthPrompt("登录后可查看近期研究与历史分析报告")}
         />
@@ -113,13 +144,14 @@ export default function DiscoveryWorkspace() {
             params.get("q") ??
             (params.get("community") ? `r/${params.get("community")}` : "")
           }
-          platform={scope.filters.platform}
-          kind={scope.filters.kind}
-          days={scope.days}
+          platform={scope?.filters.platform}
+          kind={scope?.filters.kind}
+          isHistory={isHistory}
+          days={isHistory && !params.has("days") ? undefined : scope?.days ?? 30}
           propagationMode={propagationMode}
           livePanelOpen={livePanelOpen}
           onSubmitQuery={(q) =>
-            changeFilter({ q, community: "", liveJob: "", batchIds: "", day: "" })
+            changeFilter({ q, community: "", liveJob: "", researchId: "", channel: "", batchIds: "", day: "" })
           }
           onChangeFilter={changeFilter}
           onToggleLivePanel={() => setLivePanelOpen((v) => !v)}
@@ -128,9 +160,9 @@ export default function DiscoveryWorkspace() {
       evidenceOpen={evidenceOpen}
       onEvidenceOpenChange={setEvidenceOpen}
       evidenceTitle="原文与证据核对"
-      evidenceCount={hasActiveScope ? totalCount : null}
+      evidenceCount={hasActiveScope && scope ? totalCount : null}
       evidenceRail={
-        hasActiveScope ? (
+        hasActiveScope && scope ? (
           <DiscoveryEvidencePane
             scope={scope}
             title={title}
@@ -184,30 +216,127 @@ export default function DiscoveryWorkspace() {
         </div>
       )}
 
-      {/* Clean, user-friendly live job banner (zero billing/receipt clutter) */}
-      {liveJobId && liveTracker.activeJob && (
-        <div className="mx-3.5 mt-3.5 space-y-1.5 rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] px-4 py-2.5 shadow-[var(--shadow-xs)]">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
-            <div className="flex items-center gap-2">
-              <span className="inline-block size-2 rounded-full bg-[var(--color-positive)]" />
-              <strong className="font-semibold text-[var(--color-ink)]">{title}</strong>
-              <span className="rounded-full bg-[var(--color-inset)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-ink-secondary)]">
-                {jobStatusText(liveTracker.activeJob)}
-              </span>
+      {hasLiveResearch && liveTracker.activeJob && (() => {
+        const groupCount = aggregate?.researchJobCount ?? 1;
+        const groupPlatforms = aggregate?.researchPlatforms ?? [];
+        const platformSummary = groupPlatforms.map((p) => p === "reddit" ? "Reddit" : "X").join("+");
+        const totalGroupItems = aggregate?.researchTotalItems ?? 0;
+        return (
+          <div className="mx-3.5 mt-3.5 space-y-2 rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] px-4 py-2.5 shadow-[var(--shadow-xs)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-block size-2 rounded-full bg-[var(--color-positive)]" />
+                <strong className="font-semibold text-[var(--color-ink)]">{title}</strong>
+                <span className="rounded-full bg-[var(--color-inset)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-ink-secondary)]">
+                  {liveTracker.running ? "采集中" : jobStatusText(liveTracker.activeJob)}
+                </span>
+                {groupCount > 1 ? (
+                  <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">
+                    已合并 {groupCount} 次采集 · 覆盖 {platformSummary} · 去重后{" "}
+                    {totalGroupItems.toLocaleString("zh-CN")} 条
+                  </span>
+                ) : null}
+              </div>
+              {groupPlatforms.length > 1 ? (
+                <div className="flex items-center gap-1" role="group" aria-label="平台筛选">
+                  {(
+                    [
+                      { value: "", label: "全部" },
+                      { value: "reddit", label: "Reddit" },
+                      { value: "x", label: "X" },
+                    ] as const
+                  ).map((opt) => {
+                    const selected = (scope?.filters.platform ?? "") === opt.value;
+                    return (
+                      <button
+                        key={opt.value || "all"}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => changeFilter({ platform: opt.value, day: "" })}
+                        className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                          selected
+                            ? "border-[var(--color-primary)] bg-[var(--color-accent-soft)] text-[var(--color-primary)]"
+                            : "border-[var(--color-border)] bg-[var(--color-canvas)] text-[var(--color-ink-secondary)] hover:border-[var(--color-primary)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
+            <Receipt job={liveTracker.activeJob} compact />
+            {groupCount > 1 ? (
+              <details className="rounded-[var(--radius-control)] border border-[var(--color-border-subtle)] bg-[var(--color-canvas)]/70 px-3 py-1.5 text-[12px]">
+                <summary className="cursor-pointer select-none font-medium text-[var(--color-ink-secondary)]">
+                  展开 {groupCount} 次采集明细与批次
+                </summary>
+                <ul className="mt-2 divide-y divide-[var(--color-border-subtle)]">
+                  {related.data?.pages.flatMap((page) => page.jobs).map((run) => {
+                    const count = run.uniqueItems ?? run.recordsProcessed;
+                    return (
+                      <li
+                        key={run.id}
+                        className="flex flex-wrap items-center justify-between gap-2 py-1.5 tabular-nums"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded bg-[var(--color-inset)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--color-ink-secondary)]">
+                            {run.platform === "x" ? "X" : "Reddit"}
+                          </span>
+                          <span className="text-[var(--color-ink-secondary)]">
+                            {dateLabel(run.createdAt)}
+                          </span>
+                          <span className="rounded-full bg-[var(--color-paper)] px-2 py-0.5 text-[10.5px] text-[var(--color-ink-muted)]">
+                            {jobStatusText(run)}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2.5 text-[11.5px]">
+                          <span className="font-mono text-[var(--color-ink)]">
+                            {count.toLocaleString("zh-CN")} 条
+                          </span>
+                          {run.batchId ? (
+                            <Link
+                              to={`/explore?${new URLSearchParams({ batchIds: run.batchId, jobId: run.id, ...publicationWindow([run]) })}`}
+                              className="text-[var(--color-primary)] hover:underline"
+                            >
+                              单批查看
+                            </Link>
+                          ) : null}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {related.isPending && <p>正在读取任务…</p>}
+                {related.error && <p role="alert">{related.error.message}</p>}
+                {related.hasNextPage && (
+                  <button type="button" disabled={related.isFetching} onClick={() => void related.fetchNextPage()}>
+                    加载更多任务
+                  </button>
+                )}
+              </details>
+            ) : null}
           </div>
-          <Receipt job={liveTracker.activeJob} compact />
-        </div>
-      )}
+        );
+      })()}
 
-      {hasActiveScope ? (
+      {!scope ? (
+        <p role="status" className="p-4 text-sm">
+          {!isAuthenticated ? "请登录后查看历史研究。"
+            : liveTracker.loading || (needsBatchDates && batchHistory.isPending) ? "正在读取历史范围…"
+            : batchIds.length > 100 ? "手选批次最多 100 个，请缩小范围或按关键词查看完整研究。"
+            : liveTracker.error?.message ?? batchHistory.error?.message ?? "当前范围暂无可见批次内容。"}
+        </p>
+      ) : hasActiveScope ? (
         <DiscoveryActiveCanvas
           scope={scope}
           title={title}
           monitorIds={monitorIdParam ? [monitorIdParam] : undefined}
           propagationMode={propagationMode}
           excludedIds={excludedIds}
-          autoJobKey={liveJobId && !liveTracker.running ? `live-${liveJobId}` : undefined}
+          collecting={liveTracker.running}
+          autoJobKey={liveJobId && !activeResearchId && !liveTracker.running ? `live-${liveJobId}` : undefined}
           onChangeFilter={changeFilter}
           onOpenLiveQuote={() => setLivePanelOpen(true)}
           onOpenTier1Evidence={() => {

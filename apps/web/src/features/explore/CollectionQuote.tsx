@@ -15,9 +15,8 @@ import { Button } from "@/ui/Button";
 import { resizePlan } from "./collectionModel";
 
 export async function pricePlan(request: Plan, authGeneration: number) {
-  // A registered monitoring source can have a rolling "week" filter even on a year-long request.
   if (request.platform === "reddit" && request.targetType === "community") {
-    request = { ...request, queryHints: { timeRange: "all", replaceEngagementFilters: true, ...request.queryHints } };
+    request = { ...request, queryHints: { replaceEngagementFilters: true, ...request.queryHints } };
   }
   const data = await previewResearchCollectionPlan(request, authGeneration);
   const {
@@ -141,12 +140,12 @@ export function QuoteActions({
   const { authGeneration } = useAuthSession();
   const id = matchedSource?.id;
   const coverage = useQuery({
-    queryKey: ["collection", authGeneration, "coverage", id, "7"],
+    queryKey: ["collection", authGeneration, "coverage", id, "7", "published"],
     enabled: !!id && matchedSource?.provider === "kaix" && !!purchase,
     queryFn: async ({ signal }) =>
       (
         await apiRequest<SourceCoverage>("/sources/coverage", {
-          query: { ids: id, days: "7" },
+          query: { ids: id, days: "7", basis: "published" },
           signal,
           authGeneration,
         })

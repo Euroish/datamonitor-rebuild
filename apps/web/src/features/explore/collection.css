@@ -472,5 +472,4 @@
 @media(min-width:781px){
   .cl-grid {grid-template-columns:minmax(300px,1fr) minmax(380px,1.15fr);gap:24px}
   .cl-directory {padding:20px;background:var(--color-paper);border-radius:var(--radius-sheet)}
-  .cl-plan {border-top:3px solid var(--color-accent)}
 }

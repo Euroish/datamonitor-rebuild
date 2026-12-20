@@ -40,13 +40,13 @@ export function MonitorSupply({ sources, enabled, days, communityBundle }: {
   const [viewMode, setViewMode] = useState<"matrix" | "list">("matrix");
   const groups = coverageGroups(sources.map(s => s.sourceId));
   const history = useQueries({ queries: groups.map(ids => ({
-    queryKey: ["monitor", "supply", authGeneration, days, ids],
+    queryKey: ["monitor", "supply", authGeneration, days, ids, "published"],
     retry: false,
     staleTime: 180_000,
     refetchInterval: false,
     refetchOnWindowFocus: false,
     queryFn: async ({signal}: {signal: AbortSignal}) => (await apiRequest<SourceCoverage>("/sources/coverage", {
-      query: { ids: ids.join(","), days: String(days) }, signal, authGeneration,
+      query: { ids: ids.join(","), days: String(days), basis: "published" }, signal, authGeneration,
     })).data,
   })) });
   const baseline = useQuery({
@@ -72,7 +72,7 @@ export function MonitorSupply({ sources, enabled, days, communityBundle }: {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] pb-2.5">
         <div>
           <h3 className="text-[14px] font-semibold text-[var(--color-ink)]">监测来源活跃度与覆盖 · {sources.length} 个来源</h3>
-          <p className={muted}>近 {days} 天按来源统计主帖与评论收录热力，随时切换覆盖矩阵或健康明细。</p>
+          <p className={muted}>近 {days} 天按来源和发布日统计主帖与评论，随时切换覆盖矩阵或健康明细。</p>
         </div>
         <SlidingPillTabs
           groupId="monitor-supply-view"
@@ -88,8 +88,8 @@ export function MonitorSupply({ sources, enabled, days, communityBundle }: {
       </div>
       {viewMode === "matrix" && calDays.length > 0 && ganttRows.length > 0 && (
         <CoverageGanttStrip
-          title={`跟踪来源 × UTC 自然日覆盖矩阵 (${sources.length})`}
-          subtitle="深浅代表当日入库量，空白格表示当日无新入库"
+          title={`跟踪来源 × UTC 发布日覆盖矩阵 (${sources.length})`}
+          subtitle="深浅代表当日发布量，缺少发布时间时按同来源首次抓取日"
           calendarDays={calDays}
           rows={ganttRows}
         />

@@ -4,7 +4,7 @@ import { Link } from "react-router";
 import { Button } from "@/ui/Button";
 import { SlidingPillTabs } from "@/ui/MotionPrimitives";
 import { dateLabel, type Job } from "./collectionModel";
-import { kinds, platforms } from "./discoveryScope";
+import { cleanResearchLabel, kinds, platforms } from "./discoveryScope";
 import { ReportHistory } from "./ReportComposer";
 import { jobStatusText } from "./useLiveResearchJobs";
 
@@ -32,17 +32,17 @@ export const STARTER_CASES = [
 export function DiscoveryLeftRail({
   recentGroups,
   activeJobId,
+  activeResearchId,
   isAuthenticated,
   onSignIn,
 }: {
   recentGroups: readonly Job[][];
   activeJobId: string | null;
+  activeResearchId: string | null;
   isAuthenticated: boolean;
   onSignIn: () => void;
 }) {
   const [tab, setTab] = useState<"recent" | "templates" | "reports">("recent");
-  const cleanTitle = (raw: string) =>
-    raw.replace(/^KW\s+(?:Reddit|X|Twitter):\s*/i, "").replace(/^(?:REDDIT|X|TWITTER|Subreddit):\s*/i, "").trim();
 
   return (
     <aside className="flex h-full flex-col bg-[var(--color-sidebar)]/55 text-[12.5px]">
@@ -81,19 +81,60 @@ export function DiscoveryLeftRail({
             {recentGroups.length > 0 ? (
               <div className="space-y-1">
                 {recentGroups.slice(0, 12).map((g) => {
-                  const j = g[0]!;
-                  const active = g.some((row) => row.id === activeJobId);
-                  const dual = g.some((row) => row.platform !== j.platform);
+                  const j = g[0];
+                  if (!j) return null;
+                  const active =
+                    Boolean(activeResearchId && j.researchId === activeResearchId) ||
+                    Boolean(
+                      activeJobId &&
+                        (g.some((row) => row.id === activeJobId) ||
+                          j.researchRuns?.some((r) => r.id === activeJobId)),
+                    );
+                  const groupPlatforms = j.researchPlatforms?.length
+                    ? j.researchPlatforms
+                    : [...new Set(g.map((x) => x.platform))];
+                  const platformLabel =
+                    groupPlatforms.includes("reddit") && groupPlatforms.includes("x")
+                      ? "Reddit+X"
+                      : groupPlatforms.includes("x")
+                        ? "X"
+                        : "Reddit";
+                  const runCount = Math.max(j.researchJobCount ?? 1, g.length);
+                  const totalItems =
+                    j.researchTotalItems ??
+                    g.reduce((s, x) => s + (x.uniqueItems ?? x.recordsProcessed), 0);
+                  const statusLabel =
+                    (j.researchActiveCount ?? 0) > 0 ? "采集中" : jobStatusText(j);
+                  const href = j.researchId
+                    ? `/explore?researchId=${j.researchId}`
+                    : `/explore?liveJob=${j.id}`;
                   return (
-                    <Link key={j.id} to={`/explore?liveJob=${j.id}`} aria-current={active ? "page" : undefined} className={`flex items-center justify-between gap-2 rounded-[var(--radius-control)] px-2.5 py-2 ${active ? "bg-[var(--color-accent-soft)] font-semibold text-[var(--color-primary)]" : "hover:bg-[var(--color-paper)]"}`}>
+                    <Link
+                      key={j.researchId ?? j.id}
+                      to={href}
+                      aria-current={active ? "page" : undefined}
+                      className={`flex items-center justify-between gap-2 rounded-[var(--radius-control)] px-2.5 py-2 ${active ? "bg-[var(--color-accent-soft)] font-semibold text-[var(--color-primary)]" : "hover:bg-[var(--color-paper)]"}`}
+                    >
                       <div className="min-w-0">
-                        <div className="truncate font-medium text-[var(--color-ink)]">{cleanTitle(j.researchKeyword || j.sourceLabel)}</div>
-                        <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[var(--color-ink-muted)]">
-                          <span className="rounded bg-[var(--color-inset)] px-1.5 text-[10px] font-medium text-[var(--color-ink-secondary)]">{dual ? "Reddit+X" : j.platform === "x" ? "X" : "Reddit"}</span>
-                          <span>{dateLabel(j.createdAt).slice(5, 10)} · {jobStatusText(j)}</span>
+                        <div className="truncate font-medium text-[var(--color-ink)]">
+                          {cleanResearchLabel(j.researchKeyword || j.sourceLabel) || j.sourceLabel}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--color-ink-muted)]">
+                          <span className="rounded bg-[var(--color-inset)] px-1.5 text-[10px] font-medium text-[var(--color-ink-secondary)]">
+                            {platformLabel}
+                          </span>
+                          <time dateTime={j.createdAt} className="shrink-0 whitespace-nowrap tabular-nums">{dateLabel(j.createdAt)}</time>
+                          <span className="whitespace-nowrap">{statusLabel}</span>
                         </div>
                       </div>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--color-ink-secondary)]">{g.length > 1 ? `${g.length}批` : j.recordsProcessed.toLocaleString()}</span>
+                      <div className="flex shrink-0 flex-col items-end gap-0.5 font-mono text-[11px] tabular-nums text-[var(--color-ink-secondary)]">
+                        <span>{totalItems.toLocaleString("zh-CN")}</span>
+                        {runCount > 1 ? (
+                          <span className="rounded bg-[var(--color-inset)] px-1 font-sans text-[9.5px] font-medium text-[var(--color-ink-muted)]">
+                            · {runCount}次
+                          </span>
+                        ) : null}
+                      </div>
                     </Link>
                   );
                 })}
@@ -123,6 +164,7 @@ export function DiscoveryTopBar({
   platform,
   kind,
   days,
+  isHistory,
   propagationMode,
   livePanelOpen,
   onSubmitQuery,
@@ -132,7 +174,8 @@ export function DiscoveryTopBar({
   queryText: string;
   platform?: string;
   kind?: string;
-  days: number;
+  days?: number;
+  isHistory: boolean;
   propagationMode: string;
   livePanelOpen: boolean;
   onSubmitQuery: (q: string) => void;
@@ -151,7 +194,7 @@ export function DiscoveryTopBar({
           e.preventDefault();
           const trimmed = draft.trim();
           if (trimmed.toLowerCase().startsWith("r/")) {
-            onChangeFilter({ community: trimmed.slice(2), q: "", liveJob: "", batchIds: "", day: "" });
+            onChangeFilter({ community: trimmed.slice(2), q: "", liveJob: "", researchId: "", channel: "", batchIds: "", day: "" });
           } else {
             onSubmitQuery(trimmed);
           }
@@ -178,9 +221,9 @@ export function DiscoveryTopBar({
           groupId="discovery-days-pill"
           size="xs"
           ariaLabel="时间窗"
-          value={String(days)}
+          value={days ? String(days) : ""}
           onChange={(d) => onChangeFilter({ days: d })}
-          options={[{ value: "7", label: "7D" }, { value: "30", label: "30D" }, { value: "90", label: "90D" }]}
+          options={[...(isHistory ? [{ value: "", label: "全部" }] : []), { value: "7", label: "7D" }, { value: "30", label: "30D" }, { value: "90", label: "90D" }]}
         />
 
         <div className="relative">

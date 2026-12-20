@@ -483,10 +483,6 @@
   background: var(--color-paper);
   box-shadow: var(--shadow-tile);
 }
-.rf-detail blockquote {
-  border-left: 3px solid var(--color-accent);
-  padding-left: 12px;
-}
 .rf-detail dl > div {
   display: grid;
   grid-template-columns: 5em 1fr;

@@ -20,7 +20,7 @@ export function LiveQuoteForm({
   const { user, isAuthenticated, authGeneration, openAuthPrompt } = useAuthSession();
   const [text, setText] = useState(initialQuery);
   const [site, setSite] = useState<"reddit" | "x" | "both">("reddit");
-  const [days, setDays] = useState(7);
+  const [days, setDays] = useState(30);
   const privileged = user?.role === "owner" || user?.role === "admin";
   const [redditLimit, setRedditLimit] = useState(privileged ? KAIX_MAX_POSTS : 2500);
   const [xLimit, setXLimit] = useState(1000);

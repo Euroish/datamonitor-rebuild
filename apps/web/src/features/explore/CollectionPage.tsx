@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ArrowRight,
@@ -35,10 +35,14 @@ import { useAuthSession } from "@/app/AuthSessionProvider";
 import { Button } from "@/ui/Button";
 import { SkeletonBlock } from "@/ui/Skeleton";
 import { WorkspaceAuthGate } from "@/ui/WorkspaceAuthGate";
+import { groupResearch } from "./discoveryScope";
+import { batchPage, jobPage, nextHistoryPage } from "./researchHistory";
+import { isJobActive } from "./useLiveResearchJobs";
 import { ReportComposer } from "./ReportComposer";
 import {
   address,
   batchAnalysis,
+  batchExploreLink,
   batchTitle,
   collectionMessage as message,
   canStartFree,
@@ -49,7 +53,6 @@ import {
   pending,
   platform,
   type Batch,
-  type Job,
 } from "./collectionModel";
 import "./collection.css";
 
@@ -125,9 +128,9 @@ function Coverage({ source }: { source: CollectionSource }) {
   const { authGeneration } = useAuthSession();
   const [days, setDays] = useState("7");
   const { data, isError } = useQuery({
-    queryKey: ["collection", authGeneration, "coverage", source.id, days],
+    queryKey: ["collection", authGeneration, "coverage", source.id, days, "published"],
     queryFn: async ({ signal }) => (await apiRequest<SourceCoverage>("/sources/coverage", {
-      query: { ids: source.id, days }, authGeneration, signal,
+      query: { ids: source.id, days, basis: "published" }, authGeneration, signal,
     })).data,
     refetchInterval: 60_000,
     retry: false,
@@ -146,8 +149,8 @@ function Coverage({ source }: { source: CollectionSource }) {
         ))}
       </div>
       <CoverageGanttStrip
-        title={`${data.daily.length} 天有收录 · ${totals[0]} 帖 / ${totals[1]} 评论 / ${totals[2]} 文章`}
-        subtitle="UTC 自然日收录热力切片"
+        title={`${data.daily.length} 天有内容发布 · ${totals[0]} 帖 / ${totals[1]} 评论 / ${totals[2]} 文章`}
+        subtitle="按 UTC 发布日统计，缺少发布时间时按同来源首次抓取日"
         calendarDays={calDays}
         rows={[{
           sourceId: source.id,
@@ -315,7 +318,7 @@ function PlanForm({
     );
     const body: Plan = {
       ...(source?.platform === "reddit" && source.target.type === "community"
-        ? { queryHints: { ...queryHints, timeRange: "all" as const, replaceEngagementFilters: true } }
+        ? { queryHints: { ...queryHints, replaceEngagementFilters: true } }
         : Object.keys(queryHints).length ? { queryHints } : {}),
       ...(source
         ? { sourceId: source.id }
@@ -959,26 +962,24 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
   );
 }
 
-function Jobs({ id }: { id?: string }) {
+function Jobs({ id, researchId }: { id?: string; researchId?: string }) {
   const { authGeneration } = useAuthSession();
-  const jobs = useQuery({
-    queryKey: ["collection", authGeneration, "jobs", id],
-    queryFn: async ({ signal }) =>
-      (
-        await apiRequest<{ jobs: Job[] }>("/source-jobs/recent", {
-          authGeneration,
-          signal,
-          query: { jobId: id, limit: 100, mine: true },
-        })
-      ).data.jobs,
-    refetchInterval: (q) =>
-      q.state.data?.some((j) => pending(j.status)) ? 3500 : false,
+  const grouped = !id && !researchId;
+  const jobs = useInfiniteQuery({
+    queryKey: ["collection", authGeneration, "jobs", id, researchId],
+    initialPageParam: 0,
+    getNextPageParam: nextHistoryPage,
+    queryFn: ({ signal, pageParam }) => jobPage(authGeneration, signal, {
+      jobId: id, researchId, mine: true, groupResearch: grouped,
+    }, pageParam),
+    refetchInterval: (q) => q.state.data?.pages.some((page) => page.jobs.some(isJobActive)) ? 3500 : false,
   });
+  const rows = jobs.data?.pages.flatMap((page) => page.jobs) ?? [];
   return (
     <section>
       <div className="cl-row">
-        <h2>{id ? "本次任务" : "最近任务"}</h2>
-        {id && (
+        <h2>{id ? "本次任务" : researchId ? `${rows[0]?.researchKeyword ?? "研究"} · 任务明细` : "最近任务"}</h2>
+        {(id || researchId) && (
           <Link className="cl-link" to={path("jobs")}>
             全部任务
           </Link>
@@ -992,12 +993,28 @@ function Jobs({ id }: { id?: string }) {
       <div aria-live="polite">
         {jobs.isPending ? (
           "正在查找任务…"
-        ) : jobs.data?.length === 0 ? (
+        ) : rows.length === 0 ? (
           <Link className="cl-link" to={path("find")}>
             选择来源，开始采集 <ArrowRight size={15} />
           </Link>
         ) : (
-          jobs.data?.map((j) => (
+          rows.map((j) => grouped && j.researchId ? (
+            <article key={j.researchId} className="cl-row cl-entry">
+              <div className="cl-main">
+                <b>{j.researchKeyword}</b>
+                <small>最近 {dateLabel(j.createdAt)} · {j.researchPlatforms?.map((p) => platform[p]).join(" + ")}</small>
+              </div>
+              <div className="cl-main">
+                <strong data-active={isJobActive(j)}>
+                  {j.researchJobCount} 次采集 · {j.researchTotalItems?.toLocaleString()} 条去重内容
+                </strong>
+                <small>{j.researchActiveCount ? `${j.researchActiveCount} 次采集中` : `最近任务：${j.paused ? "已暂停" : j.phase === "unknown" ? "收费待核对" : titles[j.status] ?? j.status}`}</small>
+              </div>
+              <Link className="cl-link" to={`/explore?researchId=${j.researchId}`}>整组研究 ↗</Link>
+              <Link className="cl-link" to={path("batches", { researchId: j.researchId })}>全部批次</Link>
+              <Link className="cl-link" to={path("jobs", { researchId: j.researchId })}>任务与回执</Link>
+            </article>
+          ) : (
             <article key={j.id} className="cl-row cl-entry">
               <div className="cl-main">
                 <b>{j.sourceLabel}</b>
@@ -1060,7 +1077,10 @@ function Jobs({ id }: { id?: string }) {
           ))
         )}
       </div>
-      {id && jobs.data?.[0]?.batchId && !pending(jobs.data[0].status) && (
+      {jobs.hasNextPage && (
+        <Button disabled={jobs.isFetching} onClick={() => void jobs.fetchNextPage()}>加载更多任务</Button>
+      )}
+      {id && rows[0]?.batchId && !pending(rows[0].status) && (
         <Batches jobId={id} />
       )}
     </section>
@@ -1139,7 +1159,7 @@ function EditBatch({ batch, close }: { batch: Batch; close: () => void }) {
   );
 }
 
-function Batches({ jobId, sourceId }: { jobId?: string; sourceId?: string }) {
+function Batches({ jobId, sourceId, researchId }: { jobId?: string; sourceId?: string; researchId?: string }) {
   const { authGeneration } = useAuthSession();
   const [ids, setIds] = useState<string[]>([]);
   const [term, setTerm] = useState("");
@@ -1147,39 +1167,108 @@ function Batches({ jobId, sourceId }: { jobId?: string; sourceId?: string }) {
   const [mine, setMine] = useState(!jobId && !sourceId);
   const [editing, setEditing] = useState<Batch>();
   const [analysis, setAnalysis] = useState<ReturnType<typeof batchAnalysis>>();
-  const batches = useQuery({
-    queryKey: ["collection", authGeneration, "batches", jobId, sourceId, mine],
-    queryFn: async ({ signal }) =>
-      (
-        await apiRequest<{ batches: Batch[] }>("/batches", {
-          authGeneration,
-          signal,
-          query: { jobId, sourceId, mine, limit: 100 },
-        })
-      ).data.batches,
-    refetchInterval: (q) =>
-      q.state.data?.some((b) => b.jobStatus && pending(b.jobStatus))
-        ? 5000
-        : false,
+  const batches = useInfiniteQuery({
+    queryKey: ["collection", authGeneration, "batches", jobId, sourceId, researchId, mine],
+    initialPageParam: 0,
+    getNextPageParam: nextHistoryPage,
+    queryFn: ({ signal, pageParam }) => batchPage(authGeneration, signal, {
+      jobId, sourceId, researchId, mine,
+    }, pageParam),
+    refetchInterval: (q) => q.state.data?.pages.some((page) =>
+      page.batches.some((b) => b.jobStatus && pending(b.jobStatus))) ? 5000 : false,
   });
-  const chosen = batches.data?.filter((b) => ids.includes(b.id)) ?? [];
-  const visible = batches.data?.filter(
+  const rows = batches.data?.pages.flatMap((page) => page.batches) ?? [];
+  const chosen = rows.filter((b) => ids.includes(b.id));
+  const visible = rows.filter(
     (b) =>
       (jobId ||
         sourceId ||
         showEmpty ||
         b.itemCount > 0 ||
         (b.jobStatus && pending(b.jobStatus))) &&
-      [b.label, b.sourceLabel, platform[b.platform]]
+      [b.label, b.sourceLabel, b.researchKeyword, platform[b.platform]]
         .join(" ")
         .toLowerCase()
         .includes(term.toLowerCase().trim()),
   );
+  function renderBatch(b: Batch) {
+    const ready =
+      b.itemCount > 0 && !(b.jobStatus && pending(b.jobStatus));
+    return (
+      <article key={b.id} className="cl-row cl-entry">
+        <label className="cl-check cl-main">
+          {!jobId && ready && (
+            <input
+              type="checkbox"
+              checked={ids.includes(b.id)}
+              disabled={ids.length >= 100 && !ids.includes(b.id)}
+              onChange={(e) =>
+                setIds(
+                  e.target.checked
+                    ? [...ids, b.id]
+                    : ids.filter((id) => id !== b.id),
+                )
+              }
+            />
+          )}
+          <span>
+            <b>{batchTitle(b)}</b>
+            <small>
+              {batchTitle(b) !== b.sourceLabel && b.sourceLabel + " · "}
+              {dateLabel(b.createdAt)} · {platform[b.platform]} ·{" "}
+              {b.visibility === "shared" ? "共享" : "私有"}
+            </small>
+          </span>
+        </label>
+        {b.canManage && (
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={"编辑批次：" + batchTitle(b)}
+            onClick={() => setEditing(b)}
+          >
+            <Pencil size={15} />
+          </Button>
+        )}
+        <b>
+          {b.itemCount.toLocaleString()} 条
+          {b.jobStatus &&
+            b.jobStatus !== "succeeded" &&
+            ` · ${titles[b.jobStatus] ?? b.jobStatus}`}
+        </b>
+        {ready && (
+          <div className="cl-actions">
+            {b.jobStatus === "succeeded" && (
+              <Button
+                variant="ghost"
+                onClick={() => setAnalysis(batchAnalysis([b], true))}
+              >
+                连同已有内容分析
+              </Button>
+            )}
+            <Link
+              to={batchExploreLink([b])}
+              className="cl-link mr-2 text-xs"
+            >
+              研究台深挖 ↗
+            </Link>
+            <Button
+              variant="primary"
+              onClick={() => setAnalysis(batchAnalysis([b], false))}
+            >
+              分析本批
+              <ArrowRight size={15} />
+            </Button>
+          </div>
+        )}
+      </article>
+    );
+  }
   return (
     <section>
       <div className="cl-row">
-        {jobId || sourceId ? (
-          <h2>{jobId ? "本次结果" : "历史批次"}</h2>
+        {jobId || sourceId || researchId ? (
+          <h2>{jobId ? "本次结果" : researchId ? `${rows[0]?.researchKeyword ?? "研究"} · 采集批次` : "历史批次"}</h2>
         ) : (
           <div className="cl-filters" aria-label="批次范围">
             {[true, false].map((own) => (
@@ -1198,7 +1287,8 @@ function Batches({ jobId, sourceId }: { jobId?: string; sourceId?: string }) {
             ))}
           </div>
         )}
-        {(jobId || sourceId) && (
+        {researchId && <Link className="cl-link" to={`/explore?researchId=${researchId}`}>整组研究 ↗</Link>}
+        {(jobId || sourceId || researchId) && (
           <Link className="cl-link" to={path("batches")}>
             全部批次
           </Link>
@@ -1206,7 +1296,7 @@ function Batches({ jobId, sourceId }: { jobId?: string; sourceId?: string }) {
         {chosen.length > 1 && (
           <div className="flex items-center gap-2">
             <Link
-              to={`/explore?batchIds=${chosen.map((c) => c.id).join(",")}`}
+              to={batchExploreLink(chosen)}
               className="cl-link"
             >
               在研究工作台联立分析 {chosen.length} 批 ↗
@@ -1244,13 +1334,14 @@ function Batches({ jobId, sourceId }: { jobId?: string; sourceId?: string }) {
           </label>
         </div>
       )}
+      {ids.length >= 100 && <p role="status">手选批次最多 100 个，研究同一关键词的全部批次请使用“整组研究”。</p>}
       {editing && (
         <EditBatch batch={editing} close={() => setEditing(undefined)} />
       )}
       {batches.error && <Trouble error={batches.error} />}
       {batches.isPending ? (
         "正在查找批次…"
-      ) : visible?.length === 0 ? (
+      ) : visible.length === 0 ? (
         <p className="cl-hint">
           {term ? "找不到匹配的批次，请更换关键词。" : "这里还没有可用批次。"}
           <Link className="cl-link" to={path("find")}>
@@ -1258,78 +1349,31 @@ function Batches({ jobId, sourceId }: { jobId?: string; sourceId?: string }) {
           </Link>
         </p>
       ) : (
-        visible?.map((b) => {
-          const ready =
-            b.itemCount > 0 && !(b.jobStatus && pending(b.jobStatus));
-          return (
-            <article key={b.id} className="cl-row cl-entry">
-              <label className="cl-check cl-main">
-                {!jobId && ready && (
-                  <input
-                    type="checkbox"
-                    checked={ids.includes(b.id)}
-                    onChange={(e) =>
-                      setIds(
-                        e.target.checked
-                          ? [...ids, b.id]
-                          : ids.filter((id) => id !== b.id),
-                      )
-                    }
-                  />
-                )}
-                <span>
-                  <b>{batchTitle(b)}</b>
-                  <small>
-                    {batchTitle(b) !== b.sourceLabel && b.sourceLabel + " · "}
-                    {dateLabel(b.createdAt)} · {platform[b.platform]} ·{" "}
-                    {b.visibility === "shared" ? "共享" : "私有"}
-                  </small>
-                </span>
-              </label>
-              {b.canManage && (
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={"编辑批次：" + batchTitle(b)}
-                  onClick={() => setEditing(b)}
-                >
-                  <Pencil size={15} />
-                </Button>
-              )}
-              <b>
-                {b.itemCount.toLocaleString()} 条
-                {b.jobStatus &&
-                  b.jobStatus !== "succeeded" &&
-                  ` · ${titles[b.jobStatus] ?? b.jobStatus}`}
-              </b>
-              {ready && (
-                <div className="cl-actions">
-                  {b.jobStatus === "succeeded" && (
-                    <Button
-                      variant="ghost"
-                      onClick={() => setAnalysis(batchAnalysis([b], true))}
-                    >
-                      连同已有内容分析
-                    </Button>
-                  )}
-                  <Link
-                    to={`/explore?batchIds=${b.id}`}
-                    className="cl-link mr-2 text-xs"
-                  >
-                    研究台深挖 ↗
-                  </Link>
-                  <Button
-                    variant="primary"
-                    onClick={() => setAnalysis(batchAnalysis([b], false))}
-                  >
-                    分析本批
-                    <ArrowRight size={15} />
-                  </Button>
+        (researchId || jobId || sourceId ? visible.map((b) => [b]) : groupResearch(visible)).map((group) => {
+          const b = group[0]!;
+          if (!researchId && !jobId && !sourceId && b.researchId) {
+            return (
+              <div key={b.researchId} className="cl-entry">
+                <div className="cl-row">
+                  <div className="cl-main">
+                    <b>{b.researchKeyword}</b>
+                    <small>最近批次 {dateLabel(b.createdAt)}</small>
+                  </div>
+                  <Link className="cl-link" to={`/explore?researchId=${b.researchId}`}>整组研究 ↗</Link>
+                  <Link className="cl-link" to={path("batches", { researchId: b.researchId })}>查看全部批次</Link>
                 </div>
-              )}
-            </article>
-          );
+                <details>
+                  <summary>展开当前列表中的 {group.length} 个批次</summary>
+                  {group.map(renderBatch)}
+                </details>
+              </div>
+            );
+          }
+          return group.map(renderBatch);
         })
+      )}
+      {batches.hasNextPage && (
+        <Button disabled={batches.isFetching} onClick={() => void batches.fetchNextPage()}>加载更多批次</Button>
       )}
       {analysis && (
         <ReportComposer
@@ -1355,6 +1399,7 @@ export default function CollectionPage() {
   } = useAuthSession();
   const tab = params.get("tab") ?? "find",
     jobId = params.get("jobId") ?? undefined,
+    researchId = params.get("researchId") ?? undefined,
     sourceId = params.get("sourceId") ?? undefined;
   return (
     <div className="cl-page" key={authGeneration + key}>
@@ -1398,9 +1443,9 @@ export default function CollectionPage() {
             ]}
           />
         ) : tab === "jobs" ? (
-          <Jobs id={jobId} />
+          <Jobs id={jobId} researchId={researchId} />
         ) : tab === "batches" ? (
-          <Batches jobId={jobId} sourceId={sourceId} />
+          <Batches jobId={jobId} sourceId={sourceId} researchId={researchId} />
         ) : (
           <Sources
             onJob={(jobId) =>

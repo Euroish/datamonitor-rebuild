@@ -34,7 +34,7 @@ function UpdateOffer({
     targetType: "community",
     targetValue: name,
     limit: 10000,
-    queryHints:{sort:"new",timeRange:"all",replaceEngagementFilters:true},
+    queryHints: { replaceEngagementFilters: true },
     ...(comments
       ? { includeComments: true, maxCommentPosts: 25, maxCommentsPerPost: 15 }
       : {}),

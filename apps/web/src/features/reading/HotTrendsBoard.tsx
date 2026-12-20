@@ -149,7 +149,6 @@ export function HotTrendsBoard({ variant = "full" }: { variant?: "compact" | "fu
               return (
                 <MotionReveal key={board.id} index={bIdx}>
                   <section className="surface-card-interactive flex h-full flex-col overflow-hidden">
-                    <div aria-hidden="true" className="h-1 w-full" style={{ background: brand.barGradient }} />
                     <div className="flex items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] px-4 py-3">
                       <div className="flex min-w-0 items-center gap-2.5">
                         <span className="flex size-8 shrink-0 items-center justify-center rounded-[10px] text-[11px] font-bold tracking-tight" style={{ backgroundColor: brand.softBg, color: brand.accent }}>

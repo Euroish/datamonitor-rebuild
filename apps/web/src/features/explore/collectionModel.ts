@@ -79,7 +79,28 @@ export function canStartFree(
   return !!match && match.provider === "feed" && match.id === request.sourceId;
 }
 
-export type Batch = {
+type PublishedRange = {
+  publishedFrom?: string | null;
+  publishedTo?: string | null;
+};
+
+// The server returns inclusive publication instants. Content and analytics use [from, to).
+export function publicationWindow(rows: PublishedRange[]) {
+  const from = Math.min(...rows.map((row) => row.publishedFrom ? Date.parse(row.publishedFrom) : Infinity));
+  const last = Math.max(...rows.map((row) => row.publishedTo ? Date.parse(row.publishedTo) : -Infinity));
+  if (!(from <= last)) return undefined;
+  return { from: new Date(from).toISOString(), to: new Date(last + 1).toISOString() };
+}
+
+export function batchExploreLink(batches: Batch[]) {
+  const params = new URLSearchParams({
+    batchIds: batches.map((batch) => batch.id).join(","),
+    ...publicationWindow(batches),
+  });
+  return `/explore?${params}`;
+}
+
+export type Batch = PublishedRange & {
   id: string;
   sourceId: string;
   label: string;
@@ -92,10 +113,19 @@ export type Batch = {
   createdAt: string;
   itemCount: number;
   visibility: "shared" | "private";
+  researchId?: string | null;
+  researchKeyword?: string | null;
 };
-export type Job = CollectionReceipt & {
+export type Job = CollectionReceipt & PublishedRange & {
   researchKeyword?: string | null;
   researchId?: string | null;
+  researchJobCount?: number;
+  researchPlatforms?: string[];
+  researchBatchIds?: string[];
+  researchSourceIds?: string[];
+  researchTotalItems?: number;
+  researchActiveCount?: number;
+  researchRuns?: { id: string }[];
   communityScope?: string | null;
   sourceId: string;
   from: string | null; to: string | null;
@@ -180,7 +210,8 @@ export function batchAnalysis(batches: Batch[], withStock: boolean) {
       b.from ? Date.parse(b.from) : Date.parse(b.createdAt) - 90 * day,
     ),
   );
-  const windows = analysisWindows(from, to);
+  const dates = withStock ? undefined : publicationWindow(batches);
+  const windows = dates ? analysisWindows(Date.parse(dates.from), Date.parse(dates.to)) : analysisWindows(from, to);
   return {
     sourceLabel:
       batches.length === 1

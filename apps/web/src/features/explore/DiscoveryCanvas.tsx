@@ -1,5 +1,5 @@
 import { Globe2 } from "lucide-react";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Button } from "@/ui/Button";
 import type { AnalyticsEvidenceRef, EvidenceRailItem } from "@/ui/EvidenceRail";
@@ -7,17 +7,16 @@ import { HorizontalRankBar } from "@/viz/charts/HorizontalRankBar";
 import { ShareDonutChart } from "@/viz/charts/ShareDonutChart";
 import { parseBucketTimeSec } from "@/viz/models/chartModels";
 import { TvMultiPaneChart } from "@/viz/tv/TvMultiPaneChart";
+import { analysisWindows } from "./collectionModel";
 import { AnalysisStream } from "./AnalysisStream";
 import {
   dailyCounts,
-  discoveryScope,
+  type DiscoveryScope,
   kinds,
   parseComparisonGroups,
   platforms,
 } from "./discoveryScope";
 import { useInventoryFacets } from "./useInventoryFacets";
-
-type ResolvedScope = ReturnType<typeof discoveryScope>;
 
 export function DiscoveryActiveCanvas({
   scope,
@@ -26,18 +25,20 @@ export function DiscoveryActiveCanvas({
   propagationMode,
   excludedIds,
   autoJobKey,
+  collecting,
   onChangeFilter,
   onOpenLiveQuote,
   onOpenTier1Evidence,
   onSelectAnalyticsEvidence,
   onCountResolved,
 }: {
-  scope: ResolvedScope;
+  scope: DiscoveryScope;
   title: string;
   monitorIds?: string[];
   propagationMode: "all" | "original_and_quotes" | "independent_only";
   excludedIds: ReadonlySet<string>;
   autoJobKey?: string;
+  collecting: boolean;
   onChangeFilter: (fields: Record<string, string>) => void;
   onOpenLiveQuote: () => void;
   onOpenTier1Evidence: () => void;
@@ -49,9 +50,12 @@ export function DiscoveryActiveCanvas({
   }) => void;
   onCountResolved?: (count: number) => void;
 }) {
-  const isBatch = "batchIds" in scope.filters && Boolean(scope.filters.batchIds);
+  const isHistory = scope.filters.timeBasis === "published_at_or_first_seen";
+  const windows = useMemo(() => analysisWindows(Date.parse(scope.evidence.from), Date.parse(scope.evidence.to)), [scope.evidence]);
+  const [segment, setSegment] = useState("");
+  const analysisWindow = windows.find((window) => window.from === segment) ?? windows[0]!;
   const current = useInventoryFacets(scope.filters, scope.window, !monitorIds?.length);
-  const previous = useInventoryFacets(scope.filters, scope.previous, !isBatch && !monitorIds?.length);
+  const previous = useInventoryFacets(scope.filters, scope.previous, !isHistory && !monitorIds?.length);
 
   const data = current.data;
   useEffect(() => {
@@ -83,11 +87,12 @@ export function DiscoveryActiveCanvas({
 
   const streamScope = useMemo(
     () => ({
-      window: scope.evidence,
-      timeBasis: "published",
+      window: analysisWindow,
+      timeBasis: scope.report.timeBasis,
+      researchId: "researchId" in scope.report ? scope.report.researchId : undefined,
       communities: scope.report.communities,
       platforms: scope.report.platforms,
-      batchIds: "batchIds" in scope.report ? (scope.report.batchIds as string[] | undefined) : undefined,
+      batchIds: "batchIds" in scope.report ? (scope.report.batchIds) : undefined,
       monitorIds,
       query: scope.report.query as { op: "term"; value: string } | undefined,
       filters: {
@@ -96,7 +101,7 @@ export function DiscoveryActiveCanvas({
         ...(propagationMode !== "all" ? { propagationMode } : {}),
       },
     }),
-    [scope, monitorIds, excludedIds, propagationMode],
+    [scope, analysisWindow, monitorIds, excludedIds, propagationMode],
   );
 
   if (monitorIds?.length) {
@@ -163,6 +168,11 @@ export function DiscoveryActiveCanvas({
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] px-3.5 py-2.5 text-[12.5px]">
         <div className="flex flex-wrap items-center gap-2 text-[var(--color-ink-secondary)]">
           <strong className="text-[var(--color-ink)]">{title}</strong>
+          {isHistory && (
+            <span className="tabular-nums">
+              {scope.window.from.slice(0, 10)} 至 {new Date(Date.parse(scope.window.to) - 1).toISOString().slice(0, 10)} UTC
+            </span>
+          )}
           <span>· 本窗命中 <strong className="tabular-nums text-[var(--color-ink)]">{data.count.toLocaleString("zh-CN")}</strong> 条</span>
           {deltaPct !== null && (
             <span className={`font-medium tabular-nums ${deltaPct >= 0 ? "text-emerald-700" : "text-rose-700"}`}>
@@ -260,11 +270,23 @@ export function DiscoveryActiveCanvas({
         />
       </div>
 
+      {windows.length > 1 && (
+        <label className="flex flex-wrap items-center gap-2 text-sm">
+          深度分析每段最多 90 天，切换分段不影响完整时序和原文。
+          <select aria-label="深度分析时间段" value={analysisWindow.from} onChange={(event) => setSegment(event.target.value)}>
+            {windows.map((window) => (
+              <option key={window.from} value={window.from}>
+                {window.from.slice(0, 16).replace("T", " ")} 至 {window.to.slice(0, 16).replace("T", " ")} UTC
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <AnalysisStream
         label="深度结构洞察（主题动量 · 立场震荡 · 五类痛点 · 候选对照）"
         layout="grid"
-        autoRun
-        autoJob={autoJobKey}
+        autoRun={!collecting}
+        autoJob={windows.length === 1 ? autoJobKey : undefined}
         scope={streamScope}
         comparisonGroups={comparisonGroups}
         onSelectEvidence={onSelectAnalyticsEvidence}

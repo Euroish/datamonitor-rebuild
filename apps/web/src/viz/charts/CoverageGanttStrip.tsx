@@ -119,7 +119,7 @@ export function CoverageGanttStrip({
                         onClick={() =>
                           onSelectGap?.({ sourceId: row.sourceId, label: row.label, day })
                         }
-                        title={`${row.label} · ${day} UTC 无可见入库（点击按此缺口核价补采）`}
+                        title={`${row.label} · ${day} UTC 无可见内容（点击按此缺口核价补采）`}
                         className="flex-1 cursor-pointer rounded-[4px] border border-dashed border-[var(--color-border-strong)] bg-white/80 transition-all hover:scale-y-125 hover:border-[var(--color-primary)] hover:bg-[var(--color-accent-soft)]"
                       />
                     );

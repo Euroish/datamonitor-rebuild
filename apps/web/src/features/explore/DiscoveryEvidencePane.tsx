@@ -7,9 +7,7 @@ import {
   type AnalyticsEvidenceRef,
   type EvidenceRailItem,
 } from "@/ui/EvidenceRail";
-import type { discoveryScope } from "./discoveryScope";
-
-type ResolvedScope = ReturnType<typeof discoveryScope>;
+import type { DiscoveryScope } from "./discoveryScope";
 
 export interface ActiveEvidenceSelection {
   ref?: AnalyticsEvidenceRef;
@@ -28,7 +26,7 @@ export function DiscoveryEvidencePane({
   onResetSelection,
   onClose,
 }: {
-  scope: ResolvedScope;
+  scope: DiscoveryScope;
   title: string;
   selection: ActiveEvidenceSelection | null;
   excludedIds: ReadonlySet<string>;
@@ -121,7 +119,7 @@ export function DiscoveryEvidencePane({
   return (
     <EvidenceRail
       title={`${title} · 库存原文`}
-      subtitle={scope.selected ? `锁定日期 ${scope.selected} UTC` : `近 ${scope.days} 天高互动样本`}
+      subtitle={scope.selected ? `锁定日期 ${scope.selected} UTC` : `所选 ${scope.days} 天高互动样本`}
       items={tier1Items}
       totalCount={tier1Items.length}
       isLoading={inventoryQuery.isPending}

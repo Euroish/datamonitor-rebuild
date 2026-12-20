@@ -19,6 +19,7 @@ type StreamScope = {
   communities?: string[];
   platforms?: string[];
   batchIds?: string[];
+  researchId?: string;
   monitorIds?: string[];
   filters?: {
     kinds?: string[];

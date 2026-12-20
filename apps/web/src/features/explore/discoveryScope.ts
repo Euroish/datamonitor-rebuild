@@ -5,7 +5,7 @@ export const platforms = { reddit: "Reddit", web: "网页", x: "X", bluesky: "Bl
 export const kinds = { post: "帖子", comment: "评论", article: "文章" };
 
 export function discoveryScope(params: URLSearchParams, now: number) {
-  const days = [30, 90].includes(Number(params.get("days"))) ? Number(params.get("days")) : 7;
+  const days = [7, 30, 90].includes(Number(params.get("days"))) ? Number(params.get("days")) : 30;
   const at = Number(params.get("at"));
   const end = at > DAY * 180 && at <= now ? at : now;
   const start = end - days * DAY;
@@ -39,30 +39,56 @@ export function livePlan(text: string, site: "reddit" | "x", days: number, limit
   const raw = text.trim();
   const sub = site === "reddit" && raw.includes("/") ? communityName(raw) : undefined;
   return {
-    platform:site, targetType:sub ? "community" : "search", targetValue:sub || raw,
-    from:new Date(now - days*DAY).toISOString(), to:new Date(now).toISOString(), limit,
-    ...(site === "reddit" ? {
-      queryHints: {sort:"new",timeRange:"all"},
-      ...(comments ? {includeComments:true,maxCommentPosts:25,maxCommentsPerPost:30} : {}),
-    } : {}),
+    platform: site,
+    targetType: sub ? "community" : "search",
+    targetValue: sub || raw,
+    from: new Date(now - days * DAY).toISOString(),
+    to: new Date(now).toISOString(),
+    limit,
+    ...(site === "reddit" && comments
+      ? { includeComments: true, maxCommentPosts: 25, maxCommentsPerPost: 30 }
+      : {}),
   };
 }
 
-// Upstream search can match variants absent from local text. Batch membership is the evidence boundary.
-export function liveScope(batchId: string | string[], from: string, to: string, kind: string, day: string, community?: string) {
-  const params = new URLSearchParams({kind,at:String(Date.parse(to))});
-  const scope = discoveryScope(params,Date.parse(to));
-  const date = Date.parse(day);
-  scope.selected = /^\d{4}-\d{2}-\d{2}$/.test(day) && date < Date.parse(to) &&
-    date + DAY > Date.parse(from) && new Date(date).toISOString().startsWith(day) ? day : undefined;
-  scope.window = {from,to};
-  scope.evidence = scope.selected ? withinDay(scope.window,scope.selected) : scope.window;
-  if (community) return {...scope, community,
-    filters:{...scope.filters,community,platform:"reddit",kind:"post",batchIds:undefined},
-    report:{...scope.report,window:scope.evidence,communities:[community],platforms:["reddit"],filters:{kinds:["post"]},batchIds:undefined}};
-  return {...scope, community:undefined, filters:{...scope.filters,batchIds:batchId},
-    report:{...scope.report,window:scope.evidence,batchIds:Array.isArray(batchId) ? batchId : [batchId]}};
+type HistoryTarget = { researchId: string } | { batchIds: string[] } | { community: string };
+type Window = { from: string; to: string };
+
+export function historyWindow(params: URLSearchParams, defaults: Window | undefined, now: number) {
+  const days = Number(params.get("days"));
+  const preset = [7, 30, 90].includes(days) ? discoveryScope(params, now).window : undefined;
+  const fallback = preset ?? defaults;
+  const to = Date.parse(params.get("to") || fallback?.to || "");
+  const from = params.get("from") ? Date.parse(params.get("from")!)
+    : preset ? to - days * DAY : Date.parse(fallback?.from ?? "");
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) return undefined;
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
 }
+
+// Upstream search can match variants absent from local text. Keep membership as the evidence boundary.
+export function historyScope(target: HistoryTarget, window: Window, params: URLSearchParams) {
+  const community = "community" in target ? target.community : "";
+  const scope = discoveryScope(new URLSearchParams({
+    community,
+    kind: community ? "post" : params.get("kind") ?? "",
+    platform: params.get("channel") || params.get("platform") || "",
+  }), Date.parse(window.to));
+  const day = params.get("day") ?? "";
+  const date = Date.parse(day);
+  scope.selected = /^\d{4}-\d{2}-\d{2}$/.test(day) && date < Date.parse(window.to) &&
+    date + DAY > Date.parse(window.from) && new Date(date).toISOString().startsWith(day) ? day : undefined;
+  scope.window = window;
+  scope.days = Math.ceil((Date.parse(window.to) - Date.parse(window.from)) / DAY);
+  scope.evidence = scope.selected ? withinDay(window, scope.selected) : window;
+  const membership: { batchIds?: string[]; researchId?: string } = "community" in target ? {} : target;
+  return {
+    ...scope,
+    filters: { ...scope.filters, ...membership, timeBasis: "published_at_or_first_seen" as const },
+    report: { ...scope.report, ...membership, window: scope.evidence, timeBasis: "published_at_or_first_seen" },
+  };
+}
+
+export type DiscoveryScope = ReturnType<typeof discoveryScope> | ReturnType<typeof historyScope>;
 
 // Adjacent half-open slices can share one UTC date. Each post belongs to exactly one slice.
 export function sumRows<K extends string>(rows: {key:K;count:number}[]) {
@@ -96,14 +122,46 @@ export function parseComparisonGroups(query?: string): { id: string; label: stri
   }));
 }
 
-export function groupResearch<T extends {id:string; researchId?:string|null; researchKeyword?:string|null}>(jobs:T[]) {
-  const groups = new Map<string,T[]>();
+export function cleanResearchLabel(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/^(?:KW\s+)?(?:Reddit|X|Twitter|Subreddit)\s*:\s*/i, "")
+    .replace(/^Reddit\s*·\s*/i, "")
+    .trim()
+    .replace(/\s+/g, " ");
+}
+
+export function normalizeResearchKey(job: {
+  id: string;
+  researchId?: string | null;
+  researchKeyword?: string | null;
+  sourceLabel?: string | null;
+}): string {
+  const rid = job.researchId?.trim();
+  if (rid) return "rid:" + rid;
+  // Explicit null means the server decided this is not a standalone research target.
+  if (job.researchId === null) return "job:" + job.id;
+  const cleaned = cleanResearchLabel(job.researchKeyword?.trim() || job.sourceLabel || "");
+  if (!cleaned) return "job:" + job.id;
+  if (/^r\//i.test(cleaned)) return "community:" + cleaned.slice(2).toLowerCase();
+  return "search:" + cleaned.toLowerCase();
+}
+
+export function groupResearch<
+  T extends {
+    id: string;
+    researchId?: string | null;
+    researchKeyword?: string | null;
+    sourceLabel?: string | null;
+  },
+>(jobs: T[]) {
+  const groups = new Map<string, T[]>();
   for (const job of jobs) {
-    const keyword = job.researchId ?? job.researchKeyword?.trim().toLowerCase();
-    const key = keyword ? "search:"+keyword : "job:"+job.id;
+    const key = normalizeResearchKey(job);
     const group = groups.get(key);
     if (group) group.push(job);
-    else groups.set(key,[job]);
+    else groups.set(key, [job]);
   }
   return [...groups.values()];
 }

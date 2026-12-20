@@ -33,3 +33,18 @@ it.each(["7.500000", "8.000000"])("requires a matching signed quote before appro
     expect(JSON.parse(String(approval?.body))).toMatchObject({quoteId:"signed",maximumStarts:6,maximumUsd:maximum,sourceId:"source"});
   }
 });
+
+it("does not force community sort or range, and preserves explicitly selected hints", async () => {
+  const plan = livePlan("r/books", "reddit", 30, 100, false, Date.now());
+  const hints = { sort: "top", timeRange: "month", minLikes: 5 } as const;
+  const previews: unknown[] = [];
+  vi.stubGlobal("fetch", async (_url: string, request: RequestInit) => {
+    previews.push(JSON.parse(String(request.body)).queryHints);
+    return Response.json({ matchedSource: { id: "source" } });
+  });
+  const automatic = await pricePlan(plan, 0);
+  const explicit = await pricePlan({ ...plan, queryHints: hints }, 0);
+  expect(previews).toEqual([{ replaceEngagementFilters: true }, { replaceEngagementFilters: true, ...hints }]);
+  expect(automatic.body.queryHints).toEqual(previews[0]);
+  expect(explicit.body.queryHints).toEqual(previews[1]);
+});
