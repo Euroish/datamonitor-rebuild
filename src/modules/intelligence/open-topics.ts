@@ -248,17 +248,22 @@ export async function readOpenCommunities(pool: Pool, input: CommunityOptions & 
       version:row.version, fallbackCount:row.fallback_count, nextOffset:row.evidence.length>30 ? (input.offset ?? 0)+30 : null, buckets: row.buckets,
       evidence: row.evidence.slice(0,30).map(item => ({ id: item.id, title: safeText(item.title,500), excerpt: safeText(item.excerpt,220), url: safeUrl(item.url), community: item.community, eventAt: item.eventAt })) };
   }
-  const samples = new Map(row?.directory?.map(item => [item.subreddit,item]));
+  return publicCommunityDirectory(row?.directory ?? null,input);
+}
+
+export function publicCommunityDirectory(directory: Row["directory"], input: {search?:string; after?:string; limit?:number; range?:Window}) {
+  const samples = new Map(directory?.map(item => [item.subreddit,item]));
   const names = [...new Set([...BASELINE30,...samples.keys()])]
     .filter(name => name > (input.after ?? '') && name.includes((input.search ?? '').toLowerCase())).sort();
   const selected = names.slice(0,input.limit ?? 100);
-  return { ...(input.range ? {window} : {}), items: selected.map(subreddit => {
+  return { ...(input.range ? {window:input.range} : {}), items: selected.map(subreddit => {
     const sample = samples.get(subreddit);
     const post = sample?.representative;
+    const title = post && safeText(post.title,500);
     const postCount = sample?.count ?? 0;
     return { subreddit, collectionState: sample ? 'published' : 'historical', ...(input.range ? {summary:{
       postCount, commentCount:0, totalCount:postCount, latestPostPublishedAt:sample?.latest ?? null,
-      latestCommentPublishedAt:null, representativePost:post ? {id:post.id,title:safeText(post.title,500)} : null,
+      latestCommentPublishedAt:null, representativePost:post && title ? {id:post.id,title} : null,
       trend:sample?.trend ?? [],
     }} : {}) };
   }), nextCursor: names.length > selected.length ? selected.at(-1) : null };
