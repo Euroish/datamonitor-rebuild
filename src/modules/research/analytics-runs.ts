@@ -229,7 +229,7 @@ export async function submitAnalyticsRun(pool:Pool,actor:Actor,body:CreateAnalyt
     const currentActor=await refreshBrowserActor(db,actor);
     await db.query("SELECT pg_advisory_xact_lock(hashtextextended('analytics-admit:' || $1,0))",[actor.userId]);
     const {rows:[old]}=await db.query<Row>("SELECT * FROM intel_research_task WHERE adhoc_owner_id=$1 AND created_by_user_id=$1 AND idempotency_key=$2",[actor.userId,key]);
-    if(old){if(old.request_hash!==hash)fail(409,"Idempotency-Key reused with different input");return status(old);}
+    if(old){if(old.request_hash!==hash)fail(409,"Idempotency-Key reused with different input");return status(await loadOwned(db,currentActor,old.id));}
     if(analyticsCoverage(body)==='all' && body.sampling)fail(422,'Sampling parameters require explicit coverage:sampled');
     const scope=await compileAnalyticsScope(db,actor,body.scope,resolveAnalyticsScopeAccess,new Date(),{prepareFeatures:true,coverageAll:analyticsCoverage(body)==='all'});
     if(currentActor.role==='viewer') {
@@ -248,9 +248,11 @@ export async function readAnalyticsResults(pool:Pool,actor:Actor,id:string,modul
     await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const current=await refreshBrowserActor(db,actor);const row=await loadOwned(db,current,id);const input=await loadManifest(db,row);
     const valid=await validateAnalyticsInput(db,current,input,input.coverage==='all');
-    const states=row.summary_json.modules.filter(m=>!module||m.moduleId===module);
-    if(module&&!states.length)fail(422,"Module was not selected for this run");
+    const states=row.summary_json.modules.filter(m=>module===undefined||m.moduleId===module);
+    if(module!==undefined&&!states.length)fail(422,"Module was not selected for this run");
     const {rows}=await db.query<{id:string;response_json:Record<string,unknown>}>("SELECT id,response_json FROM intel_research_analysis_result WHERE task_id=$1 AND expires_at>now()",[id]);
+    if(states.some(state=>state.status==="succeeded"&&!rows.some(result=>result.id===state.resultId && result.response_json)))
+      fail(410,"Analysis result is no longer available");
     return {schemaVersion:"analytics-v3",scopeKey:input.scopeKey,resolvedScope:input.scope,inputSnapshotId:row.config_json.inputSnapshotId??id,snapshotAt:input.snapshotAt,
       window:input.window,aclRevision:input.aclRevision,dataRevision:input.dataRevision,execution:{layer:"async",parameters:row.config_json,coverage:input.coverage},
       scopeCoverage:{state:"ready",upstreamCoverage:"unknown",basis:input.supplement?"stored_with_confirmed_batch":"authorized_stored",supplement:input.supplement??null,otherStoredCount:input.total-(input.supplement?.matchedCount??0),totalScopedCount:input.total,storedPosts:input.counts.posts,storedComments:input.counts.comments,storedArticles:input.counts.articles,missingBuckets:0},
