@@ -5,7 +5,7 @@ import type { ContentPlatform } from "../../packages/contracts/src/common";
 import type { FeedCandidateRow, PlatformEngagementBaseline } from "../../src/modules/feed/queries";
 import { computeUnifiedHeat, mixFeedStream } from "../../src/modules/feed/index";
 
-import { editorialPrefix } from "../../src/modules/feed/ranking";
+import { editorialPrefix, rankCandidates } from "../../src/modules/feed/ranking";
 import { analysisExcerpt } from "../../src/shared/text/analysis";
 
 test("precomputed topic excerpt preserves the emoji boundary from the failed snapshot", () => {
@@ -123,6 +123,13 @@ test("mixFeedStream prevents filter-bubble lock-in and enforces window diversity
   assert.equal(anon.picks.length, 12);
   assert.equal(anon.channelMix.affinity ?? 0, 0);
   assert.ok((anon.channelMix.hot ?? 0) >= 5);
+});
+
+test("Web duplicates retain the stronger article before hot pagination",()=>{
+  const row=candidate(1,{platform:"web",title:"Independent reporting from Europe",url:"https://news.example/article"});
+  const full={...row,id:randomUUID(),completeness:"full",url:row.url+"?utm_campaign=test"};
+  const ranked=rankCandidates([{...row,completeness:"summary"},full,{...row,title:"Access denied"}],baselines,nowMs);
+  assert.deepEqual(ranked.map(x=>x.row.id),[full.id]);
 });
 
 test("a single-platform feed can diversify sources beyond a dominant candidate prefix", () => {

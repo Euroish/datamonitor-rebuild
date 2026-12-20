@@ -25,7 +25,7 @@ export function feedXml() {
   const bad=(message:string):never=>{ throw new FeedFormatError(message,false); };
   parser.onerror=()=>bad('Expected a valid RSS or Atom feed');
   parser.onopentag=node=>{
-    const name=node.name.toLowerCase(), parent=path.at(-1);
+    const name=node.name.toLowerCase().replace(/^atom:/,''), parent=path.at(-1);
     path.push(name);
     if(path.length===1){root=name;if(!['rss','feed','rdf:rdf'].includes(root))bad('Expected a valid RSS or Atom feed');}
     if(path.length>128)bad('Feed XML nesting exceeds limit');
@@ -35,11 +35,17 @@ export function feedXml() {
     } else if(item){
       const attrs=node.attributes as Record<string,string>;
       const direct=path.length===entryDepth+1;
+      if(field && !direct && ['p','br','div','li','section','h2','h3'].includes(name))value+=' ';
+      if(field && name==='img' && (attrs['data-src']||attrs.src))
+        item.mediaThumbnail.push({$:{...attrs,url:attrs['data-src']||attrs.src}});
       if(name==='media:thumbnail')item.mediaThumbnail.push({$:attrs});
       if(name==='media:content')item.mediaContent.push({$:attrs});
       if(direct && name==='enclosure')item.enclosure=attrs;
-      if(direct && name==='link' && attrs.href && (!attrs.rel||attrs.rel==='alternate'))item.link=attrs.href;
-      if((direct && (Object.hasOwn(fields,name)||name==='link')) || (name==='name' && parent==='author') || name==='media:description'){
+      if(direct && name==='link' && attrs.href && attrs.rel==='enclosure' && attrs.type?.startsWith('image/'))
+        item.enclosure={...attrs,url:attrs.href};
+      if(direct && name==='link' && attrs.href && (!attrs.rel||attrs.rel==='alternate') && (!attrs.type||attrs.type.includes('html')))item.link=attrs.href;
+      if(name==='name' && parent==='author' && field==='author'){value='';return;}
+      if((direct && (Object.hasOwn(fields,name)||name==='link')) || (name==='media:description' && !field && !item.summary)){
         field=name==='name'?'author':name;fieldDepth=path.length;value='';
       }
     }
@@ -55,6 +61,9 @@ export function feedXml() {
     } else value += t;
   };
   parser.onclosetag=()=>{
+    if(item && field==='author' && path.at(-1)==='name' && path.length===fieldDepth+1){
+      item.creator=value.trim();field='';fieldDepth=0;value='';
+    }
     if(item && path.length===fieldDepth){const v=value.trim();if(v){if(field==='link')item.link=v;else item[fields[field]]=v;}field='';fieldDepth=0;value='';}
     if(entryDepth===path.length){if(parser.position-start>entryLimit)bad('Feed entry exceeds size limit');if(item)items.push(item);item=undefined;entryDepth=0;}
     path.pop();

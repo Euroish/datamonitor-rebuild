@@ -1,4 +1,5 @@
 import type { ContentPlatform } from "../../../packages/contracts/src/common";
+import { linkKey } from "./story-groups";
 import type { ContentTranslationDto } from "../../../packages/contracts/src/content";
 import type { FeedCardDto, FeedModeValue } from "../../../packages/contracts/src/feed";
 import type {
@@ -246,6 +247,33 @@ function allocatePoolQuotas(mode: FeedModeValue, profile: UserFeedProfile, limit
   return [["affinity", aff], ["hot", hot], ["explore", exp], ["rising", rising]];
 }
 
+export function rankCandidates(candidates:readonly FeedCandidateRow[],baselines:ReadonlyMap<ContentPlatform,PlatformEngagementBaseline>,nowMs:number) {
+  const seen=new Set<string>();
+  return candidates.map(row=>{
+    const heat=computeUnifiedHeat(row,baselines,nowMs);
+    if(row.platform==="web"){
+      const weight=typeWeight[row.readerType ?? "news_brief"] ?? 8;
+      const bonus=weight/Math.log2(2+Math.max(0,(row.dailyFrequency ?? 1)-1))+
+        (row.completeness==="full"?6:row.completeness==="title_only"?-6:0)+
+        (row.primaryMediaUrl?1:0)-
+        (/sponsored|advertorial|nightly|release candidate|广告|推广/i.test(row.title ?? "")?18:0);
+      heat.qualityScore+=bonus;
+      heat.unifiedHeat=Number(clamp(heat.unifiedHeat+bonus,0,100).toFixed(1));
+    }
+    return {row,...heat};
+  }).sort((a,b)=>b.unifiedHeat-a.unifiedHeat || a.row.id.localeCompare(b.row.id)).filter(({row})=>{
+    if(row.platform!=="web")return true;
+    const title=row.title?.normalize("NFKC").trim().replace(/\s+/g," ").toLowerCase();
+    if(!title || /^(?:untitled|just a moment\.*|access denied|advertisement|广告|无标题)$/.test(title))return false;
+    const url=row.url && linkKey(row.url);
+    const key=title.length>=16?"title:"+title:null;
+    if((url && seen.has(url)) || (key && seen.has(key)))return false;
+    if(url)seen.add(url);
+    if(key)seen.add(key);
+    return true;
+  });
+}
+
 export function mixFeedStream(
   candidates: readonly FeedCandidateRow[],
   baselines: ReadonlyMap<ContentPlatform, PlatformEngagementBaseline>,
@@ -257,15 +285,7 @@ export function mixFeedStream(
 } {
   const rng = options.seed ? hashSeed(options.seed) : Math.random;
   const nowMs = options.nowMs ?? Date.now();
-  const scored: ScoredCandidate[] = candidates.map((row) => {
-    const heat = computeUnifiedHeat(row, baselines, nowMs);
-    if(row.platform==='web'){
-      const weight=typeWeight[row.readerType ?? 'news_brief'] ?? 8;
-      const bonus=weight/Math.log2(2+Math.max(0,(row.dailyFrequency ?? 1)-1))+
-        (row.completeness==='full'?6:row.completeness==='title_only'?-6:0)-
-        (/sponsored|advertorial|nightly|release candidate|广告|推广/i.test(row.title ?? '')?18:0);
-      heat.qualityScore+=bonus;heat.unifiedHeat=clamp(heat.unifiedHeat+bonus,0,100);
-    }
+  const scored: ScoredCandidate[] = rankCandidates(candidates,baselines,nowMs).map(({row,...heat}) => {
     const aff = lookupAffinityAndUcb(row, profile);
     return { row, ...heat, affinityScore: aff.affinityScore, ucbBonus: aff.ucbBonus };
   });
@@ -331,7 +351,7 @@ export function formatFeedCard(
     readerPolicy: row.readerPolicy, readingMinutes:row.readingMinutes, publisher:row.publisher, sourceType:row.readerType,
     cardLayout: row.cardLayout,
     headline: row.title ?? row.cleanExcerpt?.slice(0, 110) ?? `${row.sourceLabel} Discussion`,
-    tldr: row.cleanExcerpt,
+    tldr: row.platform==="web" ? row.cleanExcerpt?.replace(/\\([~*_#[\]])/g,"$1") ?? null : row.cleanExcerpt,
     url: row.url,
     media: row.media.map((m) => ({ ...m, domain: hostFromUrl(m.url) })),
     discussion: {

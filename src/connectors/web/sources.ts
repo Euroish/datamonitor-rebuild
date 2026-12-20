@@ -95,7 +95,7 @@ function candidateImage(
 ): ExtractedWebImage | null {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
   const validated = httpsUrl(rawUrl, baseUrl)?.href;
-  if (!validated) return null;
+  if (!validated || validated.length>1500) return null;
   const width = parsePositiveInt(widthRaw);
   const height = parsePositiveInt(heightRaw);
   if (isTooSmallOrTrackingImage(validated, width, height)) return null;
@@ -109,13 +109,16 @@ function candidateImage(
 }
 
 function extractFirstHtmlImage(html: string | undefined, baseUrl: string): ExtractedWebImage | null {
-  if (!html || !html.includes("<img")) return null;
+  if (!html || !/<img\b/i.test(html)) return null;
   const $ = load(html);
   for (const el of $("img").toArray()) {
     const img = $(el);
-    const src = img.attr("src") ?? img.attr("data-src");
-    const found = candidateImage(src, baseUrl, img.attr("width"), img.attr("height"), img.attr("alt"));
-    if (found) return found;
+    const responsive=(img.attr("data-srcset")??img.attr("srcset")??"").split(",").reverse()
+      .map(part=>part.trim().split(/\s+/)[0]);
+    for(const src of [img.attr("data-src"),img.attr("data-original"),...responsive,img.attr("src")]){
+      const found = candidateImage(src, baseUrl, img.attr("width"), img.attr("height"), img.attr("alt"));
+      if (found) return found;
+    }
   }
   return null;
 }
@@ -273,6 +276,61 @@ function article(input: {
       evidenceKey: createHash("sha256").update(evidence).digest("hex"),
     },
   };
+}
+
+function feedText(raw:string){
+  return clean(raw).replace(/\\([~*_#[\]])/g,"$1")
+    .replace(/\s*(?:read more|continue reading|阅读全文|查看全文)\s*[»→.…]*$/i,"")
+    .replace(/\s*The post .{1,300} appeared first on .{1,100}\.?$/i,"").trim();
+}
+
+type FeedArticle = Parameters<typeof article>[0];
+
+// Optional enrichment runs only after window filtering and deduplication. Keep the
+// original item on a paywall, an unrelated redirect, a timeout or a weak extraction.
+async function enrichArticles(items:FeedArticle[],base:string,request:ReadPage,parent?:AbortSignal){
+  const host=new URL(base).hostname.replace(/^www\./,"");
+  const sites=new Set([host,host.replace(/^feeds?\./,"")]);
+  if(host==="deepmind.google")sites.add("blog.google");
+  const sameSite=(u:URL)=>u.protocol==="https:" && sites.has(u.hostname.replace(/^www\./,""));
+  const queue=items.filter(item=>sameSite(item.url) && item.url.pathname!=="/" &&
+    (item.textCompleteness!=="full" || (item.text?.length??0)<400 || !item.image)).slice(0,8);
+  const deadline=AbortSignal.timeout(6500);
+  const signal=parent?AbortSignal.any([parent,deadline]):deadline;
+  async function worker(){
+    while(queue.length && !signal.aborted){
+      const item=queue.shift()!;
+      try{
+        const result=await request(item.url,signal,{Accept:"text/html"},3200,{maxBytes:1536*1024,allowRedirect:sameSite});
+        if(signal.aborted || result.status!==200 || !/<(?:article|main|html|body)\b/i.test(result.body))continue;
+        const pageUrl=result.url??item.url.href;
+        if(!sameSite(new URL(pageUrl)) || new URL(pageUrl).pathname==="/")continue;
+        const $=load(result.body);
+        $("nav,aside,header,footer,form,script,style,noscript,iframe,button,[hidden],.share,.social-share,.newsletter,.related,.comments,.advertisement,.ad,.promo").remove();
+        const articles=$("article");
+        if(articles.length>1 && !articles.first().find("h1").length)continue;
+        const scope=articles.length?articles.first():$("main").first();
+        // Some publishers split the article into sibling blocks around figures or ads.
+        const selector='[itemprop="articleBody"],.entry-content,.post-content,.post__content,.article-body,.article-content,.article-container__content';
+        const root=scope.length?scope.find(selector):$(selector);
+        const content=root.length?root:scope;
+        const paragraphs=new Set(content.find("p,pre,li").toArray().filter(el=>!$(el).find("p,li,pre").length)
+          .map(el=>feedText($(el).text())).filter(t=>t && t!==item.title && !/^(?:subscribe (?:now|to)|sign up for|advertisement$|点击关注|扫码关注)/i.test(t)));
+        const text=[...paragraphs].join("\n\n");
+        if(paragraphs.size>=2 && text.length>=Math.max(180,(item.text?.length??0)+80) &&
+          !/subscribe to (?:continue|read)|sign in to (?:continue|read)|订阅后阅读|登录后查看/i.test(text)){
+          item.text=text.slice(0,100000).replace(/[\uD800-\uDBFF]$/,"");
+          item.textCompleteness=text.length>100000?"summary":"full";
+        }
+        item.image??=candidateImage($('meta[property="og:image"],meta[name="twitter:image"]').first().attr("content"),pageUrl)
+          ??extractFirstHtmlImage(content.html()??undefined,pageUrl)??undefined;
+      }catch{
+        parent?.throwIfAborted();
+      }
+    }
+  }
+  await Promise.all([worker(),worker(),worker()]);
+  parent?.throwIfAborted();
 }
 
 type ListConfig = NonNullable<Extract<SourceTarget, { type: "feed" }>["list"]>;
@@ -444,21 +502,26 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
           feed.end();
           const nowMs = Date.parse(fetchedAt);
           entries = feed.items.map((entry) => {
-            const image = extractFeedImage(entry, baseUrl);
+            const link=entry.link || (/^https?:\/\//i.test(entry.guid??"")?entry.guid:undefined);
+            const image = extractFeedImage(entry, (link && canonicalizeUrl(link,baseUrl,false)?.href)||baseUrl);
+            const encoded=entry.contentEncoded || entry.content;
+            const body=feedText(encoded??"");
+            const summary=feedText(entry.summary??"");
+            const useBody=body.length>=summary.length;
             return {
-              link: entry.link, guid: entry.guid,
+              link, guid: entry.guid,
               title: entry.title,
               publishedAt: parseFeedPublishedAt(entry, nowMs),
               author: entry.creator,
-              summary: entry.contentEncoded ?? entry.content ?? entry.summary,
-              textCompleteness: entry.shortened ? "summary" : feedTextCompleteness(url.href, entry.contentEncoded),
+              summary: useBody?body:summary,
+              textCompleteness: entry.shortened || !useBody ? "summary" : feedTextCompleteness(url.href, encoded),
               image,
               thumbnail: image?.url,
             };
           });
         }
         let coveredTo: number | null = null;
-        const items: CollectedContent[] = [];
+        const selected: FeedArticle[] = [];
         let truncated = xml?.truncated ?? false;
         let invalidLink=0, invalidTitle=0, excluded=0, outside=0, duplicates=0, overflow=0;
         const guids: Record<string,string> = {};
@@ -471,12 +534,13 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
         const oldest=dated.length ? Math.min(...dated) : null;
         const newest=dated.length ? Math.max(...dated) : null;
         const sortTime = (time: number) => Number.isFinite(time) ? time : -Infinity;
-        ordered.sort((a, b) => sortTime(b.timestamp) - sortTime(a.timestamp));
+        ordered.sort((a, b) => sortTime(b.timestamp) - sortTime(a.timestamp) ||
+          (b.entry.summary?.length??0)-(a.entry.summary?.length??0));
         for (const { entry, timestamp } of ordered) {
           const link = entry.link?.trim() ? canonicalizeUrl(entry.link, baseUrl, stripTracking) : null;
           const title = clean(entry.title ?? "");
           if (!link || link.href.length > 1000) { invalidLink++; continue; }
-          if (!title) { invalidTitle++; continue; }
+          if (!title || /^(?:advertisement|sponsored|untitled|access denied|just a moment\.*|广告|无标题)$/i.test(title)) { invalidTitle++; continue; }
           if (seen.has(link.href)) { duplicates++; continue; }
           valid = true;
           if (isExcludedTitle(title)) { excluded++; continue; }
@@ -488,15 +552,18 @@ export function webSource(provider: "feed" | "newsnow", env = process.env, readP
           }
           seen.add(link.href);
           if(committedLinks.has(link.href)){duplicates++;continue;}
-          if (items.length === limit) { truncated = true; overflow++; continue; }
+          if (selected.length === limit) { truncated = true; overflow++; continue; }
           if (entry.guid) guids[link.href]=entry.guid.slice(0,1000).replace(/[\uD800-\uDBFF]$/, '');
-          items.push(article({
+          selected.push({
             provider, sourceId: input.source.id, fetchedAt, url: link, title,
             publishedAt: Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null,
-            text: clean(entry.summary ?? "") || null, textCompleteness:entry.textCompleteness, feedUrl: url.href,
+            text: (target.list?feedText(entry.summary??""):entry.summary) || null, textCompleteness:entry.textCompleteness, feedUrl: url.href,
             author: clean(entry.author ?? "") || undefined, thumbnail: entry.thumbnail, image: entry.image,
-          }));
+          });
         }
+        if(!input.preview && !restrictAllowlist && !target.list)
+          await enrichArticles(selected,baseUrl,readPage,input.signal);
+        const items=selected.map(article);
         if (target.list && entries.length && !valid)
           throw new ContentProviderError("No list entries have both a title and a valid article link", false);
         const nextEtag = response.etag ?? null;

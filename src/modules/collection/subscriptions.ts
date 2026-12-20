@@ -16,7 +16,7 @@ import {
   type UserRssSubscriptionDto,
 } from "../../../packages/contracts/src/collection";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
-import { httpsUrl } from "../../connectors/web/http";
+import { canonicalizeUrl, httpsUrl } from "../../connectors/web/http";
 import { notifyChannel } from "../../platform/pg-notify";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
@@ -25,15 +25,6 @@ import { audit } from "./sql";
 
 const GUEST_USER_ID = "00000000-0000-0000-0000-000000000000";
 const DEFAULT_USER_CUSTOM_RSS_LIMIT = 30;
-const TRACKING_QUERY_PARAMS = new Set([
-  "fbclid",
-  "gclid",
-  "mc_cid",
-  "mc_eid",
-  "ref",
-  "ref_src",
-  "spm",
-]);
 
 export function userCustomRssLimit(configured = process.env.USER_CUSTOM_RSS_LIMIT): number {
   const parsed = Number(configured);
@@ -53,18 +44,10 @@ function assertAuthenticatedUser(actor: Actor): string {
  * Strips fragments, default :443 port, tracking query parameters, and redundant trailing slashes.
  */
 export function normalizeRssFeedUrl(raw: string): { canonicalUrl: string; normalizedKey: string } {
-  const parsed = httpsUrl(raw.trim());
+  const secure = httpsUrl(raw.trim());
+  const parsed = secure && canonicalizeUrl(secure.href);
   if (!parsed) fail(422, "Enter a valid public HTTPS feed URL");
-  parsed.hash = "";
-  parsed.hostname = parsed.hostname.toLowerCase();
-  if (parsed.port === "443") parsed.port = "";
-
-  const keptParams: Array<[string, string]> = [];
-  for (const [key, value] of parsed.searchParams.entries()) {
-    const lower = key.toLowerCase();
-    if (lower.startsWith("utm_") || TRACKING_QUERY_PARAMS.has(lower)) continue;
-    keptParams.push([key, value]);
-  }
+  const keptParams = [...parsed.searchParams];
   keptParams.sort(([a, av], [b, bv]) => a.localeCompare(b) || av.localeCompare(bv));
   parsed.search = "";
   for (const [k, v] of keptParams) parsed.searchParams.append(k, v);

@@ -16,6 +16,37 @@ const env = { SOURCE_NETWORK_ENABLED: "true" };
 const source = (target: CollectionSource["target"], contentKind: CollectionSource["contentKind"]) =>
   ({ id: "00000000-0000-4000-8000-000000000001", target, contentKind }) as CollectionSource;
 
+test("RSS enriches a canonical article once, preserves fallback and isolates third-party links",async()=>{
+  const url="https://blog.example/rss";
+  const calls:string[]=[];
+  const rss='<rss><channel><item><title>Long read</title><link>/a?utm_source=first</link><description>Lead…</description></item>'+
+    '<item><title>Duplicate</title><link>/a</link></item><item><title>Failure</title><guid>https://blog.example/b</guid><description>Fallback</description></item>'+
+    '<item><title>External</title><link>https://third.example/c</link></item></channel></rss>';
+  const feed=webSource("feed",env,async u=>{
+    calls.push(u.href);
+    if(u.pathname==="/b")throw new Error("Timeout");
+    return {status:200,body:u.href===url?rss:'<html><meta property="og:image" content="/hero.jpg"><article><aside><p>Ad</p></aside>'+
+      '<div class="post-content"><p>'+ "Opening. ".repeat(24)+'</p></div><div class="post-content"><p>Conclusion.</p></div></article></html>'};
+  });
+  const page=await feed.collectPage({...request,source:source({type:"feed",url},"article"),limit:4});
+  assert.deepEqual(calls,[url,"https://blog.example/b","https://blog.example/a"]);
+  assert.equal(page.items.length,3);
+  const full=page.items.find(i=>i.title==="Long read")!;
+  assert.match(full.text!,/^Opening.*\n\nConclusion\.$/);
+  assert.equal(full.media[0].url,"https://blog.example/hero.jpg");
+  assert.equal(page.items.find(i=>i.title==="Failure")?.text,"Fallback");
+});
+
+test("Atom XHTML separates blocks, keeps author name and resolves relative images against the article",async()=>{
+  const feed=webSource("feed",env,async()=>({status:200,body:
+    '<feed><entry><title>Article</title><link href="/posts/1"/><author><name>Ada</name><uri>https://other.example</uri></author>'+
+    '<content type="xhtml"><div><p>First</p><p>Second</p><img data-src="hero.jpg"/></div></content></entry></feed>'}));
+  const page=await feed.collectPage({...request,preview:true,source:source({type:"feed",url:"https://blog.example/rss"},"article")});
+  assert.equal(page.items[0].text,"First Second");
+  assert.equal(page.items[0].author?.displayName,"Ada");
+  assert.equal(page.items[0].media[0].url,"https://blog.example/posts/hero.jpg");
+});
+
 test("large feed descriptions preserve a bounded lead, the next entry and image version changes", async () => {
   const url = "https://fixture.example/feed";
   let size = 320;
@@ -240,6 +271,7 @@ test("web helper canonicalizes tracking params, validates public IPs, detects la
     "feed",
     { SOURCE_NETWORK_ENABLED: "true" },
     async (_u, _s, headers) => {
+      if (_u.href !== dynUrl) return { status: 200, body: "<html></html>" };
       const tag = headers?.["If-None-Match"];
       calls.push(tag);
       return tag ? { status: 304, body: "", etag: '"v1"' } : { status: 200, body: rss, etag: '"v1"' };

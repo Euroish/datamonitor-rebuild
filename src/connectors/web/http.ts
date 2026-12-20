@@ -3,7 +3,6 @@ import { request } from "node:https";
 import { BlockList, isIP } from "node:net";
 import { pipeline } from "node:stream/promises";
 import { Transform, Writable } from "node:stream";
-import { StringDecoder } from "node:string_decoder";
 import { createGunzip } from "node:zlib";
 import { ContentProviderError } from "../shared/content-provider.interface";
 
@@ -147,18 +146,21 @@ function requestPage(url: URL, ip: string, signal: AbortSignal, headers: Record<
             received+=chunk.length;
             done(received>wireLimit ? new ContentProviderError("Web source transfer exceeds size limit",false) : null,chunk);
           }});
-          const decoder=new StringDecoder("utf8");
+          const charset=response.headers["content-type"]?.match(/charset\s*=\s*["']?([\w.-]+)/i)?.[1];
+          let decoder: TextDecoder;
+          try { decoder=new TextDecoder(charset || "utf-8"); }
+          catch { decoder=new TextDecoder(); }
           const emit=(s:string)=>{if(policy.onText)policy.onText(s);else body+=s;};
           const sink=new Writable({write(chunk:Buffer,_encoding,done){
             decoded+=chunk.length;
             try {
               if(decoded>decodedLimit)throw new ContentProviderError("Web source decoded response exceeds size limit",false);
-              emit(decoder.write(chunk));done();
+              emit(decoder.decode(chunk,{stream:true}));done();
             }catch(error){done(error as Error);}
           }});
           const streams=status===200 && response.headers["content-encoding"]==="gzip" ? [meter,createGunzip()] : [meter];
           await pipeline([response,...streams,sink],{signal});
-          emit(decoder.end());
+          emit(decoder.decode());
           signal.throwIfAborted();
           resolve({
             body, status,

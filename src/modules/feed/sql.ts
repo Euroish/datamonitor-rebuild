@@ -28,7 +28,7 @@ import {
   type ContentDimensionSummary,
 } from "./queries";
 import {
-  computeUnifiedHeat,
+  rankCandidates,
   formatFeedCard,
   editorialPrefix,
   diversifyFeedCards,
@@ -272,16 +272,13 @@ export async function readFeedHotBoard(
     channelScope: query.channelScope, includeNews: query.channelScope === 'info', visibility: publicVisibility,
   });
   const baselines = await loadPlatformEngagementBaselines(pool,actor,publicVisibility);
-  let candidates = await fetchCandidates(hours);
+  let ranked = rankCandidates(await fetchCandidates(hours),baselines,nowMs);
   for (const expanded of [72,168,720,2160]) {
-    if (candidates.length >= offset+limit) break;
+    if (ranked.length >= offset+limit) break;
     if (expanded <= effectiveHours) continue;
     effectiveHours = expanded;
-    candidates = await fetchCandidates(expanded);
+    ranked = rankCandidates(await fetchCandidates(expanded),baselines,nowMs);
   }
-  const ranked = candidates
-    .map((row) => ({ row, ...computeUnifiedHeat(row, baselines, nowMs) }))
-    .sort((a, b) => b.unifiedHeat - a.unifiedHeat || a.row.id.localeCompare(b.row.id));
   const slice = ranked.slice(offset, offset + limit);
   const [commentsMap, viewerMap, histories, summarySources] = await Promise.all([
     loadTopCommentsForPosts(
