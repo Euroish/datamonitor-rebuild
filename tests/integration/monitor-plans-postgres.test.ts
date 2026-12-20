@@ -7,6 +7,7 @@ import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.c
 import { redCrawler } from "../../src/connectors/reddit/red-crawler";
 import { twitterApis } from "../../src/connectors/x/twitterapis";
 import type { ContentProvider } from "../../src/connectors/shared/content-provider.interface";
+import { automaticRestriction, readAutomaticCollectionPolicy } from "../../src/modules/collection/index";
 import { workOnce } from "../../src/modules/collection/dispatch";
 import { commitContentBatch, prepareContentBatch } from "../../src/modules/content/index";
 import { authorizeScheduledSourceDispatch } from "../../src/modules/intelligence/index";
@@ -48,9 +49,19 @@ test("monitor plan preview and creation use the same normalized sources without 
   assert.ok(plan.blockers.some((reason: string) => reason.includes("budget")));
   await db.pool.query(`INSERT INTO source_worker_heartbeat(id,started_at,last_heartbeat_at,state,enabled_providers,automatic_enabled,automatic_source_ids)
     VALUES('unified-collection',now(),now(),'active','{kaix}',true,'{}')`);
-  const excluded = await app.inject({ method: "POST", url: "/v1/intelligence/monitors/preview", headers, payload: body });
-  assert.ok(excluded.json().blockers.includes("Source is outside the automatic collection allowlist"), excluded.body);
-  assert.equal(excluded.json().sources[0].scheduled.providerReady, false);
+  // The editorial allowlist still excludes unapproved sources, not proposed owner monitors.
+  const worker = await readAutomaticCollectionPolicy(db.pool);
+  assert.equal(automaticRestriction(worker, "kaix", null)?.reason, "Source is outside the automatic collection allowlist");
+  await db.pool.query(`UPDATE source_provider_budget SET enabled=true,daily_requests=1000,monthly_requests=10000,
+    daily_resources=100000,monthly_resources=1000000 WHERE provider='kaix'`);
+  const proposed = await app.inject({ method: "POST", url: "/v1/intelligence/monitors/preview", headers, payload: body });
+  assert.equal(proposed.statusCode, 200, proposed.body);
+  assert.deepEqual(proposed.json().blockers, []);
+  assert.deepEqual(proposed.json().sources.map((s: { scheduled: { providerReady: boolean } }) => s.scheduled.providerReady), [true, true, true, true]);
+  await db.pool.query("UPDATE source_worker_heartbeat SET enabled_providers='{}' WHERE id='unified-collection'");
+  const disabled = await app.inject({ method: "POST", url: "/v1/intelligence/monitors/preview", headers, payload: body });
+  assert.deepEqual(disabled.json().blockers, ["Collection worker has disabled this provider"]);
+  assert.equal(disabled.json().sources[0].scheduled.providerReady, false);
   const manual = await app.inject({ method: "POST", url: "/v1/intelligence/monitors/preview", headers, payload: { ...body, enabled: false } });
   assert.deepEqual(manual.json().blockers, []);
   await db.pool.query("DELETE FROM source_worker_heartbeat WHERE id='unified-collection'");
@@ -117,6 +128,10 @@ test("monitor plan preview and creation use the same normalized sources without 
     assert.ok(rows.every(row => row.target.sort === "top"));
     const dispatch = (sourceId: string) => transaction(db.pool, client => authorizeScheduledSourceDispatch(client,
       { sourceId, provider: "kaix", resources: 51 }));
+    assert.deepEqual(await dispatch(original[0]), { admitted: false, deferReason: "needs_owner" });
+    const confirmed = await app.inject({ method: "PATCH", url: `/v1/intelligence/monitors/${legacyId}`, headers,
+      payload: { revision: changed.json().monitor.revision, enabled: true } });
+    assert.equal(confirmed.statusCode, 200, confirmed.body);
     assert.equal((await dispatch(original[0])).admitted, true);
     assert.equal((await dispatch(original[1])).admitted, false, "legacy monitors retain the existing per-monitor spending cadence");
   });
@@ -186,8 +201,6 @@ test("monitor plan preview and creation use the same normalized sources without 
     const { rows: [job] } = await db.pool.query("SELECT collection_source_id FROM source_collection_job WHERE id=$1", [jobId]);
     await db.pool.query("UPDATE source_collection_job SET status='cancelled' WHERE id<>$1", [jobId]);
     await db.pool.query("UPDATE collection_source SET incremental_to='2020-01-01T00:00:00Z' WHERE id=$1", [job.collection_source_id]);
-    await db.pool.query(`UPDATE source_provider_budget SET enabled=true,daily_requests=1000,monthly_requests=10000,
-      daily_resources=100000,monthly_resources=1000000,minimum_interval_ms=0 WHERE provider='kaix'`);
     const connector = new KaixContentConnector({ networkEnabled: true, apiToken: "fixture" });
     const mock: ContentProvider = { capability: connector.capability, normalizeTarget: (target, kind) => connector.normalizeTarget(target, kind),
       async collectPage(request) {
