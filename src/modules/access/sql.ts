@@ -382,6 +382,19 @@ export async function getUserRoleStatus(
   ).rows[0];
 }
 
+export async function tryLockUsers(
+  db: Pool | PoolClient,
+  userIds: readonly string[],
+): Promise<boolean> {
+  const unique = [...new Set(userIds)].sort();
+  if (!unique.length) return true;
+  const { rows } = await db.query<{ id: string }>(
+    "SELECT id FROM app_user WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE SKIP LOCKED",
+    [unique],
+  );
+  return rows.length === unique.length;
+}
+
 export async function updateUserQuotaOverride(
   db: Pool | PoolClient,
   userId: string,

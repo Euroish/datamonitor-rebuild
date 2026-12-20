@@ -54,6 +54,11 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Analytics Python runtime
+        run: |
+          python3 -m venv /tmp/analytics-venv
+          /tmp/analytics-venv/bin/pip install --no-cache-dir -r deploy/analytics-requirements.txt
+          echo "ANALYTICS_PYTHON=/tmp/analytics-venv/bin/python3" >> "$GITHUB_ENV"
       - run: npm run check
         env:
           MIGRATION_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}

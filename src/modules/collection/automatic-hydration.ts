@@ -133,7 +133,7 @@ export async function enqueueAutomaticCommunityHydration(
   );
   if (!providerNames.length) return { status: "deferred" };
 
-  const owner = await getUserRoleStatus(client, input.ownerUserId);
+  const owner = await getUserRoleStatus(client, input.ownerUserId, true);
   if (owner?.status !== "active") return { status: "deferred" };
   const actor = {
     userId: input.ownerUserId, role: owner.role, clientKind: "browser", allowedSourceIds: null,

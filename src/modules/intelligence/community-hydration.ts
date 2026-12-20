@@ -1,20 +1,26 @@
 import type { Pool } from "pg";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { transaction } from "../../storage/db";
+import { tryLockUsers } from "../access/index";
 import { enqueueAutomaticCommunityHydration, tryLockCollectionSource, tryLockSocialDispatchBudget } from "../collection/index";
 
 export async function hydrateHotCommunityPost(pool: Pool, providers: ContentProvider[], sourceId: string, pendingOnly = false) {
   return transaction(pool, async (client) => {
     // Never wait while holding a source or monitor lock: lifecycle edits and
     // scheduled dispatch acquire these same rows in different transactions.
-    if (!(await tryLockCollectionSource(client, sourceId)) || !(await tryLockSocialDispatchBudget(client))) return true;
+    // Preserve canonical lock order: collection_source -> app_user -> socialDispatchBudget (728419,3) -> intel_monitor.
+    if (!(await tryLockCollectionSource(client, sourceId))) return true;
     let deferred = false;
     const filter = `ms.collection_source_id=$1 AND m.kind='community_bundle' AND m.enabled
       AND (NOT $2::boolean OR ms.hydration_revision < cs.discovery_revision)`;
-    const expected = (await client.query<{ id: string }>(
-      `SELECT m.id FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
+    const expected = (await client.query<{ id: string; owner_user_id: string }>(
+      `SELECT m.id, m.owner_user_id FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
        JOIN collection_source cs ON cs.id=ms.collection_source_id WHERE ${filter} ORDER BY m.id`, [sourceId, pendingOnly],
     )).rows;
+    if (!expected.length) return false;
+    if (!(await tryLockUsers(client, expected.map((row) => row.owner_user_id))) || !(await tryLockSocialDispatchBudget(client))) {
+      return true;
+    }
     const { rows } = await client.query<{ id: string; daily_item_budget: number | null; owner_user_id: string; discovery_revision: string }>(
       `SELECT m.id, m.daily_item_budget, m.owner_user_id, cs.discovery_revision::text
        FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id

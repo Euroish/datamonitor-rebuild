@@ -403,6 +403,16 @@ test("twitterApis classifies 502/503 as retryable pre-start rejections, 429 as u
   const plan500 = classifyJobFailure([ambiguous], { provider: "twitterapis", purpose: "collect", pages_committed: 0, page_request_attempts: 1 }, mockDbSrc, ambiguous, "starting", false, err500);
   assert.equal(plan500.retryStart, false);
   assert.equal(plan500.unknown, true);
+
+  const deadlockErr = Object.assign(new Error("deadlock detected"), { code: "40P01" });
+  const preStartDeadlock = classifyJobFailure([ambiguous], { provider: "twitterapis", purpose: "scheduled", attempts: 1, pages_committed: 0, page_request_attempts: 0 }, mockDbSrc, ambiguous, "", false, deadlockErr);
+  assert.equal(preStartDeadlock.retryStart, true);
+  assert.equal(preStartDeadlock.preStartTransient, true);
+  assert.equal(preStartDeadlock.unknown, false);
+
+  const inFlightDeadlock = classifyJobFailure([ambiguous], { provider: "twitterapis", purpose: "scheduled", attempts: 1, pages_committed: 0, page_request_attempts: 1 }, mockDbSrc, ambiguous, "starting", false, deadlockErr);
+  assert.equal(inFlightDeadlock.retryStart, false);
+  assert.equal(inFlightDeadlock.unknown, true);
 });
 
 test("twitterApis adaptively sub-slices stalled slices when page budget remains and hydrates conversation_id replies", async () => {

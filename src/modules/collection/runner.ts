@@ -12,10 +12,12 @@ export const jobLeaseSeconds = 180; // Supported 120s provider timeout plus loca
 
 function isTransientCollectionError(error: unknown) {
   if (error instanceof ContentProviderError) return error.retryable;
+  const pgCode = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code) : "";
+  if (pgCode === "40P01" || pgCode === "40001" || pgCode === "55P03") return true;
   return error instanceof TypeError || (error instanceof Error && (
     error.name === "TimeoutError" ||
     error.name === "AbortError" ||
-    /timeout exceeded when trying to connect/i.test(error.message)
+    /timeout exceeded when trying to connect|deadlock detected|canceling statement due to lock timeout|could not serialize access/i.test(error.message)
   ));
 }
 
@@ -71,14 +73,15 @@ export function classifyJobFailure(
   const unknown = phase === "unknown" || (paidStart && !uncharged);
   const retryRejectedCapacity = !unknown && phase === "starting" && !hasRunId &&
     confirmedCapacity && transient && job.page_request_attempts < 6;
-  const retryStart = !unknown && !hasRunId && (retryRejectedCapacity ||
+  const preStartTransient = !unknown && !phase && !hasRunId && transient && Number(job.attempts ?? 0) < 5;
+  const retryStart = !unknown && !hasRunId && (preStartTransient || retryRejectedCapacity ||
     (httpStatus !== 402 && provider?.capability.automaticRequestReplay !== false && transient && job.page_request_attempts < 3));
   const canRetryRead = !unknown && hasRunId && (phase === "running" || phase === "reading") &&
     httpStatus !== 402 && (transient || httpStatus === 429 || (httpStatus ?? 0) >= 500);
   const readRetries = Number(job.provider_state?.readRetries ?? 0);
   const retryRead = canRetryRead && readRetries < maxReadRetries;
   const fallback = findFallbackProvider(providers, job, failedSource, phase, hasRunId, httpStatus);
-  return { retryStart, retryRejectedCapacity, retryRead, fallback, unknown };
+  return { retryStart, retryRejectedCapacity, preStartTransient, retryRead, fallback, unknown };
 }
 
 export async function handleJobError(
@@ -124,14 +127,16 @@ export async function handleJobError(
   const plan = classifyJobFailure(providers, { ...job, provider_state: state }, failedSource, provider, phase, hasRunId, error);
   if (plan.retryStart || plan.retryRead) {
     const baseRetry = error instanceof ContentProviderError ? error.retryAfterSeconds : 25;
-    const retryAfter = plan.retryRejectedCapacity
+    const retryAfter = plan.preStartTransient
+      ? 5 + Math.random() * 5
+      : plan.retryRejectedCapacity
       ? Math.min(175, baseRetry * 2 ** Math.max(0, job.page_request_attempts - 1)) + Math.random() * 5
       : error instanceof ContentProviderError ? error.retryAfterSeconds : 30;
     const freeBackoff = !vendor ? Math.min(3600, 15 * 2 ** Math.min(job.page_request_attempts, 7)) * (0.5 + Math.random()/2) : 0;
     const retryState = plan.retryRead
       ? { ...state, readRetries: Number(state.readRetries ?? 0) + 1 }
       : { ...(Array.isArray(state.completedRuns) && state.completedRuns.length ? { completedRuns: state.completedRuns } : {}),
-          ...(plan.retryRejectedCapacity && state.monitorAuthorized === true ? { monitorAuthorized: true } : {}) };
+          ...((plan.retryRejectedCapacity || plan.preStartTransient) && state.monitorAuthorized === true ? { monitorAuthorized: true } : {}) };
     await client.query(
       `UPDATE source_collection_job SET status='retrying',provider_state=$4,next_run_at=now()+make_interval(secs => $3),
         lease_token=NULL,lease_until=NULL,request_duration_ms=request_duration_ms+$5 WHERE id=$1 AND lease_token=$2`,

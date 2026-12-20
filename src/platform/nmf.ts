@@ -1,5 +1,10 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+
+const DEFAULT_ANALYTICS_PYTHON =
+  ["/opt/analytics/bin/python3", "/tmp/siftline-analytics/bin/python3"].find((candidate) => existsSync(candidate)) ??
+  "python3";
 
 export const NMF_METHOD_VERSION = "sklearn-1.7.2-nmf-tfidf-v2";
 
@@ -34,7 +39,7 @@ export async function runSparseNmf(options: {
   options.signal?.throwIfAborted();
   const signal = AbortSignal.any([AbortSignal.timeout(120_000), ...(options.signal ? [options.signal] : [])]);
   return new Promise((resolve, reject) => {
-    const child = spawn(process.env.ANALYTICS_PYTHON ?? "python3", [join(__dirname, "nmf.py")], {
+    const child = spawn(process.env.ANALYTICS_PYTHON ?? DEFAULT_ANALYTICS_PYTHON, [join(__dirname, "nmf.py")], {
       env: { ...process.env, OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", MKL_NUM_THREADS: "1" },
       signal,
       killSignal: "SIGKILL",

@@ -16,6 +16,7 @@ export {
   getUserEmailsByIds,
   getUserQuotaRecord,
   getUserRoleStatus,
+  tryLockUsers,
   listUsersForQuotaSummary,
   pruneExpiredBrowserSessions,
   refreshBrowserActor,

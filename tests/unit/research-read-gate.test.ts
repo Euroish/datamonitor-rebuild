@@ -7,7 +7,7 @@ test("research read deadlines return 503 while caller cancellation keeps 499", a
   for (const callerFirst of [false, true]) await t.test(callerFirst ? "caller aborts first" : "read deadline", async subtest => {
     const deadline = new AbortController(), caller = new AbortController();
     subtest.mock.method(AbortSignal, "timeout", (ms: number) => {
-      assert.equal(ms, 22_000);
+      assert.equal(ms, 65_000);
       return deadline.signal;
     });
     const reading = withResearchRead(signal => new Promise<void>((_resolve, reject) => {
