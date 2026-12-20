@@ -9,10 +9,10 @@ import { buildScopedSql, resolveAdhocResearchContext, resolveMonitorResearchCont
 import { hasResearchText, type ResearchTextDocument } from "./text-sample";
 
 const SAMPLE_LIMIT = 5_000;
-const BYTE_BUDGET = 24 * 1024 * 1024;
-const FULL_SCOPE_LIMIT = 100_000;
-const FULL_BYTE_BUDGET = 192 * 1024 * 1024;
-const FULL_DOCUMENT_BYTES = 512 * 1024;
+const BYTE_BUDGET = 16 * 1024 * 1024;
+const FULL_SCOPE_LIMIT = 10_000;
+const FULL_BYTE_BUDGET = 16 * 1024 * 1024;
+const FULL_DOCUMENT_BYTES = 256 * 1024;
 export const RESEARCH_SAMPLE_BUDGET_MS = 22_000;
 
 type Stratum = MentionMatrixResponse["sampling"]["strata"][number];

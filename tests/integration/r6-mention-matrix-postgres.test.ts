@@ -67,6 +67,7 @@ test("R6 stratifies a bounded sample across platforms, time and engagement and e
   assert.equal(first.statistics.availableTextCount, 1100);
   assert.equal(first.sampling.candidateCount, 1100);
   assert.equal(first.sampling.sampleLimit, 5000);
+  assert.equal(first.sampling.byteBudget, 16 * 1024 * 1024);
   assert.equal(first.sampling.includesAllScopeRecords, false);
   assert.ok(first.sampling.sampledCount > 0 && first.sampling.sampledCount < 1100);
   assert.equal(first.sampling.truncatedByByteBudget, true);
