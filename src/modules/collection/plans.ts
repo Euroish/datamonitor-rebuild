@@ -24,7 +24,8 @@ import { affordableSelections, kaixCapacity, quoteId, type SignQuote } from "./q
 import type { CollectionQuote } from "../../../packages/contracts/src/collection";
 import { purchaseAdmission } from './purchase-budget';
 import { enqueueCollectionForSource, enqueueOnDemandCollection, prepareOnDemandSource } from "./managed";
-import { researchIdSql, sourceSelect } from "./sql";
+import { sourceSelect } from "./sql";
+import { communityResearchIdSql, researchIdSql } from "../../shared/research-history";
 import { collectionWorkerDisabled } from "./worker-capabilities";
 import {
   collectionRequestRestriction,
@@ -527,12 +528,26 @@ export async function planRoutes(
       const plan = matched
         ? await previewMatchedSource(pool, actor, providers, effective, body, signQuote, matched, normalizedTarget, policyBlockers, getCredentialState)
         : await previewUnmatchedTarget(pool, actor, providers, effective, body, normalizedTarget, policyBlockers, getCredentialState);
-      const target = matched ? matched.target : { type: body.targetType, query: body.targetValue };
+      const target = matched
+        ? matched.target
+        : body.targetType === "community"
+          ? { type: "community", community: normalizedTarget }
+          : { type: body.targetType, query: body.targetValue };
       const platform = matched ? matched.platform : body.platform;
-      const researchId = !body.projectId && (platform === "reddit" || platform === "x") && target.type === "search"
+      const isSearchTarget = (platform === "reddit" || platform === "x") && target.type === "search";
+      const isStandaloneCommunity =
+        platform === "reddit" &&
+        target.type === "community" &&
+        !("query" in target) &&
+        typeof target.community === "string" &&
+        Boolean(target.community.trim());
+      const researchId = !body.projectId && isSearchTarget
         ? (await pool.query<{ id: string | null }>(`SELECT ${researchIdSql("$1", "$2::text")} AS id`,
             [actor.userId, target.query])).rows[0].id
-        : null;
+        : !body.projectId && isStandaloneCommunity
+          ? (await pool.query<{ id: string | null }>(`SELECT ${communityResearchIdSql("$1", "$2::text")} AS id`,
+              [actor.userId, target.community])).rows[0].id
+          : null;
       return { ...plan, researchId };
     },
   );

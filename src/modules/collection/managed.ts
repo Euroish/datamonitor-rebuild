@@ -143,7 +143,7 @@ function collectionProvider(source: QueryResultRow, body: Static<typeof Collect>
 
 function comparableRequest(obj: Record<string, unknown> | null | undefined) {
   if (!obj) return {};
-  const { projectVisibility: _, researchKeyword: _keyword, ...rest } = obj;
+  const { projectVisibility: _, researchKeyword: _keyword, researchCommunity: _community, ...rest } = obj;
   return rest;
 }
 
@@ -205,6 +205,9 @@ export async function enqueueCollectionForSource(
     ...(projectVisibility ? { projectVisibility } : {}),
     ...(actor.clientKind === "browser" && !body.projectId && source.target.type === "search"
       ? { researchKeyword: source.target.query } : {}),
+    ...(actor.clientKind === "browser" && !body.projectId && source.platform === "reddit" &&
+      source.target.type === "community" && !("query" in source.target)
+      ? { researchCommunity: source.target.community } : {}),
   };
   const id = randomUUID();
   if (approval) {

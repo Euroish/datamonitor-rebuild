@@ -181,7 +181,7 @@ export async function collectionRoutes(
     const to = new Date().toISOString();
     const from = new Date(Date.parse(to.slice(0, 10)) - (Number(request.query.days) - 1) * 86400000).toISOString();
     const [daily, scheduled, progress] = await Promise.all([
-      sourceDiscoveryDays(pool, actor, ids, from, to, contentVisibility(actor)),
+      sourceDiscoveryDays(pool, actor, ids, from, to, contentVisibility(actor), request.query.basis ?? "fetched"),
       pool.query<SourceCoverage["scheduled"][number]>(
         `SELECT DISTINCT ON (collection_source_id) collection_source_id AS "sourceId", status,
           CASE WHEN status IN ('queued','retrying') THEN next_run_at END AS "nextAttempt",

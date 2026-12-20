@@ -3,6 +3,7 @@ import {
   type ContentPlatform, DateTime, Id, Kind, NullableText, Platform,
   type PublicContentKind, SourceGroup, SourceGroupPattern, SourceLocale, SourceTier, ParamsId, strictMerge,
 } from "./common";
+import { ResearchId } from "./analytics-scope";
 import { ContentItem } from "./content";
 import { KAIX_COMMENT_POST_CAP, KAIX_MAX_POSTS } from "./collection-budget";
 
@@ -10,24 +11,61 @@ const jobIdPattern = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 export const RecentJobsQuery = Type.Object(
   {
     groupResearch: Type.Optional(Type.Boolean()),
-    researchId: Type.Optional(Type.String({ pattern: "^[a-f0-9]{64}$" })),
+    researchId: Type.Optional(ResearchId),
+    purpose: Type.Optional(
+      Type.Union([Type.Literal("collect"), Type.Literal("scheduled"), Type.Literal("research")]),
+    ),
     status: Type.Optional(Type.String({ maxLength: 32 })),
     sourceId: Type.Optional(Type.String({ format: "uuid" })),
     projectId: Type.Optional(Type.String({ format: "uuid" })),
     jobId: Type.Optional(ParamsId.properties.id),
     mine: Type.Optional(Type.Boolean()),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
-    offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 10000 })),
+    offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 2147483647 })),
   },
   { additionalProperties: false },
 );
 
-export type ResearchJobGroup = {
-  researchId: string | null;
-  researchKeyword: string | null;
-  researchJobCount: number;
-  researchPlatforms: string[];
-};
+export const ResearchRunSummary = Type.Object(
+  {
+    id: Type.String(),
+    sourceId: Type.String(),
+    sourceLabel: Type.String(),
+    platform: Type.String(),
+    purpose: Type.String(),
+    status: Type.String(),
+    phase: Type.Union([Type.String(), Type.Null()]),
+    paused: Type.Boolean(),
+    recordsProcessed: Type.Integer(),
+    recordsInserted: Type.Integer(),
+    batchId: Type.Union([Type.String(), Type.Null()]),
+    uniqueItems: Type.Union([Type.Integer(), Type.Null()]),
+    from: Type.Union([Type.String(), Type.Null()]),
+    to: Type.Union([Type.String(), Type.Null()]),
+    createdAt: Type.String(),
+    finishedAt: Type.Union([Type.String(), Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+export type ResearchRunSummary = Static<typeof ResearchRunSummary>;
+
+export const ResearchJobGroup = Type.Object(
+  {
+    researchId: Type.Union([Type.String(), Type.Null()]),
+    researchKeyword: Type.Union([Type.String(), Type.Null()]),
+    publishedFrom: Type.Union([Type.String(), Type.Null()]),
+    publishedTo: Type.Union([Type.String(), Type.Null()]),
+    researchJobCount: Type.Integer(),
+    researchPlatforms: Type.Array(Type.String()),
+    researchBatchIds: Type.Optional(Type.Array(Type.String())),
+    researchSourceIds: Type.Optional(Type.Array(Type.String())),
+    researchTotalItems: Type.Optional(Type.Integer()),
+    researchActiveCount: Type.Optional(Type.Integer()),
+    researchRuns: Type.Optional(Type.Array(ResearchRunSummary)),
+  },
+  { additionalProperties: false },
+);
+export type ResearchJobGroup = Static<typeof ResearchJobGroup>;
 
 export const JobStatusQuery = Type.Object({
   ids: Type.String({ maxLength: 3699, pattern: `^${jobIdPattern}(?:,${jobIdPattern}){0,99}$` }),
@@ -36,6 +74,7 @@ export const JobStatusQuery = Type.Object({
 export const SourceCoverageQuery = Type.Object({
   ids: Type.String({ maxLength: 739, pattern: `^${jobIdPattern}(?:,${jobIdPattern}){0,19}$` }),
   days: Type.Union([Type.Literal("7"), Type.Literal("30"), Type.Literal("90")]),
+  basis: Type.Optional(Type.Union([Type.Literal("fetched"), Type.Literal("published")])),
 }, { additionalProperties: false });
 
 export type CollectionStage = {

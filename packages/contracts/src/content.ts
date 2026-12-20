@@ -198,7 +198,7 @@ export const ContentFilter = Type.Object(
   { additionalProperties: false },
 );
 
-export const ResearchFilter = strictMerge([ContentFilter, Type.Object({ projectId: Type.Optional(Id) })]);
+export const ResearchFilter = strictMerge([ContentFilter, Type.Object({ projectId: Type.Optional(Id), researchId: Scope.properties.researchId })]);
 export const ListQuery = strictMerge([
   ResearchFilter,
   Type.Object({

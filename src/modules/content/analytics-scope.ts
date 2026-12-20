@@ -27,7 +27,7 @@ export async function compileAnalyticsScope(db: Pool | PoolClient, actor: Actor,
   if (scope.universe === "baseline30") communities = communities === undefined ? BASELINE30 : communities.filter(c => BASELINE30.includes(c));
   const filter: ScopedFilterInput = {
     from: resolvedWindow.from, to: resolvedWindow.to, timeBasis: scope.timeBasis,
-    sourceIds: scope.sourceIds, batchIds: scope.batchIds, communities, platforms: scope.platforms,
+    sourceIds: scope.sourceIds, batchIds: scope.batchIds, researchId: scope.researchId, communities, platforms: scope.platforms,
     expression: scope.query, authors: scope.authors,
     kinds: scope.filters?.kinds, languages: scope.filters?.languages, domains: scope.filters?.domains,
     minScore: scope.filters?.minScore, minLikes: scope.filters?.minLikes,
@@ -38,8 +38,10 @@ export async function compileAnalyticsScope(db: Pool | PoolClient, actor: Actor,
     propagationMode: scope.filters?.propagationMode,
   };
   const compiled = compileContentFilter(actor, filter, access.sourceIds, access.filter, access.pullOnly, access.visibility, options.coverageAll);
-  const candidates=options.coverageAll && scope.batchIds?.length
-    ? `batch_candidates AS MATERIALIZED (SELECT DISTINCT content_id AS id FROM collection_batch_item WHERE batch_id=ANY($${compiled.values.indexOf(scope.batchIds)+1}::uuid[])), ` : '';
+  const batchIds = options.coverageAll && scope.batchIds?.length
+    ? `$${compiled.values.indexOf(scope.batchIds)+1}::uuid[]` : compiled.researchBatchIds;
+  const candidates = batchIds
+    ? `batch_candidates AS MATERIALIZED (SELECT DISTINCT content_id AS id FROM collection_batch_item WHERE batch_id=ANY(${batchIds})), ` : '';
   const tables=candidates?contentCandidateTables('batch_candidates',compiled.needsSearchDocument):compiled.needsSearchDocument?contentTables:contentSourceTables;
   const baseCte = `WITH ${candidates}scoped_content AS MATERIALIZED (
     SELECT c.id FROM ${tables}

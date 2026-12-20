@@ -225,7 +225,38 @@ test("tier limits (free=5000, pro=10000, admin Kaix=50000/500 comments), X multi
   assert.equal(head.researchId, researchId);
   assert.equal(head.researchJobCount, 2);
   assert.deepEqual(head.researchPlatforms, ["reddit", "x"]);
+  assert.deepEqual(head.researchBatchIds, []);
+  assert.equal(head.researchSourceIds.length, 2);
+  assert.equal(head.researchTotalItems, 0);
+  assert.equal(head.researchActiveCount, 2);
+  assert.equal(head.researchRuns.length, 2);
+  assert.equal((await recent("&groupResearch=true&purpose=research&limit=1"))[0].researchId, researchId);
   assert.equal((await recent("&groupResearch=true&limit=1&offset=1"))[0].researchId, null);
+  const standaloneCommunityPreview = await app.inject({
+    method: "POST", url: "/v1/research/collection-plans/preview",
+    headers: { origin: ORIGIN, cookie: ownerCookie },
+    payload: { platform: "reddit", targetType: "community", targetValue: "r/LocalLLaMA", from, to, limit: 50000 },
+  });
+  assert.equal(standaloneCommunityPreview.statusCode, 200, standaloneCommunityPreview.body);
+  assert.match(standaloneCommunityPreview.json().researchId, /^[a-f0-9]{64}$/);
+  assert.notEqual(standaloneCommunityPreview.json().researchId, researchId);
+  const communityRun = await app.inject({
+    method: "POST", url: "/v1/research/collection-plans/collect",
+    headers: { origin: ORIGIN, cookie: ownerCookie, "idempotency-key": randomUUID() },
+    payload: { platform: "reddit", targetType: "community", targetValue: "r/LocalLLaMA", from, to, limit: 50000 },
+  });
+  assert.equal(communityRun.statusCode, 200, communityRun.body);
+  await db.pool.query("UPDATE collection_source SET revision=revision+1 WHERE id=$1", [communityRun.json().sourceId]);
+  const [community] = await recent("&researchId=" + standaloneCommunityPreview.json().researchId);
+  assert.equal(community.id, communityRun.json().jobId);
+  assert.equal(community.researchKeyword.toLowerCase(), "r/localllama");
+  const sameTextSearch = await app.inject({
+    method: "POST", url: "/v1/research/collection-plans/preview",
+    headers: { origin: ORIGIN, cookie: ownerCookie },
+    payload: { platform: "x", targetType: "search", targetValue: "r/LocalLLaMA", from, to, limit: 100 },
+  });
+  assert.equal(sameTextSearch.statusCode, 200, sameTextSearch.body);
+  assert.notEqual(sameTextSearch.json().researchId, community.researchId);
   const related = await recent("&researchId=" + researchId);
   assert.deepEqual(related.map((job:{platform:string})=>job.platform).sort(), ["reddit","x"]);
 

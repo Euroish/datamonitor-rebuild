@@ -23,12 +23,6 @@ export const jobStopReason = `CASE WHEN j.provider_state->>'phase'='unknown' THE
     AND (j.result_summary#>>'{accounting,acceptedPrimary}')::int < (j.request_json->>'limit')::int THEN 'bounded_sample'
   ELSE j.result_summary->>'stopReason' END`;
 
-// Keep preview and receipt identity on the same database collation.
-export function researchIdSql(user: string, keyword: string) {
-  return `encode(sha256(convert_to(
-         ${user}::text || ':' || lower(nullif(trim(${keyword}),'')), 'UTF8')), 'hex')`;
-}
-
 export const sourceSelect =
   "SELECT cs.*,s.code AS platform FROM collection_source cs JOIN source s ON s.id=cs.platform_id";
 
