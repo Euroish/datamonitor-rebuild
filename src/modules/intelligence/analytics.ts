@@ -6,20 +6,20 @@ import type {
   AuthorListQuery,
   AuthorProfileQuery,
   CommunityDeepDiveQuery,
-  CommunityListQuery,
   MonitorOverviewQuery,
   MonitorPostsQuery,
 } from "../../../packages/contracts/src/intelligence";
 import { fail } from "../../shared/errors";
 import { computePeriodDelta } from "../../shared/metrics";
 import { transaction } from "../../storage/db";
-import { contentVisibility, listSourcesByIds } from "../collection/index";
+import { contentVisibility } from "../collection/index";
 import {
   queryAuthorDirectory,
   queryCommunityBreakdowns,
   queryCommunityMatrix,
   queryMonitorPosts,
   queryScopedBucketStats,
+  queryMonitorMentions,
   queryScopedTextSamples,
   type RawBucketStats,
 } from "./queries";
@@ -30,7 +30,7 @@ import {
   mergeTopDomains,
 } from "./metrics";
 import { completedRollupBuckets } from "./rollups";
-import { loadMonitor } from "./sql";
+import { loadMonitor, loadMonitorOverview } from "./sql";
 
 interface AggregatedTotals {
   postCount: number;
@@ -155,34 +155,14 @@ async function computeMonitorSoV(
     if (!seen.has(t.targetValue)) seen.set(t.targetValue, t.targetKind === "competitor_keyword" ? "competitor" : "primary");
   }
   if (!seen.size) return [];
-  const visibility = contentVisibility(actor);
-  const sourcesByLabel = new Map<string, string[]>();
-  if (monitorId) {
-    const { rows } = await pool.query<{ target_label: string; collection_source_id: string }>(
-      `SELECT target_label, collection_source_id FROM intel_monitor_source
-       WHERE monitor_id=$1 AND collection_source_id=ANY($2::uuid[])`, [monitorId, sourceIds],
-    );
-    for (const row of rows) {
-      const ids = sourcesByLabel.get(row.target_label) ?? [];
-      ids.push(row.collection_source_id);
-      sourcesByLabel.set(row.target_label, ids);
-    }
-  }
-  const entries: Array<{ label: string; role: string; mentions: number; engagement: number }> = [];
-  for (const [label, role] of [...seen.entries()].slice(0, monitorId ? 20 : 10)) {
-    const stats = await queryScopedBucketStats(pool, {
-      sourceIds: monitorId ? sourcesByLabel.get(label) ?? [] : sourceIds,
-      allowedSourceIds: actor.allowedSourceIds,
-      from,
-      to,
-      bucketSize: "1d",
-      keywordFilter: monitorId ? undefined : label,
-      visibility,
-    });
-    const mentions = stats.reduce((s, b) => s + b.postCount, 0);
-    const engagement = stats.reduce((s, b) => s + b.sumScore + b.sumLikes + 2 * b.sumComments + 2 * b.sumReposts, 0);
-    entries.push({ label, role, mentions, engagement });
-  }
+  const labels = [...seen.keys()].slice(0, monitorId ? 20 : 10);
+  const totals = await queryMonitorMentions(pool, {
+    labels, monitorId, sourceIds, from, to, allowedSourceIds: actor.allowedSourceIds, visibility: contentVisibility(actor),
+  });
+  const entries = labels.map(label => {
+    const row = totals.get(label);
+    return { label, role: seen.get(label)!, mentions: row?.mentions ?? 0, engagement: row?.engagement ?? 0 };
+  });
   return computeShareOfVoice(entries);
 }
 
@@ -227,27 +207,38 @@ async function getMonitorOverviewSnapshot(
   query: Static<typeof MonitorOverviewQuery>,
 ) {
   const { rows: [clock] } = await client.query<{ as_of: Date }>("SELECT statement_timestamp() AS as_of");
-  const { monitor, sourceIds, targets } = await loadMonitor(client, actor, monitorId);
+  const { monitor, sourceIds, targets, coverage } = await loadMonitorOverview(client, actor, monitorId);
   const { from, to, days, duration } = resolveMonitorWindow(query, clock.as_of, 14);
   const bucketSize = query.bucket ?? (days <= 3 ? "6h" : "1d");
   const prevFrom = new Date(from.getTime() - duration);
 
   const visibility = contentVisibility(actor);
-  const completed = await completedRollupBuckets(client, actor, monitorId, from, to, bucketSize);
-  let curBuckets: RawBucketStats[];
-  if (completed) {
-    const beginning = from < completed.from
-      ? await queryScopedBucketStats(client, { sourceIds, allowedSourceIds: actor.allowedSourceIds, from, to: completed.from, bucketSize, visibility }) : [];
-    const ending = completed.to < to
-      ? await queryScopedBucketStats(client, { sourceIds, allowedSourceIds: actor.allowedSourceIds, from: completed.to, to, bucketSize, visibility }) : [];
-    curBuckets = [...beginning, ...completed.buckets, ...ending];
-  } else {
-    curBuckets = await queryScopedBucketStats(client, { sourceIds, allowedSourceIds: actor.allowedSourceIds, from, to, bucketSize, visibility });
-  }
-  const prevBuckets = await queryScopedBucketStats(client, { sourceIds, allowedSourceIds: actor.allowedSourceIds, from: prevFrom, to: from, bucketSize, visibility });
+  const completed = await completedRollupBuckets(client, actor, monitorId, prevFrom, to, bucketSize);
+  const live = (from: Date, to: Date) => queryScopedBucketStats(client, {
+    sourceIds, allowedSourceIds: actor.allowedSourceIds, from, to, bucketSize, visibility,
+  });
+  // The comparison boundary can split a UTC bucket. Reuse only whole buckets
+  // inside each half-open window, even when the two windows share a day.
+  const step = (bucketSize === "6h" ? 6 : 24) * 3_600_000;
+  let usedRollup = false;
+  const bucketsFor = async (start: Date, end: Date) => {
+    if (!completed) return live(start, end);
+    const lo = Math.max(completed.from.getTime(), Math.ceil(start.getTime() / step) * step);
+    const hi = Math.min(completed.to.getTime(), Math.floor(end.getTime() / step) * step);
+    if (lo >= hi) return live(start, end);
+    usedRollup = true;
+    const beginning = start.getTime() < lo ? await live(start, new Date(lo)) : [];
+    const middle = completed.buckets.filter(row => {
+      const at = Date.parse(row.bucketAt);
+      return at >= lo && at < hi;
+    });
+    const ending = hi < end.getTime() ? await live(new Date(hi), end) : [];
+    return [...beginning, ...middle, ...ending];
+  };
+  const curBuckets = await bucketsFor(from, to);
+  const prevBuckets = await bucketsFor(prevFrom, from);
   const sampleCandidates = await queryScopedTextSamples(client, sourceIds, from, to, 201, visibility);
   const samples = sampleCandidates.slice(0, 200);
-  const sources = await listSourcesByIds(client, sourceIds);
   const sov = monitor.kind === "keyword" ? await computeMonitorSoV(client, actor, sourceIds, targets, from, to,
     monitor.config.redditKeywordScope === "subreddits" ? monitorId : undefined) : [];
   const topAuthors = await queryAuthorDirectory(client, actor, { sourceIds, from, to, sort: "engagement", limit: 10, visibility });
@@ -278,8 +269,8 @@ async function getMonitorOverviewSnapshot(
 
   return {
     monitor,
-    freshness: { mode: completed ? "rollup_with_live_boundaries" as const : "live_snapshot" as const,
-      asOf: (completed?.asOf ?? clock.as_of).toISOString() },
+    freshness: { mode: usedRollup ? "rollup_with_live_boundaries" as const : "live_snapshot" as const,
+      asOf: (usedRollup && completed ? completed.asOf : clock.as_of).toISOString() },
     window: { from: from.toISOString(), to: to.toISOString(), previousFrom: prevFrom.toISOString(), days, bucket: bucketSize,
       timeBasis: "published_at_or_first_seen" as const },
     kpis: {
@@ -315,9 +306,7 @@ async function getMonitorOverviewSnapshot(
       previousWindowCoverage,
       metricSamples: { score: cur.scoreSampleSize, comments: cur.commentsSampleSize, views: cur.viewsSampleSize,
         likes: cur.likesSampleSize, engagement: cur.engagementSampleSize },
-      activeSources: sources.filter((s) => s.state === "active").length,
-      totalSources: sources.length,
-      failedSources: sources.filter((s) => s.health.lastStatus === "failed").length,
+      ...coverage,
       lastSuccessAt: monitor.lastSuccessAt,
     },
   };
@@ -329,7 +318,7 @@ export async function listMonitorPosts(
   monitorId: string,
   query: Static<typeof MonitorPostsQuery>,
 ) {
-  const { sourceIds, monitor } = await loadMonitor(pool, actor, monitorId);
+  const [{ sourceIds, monitor }] = await loadMonitor(pool, actor, [monitorId]);
   const boundCommunity=monitor.config.bindingMode==='bind_existing'?monitor.config.subreddits?.[0]:undefined;
   if(boundCommunity&&query.community&&query.community.toLowerCase()!==boundCommunity)fail(422,'Community is outside the bound monitor');
   const { from, to } = resolveMonitorWindow(query, new Date(), 30);
@@ -365,7 +354,7 @@ export async function listMonitorPosts(
 export async function listTrackedAuthors(pool: Pool, actor: Actor, query: Static<typeof AuthorListQuery>) {
   let sourceIds: string[] | undefined;
   if (query.monitorId) {
-    sourceIds = (await loadMonitor(pool, actor, query.monitorId)).sourceIds;
+    sourceIds = (await loadMonitor(pool, actor, [query.monitorId]))[0].sourceIds;
   }
   const items = await queryAuthorDirectory(pool, actor, {
     platform: query.platform,
@@ -386,7 +375,7 @@ export async function getTrackedAuthorProfile(
   query: Static<typeof AuthorProfileQuery> = {},
 ) {
   const days = query.days ?? 30;
-  const sourceIds = query.monitorId ? (await loadMonitor(pool, actor, query.monitorId)).sourceIds : undefined;
+  const sourceIds = query.monitorId ? (await loadMonitor(pool, actor, [query.monitorId]))[0].sourceIds : undefined;
   const visibility = contentVisibility(actor);
   const cleanHandle = handle.replace(/^(?:@|u\/)/i, "").toLowerCase();
   const [profile] = await queryAuthorDirectory(pool, actor, {
@@ -437,24 +426,6 @@ export async function getTrackedAuthorProfile(
   };
 }
 
-export async function listMonitoredCommunities(pool: Pool, actor: Actor, query: Static<typeof CommunityListQuery>) {
-  let sourceIds: string[] | undefined;
-  if (query.monitorId) {
-    sourceIds = (await loadMonitor(pool, actor, query.monitorId)).sourceIds;
-  }
-  const to = new Date();
-  const from = new Date(to.getTime() - (query.days ?? 14) * 86_400_000);
-  const items = await queryCommunityMatrix(pool, actor, {
-    sourceIds,
-    from,
-    to,
-    sort: query.sort ?? "heat",
-    limit: query.limit ?? 40,
-    visibility: contentVisibility(actor),
-  });
-  return { items };
-}
-
 export async function getCommunityDeepDive(
   pool: Pool,
   actor: Actor,
@@ -462,7 +433,7 @@ export async function getCommunityDeepDive(
   query: Static<typeof CommunityDeepDiveQuery> = {},
 ) {
   const days = query.days ?? 14;
-  const sourceIds = query.monitorId ? (await loadMonitor(pool, actor, query.monitorId)).sourceIds : undefined;
+  const sourceIds = query.monitorId ? (await loadMonitor(pool, actor, [query.monitorId]))[0].sourceIds : undefined;
   const visibility = contentVisibility(actor);
   const cleanSub = subreddit.replace(/^r\//i, "").toLowerCase();
   const to = new Date();
@@ -488,17 +459,23 @@ export async function getCommunityDeepDive(
       from,
       to,
       bucketSize: "1d",
+      platform: "reddit",
       subredditFilter: cleanSub,
       visibility,
     }),
   ]);
   const summary = matrix.find((m) => m.subreddit === cleanSub);
-  if (!summary && posts.totalCount === 0) fail(404, "Subreddit sample not found");
+  const commentCount = trend.reduce((sum, row) => sum + row.commentCount, 0);
+  if (!summary && posts.totalCount === 0 && !commentCount) fail(404, "Subreddit sample not found");
   return {
     subreddit: cleanSub,
-    summary: summary ?? {
-      subreddit: cleanSub, subscribers: null, postCount: 0, uniqueAuthors: 0,
-      avgScore: 0, avgComments: 0, avgDiscussionRatio: 0, p90Engagement: 0, totalScore: 0, totalComments: 0, latestPostAt: null,
+    summary: {
+      ...(summary ?? {
+        subreddit: cleanSub, subscribers: null, postCount: 0, uniqueAuthors: 0,
+        avgScore: 0, avgComments: 0, avgDiscussionRatio: 0, p90Engagement: 0, totalScore: 0, totalComments: 0, latestPostAt: null,
+      }),
+      commentCount,
+      totalCount: (summary?.postCount ?? 0) + commentCount,
     },
     trend,
     flairs: breakdowns.flairs,

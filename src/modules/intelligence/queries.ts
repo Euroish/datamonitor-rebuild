@@ -131,7 +131,6 @@ export async function queryScopedBucketStats(
     from: Date;
     to: Date;
     bucketSize: "6h" | "1d";
-    keywordFilter?: string;
     authorFilter?: string;
     platform?: ContentPlatform;
     subredditFilter?: string;
@@ -140,14 +139,12 @@ export async function queryScopedBucketStats(
 ): Promise<RawBucketStats[]> {
   if (input.sourceIds && !input.sourceIds.length) return [];
   const stepExpr = input.bucketSize === "6h"
-    ? "date_trunc('day', ts) + floor(extract(hour from ts)::int / 6) * interval '6 hours'"
-    : "date_trunc('day', ts)";
-  const kwPattern = input.keywordFilter ? `%${escapeLike(input.keywordFilter.toLowerCase())}%` : null;
+    ? "date_bin('6 hours', ts, '2000-01-01 00:00:00+00'::timestamptz)"
+    : "date_trunc('day', ts, 'UTC')";
   const values: unknown[] = [
     input.sourceIds ?? null,
     input.from.toISOString(),
     input.to.toISOString(),
-    kwPattern,
     input.authorFilter?.toLowerCase() ?? null,
     input.subredditFilter?.toLowerCase() ?? null,
     input.allowedSourceIds ?? null,
@@ -185,14 +182,11 @@ export async function queryScopedBucketStats(
     top_domains: Array<{ domain: string; count: number; totalEngagement: number }> | null;
   }>(
     `WITH scoped AS (
-       SELECT DISTINCT ON (c.id)
-         c.id,
+       SELECT
          c.kind,
-         c.source_id AS platform_id,
          s.code AS platform,
          COALESCE(c.created_at_source, c.first_seen_at) AS ts,
          c.author_handle,
-         c.community_name,
          c.external_domain,
          CASE WHEN c.kind = 'comment' AND c.metric_score > 0 THEN c.body_text END AS citation_text,
          c.intent_tag,
@@ -214,25 +208,21 @@ export async function queryScopedBucketStats(
          ap.followers_count
        FROM content c
        JOIN source s ON s.id = c.source_id
-       JOIN content_discovery d ON d.content_id = c.id
        LEFT JOIN content_author_profile ap ON ap.platform_id = c.source_id AND ap.author_handle = c.author_handle
-       WHERE ($1::uuid[] IS NULL OR d.collection_source_id = ANY($1))
-         AND ($7::uuid[] IS NULL OR d.collection_source_id = ANY($7))
-         AND c.availability = 'available'
+       WHERE c.availability = 'available'
          AND COALESCE(c.created_at_source, c.first_seen_at) >= $2
          AND COALESCE(c.created_at_source, c.first_seen_at) < $3
-         AND ($4::text IS NULL OR LOWER(COALESCE(c.title, '') || ' ' || COALESCE(c.body_text, '')) LIKE $4 ESCAPE '\\')
-         AND ($5::text IS NULL OR c.author_handle = $5)
-         AND ($6::text IS NULL OR c.community_name = $6)
-         AND ($8::text IS NULL OR s.code = $8)${visSql}
-       ORDER BY c.id
+         AND ($4::text IS NULL OR c.author_handle = $4)
+         AND ($5::text IS NULL OR c.community_name = $5)
+         AND ($7::text IS NULL OR s.code = $7)
+         AND EXISTS (
+           SELECT 1 FROM content_discovery d WHERE d.content_id=c.id
+             AND ($1::uuid[] IS NULL OR d.collection_source_id = ANY($1))
+             AND ($6::uuid[] IS NULL OR d.collection_source_id = ANY($6))${visSql}
+         )
      ),
      bucketed AS (
-       SELECT ${stepExpr} AS bucket_at,
-         CASE WHEN kind <> 'comment' AND raw_score IS NOT NULL
-           THEN ROW_NUMBER() OVER (PARTITION BY ${stepExpr}, platform, (kind <> 'comment' AND raw_score IS NOT NULL) ORDER BY raw_score DESC, id)
-         END AS score_rn,
-         *
+       SELECT ${stepExpr} AS bucket_at, *
        FROM scoped
      ),
      intents AS (
@@ -255,7 +245,7 @@ export async function queryScopedBucketStats(
          SELECT DISTINCT lower(regexp_replace(match[1], '^www\\.', '', 'i')) AS domain
          FROM regexp_matches(b.citation_text, 'https?://([a-z0-9][a-z0-9.-]*\\.[a-z]{2,63})(?![a-z0-9.@-])', 'gi') AS match
        ) link
-       WHERE link.domain !~ '(^|\\.)(reddit\\.com|redd\\.it|x\\.com|twitter\\.com|t\\.co)$'
+       WHERE b.citation_text IS NOT NULL AND link.domain !~ '(^|\\.)(reddit\\.com|redd\\.it|x\\.com|twitter\\.com|t\\.co)$'
      ),
      domains AS (
        SELECT bucket_at, platform, jsonb_agg(jsonb_build_object('domain', domain, 'count', cnt, 'totalEngagement', total_eng)
@@ -268,45 +258,45 @@ export async function queryScopedBucketStats(
        ) d
        WHERE rn <= 10
        GROUP BY 1, 2
+     ), totals AS (
+       SELECT
+         b.bucket_at,
+         b.platform,
+         COUNT(*) FILTER (WHERE b.kind <> 'comment')::int AS post_count,
+         COUNT(*) FILTER (WHERE b.kind = 'comment')::int AS comment_count,
+         COUNT(DISTINCT b.author_handle) FILTER (WHERE b.author_handle IS NOT NULL)::int AS unique_authors,
+         COALESCE(SUM(b.metric_score) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_score,
+         COALESCE(SUM(b.metric_comments) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_comments,
+         COALESCE(SUM(b.metric_views) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_views,
+         COALESCE(SUM(b.metric_likes) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_likes,
+         COALESCE(SUM(b.metric_reposts) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_reposts,
+         COALESCE(SUM(b.metric_bookmarks) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_bookmarks,
+         COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_score)::int AS score_sample_size,
+         COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_comments)::int AS comments_sample_size,
+         COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_views)::int AS views_sample_size,
+         COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_likes)::int AS likes_sample_size,
+         COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_engagement)::int AS engagement_sample_size,
+         AVG(
+           CASE
+             WHEN b.kind <> 'comment' AND COALESCE(NULLIF(b.metric_views, 0), NULLIF(b.followers_count, 0)) > 0
+             THEN (b.metric_likes + b.metric_score + 2.0 * b.metric_comments + 2.0 * b.metric_reposts + 3.0 * b.metric_bookmarks)
+                  / COALESCE(NULLIF(b.metric_views, 0), NULLIF(b.followers_count, 0))::float8
+           END
+         )::float8 AS avg_er,
+         COUNT(*) FILTER (WHERE b.kind <> 'comment' AND COALESCE(NULLIF(b.metric_views, 0), NULLIF(b.followers_count, 0)) > 0)::int AS er_sample_size,
+         PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY b.engagement_score) FILTER (WHERE b.kind <> 'comment')::float8 AS p90_eng,
+         PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY b.raw_score) FILTER (WHERE b.kind <> 'comment' AND b.raw_score IS NOT NULL)::float8 AS median_score,
+         PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY b.raw_score) FILTER (WHERE b.kind <> 'comment' AND b.raw_score IS NOT NULL)::float8 AS p90_score,
+         (SUM(b.raw_score) FILTER (WHERE b.kind <> 'comment')
+           - MAX(b.raw_score) FILTER (WHERE b.kind <> 'comment'))::float8 AS excluded_top1_score,
+         COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.is_repost)::int AS repost_count
+       FROM bucketed b
+       GROUP BY b.bucket_at, b.platform
      )
-     SELECT
-       b.bucket_at,
-       b.platform,
-       COUNT(*) FILTER (WHERE b.kind <> 'comment')::int AS post_count,
-       COUNT(*) FILTER (WHERE b.kind = 'comment')::int AS comment_count,
-       COUNT(DISTINCT b.author_handle) FILTER (WHERE b.author_handle IS NOT NULL)::int AS unique_authors,
-       COALESCE(SUM(b.metric_score) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_score,
-       COALESCE(SUM(b.metric_comments) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_comments,
-       COALESCE(SUM(b.metric_views) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_views,
-       COALESCE(SUM(b.metric_likes) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_likes,
-       COALESCE(SUM(b.metric_reposts) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_reposts,
-       COALESCE(SUM(b.metric_bookmarks) FILTER (WHERE b.kind <> 'comment'), 0)::text AS sum_bookmarks,
-       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_score)::int AS score_sample_size,
-       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_comments)::int AS comments_sample_size,
-       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_views)::int AS views_sample_size,
-       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_likes)::int AS likes_sample_size,
-       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.has_engagement)::int AS engagement_sample_size,
-       AVG(
-         CASE
-           WHEN b.kind <> 'comment' AND COALESCE(NULLIF(b.metric_views, 0), NULLIF(b.followers_count, 0)) > 0
-           THEN (b.metric_likes + b.metric_score + 2.0 * b.metric_comments + 2.0 * b.metric_reposts + 3.0 * b.metric_bookmarks)
-                / COALESCE(NULLIF(b.metric_views, 0), NULLIF(b.followers_count, 0))::float8
-         END
-       )::float8 AS avg_er,
-       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND COALESCE(NULLIF(b.metric_views, 0), NULLIF(b.followers_count, 0)) > 0)::int AS er_sample_size,
-       PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY b.engagement_score) FILTER (WHERE b.kind <> 'comment')::float8 AS p90_eng,
-       PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY b.raw_score) FILTER (WHERE b.kind <> 'comment' AND b.raw_score IS NOT NULL)::float8 AS median_score,
-       PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY b.raw_score) FILTER (WHERE b.kind <> 'comment' AND b.raw_score IS NOT NULL)::float8 AS p90_score,
-       CASE WHEN COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.raw_score IS NOT NULL) > 0
-         THEN COALESCE(SUM(b.raw_score) FILTER (WHERE b.kind <> 'comment' AND b.raw_score IS NOT NULL AND b.score_rn > 1), 0)::float8
-       END AS excluded_top1_score,
-       COUNT(*) FILTER (WHERE b.kind <> 'comment' AND b.is_repost)::int AS repost_count,
-       i.intent_counts,
-       dm.top_domains
-     FROM bucketed b
-     LEFT JOIN intents i ON i.bucket_at = b.bucket_at AND i.platform = b.platform
-     LEFT JOIN domains dm ON dm.bucket_at = b.bucket_at AND dm.platform = b.platform
-     GROUP BY b.bucket_at, b.platform, i.intent_counts, dm.top_domains
+     SELECT b.*, i.intent_counts, dm.top_domains
+     FROM totals b
+     LEFT JOIN intents i USING (bucket_at, platform)
+     LEFT JOIN domains dm USING (bucket_at, platform)
      ORDER BY b.bucket_at ASC, b.platform ASC`,
     values,
   );
@@ -340,6 +330,50 @@ export async function queryScopedBucketStats(
   }));
 }
 
+// Discovery attribution counts a post once per label; text attribution matches
+// literal substrings on the deduplicated post, including overlapping labels.
+export async function queryMonitorMentions(
+  db: Pool | PoolClient,
+  input: {
+    sourceIds: readonly string[];
+    allowedSourceIds: readonly string[] | null;
+    from: Date;
+    to: Date;
+    labels: string[];
+    monitorId?: string;
+    visibility: BatchMembership;
+  },
+) {
+  const values: unknown[] = [input.sourceIds, input.allowedSourceIds, input.from, input.to];
+  const visible = input.visibility.contains(v => `$${values.push(v)}`, "d.content_id");
+  const discovery = `d.collection_source_id=ANY($1::uuid[])
+    AND ($2::uuid[] IS NULL OR d.collection_source_id=ANY($2)) AND ${visible}`;
+  const posts = `c.availability='available' AND c.kind<>'comment'
+    AND COALESCE(c.created_at_source,c.first_seen_at)>=$3
+    AND COALESCE(c.created_at_source,c.first_seen_at)<$4`;
+  const engagement = `COALESCE(c.metric_score,0)::bigint + COALESCE(c.metric_likes,0)
+    + 2::bigint * COALESCE(c.metric_comments,0) + 2::bigint * COALESCE(c.metric_reposts,0)`;
+  const sql = input.monitorId
+    ? `WITH attributed AS (
+         SELECT DISTINCT ms.target_label AS label, d.content_id
+         FROM intel_monitor_source ms JOIN content_discovery d ON d.collection_source_id=ms.collection_source_id
+         WHERE ms.monitor_id=$${values.push(input.monitorId)} AND ms.target_label=ANY($${values.push(input.labels)}::text[])
+           AND ${discovery}
+       )
+       SELECT a.label, COUNT(*)::int AS mentions, SUM(${engagement})::float8 AS engagement
+       FROM attributed a JOIN content c ON c.id=a.content_id WHERE ${posts} GROUP BY a.label`
+    : `WITH posts AS MATERIALIZED (
+         SELECT LOWER(COALESCE(c.title,'') || ' ' || COALESCE(c.body_text,'')) AS body, ${engagement} AS engagement
+         FROM content c WHERE ${posts}
+           AND EXISTS (SELECT 1 FROM content_discovery d WHERE d.content_id=c.id AND ${discovery})
+       )
+       SELECT k.label, COUNT(*)::int AS mentions, SUM(p.engagement)::float8 AS engagement
+       FROM posts p JOIN unnest($${values.push(input.labels)}::text[], $${values.push(input.labels.map(l => l.toLowerCase()))}::text[])
+         AS k(label, term) ON strpos(p.body, k.term)>0 GROUP BY k.label`;
+  const { rows } = await db.query<{ label: string; mentions: number; engagement: number }>(sql, values);
+  return new Map(rows.map(row => [row.label, row]));
+}
+
 export async function queryScopedTextSamples(
   db: Pool | PoolClient,
   sourceIds: readonly string[],
@@ -354,15 +388,15 @@ export async function queryScopedTextSamples(
     ? ` AND ${visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
     : "";
   const { rows } = await db.query<{ title: string | null; clean_excerpt: string | null; hashtags: string[] }>(
-    `SELECT DISTINCT ON (c.id) c.title, c.clean_excerpt, c.hashtags
+    `SELECT c.title, c.clean_excerpt, c.hashtags
      FROM content c
-     JOIN content_discovery d ON d.content_id = c.id
-     WHERE d.collection_source_id = ANY($1::uuid[])
-       AND c.availability = 'available'
+     WHERE c.availability = 'available'
        AND c.kind <> 'comment'
        AND COALESCE(c.created_at_source, c.first_seen_at) >= $2
-       AND COALESCE(c.created_at_source, c.first_seen_at) < $3${visSql}
-     ORDER BY c.id, c.engagement_score DESC
+       AND COALESCE(c.created_at_source, c.first_seen_at) < $3
+       AND EXISTS (SELECT 1 FROM content_discovery d WHERE d.content_id=c.id
+         AND d.collection_source_id = ANY($1::uuid[])${visSql})
+     ORDER BY c.id
      LIMIT $4`,
     values,
   );
@@ -481,21 +515,16 @@ export async function queryMonitorPosts(
     ? ` AND ${input.visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
     : "";
   const { rows } = await db.query(
-    `WITH scoped AS (
-       SELECT DISTINCT ON (c.id)
-         c.*,
-         s.code AS platform,
-         ap.display_name AS author_display_name,
-         ap.avatar_url AS author_avatar_url,
-         COALESCE(ap.verified, FALSE) AS author_verified,
-         ap.followers_count AS author_followers_count
+    `WITH page AS (
+       SELECT c.id, s.code AS platform, COUNT(*) OVER()::int AS full_count
        FROM content c
        JOIN source s ON s.id = c.source_id
-       JOIN content_discovery d ON d.content_id = c.id
-       LEFT JOIN content_author_profile ap ON ap.platform_id = c.source_id AND ap.author_handle = c.author_handle
-       WHERE ($1::uuid[] IS NULL OR d.collection_source_id = ANY($1))
-         AND ($2::uuid[] IS NULL OR d.collection_source_id = ANY($2))
-         AND c.availability = 'available'
+       WHERE c.availability = 'available'
+         AND EXISTS (
+           SELECT 1 FROM content_discovery d WHERE d.content_id=c.id
+             AND ($1::uuid[] IS NULL OR d.collection_source_id = ANY($1))
+             AND ($2::uuid[] IS NULL OR d.collection_source_id = ANY($2))${visSql}
+         )
          AND c.kind <> 'comment'
          AND COALESCE(c.created_at_source, c.first_seen_at) >= $3
          AND COALESCE(c.created_at_source, c.first_seen_at) < $4
@@ -503,19 +532,20 @@ export async function queryMonitorPosts(
          AND ($6::text IS NULL OR c.intent_tag = $6)
          AND ($7::text IS NULL OR c.community_name = $7)
          AND ($8::text IS NULL OR c.author_handle = $8)
-         AND ($9::text IS NULL OR c.external_domain = $9)${visSql}
-       ORDER BY c.id
-     ),
-     page AS (
-       SELECT *, COUNT(*) OVER()::int AS full_count
-       FROM scoped c
+         AND ($9::text IS NULL OR c.external_domain = $9)
        ORDER BY ${orderSql}
        LIMIT $10 OFFSET $11
      )
-     SELECT p.*,
+     SELECT page.*, p.kind, p.external_id, p.title, p.clean_excerpt, p.permalink, p.url, p.created_at_source,
+       p.author_handle, p.community_name, p.platform_details, p.external_domain, p.intent_tag, p.hashtags,
+       p.has_media, p.primary_media_url, p.content_references, p.metric_score, p.metric_comments, p.metric_views,
+       p.metric_likes, p.metric_reposts, p.metric_bookmarks, p.upvote_ratio, p.engagement_score, p.discussion_ratio,
+       p.velocity_score, ap.display_name AS author_display_name, ap.avatar_url AS author_avatar_url,
+       COALESCE(ap.verified, FALSE) AS author_verified, ap.followers_count AS author_followers_count,
        COALESCE(rc.stored_comments, 0)::int AS stored_comment_count,
        COALESCE(rc.removed_comments, 0)::int AS removed_comment_count
-     FROM page p
+     FROM page JOIN content p ON p.id=page.id
+     LEFT JOIN content_author_profile ap ON ap.platform_id=p.source_id AND ap.author_handle=p.author_handle
      LEFT JOIN LATERAL (
        SELECT
          COUNT(DISTINCT cm.id) FILTER (WHERE cm.availability = 'available')::int AS stored_comments,
@@ -603,7 +633,7 @@ export async function queryAuthorDirectory(
 
   const { rows } = await db.query(
     `WITH visible_posts AS (
-       SELECT DISTINCT ON (c.id)
+       SELECT
          c.source_id AS platform_id,
          c.author_handle,
          c.community_name,
@@ -614,7 +644,6 @@ export async function queryAuthorDirectory(
          COALESCE(c.metric_reposts, 0) AS metric_reposts,
          COALESCE(c.metric_bookmarks, 0) AS metric_bookmarks
        FROM content c
-       JOIN content_discovery d ON d.content_id = c.id
        WHERE c.availability = 'available'
          AND c.kind <> 'comment'
          AND c.author_handle IS NOT NULL
@@ -622,9 +651,9 @@ export async function queryAuthorDirectory(
          AND ($7::timestamptz IS NULL OR COALESCE(c.created_at_source, c.first_seen_at) >= $7)
          AND ($8::timestamptz IS NULL OR COALESCE(c.created_at_source, c.first_seen_at) < $8)
          AND ($9::text IS NULL OR c.community_name=$9)
-         AND ($1::uuid[] IS NULL OR d.collection_source_id = ANY($1))
-         AND ($2::uuid[] IS NULL OR d.collection_source_id = ANY($2))${visSql}
-       ORDER BY c.id
+         AND EXISTS (SELECT 1 FROM content_discovery d WHERE d.content_id=c.id
+           AND ($1::uuid[] IS NULL OR d.collection_source_id = ANY($1))
+           AND ($2::uuid[] IS NULL OR d.collection_source_id = ANY($2))${visSql})
      ),
      agg AS (
        SELECT
@@ -717,7 +746,7 @@ export async function queryCommunityMatrix(
 
   const { rows } = await db.query(
     `WITH scoped AS (
-       SELECT DISTINCT ON (c.id)
+       SELECT
          c.community_name,
          c.author_handle,
          c.metric_score AS raw_score,
@@ -729,7 +758,6 @@ export async function queryCommunityMatrix(
          COALESCE(c.created_at_source, c.first_seen_at) AS ts
        FROM content c
        JOIN source s ON s.id = c.source_id
-       JOIN content_discovery d ON d.content_id = c.id
        WHERE s.code = 'reddit'
          AND c.availability = 'available'
          AND c.kind = 'post'
@@ -737,9 +765,9 @@ export async function queryCommunityMatrix(
          AND ($6::text IS NULL OR c.community_name=$6)
          AND COALESCE(c.created_at_source, c.first_seen_at) >= $3
          AND COALESCE(c.created_at_source, c.first_seen_at) < $4
-         AND ($1::uuid[] IS NULL OR d.collection_source_id = ANY($1))
-         AND ($2::uuid[] IS NULL OR d.collection_source_id = ANY($2))${visSql}
-       ORDER BY c.id
+         AND EXISTS (SELECT 1 FROM content_discovery d WHERE d.content_id=c.id
+           AND ($1::uuid[] IS NULL OR d.collection_source_id = ANY($1))
+           AND ($2::uuid[] IS NULL OR d.collection_source_id = ANY($2))${visSql})
      )
      SELECT
        community_name AS subreddit,
@@ -807,7 +835,7 @@ export async function queryCommunityBreakdowns(
     ? ` AND ${options.visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
     : "";
   const baseFilter = `
-    SELECT DISTINCT ON (c.id)
+    SELECT
       COALESCE(NULLIF(c.platform_details->>'flair', ''), 'Unflaired') AS flair,
       COALESCE(c.metric_score, 0) AS score,
       c.engagement_score,
@@ -815,34 +843,26 @@ export async function queryCommunityBreakdowns(
       EXTRACT(HOUR FROM COALESCE(c.created_at_source, c.first_seen_at) AT TIME ZONE 'UTC')::int AS hour
     FROM content c
     JOIN source s ON s.id = c.source_id
-    JOIN content_discovery d ON d.content_id = c.id
     WHERE s.code = 'reddit'
       AND c.availability = 'available'
       AND c.kind = 'post'
       AND c.community_name = $1
       AND COALESCE(c.created_at_source, c.first_seen_at) >= $2
       AND COALESCE(c.created_at_source, c.first_seen_at) < $3
-      AND ($4::uuid[] IS NULL OR d.collection_source_id = ANY($4))
-      AND ($5::uuid[] IS NULL OR d.collection_source_id = ANY($5))${visSql}
-    ORDER BY c.id
+      AND EXISTS (SELECT 1 FROM content_discovery d WHERE d.content_id=c.id
+        AND ($4::uuid[] IS NULL OR d.collection_source_id = ANY($4))
+        AND ($5::uuid[] IS NULL OR d.collection_source_id = ANY($5))${visSql})
   `;
-  const [flairRes, heatRes] = await Promise.all([
-    db.query<{ flair: string; count: number; avg_score: number }>(
-      `WITH posts AS (${baseFilter})
-       SELECT flair, COUNT(*)::int AS count, ROUND(AVG(score)::numeric, 1)::float8 AS avg_score
-       FROM posts GROUP BY flair ORDER BY count DESC, avg_score DESC LIMIT 12`,
-      values,
-    ),
-    db.query<{ dow: number; hour: number; count: number; avg_eng: number }>(
-      `WITH posts AS (${baseFilter})
-       SELECT dow, hour, COUNT(*)::int AS count, ROUND(AVG(engagement_score)::numeric, 2)::float8 AS avg_eng
-       FROM posts GROUP BY dow, hour ORDER BY dow, hour`,
-      values,
-    ),
-  ]);
-  return {
-    flairs: flairRes.rows.map((r) => ({ flair: r.flair, count: r.count, avgScore: Number(r.avg_score) })),
-    postingHeatmap: heatRes.rows.map((r) => ({ dow: r.dow, hour: r.hour, count: r.count, avgEngagement: Number(r.avg_eng) })),
-  };
+  const { rows: [result] } = await db.query(
+    `WITH posts AS MATERIALIZED (${baseFilter})
+     SELECT (SELECT json_agg(f ORDER BY f.count DESC, f."avgScore" DESC, f.flair) FROM (
+       SELECT flair, COUNT(*)::int AS count, ROUND(AVG(score)::numeric, 1)::float8 AS "avgScore"
+       FROM posts GROUP BY flair ORDER BY count DESC, "avgScore" DESC, flair LIMIT 12
+     ) f) AS flairs,
+     (SELECT json_agg(h ORDER BY h.dow, h.hour) FROM (
+       SELECT dow, hour, COUNT(*)::int AS count, ROUND(AVG(engagement_score)::numeric, 2)::float8 AS "avgEngagement"
+       FROM posts GROUP BY dow, hour
+     ) h) AS heatmap`, values,
+  );
+  return { flairs: result.flairs ?? [], postingHeatmap: result.heatmap ?? [] };
 }
-

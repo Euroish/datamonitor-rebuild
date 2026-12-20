@@ -49,8 +49,11 @@ export async function intelligenceRoutes(
     schema:{querystring:Type.Object({window:Type.Optional(Type.Union([Type.Literal('7d'),Type.Literal('30d'),Type.Literal('90d')]))},{additionalProperties:false})},
   },async request=>{
     const days=Number((request.query.window??'30d').slice(0,-1));
-    const states=await communityCollectionStates(pool,request.actor!,BASELINE30);
-    return {...await readPrecomputedOverview(pool,request.actor!,'baseline30','baseline30',days),
+    const [states, overview] = await Promise.all([
+      communityCollectionStates(pool, request.actor!, BASELINE30),
+      readPrecomputedOverview(pool, request.actor!, 'baseline30', 'baseline30', days),
+    ]);
+    return {...overview,
       communities:BASELINE30.map(subreddit=>({subreddit,collectionState:states.get(subreddit)??'historical'}))};
   });
   api.post('/v1/intelligence/communities/:subreddit/monitor',{
@@ -123,12 +126,21 @@ export async function intelligenceRoutes(
     (request) => getTrackedAuthorProfile(pool, request.actor!, request.params.platform, request.params.handle, request.query));
   api.get("/v1/intelligence/communities",
     { config: {auth:{access:'public_read',machineScope:'read'}}, schema: { querystring: CommunityListQuery } },
-    (request) => {
-      const range=communityDirectoryWindow(request.query);
-      return request.actor!.userId==='00000000-0000-0000-0000-000000000000'
-        ? readOpenCommunities(pool,{...request.query,...(request.query.summary?{range}: {})})
-        : readCommunityDirectory(pool,request.actor!,request.query.summary ? request.query
-          : {...request.query,days:Number((request.query.window??'30d').slice(0,-1))});
+    async (request) => {
+      const { query, actor } = request;
+      if (actor!.userId === '00000000-0000-0000-0000-000000000000') {
+        const range = communityDirectoryWindow(query);
+        return readOpenCommunities(pool, { ...query, ...(query.summary ? { range } : {}) });
+      }
+      if (!query.summary) return readCommunityDirectory(pool, actor!, {
+        ...query, days: Number((query.window ?? '30d').slice(0, -1)),
+      });
+      const directory = await readCommunityDirectory(pool, actor!, { ...query, summary: true });
+      // Inventory counts are distinct readable records, not the platform's reported reply count.
+      for (const { summary } of directory.items) {
+        Object.assign(summary, { totalCount: summary.postCount + summary.commentCount });
+      }
+      return directory;
     });
   api.get("/v1/intelligence/communities/:subreddit",
     { config: {auth:{access:'public_read',machineScope:'read'}}, schema: { params: CommunityParams, querystring: CommunityDeepDiveQuery } },

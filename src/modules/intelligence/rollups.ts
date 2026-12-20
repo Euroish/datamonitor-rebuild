@@ -151,34 +151,43 @@ export async function refreshMonitorRollups(pool: Pool, monitorId: string, lookb
     h6From.setUTCHours(0, 0, 0, 0);
     const dailyBuckets = await queryScopedBucketStats(client, { sourceIds, from, to, bucketSize: "1d", visibility });
     const h6Buckets = await queryScopedBucketStats(client, { sourceIds, from: h6From, to, bucketSize: "6h", visibility });
-    const termRows = async (bucketSize: "1d" | "6h", start: Date) => {
-      const values: unknown[] = [sourceIds, start, to];
-      const visible = visibility.contains(value => `$${values.push(value)}`, "d.content_id");
-      const bucket = bucketSize === "1d" ? "date_trunc('day',COALESCE(c.created_at_source,c.first_seen_at),'UTC')"
-        : "date_bin('6 hours',COALESCE(c.created_at_source,c.first_seen_at),'2000-01-01'::timestamptz)";
-      const { rows } = await client.query<{ bucket: Date; platform: string; title: string | null; excerpt: string | null; hashtags: string[] }>(
-        `WITH ranked AS (
-          SELECT ${bucket} AS bucket,p.code AS platform,c.title,LEFT(c.body_text,4000) AS excerpt,c.hashtags,
-            ROW_NUMBER() OVER(PARTITION BY ${bucket},p.code ORDER BY md5(c.id::text)) AS rank
-          FROM content c JOIN source p ON p.id=c.source_id
-          WHERE c.availability='available' AND COALESCE(c.created_at_source,c.first_seen_at)>=$2
-            AND COALESCE(c.created_at_source,c.first_seen_at)<$3 AND EXISTS(
-              SELECT 1 FROM content_discovery d WHERE d.content_id=c.id AND d.collection_source_id=ANY($1::uuid[]) AND ${visible}))
-         SELECT * FROM ranked WHERE rank<=200`, values);
-      const grouped = new Map<string, typeof rows>();
-      for (const row of rows) {
-        const key = row.bucket.toISOString() + ":" + row.platform;
-        const list = grouped.get(key) ?? []; list.push(row); grouped.set(key, list);
-      }
-      return new Map([...grouped].map(([key, docs]) => [key, extractCooccurringTerms(docs, targets.map(t => t.target_value),15)]));
-    };
-    const dailyTerms = await termRows("1d", from);
-    const h6Terms = await termRows("6h", h6From);
+    // Rank narrow ids once per resolution. Fetch body text only for the bounded sample.
+    const values: unknown[] = [sourceIds, from, to, h6From];
+    const visible = visibility.contains(value => `$${values.push(value)}`, "d.content_id");
+    const { rows: samples } = await client.query<{
+      size: string; bucket: Date; platform: string; title: string | null; excerpt: string | null; hashtags: string[];
+    }>(
+      `WITH eligible AS MATERIALIZED (
+         SELECT c.id, p.code AS platform, COALESCE(c.created_at_source,c.first_seen_at) AS ts, md5(c.id::text) AS sample_key
+         FROM content c JOIN source p ON p.id=c.source_id
+         WHERE c.availability='available' AND COALESCE(c.created_at_source,c.first_seen_at)>=$2
+           AND COALESCE(c.created_at_source,c.first_seen_at)<$3 AND EXISTS(
+             SELECT 1 FROM content_discovery d WHERE d.content_id=c.id AND d.collection_source_id=ANY($1::uuid[]) AND ${visible})
+       ), ranked AS (
+         SELECT id, platform, size, bucket,
+           ROW_NUMBER() OVER(PARTITION BY size,bucket,platform ORDER BY sample_key) AS rank
+         FROM eligible CROSS JOIN LATERAL (VALUES
+           ('1d', date_trunc('day',ts,'UTC')),
+           ('6h', date_bin('6 hours',ts,'2000-01-01'::timestamptz))
+         ) bins(size,bucket) WHERE size='1d' OR ts>=$4
+       )
+       SELECT r.size,r.bucket,r.platform,c.title,LEFT(c.body_text,4000) AS excerpt,c.hashtags
+       FROM ranked r JOIN content c ON c.id=r.id WHERE r.rank<=200
+       ORDER BY r.size,r.bucket,r.platform,r.rank`, values);
+    const grouped = new Map<string, typeof samples>();
+    for (const row of samples) {
+      const key = [row.size, row.bucket.toISOString(), row.platform].join(":");
+      const list = grouped.get(key) ?? [];
+      list.push(row);
+      grouped.set(key, list);
+    }
+    const excludedTerms = targets.map(t => t.target_value);
+    const terms = new Map([...grouped].map(([key, docs]) => [key, extractCooccurringTerms(docs, excludedTerms, 15)]));
     const rows: UpsertBucketRow[] = [
       ...dailyBuckets.map((stats) => ({ bucketAt: stats.bucketAt, bucketSize: "1d" as const,
-        scopeKind: "monitor" as const, scopeId: monitorId, platform: stats.platform, stats, topTerms: dailyTerms.get(stats.bucketAt + ":" + stats.platform) ?? [] })),
+        scopeKind: "monitor" as const, scopeId: monitorId, platform: stats.platform, stats, topTerms: terms.get("1d:" + stats.bucketAt + ":" + stats.platform) ?? [] })),
       ...h6Buckets.map((stats) => ({ bucketAt: stats.bucketAt, bucketSize: "6h" as const,
-        scopeKind: "monitor" as const, scopeId: monitorId, platform: stats.platform, stats, topTerms: h6Terms.get(stats.bucketAt + ":" + stats.platform) ?? [] })),
+        scopeKind: "monitor" as const, scopeId: monitorId, platform: stats.platform, stats, topTerms: terms.get("6h:" + stats.bucketAt + ":" + stats.platform) ?? [] })),
     ];
     await client.query("COMMIT");
     inTransaction = false;
@@ -246,7 +255,10 @@ export async function completedRollupBuckets(
     top_domains: Array<{ domain: string; count: number; totalEngagement: number }>;
     summary_json: { medianScore?: number | null; p90Score?: number | null; excludedTop1Score?: number | null; repostCount?: number } | null;
   }>(
-    `SELECT * FROM intel_rollup_bucket WHERE scope_kind='monitor' AND scope_id=$1 AND bucket_size=$2
+    `SELECT bucket_at, platform, post_count, comment_count, unique_authors, sum_score, sum_comments,
+      sum_views, sum_likes, sum_reposts, sum_bookmarks, score_sample_size, comments_sample_size, views_sample_size,
+      likes_sample_size, engagement_sample_size, engagement_rate_sample_size, avg_engagement_rate, p90_engagement,
+      intent_counts, top_domains, summary_json FROM intel_rollup_bucket WHERE scope_kind='monitor' AND scope_id=$1 AND bucket_size=$2
       AND bucket_at >= $3 AND bucket_at < $4 ORDER BY bucket_at, platform`,
     [monitorId, bucketSize, new Date(startMs), new Date(endMs)],
   );

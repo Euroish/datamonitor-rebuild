@@ -213,7 +213,7 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
       SELECT id,title,flair,metric_score AS "metricScore",metric_comments AS "metricComments",ts AS "eventAt",metrics_updated_at AS "metricsUpdatedAt"
       FROM posts ORDER BY metric_score DESC NULLS LAST, metric_comments DESC NULLS LAST, ts DESC, id LIMIT 30
     )
-    SELECT (jsonb_build_object('postCount',count(*),'uniqueAuthors',count(DISTINCT author_handle),
+    SELECT (jsonb_build_object('postCount',count(*),'totalCount',(SELECT count(*) FROM current_items),'uniqueAuthors',count(DISTINCT author_handle),
       'subscribers',max(members),'totalComments',sum(metric_comments),'reportedPosts',count(metric_comments),
       'commentCount',(SELECT count(*) FROM current_items WHERE kind='comment'),
       'postsWithReplies',(SELECT count(*) FROM threads),
@@ -277,7 +277,7 @@ export async function communityReport(pool: Pool, actor: Actor, subreddit: strin
     FROM posts`, scope.values);
   const { titles, trend: buckets, ...overview } = report;
   if (query.monitorId) {
-    const { sourceIds } = await loadMonitor(pool, actor, query.monitorId);
+    const [{ sourceIds }] = await loadMonitor(pool, actor, [query.monitorId]);
     const monScope = compileContentFilter(actor, { kinds: ['post'], availableOnly: true, timeBasis }, sourceIds, {}, false, visibility);
     const monFrom = `$${monScope.values.push(range.from)}::timestamptz`;
     const monTo = `$${monScope.values.push(range.to)}::timestamptz`;

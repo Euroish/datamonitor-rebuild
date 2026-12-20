@@ -697,7 +697,7 @@ async function lockTaskSource(client: PoolClient, actor: Actor, source: Research
 
 async function authorizeTaskSource(db: Pool | PoolClient, actor: Actor, source: ResearchSampleSource) {
   if (typeof source === "string") return (await loadProjectAccess(db, actor, source)).revision;
-  if ("monitorId" in source) return (await loadMonitor(db, actor, source.monitorId)).monitor.revision;
+  if ("monitorId" in source) return (await loadMonitor(db, actor, [source.monitorId]))[0].monitor.revision;
   if (source.adhocOwnerId !== actor.userId) fail(404, "Research scope not found");
   return 1;
 }

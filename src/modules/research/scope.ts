@@ -46,7 +46,7 @@ export async function resolveAnalyticsScopeAccess(db: Pool | PoolClient, actor: 
     }
   }
   if (scope.monitorIds) {
-    const monitors = await Promise.all(scope.monitorIds.map(id => loadMonitor(db, actor, id)));
+    const monitors = await loadMonitor(db, actor, scope.monitorIds);
     const union = new Set(monitors.flatMap(m => m.sourceIds));
     if(monitors.every(m=>m.monitor.config.bindingMode==='bind_existing')){
       const communities=[...new Set(monitors.flatMap(m=>m.monitor.config.subreddits??[]))];
@@ -365,7 +365,7 @@ export async function resolveMonitorResearchContext(
   if (input.sourceIds !== undefined && input.targetKeys !== undefined) {
     fail(422, "Select either sourceIds or targetKeys, not both");
   }
-  const { monitor, sourceIds } = await loadMonitor(db, actor, monitorId);
+  const [{ monitor, sourceIds }] = await loadMonitor(db, actor, [monitorId]);
   validateResearchWindow(input);
   const sources = await listSourcesByIds(db, sourceIds);
   const targetGroups = buildTargetGroups(sources, []);

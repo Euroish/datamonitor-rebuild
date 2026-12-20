@@ -135,13 +135,11 @@ async function selectMonitor(db: Pool | PoolClient, actor: Actor, id: string, lo
   return row;
 }
 
-async function loadMonitorsReadEnrichment(
+async function monitorReadVersions(
   db: Pool | PoolClient,
   actor: Actor,
   monitorIds: readonly string[],
-): Promise<Map<string, MonitorReadEnrichment & { currentDataVersion: string }>> {
-  const out = new Map<string, MonitorReadEnrichment & { currentDataVersion: string }>();
-  if (!monitorIds.length) return out;
+) {
   const { rows: metaRows } = await db.query<{
     id: string;
     revision: number;
@@ -163,6 +161,18 @@ async function loadMonitorsReadEnrichment(
      WHERE m.id=ANY($1::uuid[])`,
     [monitorIds, actor.userId],
   );
+  return metaRows.map(mr => ({
+    ...mr,
+    currentDataVersion: createHash("sha256")
+      .update(JSON.stringify([actor.userId, actor.allowedSourceIds, Number(mr.revision), mr.acl_revision, mr.scope_revision, mr.sources_meta]))
+      .digest("hex"),
+  }));
+}
+
+async function loadMonitorsReadEnrichment(db: Pool | PoolClient, actor: Actor, monitorIds: readonly string[]) {
+  const out = new Map<string, MonitorReadEnrichment>();
+  if (!monitorIds.length) return out;
+  const metaRows = await monitorReadVersions(db, actor, monitorIds);
   const visibility = contentVisibility(actor);
   const values: unknown[] = [monitorIds, actor.userId, actor.allowedSourceIds];
   const visSql = ` AND ${visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`;
@@ -179,7 +189,7 @@ async function loadMonitorsReadEnrichment(
          ms.monitor_id, c.id, c.kind, c.first_seen_at, c.metrics_updated_at,
          COALESCE(c.created_at_source, c.first_seen_at) AS ts,
          rs.last_read_at,
-         (rs.last_read_at IS NOT NULL AND EXISTS (
+         (rs.last_read_at IS NOT NULL AND c.first_seen_at <= rs.last_read_at AND EXISTS (
            SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id
            WHERE cbi.content_id=c.id AND cb.collection_source_id=ms.collection_source_id
              AND cb.discarded_at IS NULL AND cb.created_at > rs.last_read_at
@@ -194,7 +204,6 @@ async function loadMonitorsReadEnrichment(
          AND (
            COALESCE(c.created_at_source, c.first_seen_at) >= date_trunc('day', now() AT TIME ZONE 'UTC') - interval '13 days'
            OR (rs.last_read_at IS NOT NULL AND (c.first_seen_at > rs.last_read_at OR c.metrics_updated_at > rs.last_read_at))
-           OR rs.last_read_at IS NULL
          )${visSql}
        ORDER BY ms.monitor_id, c.id
      ),
@@ -227,15 +236,12 @@ async function loadMonitorsReadEnrichment(
   );
   const deltaMap = new Map(deltaRows.map((d) => [d.monitor_id, d]));
   for (const mr of metaRows) {
-    const currentDataVersion = createHash("sha256")
-      .update(JSON.stringify([actor.userId, actor.allowedSourceIds, Number(mr.revision), mr.acl_revision, mr.scope_revision, mr.sources_meta]))
-      .digest("hex");
+    const { currentDataVersion } = mr;
     const d = deltaMap.get(mr.id);
     const sameVersion = Boolean(mr.last_read_data_version && mr.last_read_data_version === currentDataVersion);
     const cur7d = d?.cur_7d_posts ?? 0;
     const prev7d = d?.prev_7d_posts ?? 0;
     out.set(mr.id, {
-      currentDataVersion,
       lastReadAt: mr.last_read_at instanceof Date ? mr.last_read_at.toISOString() : null,
       lastReadDataVersion: mr.last_read_data_version ?? null,
       unreadDelta: {
@@ -256,8 +262,7 @@ export async function markMonitorRead(
   body: Static<typeof MonitorReadBody> = {},
 ): Promise<{ monitor: IntelMonitorDto }> {
   await selectMonitor(pool, actor, id);
-  const enrichMap = await loadMonitorsReadEnrichment(pool, actor, [id]);
-  const dataVersion = body.dataVersion ?? enrichMap.get(id)?.currentDataVersion ?? null;
+  const dataVersion = body.dataVersion ?? (await monitorReadVersions(pool, actor, [id]))[0]?.currentDataVersion ?? null;
   await pool.query(
     `INSERT INTO intel_monitor_read_state (user_id, monitor_id, last_read_at, last_read_data_version)
      VALUES ($1, $2, COALESCE($3::timestamptz, now()), $4)
@@ -270,69 +275,76 @@ export async function markMonitorRead(
   return { monitor: loaded.monitor };
 }
 
+const monitorSummarySql = `SELECT m.id, m.kind, m.name, m.config, m.schedule_interval_hours, m.enabled,
+    m.project_id, m.paused_reason, m.last_dispatched_at, m.next_due_at, m.revision, m.created_at, m.updated_at,
+    CASE WHEN u.role IN ('owner','admin') THEN NULL ELSE m.daily_item_budget END AS effective_daily_item_budget,
+    stats.*
+  FROM intel_monitor m LEFT JOIN app_user u ON u.id=m.owner_user_id
+  CROSS JOIN LATERAL (
+    SELECT COALESCE(array_agg(cs.id ORDER BY cs.id), '{}') AS source_ids,
+      MAX(cs.last_success_at) AS last_success_at,
+      COUNT(*) FILTER (WHERE cs.state='active')::int AS active_sources,
+      COUNT(*) FILTER (WHERE cs.health->>'lastStatus'='failed')::int AS failed_sources
+    FROM intel_monitor_source ms JOIN collection_source cs ON cs.id=ms.collection_source_id
+    WHERE ms.monitor_id=m.id
+  ) stats`;
+
 export async function listMonitors(pool: Pool, actor: Actor, kind?: string): Promise<IntelMonitorDto[]> {
   const { rows } = await pool.query(
-    `SELECT m.*, CASE WHEN u.role IN ('owner','admin') THEN NULL ELSE m.daily_item_budget END AS effective_daily_item_budget,
-       COALESCE(ARRAY(SELECT ms.collection_source_id FROM intel_monitor_source ms WHERE ms.monitor_id=m.id ORDER BY ms.collection_source_id), '{}') AS source_ids,
-       (SELECT COUNT(*)::int FROM intel_monitor_target mt WHERE mt.monitor_id=m.id) AS target_count
-     FROM intel_monitor m LEFT JOIN app_user u ON u.id=m.owner_user_id
-     WHERE ($1::text IS NULL OR m.kind=$1) AND ${monitorAccess}
-     ORDER BY m.updated_at DESC, m.id DESC`,
+    `SELECT summary.*, (SELECT COUNT(*)::int FROM intel_monitor_target mt WHERE mt.monitor_id=summary.id) AS target_count
+     FROM (${monitorSummarySql} WHERE ($1::text IS NULL OR m.kind=$1) AND ${monitorAccess}) summary
+     ORDER BY summary.updated_at DESC, summary.id DESC`,
     [kind ?? null, ...monitorAccessParameters(actor)],
   );
-  const allSrcIds = [...new Set(rows.flatMap((r) => r.source_ids as string[]))];
-  const [sources, readMap] = await Promise.all([
-    listSourcesByIds(pool, allSrcIds),
-    loadMonitorsReadEnrichment(pool, actor, rows.map((r) => String(r.id))),
-  ]);
-  const srcMap = new Map(sources.map((s) => [s.id, s]));
-
-  return rows.map((r) => {
-    const srcIds = (r.source_ids as string[]) ?? [];
-    const lastDates = srcIds
-      .map((id) => srcMap.get(id)?.lastSuccessAt)
-      .filter((v): v is string => Boolean(v))
-      .sort();
-    return mapMonitorRow(
-      r,
-      srcIds.length,
-      r.target_count ?? 0,
-      lastDates.length ? lastDates[lastDates.length - 1] : null,
-      readMap.get(String(r.id)),
-    );
-  });
+  const readMap = await loadMonitorsReadEnrichment(pool, actor, rows.map(r => r.id));
+  return rows.map(r => mapMonitorRow(r, r.source_ids.length, r.target_count,
+    r.last_success_at?.toISOString() ?? null, readMap.get(r.id)));
 }
 
-export async function loadMonitor(db: Pool | PoolClient, actor: Actor, id: string): Promise<MonitorWithSources> {
+export async function loadMonitorOverview(db: Pool | PoolClient, actor: Actor, id: string) {
   const { rows: [row] } = await db.query(
-    `SELECT m.*, CASE WHEN u.role IN ('owner','admin') THEN NULL ELSE m.daily_item_budget END AS effective_daily_item_budget,
-       ARRAY(SELECT ms.collection_source_id FROM intel_monitor_source ms
-         WHERE ms.monitor_id=m.id ORDER BY ms.collection_source_id) AS source_ids,
-       COALESCE((SELECT jsonb_agg(jsonb_build_object('targetKind', mt.target_kind, 'targetValue', mt.target_value,
+    `SELECT summary.*, COALESCE((SELECT jsonb_agg(jsonb_build_object('targetKind', mt.target_kind, 'targetValue', mt.target_value,
          'platform', mt.platform) ORDER BY mt.target_kind, mt.platform, mt.target_value)
-         FROM intel_monitor_target mt WHERE mt.monitor_id=m.id), '[]') AS targets
-     FROM intel_monitor m LEFT JOIN app_user u ON u.id=m.owner_user_id WHERE m.id=$1 AND ${monitorAccess}`,
+         FROM intel_monitor_target mt WHERE mt.monitor_id=summary.id), '[]') AS targets
+     FROM (${monitorSummarySql} WHERE m.id=$1 AND ${monitorAccess}) summary`,
     [id, ...monitorAccessParameters(actor)],
   );
   if (!row) fail(404, "Monitor not found");
   const sourceIds: string[] = row.source_ids;
   const targets: MonitorWithSources["targets"] = row.targets;
-  const [sources, readMap] = await Promise.all([
-    listSourcesByIds(db, sourceIds),
-    loadMonitorsReadEnrichment(db, actor, [String(row.id)]),
-  ]);
-  const lastDates = sources.map((s) => s.lastSuccessAt).filter((v): v is string => Boolean(v)).sort();
+  const readMap = await loadMonitorsReadEnrichment(db, actor, [row.id]);
   return {
-    monitor: mapMonitorRow(
-      row,
-      sourceIds.length,
-      targets.length,
-      lastDates.length ? lastDates[lastDates.length - 1] : null,
-      readMap.get(String(row.id)),
-    ),
+    monitor: mapMonitorRow(row, sourceIds.length, targets.length, row.last_success_at?.toISOString() ?? null, readMap.get(row.id)),
     sourceIds,
     targets,
+    coverage: { activeSources: Number(row.active_sources), totalSources: sourceIds.length, failedSources: Number(row.failed_sources) },
   };
+}
+
+type MonitorScope = { monitor: Pick<IntelMonitorDto, "id" | "config" | "revision" | "dailyItemBudget">; sourceIds: string[] };
+
+// Array callers need only the authorized scope, never a read-state scan or target payload.
+export function loadMonitor(db: Pool | PoolClient, actor: Actor, ids: readonly string[]): Promise<MonitorScope[]>;
+export function loadMonitor(db: Pool | PoolClient, actor: Actor, id: string): Promise<MonitorWithSources>;
+export async function loadMonitor(db: Pool | PoolClient, actor: Actor, id: string | readonly string[]) {
+  if (typeof id === "string") {
+    const { monitor, sourceIds, targets } = await loadMonitorOverview(db, actor, id);
+    return { monitor, sourceIds, targets };
+  }
+  const { rows } = await db.query(
+    `SELECT m.id, m.config, m.revision, CASE WHEN u.role IN ('owner','admin') THEN NULL ELSE m.daily_item_budget END AS budget,
+       ARRAY(SELECT ms.collection_source_id FROM intel_monitor_source ms
+         WHERE ms.monitor_id=m.id ORDER BY ms.collection_source_id) AS source_ids
+     FROM intel_monitor m LEFT JOIN app_user u ON u.id=m.owner_user_id
+     WHERE m.id=ANY($1::uuid[]) AND ${monitorAccess}`,
+    [id, ...monitorAccessParameters(actor)],
+  );
+  const byId = new Map(rows.map(r => [r.id, r]));
+  return id.map(key => {
+    const row = byId.get(key.toLowerCase());
+    if (!row) fail(404, "Monitor not found");
+    return { monitor: { id: row.id, config: row.config, revision: Number(row.revision), dailyItemBudget: row.budget }, sourceIds: row.source_ids };
+  });
 }
 
 async function assertMonitorSchedulePolicy(
@@ -703,8 +715,8 @@ export async function estimateMonitorRun(
   body: Static<typeof MonitorCollectBody>,
   providers: ContentProvider[],
 ) {
-  const [{ monitor, sourceIds }, monitorUsedToday] = await Promise.all([
-    loadMonitor(pool, actor, id),
+  const [[{ monitor, sourceIds }], monitorUsedToday] = await Promise.all([
+    loadMonitor(pool, actor, [id]),
     readMonitorResourcesUsedToday(pool, id),
   ]);
   return estimateMonitorCollection(pool, {
@@ -727,8 +739,8 @@ export async function triggerMonitorCollect(
   idempotencyKey: string,
   body: Static<typeof MonitorCollectBody>,
 ) {
-  const [{ monitor, sourceIds }, initialUsedToday] = await Promise.all([
-    loadMonitor(pool, actor, id),
+  const [[{ monitor, sourceIds }], initialUsedToday] = await Promise.all([
+    loadMonitor(pool, actor, [id]),
     readMonitorResourcesUsedToday(pool, id),
   ]);
   if (!sourceIds.length) fail(422, "Monitor has no linked collection sources");
