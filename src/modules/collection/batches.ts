@@ -345,12 +345,23 @@ export function contentVisibility(
         : "";
       // Discard removes an asset, not its privacy provenance. Only an active
       // shared/owned membership may override another private membership.
-      if (options?.publicOnly) {
-        return `((NOT EXISTS (SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id WHERE cbi.content_id=${column}${sourceMatch} AND cb.visibility='private') OR EXISTS (SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id WHERE cbi.content_id=${column}${sourceMatch} AND cb.discarded_at IS NULL AND cb.visibility='shared'))${publicBoundary})`;
-      }
-      if (actor && actor.role !== "viewer") return "TRUE";
-      const userId = bind(actor?.userId ?? null);
-      return `((NOT EXISTS (SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id WHERE cbi.content_id=${column}${sourceMatch} AND cb.visibility='private' AND cb.created_by_user_id IS DISTINCT FROM ${userId}::uuid) OR EXISTS (SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id WHERE cbi.content_id=${column}${sourceMatch} AND cb.discarded_at IS NULL AND (cb.visibility='shared' OR cb.created_by_user_id=${userId}::uuid)))${publicBoundary})`;
+      if (!options?.publicOnly && actor && actor.role !== "viewer") return "TRUE";
+      const userId = options?.publicOnly ? null : bind(actor?.userId ?? null);
+      // Express the veto as an anti-join: only private memberships need an
+      // override lookup. Match the same discovery when the caller supplied one.
+      return `(NOT EXISTS (
+        SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id
+        WHERE cbi.content_id=${column}${sourceMatch} AND cb.visibility='private'
+          ${userId ? `AND cb.created_by_user_id IS DISTINCT FROM ${userId}::uuid` : ""}
+          AND NOT EXISTS (
+            SELECT 1 FROM collection_batch_item shared_item
+            JOIN collection_batch shared_batch ON shared_batch.id=shared_item.batch_id
+            WHERE shared_item.content_id=cbi.content_id
+              ${sourceMatch ? "AND shared_batch.collection_source_id=cb.collection_source_id" : ""}
+              AND shared_batch.discarded_at IS NULL
+              AND (shared_batch.visibility='shared'${userId ? ` OR shared_batch.created_by_user_id=${userId}::uuid` : ""})
+          )
+      )${publicBoundary})`;
     },
   };
 }

@@ -65,9 +65,7 @@ async function applySourcePatch(
   body: Static<typeof PatchSourceBody>,
   providers: ContentProvider[],
 ) {
-  assertSource(actor, sourceId);
-  const source = (await client.query("SELECT * FROM collection_source WHERE id=$1 FOR UPDATE", [sourceId])).rows[0];
-  if (!source) fail(404, "Source not found");
+  const source = await lockSource(client, actor, sourceId, false);
   if (source.revision !== body.revision) fail(409, "Source changed; reload before saving");
   if (["arctic_shift", "twitterapi_io"].includes(source.primary_provider)) {
     fail(409, "Retired provider cannot be reactivated");
@@ -464,7 +462,7 @@ export async function collectionRoutes(
         if (source.delivery_mode !== "push") fail(409, "Ingest requires a push source");
         const key = request.headers["idempotency-key"];
         const previous = (
-          await client.query("SELECT * FROM source_collection_job WHERE collection_source_id=$1 AND ingest_key=$2 FOR UPDATE", [
+          await client.query("SELECT payload_hash,result_summary FROM source_collection_job WHERE collection_source_id=$1 AND ingest_key=$2 FOR UPDATE", [
             source.id, key,
           ])
         ).rows[0];

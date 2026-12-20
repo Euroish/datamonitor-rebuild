@@ -48,18 +48,16 @@ export async function compileAnalyticsScope(db: Pool | PoolClient, actor: Actor,
   if ((feature?.sentiment || feature?.intents) && !options.prepareFeatures) {
     const version = `$${compiled.values.push(feature.classificationVersion)}`;
     const valid = `f.method_version=${version} AND f.projection_sha256=${textFeatureProjectionSql}`;
-    if (!options.prepareFeatures) {
-      if(options.checkFeatureCoverage!==false){
+    if (options.checkFeatureCoverage !== false) {
       const { rows: [coverage] } = await db.query<{ missing: number }>(`${baseCte}
         SELECT COUNT(*)::int AS missing FROM scoped_content s JOIN content c ON c.id=s.id
         LEFT JOIN content_text_feature f ON f.content_id=c.id WHERE f.content_id IS NULL OR NOT (${valid})`, compiled.values);
       if (coverage.missing) fail(409, `feature_pending: ${coverage.missing} records require ${feature.classificationVersion}`);
-      }
-      const predicates = [valid];
-      if (feature.sentiment) predicates.push(`f.sentiment_label=ANY($${compiled.values.push(feature.sentiment)}::text[])`);
-      if (feature.intents) predicates.push(`f.intents && $${compiled.values.push(feature.intents)}::text[]`);
-      compiled.text += ` AND EXISTS(SELECT 1 FROM content_text_feature f WHERE f.content_id=c.id AND ${predicates.join(" AND ")})`;
     }
+    const predicates = [valid];
+    if (feature.sentiment) predicates.push(`f.sentiment_label=ANY($${compiled.values.push(feature.sentiment)}::text[])`);
+    if (feature.intents) predicates.push(`f.intents && $${compiled.values.push(feature.intents)}::text[]`);
+    compiled.text += ` AND EXISTS(SELECT 1 FROM content_text_feature f WHERE f.content_id=c.id AND ${predicates.join(" AND ")})`;
   }
   return { ...normalized, access, filter, compiled, baseCte, coverageAll:options.coverageAll??false,
     cteSql: `WITH ${candidates}scoped_content AS MATERIALIZED (

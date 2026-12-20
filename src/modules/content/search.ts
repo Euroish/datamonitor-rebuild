@@ -149,6 +149,7 @@ function applyScopeFilter(
   filter: ScopedFilterInput,
   bind: (value: unknown) => string,
   discoveryExpr: string,
+  firstSeen: string,
   where: string[],
   fullText = false,
 ): boolean {
@@ -168,7 +169,6 @@ function applyScopeFilter(
   if (filter.hasMedia !== undefined) {
     where.push(filter.hasMedia ? "jsonb_array_length(c.content_media)>0" : "jsonb_array_length(c.content_media)=0");
   }
-  const firstSeen = `(SELECT MIN(d.first_fetched_at) FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id WHERE ${discoveryExpr})`;
   const tsCol = filter.timeBasis === "collected" ? firstSeen
     : filter.timeBasis === "published_at_or_first_seen" ? `COALESCE(c.created_at_source,${firstSeen})` : "c.created_at_source";
   if (filter.from) where.push(`${tsCol}>=${bind(filter.from)}::timestamptz`);
@@ -253,11 +253,12 @@ export function compileContentFilter(
     discovery.push(`d.collection_source_id=ANY(${bind(projectSourceIds)}::uuid[])`);
   }
   if (batchMembership) discovery.push(batchMembership.contains(bind, "d.content_id"));
-  if (pullOnly) discovery.push("cs.delivery_mode='pull'");
+  const sourceFilters: string[] = [];
+  if (pullOnly) sourceFilters.push("cs.delivery_mode='pull'");
   for (const scope of [projectFilter, requestFilter]) {
-    if (scope.deliveryMode) discovery.push(`cs.delivery_mode=${bind(scope.deliveryMode)}`);
+    if (scope.deliveryMode) sourceFilters.push(`cs.delivery_mode=${bind(scope.deliveryMode)}`);
   }
-  const visible = discovery.join(" AND ");
+  const visible = [...discovery, ...sourceFilters].join(" AND ");
   for (const scope of [projectFilter, requestFilter]) {
     if (scope.sourceId) discovery.push(`d.collection_source_id=${bind(scope.sourceId)}::uuid`);
     if (scope.sourceIds) discovery.push(`d.collection_source_id=ANY(${bind(scope.sourceIds)}::uuid[])`);
@@ -274,20 +275,24 @@ export function compileContentFilter(
         `EXISTS (SELECT 1 FROM collection_batch_item i JOIN collection_batch b ON b.id=i.batch_id WHERE i.content_id=d.content_id AND ${batchConds.join(" AND ")})`,
       );
     }
-    if (scope.sourceGroup) discovery.push(`cs.source_group=${bind(scope.sourceGroup)}`);
-    if (scope.tier) discovery.push(`cs.tier=${bind(scope.tier)}`);
+    if (scope.sourceGroup) sourceFilters.push(`cs.source_group=${bind(scope.sourceGroup)}`);
+    if (scope.tier) sourceFilters.push(`cs.tier=${bind(scope.tier)}`);
   }
-  const discoveryExpr = discovery.join(" AND ");
+  const discoveryExpr = [...discovery, ...sourceFilters].join(" AND ");
+  // Discovery has a non-null source FK. Only source metadata filters require a join.
+  const tables = sourceFilters.length
+    ? "content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id"
+    : "content_discovery d";
+  const firstSeenExpression = `(SELECT MIN(d.first_fetched_at) FROM ${tables} WHERE ${discoveryExpr})`;
   const where = [
     // Keep complete-manifest authorization parameterized by the current content
     // PK: flattening a large batch into a nested-loop semi-join repeats the batch.
-    `EXISTS(SELECT 1 FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id WHERE ${discoveryExpr}${fullText?' OFFSET 0':''})`,
+    `EXISTS(SELECT 1 FROM ${tables} WHERE ${discoveryExpr}${fullText?' OFFSET 0':''})`,
   ];
   let needsSearchDocument = false;
   for (const filter of [projectFilter, requestFilter]) {
-    if (applyScopeFilter(filter, bind, discoveryExpr, where, fullText)) needsSearchDocument = true;
+    if (applyScopeFilter(filter, bind, discoveryExpr, firstSeenExpression, where, fullText)) needsSearchDocument = true;
   }
-  const firstSeenExpression = `(SELECT MIN(d.first_fetched_at) FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id WHERE ${discoveryExpr})`;
   const timeBasis = requestFilter.timeBasis ?? projectFilter.timeBasis;
   const timeExpression = timeBasis === "collected" ? firstSeenExpression
     : timeBasis === "published_at_or_first_seen" ? `COALESCE(c.created_at_source,${firstSeenExpression})` : "c.created_at_source";
