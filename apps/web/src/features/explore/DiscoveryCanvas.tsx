@@ -1,16 +1,12 @@
 import { Globe2 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { Link } from "react-router";
 import { Button } from "@/ui/Button";
 import type { AnalyticsEvidenceRef, EvidenceRailItem } from "@/ui/EvidenceRail";
 import { HorizontalRankBar } from "@/viz/charts/HorizontalRankBar";
+import { ShareDonutChart } from "@/viz/charts/ShareDonutChart";
 import { parseBucketTimeSec } from "@/viz/models/chartModels";
-import type { ResearchClusterNode } from "@/viz/three/Research3DCluster";
 import { TvMultiPaneChart } from "@/viz/tv/TvMultiPaneChart";
-
-const LazyResearch3D = lazy(() =>
-  import("@/viz/three/Research3DCluster").then((m) => ({ default: m.Research3DCluster })),
-);
 import { AnalysisStream } from "./AnalysisStream";
 import {
   dailyCounts,
@@ -235,41 +231,33 @@ export function DiscoveryActiveCanvas({
             onOpenTier1Evidence();
           }}
         />
-        <Suspense fallback={<div className="flex h-[240px] items-center justify-center rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] text-xs text-[var(--color-ink-muted)]">正在载入 3D 结构星云…</div>}>
-          <LazyResearch3D
-            centerLabel={title}
-            totalCount={data.count}
-            height={240}
-            nodes={[
-              ...data.platforms.map(
-                (p): ResearchClusterNode => ({
-                  key: `platform:${p.key}`,
-                  label: (platforms as Record<string, string>)[p.key] ?? p.key,
-                  value: p.count,
-                  group: "platform",
-                }),
-              ),
-              ...data.kinds.map(
-                (k): ResearchClusterNode => ({
-                  key: `kind:${k.key}`,
-                  label: (kinds as Record<string, string>)[k.key] ?? k.key,
-                  value: k.count,
-                  group: "kind",
-                }),
-              ),
-            ]}
-            onSelectNode={(node) => {
-              if (node.group === "platform") {
-                const k = node.key.replace("platform:", "");
-                onChangeFilter({ platform: scope.filters.platform === k ? "" : k });
-              } else if (node.group === "kind") {
-                const k = node.key.replace("kind:", "");
-                onChangeFilter({ kind: scope.filters.kind === k ? "" : k });
-              }
-              onOpenTier1Evidence();
-            }}
-          />
-        </Suspense>
+        <ShareDonutChart
+          title="样本来源与体裁占比"
+          subtitle="点击扇区即刻筛选原文"
+          height={232}
+          slices={[
+            ...data.platforms.map((p) => ({
+              key: `platform:${p.key}`,
+              label: (platforms as Record<string, string>)[p.key] ?? p.key,
+              value: p.count,
+            })),
+            ...data.kinds.map((k) => ({
+              key: `kind:${k.key}`,
+              label: (kinds as Record<string, string>)[k.key] ?? k.key,
+              value: k.count,
+            })),
+          ]}
+          onSelect={(key) => {
+            if (key.startsWith("platform:")) {
+              const k = key.replace("platform:", "");
+              onChangeFilter({ platform: scope.filters.platform === k ? "" : k });
+            } else if (key.startsWith("kind:")) {
+              const k = key.replace("kind:", "");
+              onChangeFilter({ kind: scope.filters.kind === k ? "" : k });
+            }
+            onOpenTier1Evidence();
+          }}
+        />
       </div>
 
       <AnalysisStream

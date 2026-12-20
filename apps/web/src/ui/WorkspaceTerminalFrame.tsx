@@ -140,12 +140,12 @@ export function WorkspaceTerminalFrame({
   return (
     <div
       data-slot="terminal-frame"
-      className="flex h-full min-h-0 w-full min-w-0 flex-col bg-[var(--color-canvas)]"
+      className="canvas-ambient flex h-full min-h-0 w-full min-w-0 flex-col"
     >
       {header ? (
         <div
           data-slot="terminal-header"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--color-border-strong)] bg-[var(--color-paper)] px-3 py-2 sm:px-4"
+          className="surface-glass z-10 flex shrink-0 items-center justify-between gap-2 border-b border-[var(--color-border)] px-3 py-2 shadow-[0_1px_0_rgba(255,255,255,0.85)] sm:px-4"
         >
           <div className="flex min-w-0 flex-1 items-center gap-2">
             {leftRail ? (

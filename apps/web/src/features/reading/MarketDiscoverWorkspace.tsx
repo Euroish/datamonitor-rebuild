@@ -1,24 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Static } from "@sinclair/typebox";
 import type { ContentFacets } from "@contracts/content";
-import { Box, Compass, LineChart, RefreshCw, Search } from "lucide-react";
+import { Compass, LineChart, RefreshCw, ScatterChart, Search } from "lucide-react";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { apiRequest } from "@/api/client";
 import type { ContentListResponse } from "@/api/contracts";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { EvidenceRail, type EvidenceRailItem } from "@/ui/EvidenceRail";
+import { SlidingPillTabs } from "@/ui/MotionPrimitives";
+import { SkeletonBlock } from "@/ui/Skeleton";
 import { WorkspaceTerminalFrame } from "@/ui/WorkspaceTerminalFrame";
+import type { CommunityBubbleNode } from "@/viz/charts/CommunityMomentumBubble";
 import { buildCalendarDays, parseBucketTimeSec } from "@/viz/models/chartModels";
-import type { CommunityAtlasNode } from "@/viz/three/Community3DAtlas";
 import type { TvSeriesDefinition } from "@/viz/tv/TvMultiPaneChart";
 import { communityName, DAY, withinDay } from "./community";
 import { HotTrendsBoard } from "./HotTrendsBoard";
 import { MarketDiscoverHero } from "./MarketDiscoverHero";
 import { MarketScreenerTable } from "./MarketScreenerTable";
 
-const LazyCommunity3DAtlas = lazy(() =>
-  import("@/viz/three/Community3DAtlas").then((m) => ({ default: m.Community3DAtlas })),
+const LazyMomentumBubble = lazy(() =>
+  import("@/viz/charts/CommunityMomentumBubble").then((m) => ({ default: m.CommunityMomentumBubble })),
 );
 import {
   useCommunityDirectory,
@@ -41,7 +43,7 @@ export function MarketDiscoverWorkspace() {
   const [focusedSub, setFocusedSub] = useState("");
   const [selectedDay, setSelectedDay] = useState<string | null>(params.get("day"));
   const [evidenceOpen, setEvidenceOpen] = useState(false);
-  const [visualMode, setVisualMode] = useState<"trend" | "3d">("trend");
+  const [visualMode, setVisualMode] = useState<"trend" | "bubble">("trend");
   const [nowMs] = useState(Date.now);
 
   const fallbackWindow = useMemo(
@@ -143,9 +145,18 @@ export function MarketDiscoverWorkspace() {
         },
       ];
     }
-    const facetMap = new Map(
-      (globalFacets.data?.timeline ?? []).map((t) => [t.bucket.slice(0, 10), t.count]),
-    );
+    const timeline = globalFacets.data?.timeline ?? [];
+    if (globalFacets.isPending || globalFacets.isError || timeline.length === 0) {
+      return [
+        {
+          id: "posts",
+          label: "公开收录主帖",
+          unit: "帖",
+          points: [],
+        },
+      ];
+    }
+    const facetMap = new Map(timeline.map((t) => [t.bucket.slice(0, 10), t.count]));
     return [
       {
         id: "posts",
@@ -158,7 +169,7 @@ export function MarketDiscoverWorkspace() {
         })),
       },
     ];
-  }, [focusedItem, globalFacets.data, range]);
+  }, [focusedItem, globalFacets.data, globalFacets.isPending, globalFacets.isError, range]);
 
   const railItems = useMemo<EvidenceRailItem[]>(
     () =>
@@ -195,11 +206,13 @@ export function MarketDiscoverWorkspace() {
     ? `近 ${days} 天收录 ${totalContent.toLocaleString("zh-CN")} 条内容（主帖 ${s.postCount.toLocaleString("zh-CN")} · 评论 ${s.commentCount.toLocaleString("zh-CN")}）${
         s.deltaPct != null ? ` · 较前窗 ${s.deltaPct > 0 ? "+" : ""}${s.deltaPct.toFixed(1)}%` : ""
       }`
-    : globalFacets.data
+    : globalFacets.data && globalFacets.data.count > 0
       ? `公开社区近 ${days} 天收录 ${globalFacets.data.count.toLocaleString("zh-CN")} 篇讨论`
-      : "正在加载社区讨论趋势…";
+      : activeDir.isPending || globalFacets.isPending
+        ? "正在同步社区趋势数据…"
+        : "选择社区或登录解锁完整讨论趋势";
 
-  const atlasNodes = useMemo<CommunityAtlasNode[]>(
+  const bubbleNodes = useMemo<CommunityBubbleNode[]>(
     () =>
       items
         .filter((i) => i.summary)
@@ -228,26 +241,17 @@ export function MarketDiscoverWorkspace() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <div role="group" aria-label="视图模式" className="inline-flex rounded-[var(--radius-control)] bg-[var(--color-inset)] p-0.5 text-[11.5px]">
-          <button
-            type="button"
-            aria-pressed={visualMode === "trend"}
-            onClick={() => setVisualMode("trend")}
-            className={`inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2.5 py-1 font-medium ${visualMode === "trend" ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}
-          >
-            <LineChart className="size-3.5" />
-            趋势视图
-          </button>
-          <button
-            type="button"
-            aria-pressed={visualMode === "3d"}
-            onClick={() => setVisualMode("3d")}
-            className={`inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2.5 py-1 font-medium ${visualMode === "3d" ? "bg-[var(--color-paper)] text-[var(--color-primary)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}
-          >
-            <Box className="size-3.5" />
-            3D 星图
-          </button>
-        </div>
+        <SlidingPillTabs
+          groupId="discover-visual-mode"
+          size="xs"
+          ariaLabel="视图模式"
+          value={visualMode}
+          onChange={setVisualMode}
+          options={[
+            { value: "trend", label: <span className="inline-flex items-center gap-1"><LineChart className="size-3.5" />趋势视图</span> },
+            { value: "bubble", label: <span className="inline-flex items-center gap-1"><ScatterChart className="size-3.5" />动量星图</span> },
+          ]}
+        />
 
         <form
           onSubmit={(e) => {
@@ -293,13 +297,13 @@ export function MarketDiscoverWorkspace() {
       <div className="mx-auto max-w-[1640px] space-y-3.5 p-3 sm:p-4">
         <HotTrendsBoard variant="compact" />
 
-        {visualMode === "3d" && atlasNodes.length > 0 ? (
-          <Suspense fallback={<div className="flex h-[330px] items-center justify-center rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] text-xs text-[var(--color-ink-muted)]">正在载入 3D 社区星图…</div>}>
-            <LazyCommunity3DAtlas
-              nodes={atlasNodes}
+        {visualMode === "bubble" && bubbleNodes.length > 0 ? (
+          <Suspense fallback={<SkeletonBlock className="h-[340px] w-full" />}>
+            <LazyMomentumBubble
+              nodes={bubbleNodes}
               focusedSubreddit={activeSub}
               onFocusCommunity={(sub) => setFocusedSub(sub)}
-              height={330}
+              height={320}
             />
           </Suspense>
         ) : null}
@@ -317,6 +321,9 @@ export function MarketDiscoverWorkspace() {
           moverTab={moverSort}
           onMoverTabChange={(tab) => updateParams({ sort: tab })}
           moverItems={items}
+          isLoading={activeDir.isPending}
+          isAuthenticated={isAuthenticated}
+          onSignIn={() => openAuthPrompt("登录后可解锁全部社区趋势与排行")}
           range={range}
           onFocusCommunity={(sub) => setFocusedSub(sub)}
           onOpenEvidence={() => setEvidenceOpen(true)}

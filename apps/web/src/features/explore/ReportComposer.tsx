@@ -355,43 +355,66 @@ export function ReportComposer({
   );
 }
 export function ReportHistory() {
-  const { authGeneration } = useAuthSession();
+  const { authGeneration, isAuthenticated } = useAuthSession();
   const location = useLocation();
   const q = useQuery({
     queryKey: ["report-history", authGeneration],
-    staleTime: 0,
+    enabled: isAuthenticated,
+    staleTime: 30_000,
     queryFn: async ({ signal }) =>
       (
-        await apiRequest<{ items: Run[] }>("/analytics/runs?limit=12", {
+        await apiRequest<{ items: Run[] }>("/analytics/runs?limit=15", {
           signal,
           authGeneration,
         })
       ).data,
   });
   return (
-    <section className="space-y-1.5 text-[12px]">
-      <h2 className="text-[12px] font-semibold text-[var(--color-ink-secondary)]">最近的分析报告</h2>
+    <section className="space-y-2 text-[12px]">
+      <h2 className="px-0.5 text-[11.5px] font-semibold text-[var(--color-ink-secondary)]">最近的分析报告</h2>
       {q.isError ? (
-        <Button onClick={() => q.refetch()}>读取失败 · 重试</Button>
+        <Button size="xs" variant="outline" onClick={() => void q.refetch()}>
+          读取失败 · 点击重试
+        </Button>
       ) : q.isPending ? (
-        <p>正在读取报告…</p>
-      ) : (q.data.items ?? []).length ? (
-        <div className="max-h-60 overflow-y-auto">
-          {(q.data.items ?? []).map((r) => (
-            <Link to={"/explore/runs/" + r.runId} key={r.runId} state={{ discoverySearch: location.search }}>
-              <span>
-                {moduleInfo[r.modules[0].moduleId][0]}
-                {r.modules.length > 1 ? `等 ${r.modules.length} 项` : ""}
-              </span>
-              <small>
-                {stamp(r.createdAt)} UTC · {states[r.status]}
-              </small>
-              <ArrowUpRight size={15} />
-            </Link>
-          ))}
+        <div className="space-y-2">
+          <div className="shimmer-block h-12 rounded-[11px]" />
+          <div className="shimmer-block h-12 rounded-[11px]" />
+        </div>
+      ) : (q.data?.items ?? []).length ? (
+        <div className="space-y-1.5">
+          {(q.data?.items ?? []).map((r) => {
+            const firstMod = r.modules?.[0]?.moduleId;
+            const modTitle = (firstMod && moduleInfo[firstMod]?.[0]) || "综合分析报告";
+            const statusText = states[r.status] ?? r.status;
+            return (
+              <Link
+                to={"/explore/runs/" + r.runId}
+                key={r.runId}
+                state={{ discoverySearch: location.search }}
+                className="group flex items-center justify-between gap-2 rounded-[11px] border border-[var(--color-border)] bg-[var(--color-paper)] px-2.5 py-2 shadow-[var(--shadow-xs)] transition-all hover:-translate-y-0.5 hover:border-[var(--color-accent)]/40 hover:shadow-[var(--shadow-tile)]"
+              >
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-[var(--color-ink)] group-hover:text-[var(--color-primary)]">
+                    {modTitle}
+                    {r.modules && r.modules.length > 1 ? ` 等 ${r.modules.length} 项` : ""}
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[var(--color-ink-muted)] tabular-nums">
+                    <span>{stamp(r.createdAt)}</span>
+                    <span className="rounded-full bg-[var(--color-inset)] px-1.5 py-0.2 text-[10px] font-medium text-[var(--color-ink-secondary)]">
+                      {statusText}
+                    </span>
+                  </div>
+                </div>
+                <ArrowUpRight className="size-3.5 shrink-0 text-[var(--color-ink-muted)] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-[var(--color-primary)]" />
+              </Link>
+            );
+          })}
         </div>
       ) : (
-        <p className="rf-meta">选择分析模块后，生成的报告会保存在这里。</p>
+        <p className="rounded-[11px] border border-[var(--color-border)] bg-[var(--color-paper)] p-3 text-[11.5px] text-[var(--color-ink-muted)]">
+          运行深度洞察后，历史分析报告会自动保存在这里。
+        </p>
       )}
     </section>
   );

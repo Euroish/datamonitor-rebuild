@@ -1,21 +1,18 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { Box, Grid2X2, List } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { Grid2X2, List } from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router";
 import type { Static } from "@sinclair/typebox";
 import type { MonitorEstimate } from "@contracts/intelligence";
 import type { SourceCoverage, SourceTarget } from "@contracts/collection";
 import { apiRequest } from "@/api/client";
 import { useAuthSession } from "@/app/AuthSessionProvider";
+import { SlidingPillTabs } from "@/ui/MotionPrimitives";
 import { CoverageGanttStrip, type CoverageGanttRow } from "@/viz/charts/CoverageGanttStrip";
 import { buildCalendarDays } from "@/viz/models/chartModels";
 import { supplyLabel, type Stored } from "../reading/community";
 import { monitorBlocker } from "./parseMonitorPrompt";
 import { coverageGroups, sourceHistory } from "./supply";
-
-const LazyMonitor3DTerrain = lazy(() =>
-  import("@/viz/three/Monitor3DTerrain").then((m) => ({ default: m.Monitor3DTerrain })),
-);
 
 type Sources = Static<typeof MonitorEstimate>["sources"];
 type Baseline = { communities: Pick<Stored, "subreddit" | "collectionState">[] };
@@ -40,7 +37,7 @@ export function MonitorSupply({ sources, enabled, days, communityBundle }: {
   sources: Sources; enabled: boolean; days: number; communityBundle: boolean;
 }) {
   const { authGeneration } = useAuthSession();
-  const [viewMode, setViewMode] = useState<"3d" | "list" | "matrix">("3d");
+  const [viewMode, setViewMode] = useState<"matrix" | "list">("matrix");
   const groups = coverageGroups(sources.map(s => s.sourceId));
   const history = useQueries({ queries: groups.map(ids => ({
     queryKey: ["monitor", "supply", authGeneration, days, ids],
@@ -71,28 +68,24 @@ export function MonitorSupply({ sources, enabled, days, communityBundle }: {
     days: allDaily.filter(d => d.sourceId === s.sourceId),
   }));
   return (
-    <section aria-label="来源执行与收录" className="space-y-3 rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] p-4 shadow-[var(--shadow-xs)]">
+    <section aria-label="来源执行与收录" className="surface-card space-y-3.5 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] pb-2.5">
         <div>
           <h3 className="text-[14px] font-semibold text-[var(--color-ink)]">监测来源活跃度与覆盖 · {sources.length} 个来源</h3>
-          <p className={muted}>近 {days} 天按来源统计主帖与评论收录情况，点击右上角可切换 3D 地形、列表或矩阵视图。</p>
+          <p className={muted}>近 {days} 天按来源统计主帖与评论收录热力，随时切换覆盖矩阵或健康明细。</p>
         </div>
-        <div role="group" aria-label="来源视图切换" className="inline-flex rounded-[var(--radius-control)] bg-[var(--color-inset)] p-0.5 text-[11.5px]">
-          <button type="button" aria-pressed={viewMode === "3d"} onClick={() => setViewMode("3d")} className={`inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2.5 py-1 font-medium ${viewMode === "3d" ? "bg-[var(--color-paper)] text-[var(--color-primary)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}><Box className="size-3.5" />3D 地形</button>
-          <button type="button" aria-pressed={viewMode === "list"} onClick={() => setViewMode("list")} className={`inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2.5 py-1 font-medium ${viewMode === "list" ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}><List className="size-3.5" />健康列表</button>
-          <button type="button" aria-pressed={viewMode === "matrix"} onClick={() => setViewMode("matrix")} className={`inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2.5 py-1 font-medium ${viewMode === "matrix" ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}><Grid2X2 className="size-3.5" />2D 矩阵</button>
-        </div>
+        <SlidingPillTabs
+          groupId="monitor-supply-view"
+          size="xs"
+          ariaLabel="来源视图切换"
+          value={viewMode}
+          onChange={setViewMode}
+          options={[
+            { value: "matrix", label: <span className="inline-flex items-center gap-1"><Grid2X2 className="size-3.5" />覆盖热力矩阵</span> },
+            { value: "list", label: <span className="inline-flex items-center gap-1"><List className="size-3.5" />健康列表</span> },
+          ]}
+        />
       </div>
-      {viewMode === "3d" && calDays.length > 0 && ganttRows.length > 0 && (
-        <Suspense fallback={<div className="flex h-[280px] items-center justify-center rounded-[var(--radius-tile)] bg-[var(--color-canvas)] text-xs text-[var(--color-ink-muted)]">正在载入 3D 活跃地形…</div>}>
-          <LazyMonitor3DTerrain
-            title={`3D 来源活跃地形 (${sources.length} 源)`}
-            calendarDays={calDays}
-            rows={ganttRows}
-            height={280}
-          />
-        </Suspense>
-      )}
       {viewMode === "matrix" && calDays.length > 0 && ganttRows.length > 0 && (
         <CoverageGanttStrip
           title={`跟踪来源 × UTC 自然日覆盖矩阵 (${sources.length})`}

@@ -1,6 +1,7 @@
-import { CheckCheck, Plus } from "lucide-react";
+import { Activity, CheckCheck, Plus, Radar, Sparkles } from "lucide-react";
 import type { IntelMonitorDto } from "@/api/contracts";
 import { Button } from "@/ui/Button";
+import { AnimatedNumber, LivePulseDot, MotionReveal } from "@/ui/MotionPrimitives";
 import { MicroSparkline } from "@/viz/tv/MicroSparkline";
 
 /**
@@ -66,36 +67,50 @@ export function MonitorWatchlistOverview({
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        <div className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-3">
-          <div className="text-[11px] text-[var(--color-ink-tertiary)]">自选跟踪总数</div>
-          <div className="mt-0.5 text-[20px] font-semibold tabular-nums">{monitors.length}</div>
-          <div className="mt-0.5 text-[11px] text-[var(--color-ink-secondary)]">启用中 {enabledCount} 个</div>
-        </div>
-        <div className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-3">
-          <div className="text-[11px] text-[var(--color-ink-tertiary)]">自上次查看新增</div>
-          <div className="mt-0.5 text-[20px] font-semibold text-teal-700 tabular-nums">+{totalUnread}</div>
-          <div className="mt-0.5 text-[11px] text-[var(--color-ink-secondary)]">新入库主帖/文章</div>
-        </div>
-        <div className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-3">
-          <div className="text-[11px] text-[var(--color-ink-tertiary)]">指标与评论修订</div>
-          <div className="mt-0.5 text-[20px] font-semibold tabular-nums">{totalRevised}</div>
-          <div className="mt-0.5 text-[11px] text-[var(--color-ink-secondary)]">跨轮次互动刷新</div>
-        </div>
-        <div className="flex flex-col justify-between rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-3">
-          <div className="text-[11px] text-[var(--color-ink-tertiary)]">快速新增自选</div>
-          <Button size="sm" onClick={onOpenWizard}>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <MotionReveal index={0} className="surface-card-interactive p-4">
+          <div className="flex items-center justify-between text-[11.5px] font-medium text-[var(--color-ink-tertiary)]">
+            <span>自选跟踪总数</span>
+            <span className="inline-flex size-7 items-center justify-center rounded-[9px] bg-[var(--color-accent-soft)] text-[var(--color-accent)]"><Radar className="size-3.5" /></span>
+          </div>
+          <div className="mt-1.5 text-[24px] font-bold tracking-tight text-[var(--color-ink)]"><AnimatedNumber value={monitors.length} /></div>
+          <div className="mt-1 flex items-center gap-1.5 text-[11.5px] text-[var(--color-ink-secondary)]">
+            {enabledCount > 0 ? <LivePulseDot tone="positive" /> : null}
+            <span>启用中 {enabledCount} 个</span>
+          </div>
+        </MotionReveal>
+        <MotionReveal index={1} className="surface-card-interactive p-4">
+          <div className="flex items-center justify-between text-[11.5px] font-medium text-[var(--color-ink-tertiary)]">
+            <span>自上次查看新增</span>
+            <span className="inline-flex size-7 items-center justify-center rounded-[9px] bg-[var(--color-positive-soft)] text-[var(--color-positive)]"><Sparkles className="size-3.5" /></span>
+          </div>
+          <div className="mt-1.5 text-[24px] font-bold tracking-tight text-[var(--color-positive)]">
+            +<AnimatedNumber value={totalUnread} />
+          </div>
+          <div className="mt-1 text-[11.5px] text-[var(--color-ink-secondary)]">新入库主帖与讨论</div>
+        </MotionReveal>
+        <MotionReveal index={2} className="surface-card-interactive p-4">
+          <div className="flex items-center justify-between text-[11.5px] font-medium text-[var(--color-ink-tertiary)]">
+            <span>指标与评论修订</span>
+            <span className="inline-flex size-7 items-center justify-center rounded-[9px] bg-[var(--color-inset)] text-[var(--color-series-blue)]"><Activity className="size-3.5" /></span>
+          </div>
+          <div className="mt-1.5 text-[24px] font-bold tracking-tight text-[var(--color-ink)]"><AnimatedNumber value={totalRevised} /></div>
+          <div className="mt-1 text-[11.5px] text-[var(--color-ink-secondary)]">跨轮次互动刷新</div>
+        </MotionReveal>
+        <MotionReveal index={3} className="surface-card-interactive flex flex-col justify-between p-4">
+          <div className="text-[11.5px] font-medium text-[var(--color-ink-tertiary)]">快速新增自选</div>
+          <Button size="sm" variant="primary" onClick={onOpenWizard} className="mt-3 w-full">
             <Plus className="mr-1 h-3.5 w-3.5" /> 新建监测主题
           </Button>
-        </div>
+        </MotionReveal>
       </div>
 
       {monitors.length === 0 ? (
-        <div className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-6 text-center text-[13px] text-[var(--color-ink-secondary)]">
+        <div className="surface-card p-8 text-center text-[13px] text-[var(--color-ink-secondary)]">
           暂无持续跟踪计划。点击上方「新建监测主题」即可按周期自动收录 Reddit 社区、账号或关键词变化。
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)]">
+        <div className="surface-card overflow-x-auto">
           <table className="w-full border-collapse text-left text-[12.5px] tabular-nums">
             <thead>
               <tr className="border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-muted)] text-[11px] text-[var(--color-ink-tertiary)]">

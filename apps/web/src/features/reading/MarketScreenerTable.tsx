@@ -254,14 +254,14 @@ export function MarketScreenerTable({
     <section
       aria-label="社区活跃度与趋势列表"
       data-slot="market-screener-table"
-      className="rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] shadow-[var(--shadow-xs)]"
+      className="surface-card overflow-hidden"
     >
       <div
         ref={scrollRef}
         className="max-h-[540px] overflow-auto"
       >
         <div className="min-w-[780px]">
-          <div className="sticky top-0 z-10 grid grid-cols-[38px_164px_104px_108px_84px_80px_1fr_88px] items-center gap-2 border-b border-[var(--color-border-strong)] bg-[var(--color-inset)] px-3 py-2 text-[11.5px] font-semibold text-[var(--color-ink-secondary)]">
+          <div className="surface-glass sticky top-0 z-10 grid grid-cols-[38px_164px_104px_108px_84px_80px_1fr_88px] items-center gap-2 border-b border-[var(--color-border)] px-3.5 py-2.5 text-[11.5px] font-semibold text-[var(--color-ink-secondary)]">
             {(table.getHeaderGroups()[0]?.headers ?? []).map((header) => (
               <div
                 key={header.id}

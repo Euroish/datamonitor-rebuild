@@ -16,7 +16,7 @@ import { DiscoveryEmptyState } from "./useInventoryFacets";
 import { jobStatusText, useLiveResearchJobs } from "./useLiveResearchJobs";
 
 export default function DiscoveryWorkspace() {
-  const { isAuthenticated, status } = useAuthSession();
+  const { isAuthenticated, status, openAuthPrompt } = useAuthSession();
   const [params, setParams] = useSearchParams();
   const [now] = useState(Date.now);
   const [livePanelOpen, setLivePanelOpen] = useState(false);
@@ -95,17 +95,17 @@ export default function DiscoveryWorkspace() {
 
   return (
     <WorkspaceTerminalFrame
-      storageId="tv-explore-workbench-v2"
-      defaultLeftCollapsed
+      storageId="tv-explore-workbench-v3"
       leftRail={
         <DiscoveryLeftRail
           recentGroups={liveTracker.recentGroups}
           activeJobId={liveJobId}
           isAuthenticated={isAuthenticated}
+          onSignIn={() => openAuthPrompt("登录后可查看近期研究与历史分析报告")}
         />
       }
       leftRailTitle="研究记录与范例"
-      leftDefaultSize={244}
+      leftDefaultSize={256}
       header={
         <DiscoveryTopBar
           key={`${params.get("q") ?? ""}:${params.get("community") ?? ""}`}

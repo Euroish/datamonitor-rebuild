@@ -4,6 +4,7 @@ import {
   CustomChart,
   HeatmapChart,
   LineChart,
+  PieChart,
   ScatterChart,
 } from "echarts/charts";
 import {
@@ -25,6 +26,7 @@ import type { EChartsCoreOption } from "echarts/core";
 echarts.use([
   LineChart,
   BarChart,
+  PieChart,
   HeatmapChart,
   ScatterChart,
   BoxplotChart,

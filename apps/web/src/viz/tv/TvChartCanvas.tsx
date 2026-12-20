@@ -151,13 +151,26 @@ export function TvChartCanvas({
       AreaSeries,
       {
         lineColor: primaryColor,
-        lineWidth: 2,
-        topColor: hexToRgba(primaryColor, 0.24),
+        lineWidth: 3,
+        topColor: hexToRgba(primaryColor, 0.28),
         bottomColor: hexToRgba(primaryColor, 0.01),
-        crosshairMarkerRadius: 5,
+        crosshairMarkerRadius: 5.5,
+        crosshairMarkerBorderColor: "#ffffff",
+        crosshairMarkerBorderWidth: 2,
         lastValueVisible: false,
         priceLineVisible: false,
         priceFormat: { type: "volume" },
+        autoscaleInfoProvider: (original: () => { priceRange: { minValue: number; maxValue: number } } | null) => {
+          const res = original();
+          if (!res) return null;
+          return {
+            ...res,
+            priceRange: {
+              minValue: Math.max(0, Math.min(0, res.priceRange.minValue)),
+              maxValue: Math.max(res.priceRange.maxValue, 1),
+            },
+          };
+        },
       },
       0,
     );

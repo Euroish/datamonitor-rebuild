@@ -1,65 +1,73 @@
-/* SIFTLINE Design Tokens — Iris ink, cool mist and jade data accents
- * Shared workbench palette.
+/* Openfield Design Tokens — Soft Dimensional Studio Light
+ * Iris & cobalt luminous accents, cool ambient mist, multi-layered specular depth.
  */
 
 @theme {
-  /* Shell and reading surfaces */
-  --color-shell: #eceef6;
-  --color-canvas: #f5f6fb;
-  --color-sidebar: #eceef6;
-  --color-paper: #fff;
+  /* Shell and layered surfaces */
+  --color-shell: #eaedf6;
+  --color-canvas: #f4f6fc;
+  --color-sidebar: #eaedf6;
+  --color-paper: #ffffff;
   --color-surface: #ffffff;
-  --color-inset: #eceef7;
-  --color-surface-muted: rgba(28, 25, 23, 0.045);
-  --color-surface-hover: rgba(28, 25, 23, 0.068);
-  --color-surface-active: rgba(28, 25, 23, 0.095);
+  --color-surface-elevated: #ffffff;
+  --color-surface-glass: rgba(255, 255, 255, 0.82);
+  --color-inset: #eef0f8;
+  --color-surface-muted: rgba(33, 34, 57, 0.04);
+  --color-surface-hover: rgba(89, 70, 174, 0.065);
+  --color-surface-active: rgba(89, 70, 174, 0.11);
 
   /* Ink hierarchy */
-  --color-ink: #212239;
-  --color-ink-body: #32354b;
-  --color-ink-secondary: #545971;
-  --color-ink-muted: #686d83;
-  --color-ink-subtle: #a8a29e;
+  --color-ink: #1b1d36;
+  --color-ink-body: #2f334f;
+  --color-ink-secondary: #525874;
+  --color-ink-tertiary: #757c98;
+  --color-ink-muted: #6c728d;
+  --color-ink-subtle: #9aa0b8;
 
   /* Actions */
-  --color-primary: #5946ae;
-  --color-primary-hover: #443584;
-  --color-primary-foreground: #fff;
-  --color-accent: #6050b8;
-  --color-accent-soft: #ebe8fc;
+  --color-primary: #5b48c2;
+  --color-primary-hover: #4938a4;
+  --color-primary-foreground: #ffffff;
+  --color-accent: #6351cc;
+  --color-accent-ink: #47369a;
+  --color-accent-soft: #edeaff;
 
-  /* Data & Signal Accents (Evidence.dev & Dub.co harmony on warm neutral) */
-  --color-series-blue: #2557d6;
+  /* Luminous Data & Signal Palette */
+  --color-series-blue: #2563eb;
   --color-series-violet: #6d4aff;
-  --color-series-teal: #0f766e;
-  --color-series-amber: #c26d1c;
-  --color-positive: #0f766e;
-  --color-positive-soft: rgba(15, 118, 110, 0.09);
-  --color-caution: #b45309;
-  --color-caution-soft: rgba(180, 83, 9, 0.095);
-  --color-danger: #c2410c;
-  --color-danger-soft: rgba(194, 65, 12, 0.09);
+  --color-series-teal: #0d9488;
+  --color-series-amber: #d97706;
+  --color-positive: #0d9488;
+  --color-positive-soft: rgba(13, 148, 136, 0.1);
+  --color-caution: #c26d1c;
+  --color-caution-soft: rgba(217, 119, 6, 0.11);
+  --color-danger: #dc4c3e;
+  --color-danger-soft: rgba(220, 76, 62, 0.1);
 
-  /* Whisper-Soft Warm Hairlines (eliminating harsh mechanical grid lines) */
-  --color-border: rgba(28, 25, 23, 0.065);
-  --color-border-strong: rgba(28, 25, 23, 0.115);
-  --color-border-subtle: rgba(28, 25, 23, 0.042);
+  /* Whisper-soft cool borders */
+  --color-border: rgba(33, 34, 57, 0.07);
+  --color-border-strong: rgba(33, 34, 57, 0.12);
+  --color-border-subtle: rgba(33, 34, 57, 0.045);
 
-  /* Organic Modern Radii */
-  --radius-sheet: 16px;
-  --radius-frame: 15px;
-  --radius-panel: 14px;
-  --radius-tile: 12px;
-  --radius-control: 9px;
-  --radius-media: 10px;
+  /* Generous organic radii */
+  --radius-sheet: 20px;
+  --radius-frame: 18px;
+  --radius-panel: 18px;
+  --radius-tile: 14px;
+  --radius-control: 10px;
+  --radius-media: 12px;
   --radius-pill: 9999px;
 
-  /* Soft Diffused Editorial Shadows */
-  --shadow-xs: 0 1px 2px rgba(28, 25, 23, 0.04);
-  --shadow-tile: 0 1px 3px rgba(28, 25, 23, 0.06), 0 0 0 1px rgba(28, 25, 23, 0.045);
-  --shadow-sheet: 0 1px 2px rgba(28, 25, 23, 0.035), 0 10px 28px -14px rgba(28, 25, 23, 0.09);
-  --shadow-float: 0 12px 32px -10px rgba(28, 25, 23, 0.14), 0 2px 8px -2px rgba(28, 25, 23, 0.05);
-  --shadow-drawer: -14px 0 40px -14px rgba(28, 25, 23, 0.14);
+  /* Multi-layered dimensional elevation shadows + top specular rim */
+  --shadow-xs: 0 1px 2px rgba(27, 29, 54, 0.045), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --shadow-tile: 0 2px 6px -1px rgba(27, 29, 54, 0.06), 0 0 0 1px rgba(33, 34, 57, 0.045), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --shadow-card: 0 1px 2px rgba(27, 29, 54, 0.035), 0 10px 28px -12px rgba(38, 42, 86, 0.11), 0 0 0 1px rgba(33, 34, 57, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --shadow-card-hover: 0 6px 18px -4px rgba(38, 42, 86, 0.09), 0 20px 42px -16px rgba(91, 72, 194, 0.2), 0 0 0 1px rgba(99, 81, 204, 0.18), inset 0 1px 0 rgba(255, 255, 255, 1);
+  --shadow-pill-active: 0 2px 10px -2px rgba(91, 72, 194, 0.24), 0 1px 2px rgba(27, 29, 54, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --shadow-primary-btn: 0 8px 20px -8px rgba(91, 72, 194, 0.52), 0 1px 2px rgba(27, 29, 54, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  --shadow-sheet: 0 2px 4px rgba(27, 29, 54, 0.03), 0 14px 36px -16px rgba(38, 42, 86, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --shadow-float: 0 16px 40px -12px rgba(27, 29, 54, 0.18), 0 4px 12px -4px rgba(38, 42, 86, 0.07), 0 0 0 1px rgba(33, 34, 57, 0.06);
+  --shadow-drawer: -18px 0 48px -14px rgba(27, 29, 54, 0.16);
 
   /* Typography */
   --font-sans: "Inter Variable", -apple-system, BlinkMacSystemFont, "PingFang SC",
@@ -70,4 +78,9 @@
 :root {
   --sift-selection: #e5e1fa;
   --sift-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --bg-canvas-ambient:
+    radial-gradient(ellipse 72% 42% at 10% -6%, rgba(109, 74, 255, 0.075), transparent 62%),
+    radial-gradient(ellipse 58% 38% at 90% -4%, rgba(37, 99, 235, 0.06), transparent 58%),
+    radial-gradient(ellipse 50% 35% at 50% 108%, rgba(13, 148, 136, 0.045), transparent 60%),
+    #f4f6fc;
 }
