@@ -2,6 +2,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ArrowRight,
+  CalendarCheck2,
+  Database,
+  Layers,
   Pencil,
   ChevronRight,
   CircleAlert,
@@ -30,6 +33,8 @@ import {
 import { Drawer } from "@/ui/Drawer";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { Button } from "@/ui/Button";
+import { SkeletonBlock } from "@/ui/Skeleton";
+import { WorkspaceAuthGate } from "@/ui/WorkspaceAuthGate";
 import { ReportComposer } from "./ReportComposer";
 import {
   address,
@@ -1373,20 +1378,25 @@ export default function CollectionPage() {
           ))}
         </nav>
         {status === "loading" ? (
-          <p>正在读取账户…</p>
+          <div className="mt-4 space-y-3">
+            <SkeletonBlock className="h-24" />
+            <SkeletonBlock className="h-56" />
+          </div>
         ) : status === "error" ? (
-          <p role="alert">{errorMessage}</p>
+          <div className="surface-card mt-4 p-5 text-[13px] text-[var(--color-danger)]" role="alert">{errorMessage}</div>
         ) : !isAuthenticated ? (
-          <section>
-            <h2>采集你的来源，生成分析报告</h2>
-            <Button
-              className="mt-5"
-              variant="primary"
-              onClick={() => openAuthPrompt("登录采集工作区")}
-            >
-              登录 / 邮箱注册
-            </Button>
-          </section>
+          <WorkspaceAuthGate
+            badge="数据采集工作区"
+            title="采集你的专属来源，一键生成研究底库"
+            description="登录后即可配置 Reddit / X 批量收录任务、点击 30 天热力缺口精准补采，并实时追踪每个批次的进度。"
+            ctaLabel="登录 / 邮箱注册"
+            onSignIn={() => openAuthPrompt("登录进入数据采集工作区")}
+            features={[
+              { icon: Database, title: "多平台来源配置", desc: "支持社区、关键词与账号维度按需或定时采集" },
+              { icon: CalendarCheck2, title: "缺口一键定向补采", desc: "直观识别历史覆盖断档，点击日期格即可补齐样本" },
+              { icon: Layers, title: "批次归档直通分析", desc: "采集完成即可直接送入研究工作台出图与痛点归因" },
+            ]}
+          />
         ) : tab === "jobs" ? (
           <Jobs id={jobId} />
         ) : tab === "batches" ? (

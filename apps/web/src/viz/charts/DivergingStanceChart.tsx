@@ -1,6 +1,8 @@
-import { lazy, Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useId, useMemo, useState } from "react";
 import type { EChartsCoreOption } from "echarts/core";
 import type { AnalyticsSentimentOscillatorPoint } from "@/api/contracts";
+import { SlidingPillTabs } from "@/ui/MotionPrimitives";
+import { SkeletonBlock } from "@/ui/Skeleton";
 import { buildSoftTooltip, hexToRgba, VIZ_THEME } from "../theme";
 
 const LazyEChart = lazy(() =>
@@ -38,6 +40,7 @@ export function DivergingStanceChart({
   oscillator,
   onSelectStance,
 }: DivergingStanceChartProps) {
+  const tabGroupId = useId();
   const hasOsc = Boolean(oscillator && oscillator.length > 1);
   const [mode, setMode] = useState<"stance" | "oscillator">(
     rows.length > 0 ? "stance" : hasOsc ? "oscillator" : "stance",
@@ -46,7 +49,8 @@ export function DivergingStanceChart({
   const stanceOption = useMemo<EChartsCoreOption>(() => {
     const visible = rows.slice(0, 10);
     return {
-      animationDuration: 220,
+      animationDuration: 460,
+      animationEasing: "cubicOut",
       legend: {
         top: 0,
         right: 0,
@@ -135,7 +139,8 @@ export function DivergingStanceChart({
   const oscOption = useMemo<EChartsCoreOption>(() => {
     const pts = oscillator ?? [];
     return {
-      animationDuration: 220,
+      animationDuration: 460,
+      animationEasing: "cubicOut",
       legend: { top: 0, right: 0, textStyle: { color: VIZ_THEME.inkMuted, fontSize: 11 } },
       grid: { top: 28, bottom: 8, left: 8, right: 12, containLabel: true },
       tooltip: { ...buildSoftTooltip(), trigger: "axis" },
@@ -189,27 +194,34 @@ export function DivergingStanceChart({
     <section
       aria-label={title}
       data-slot="diverging-stance-chart"
-      className="rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] p-3.5 shadow-[var(--shadow-xs)] tabular-nums sm:p-4"
+      className="surface-card p-4 tabular-nums"
     >
-      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--color-ink)]">{title}</h3>
           {subtitle ? <p className="text-[11.5px] text-[var(--color-ink-muted)]">{subtitle}</p> : null}
         </div>
         {rows.length > 0 && hasOsc ? (
-          <div className="inline-flex rounded-[var(--radius-control)] bg-[var(--color-inset)] p-0.5 text-[11.5px]">
-            <button type="button" aria-pressed={mode === "stance"} onClick={() => setMode("stance")} className={`cursor-pointer rounded-[6px] px-2 py-0.5 font-medium ${mode === "stance" ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}>分歧对比</button>
-            <button type="button" aria-pressed={mode === "oscillator"} onClick={() => setMode("oscillator")} className={`cursor-pointer rounded-[6px] px-2 py-0.5 font-medium ${mode === "oscillator" ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}>情绪摆动</button>
-          </div>
+          <SlidingPillTabs
+            groupId={`stance-mode-${tabGroupId}`}
+            size="xs"
+            ariaLabel="情绪视图切换"
+            value={mode}
+            onChange={setMode}
+            options={[
+              { value: "stance", label: "分歧对比" },
+              { value: "oscillator", label: "情绪摆动" },
+            ]}
+          />
         ) : null}
       </div>
 
       {rows.length === 0 && !hasOsc ? (
-        <div style={{ height: 148 }} className="flex items-center justify-center rounded bg-[var(--color-canvas)] text-xs text-[var(--color-ink-muted)]">
+        <div style={{ height: 148 }} className="flex items-center justify-center rounded-[12px] bg-[var(--color-canvas)] text-xs text-[var(--color-ink-muted)]">
           当前范围暂无已归类的立场或情绪分面
         </div>
       ) : (
-        <Suspense fallback={<div style={{ height }} className="flex items-center justify-center text-xs text-[var(--color-ink-muted)]">正在载入立场图…</div>}>
+        <Suspense fallback={<SkeletonBlock className="h-[220px] w-full" />}>
           <LazyEChart
             option={mode === "oscillator" ? oscOption : stanceOption}
             height={height}

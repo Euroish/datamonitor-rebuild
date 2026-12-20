@@ -1,7 +1,7 @@
 .cl-page {
   height: 100%;
   overflow: auto;
-  background: var(--color-canvas);
+  background: var(--bg-canvas-ambient);
   color: var(--color-ink);
   font-size: 14px;
   line-height: 1.55;

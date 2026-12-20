@@ -1,5 +1,7 @@
 import { Crop, Hand, Table2 } from "lucide-react";
-import { lazy, Suspense, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useId, useMemo, useRef, useState } from "react";
+import { SlidingPillTabs } from "@/ui/MotionPrimitives";
+import { SkeletonBlock } from "@/ui/Skeleton";
 import type { TvSeriesBucket } from "./TvChartCanvas";
 import { fmtTv, TvCoverageStrip, TvEquivalentTable } from "./TvChartParts";
 
@@ -52,6 +54,7 @@ export function TvMultiPaneChart({
   lastReadAt,
   height = 292,
 }: TvMultiPaneChartProps) {
+  const chartGroupId = useId();
   const [internalId, setInternalId] = useState(seriesList[0]?.id ?? "");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [showBaseline, setShowBaseline] = useState(true);
@@ -90,7 +93,7 @@ export function TvMultiPaneChart({
     <section
       aria-label={title}
       data-slot="tv-multipane-chart"
-      className="rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] p-3.5 shadow-[var(--shadow-xs)] tabular-nums sm:p-4"
+      className="surface-card p-4 tabular-nums"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] pb-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -126,13 +129,14 @@ export function TvMultiPaneChart({
             </button>
           ) : null}
           {rangeOptions?.length ? (
-            <div role="group" aria-label="时间跨度" className="inline-flex rounded-[var(--radius-control)] bg-[var(--color-inset)] p-0.5">
-              {rangeOptions.map((r) => (
-                <button key={r.id} type="button" aria-pressed={r.id === activeRangeId} onClick={() => onRangeChange?.(r.id)} className={`cursor-pointer rounded-[6px] px-2 py-0.5 font-semibold ${r.id === activeRangeId ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}>
-                  {r.label}
-                </button>
-              ))}
-            </div>
+            <SlidingPillTabs
+              groupId={`tv-range-${chartGroupId}`}
+              size="xs"
+              ariaLabel="时间跨度"
+              value={activeRangeId ?? rangeOptions[0]?.id ?? ""}
+              onChange={(id) => onRangeChange?.(id)}
+              options={rangeOptions.map((r) => ({ value: r.id, label: r.label }))}
+            />
           ) : null}
           <button type="button" aria-pressed={showTable} onClick={() => setShowTable((v) => !v)} className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] bg-[var(--color-inset)] px-2 py-1 text-[var(--color-ink-secondary)]">
             <Table2 className="size-3.5" />
@@ -161,10 +165,13 @@ export function TvMultiPaneChart({
       {showTable ? (
         <TvEquivalentTable points={pts} primaryLabel={active.label} volumeLabel={active.volumeLabel} hasBaseline={hasBase} onSelectBucket={onSelectBucket} />
       ) : !hasValid ? (
-        <div style={{ height: Math.max(148, height - 60) }} className="mt-2 flex items-center justify-center rounded bg-[var(--color-canvas)] text-xs text-[var(--color-ink-muted)]">当前时间窗暂无有效观测样本</div>
+        <div style={{ height: Math.max(148, height - 60) }} className="mt-2.5 flex flex-col items-center justify-center gap-1.5 rounded-[13px] border border-dashed border-[var(--color-border-strong)] bg-[var(--color-canvas)]/70 text-xs text-[var(--color-ink-muted)]">
+          <span className="font-medium text-[var(--color-ink-secondary)]">当前时间窗暂无有效趋势观测</span>
+          <span className="text-[11px]">切换时间跨度或登录后即可加载完整社区与研究曲线</span>
+        </div>
       ) : (
-        <div className="relative mt-2">
-          <Suspense fallback={<div style={{ height }} className="flex items-center justify-center text-xs text-[var(--color-ink-muted)]">正在载入多轨图表…</div>}>
+        <div className="relative mt-2.5">
+          <Suspense fallback={<SkeletonBlock className="h-[240px] w-full" />}>
             <LazyTvCanvas points={pts} primaryLabel={active.label} primaryColor={active.color} secondaryLabel={active.secondaryLabel} showBaseline={showBaseline} showVolumePane={Boolean(active.volumeLabel)} height={height} selectedBucket={selectedBucket} lastReadTimeSec={lastReadSec} onHoverBucket={setHoverIdx} onClickBucket={(b) => onSelectBucket?.(b)} />
           </Suspense>
           {brushMode && onBrushRangeChange ? (

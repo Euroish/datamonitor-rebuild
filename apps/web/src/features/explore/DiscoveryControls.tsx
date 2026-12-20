@@ -1,6 +1,8 @@
-import { ChevronDown, Globe2, History, Search, SlidersHorizontal, Sparkles } from "lucide-react";
+import { ChevronDown, Globe2, History, LogIn, Search, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
+import { Button } from "@/ui/Button";
+import { SlidingPillTabs } from "@/ui/MotionPrimitives";
 import { dateLabel, type Job } from "./collectionModel";
 import { kinds, platforms } from "./discoveryScope";
 import { ReportHistory } from "./ReportComposer";
@@ -31,10 +33,12 @@ export function DiscoveryLeftRail({
   recentGroups,
   activeJobId,
   isAuthenticated,
+  onSignIn,
 }: {
   recentGroups: readonly Job[][];
   activeJobId: string | null;
   isAuthenticated: boolean;
+  onSignIn: () => void;
 }) {
   const [tab, setTab] = useState<"recent" | "templates" | "reports">("recent");
   const cleanTitle = (raw: string) =>
@@ -43,11 +47,19 @@ export function DiscoveryLeftRail({
   return (
     <aside className="flex h-full flex-col bg-[var(--color-sidebar)]/55 text-[12.5px]">
       <div className="border-b border-[var(--color-border-subtle)] p-2.5">
-        <div role="tablist" aria-label="研究导航切换" className="grid grid-cols-3 gap-0.5 rounded-[var(--radius-control)] bg-[var(--color-inset)] p-0.5 text-[11.5px]">
-          {([["recent", "近期研究"], ["templates", "快捷范例"], ["reports", "历史报告"]] as const).map(([key, label]) => (
-            <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => setTab(key)} className={`cursor-pointer rounded-[6px] py-1 font-medium transition-colors ${tab === key ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"}`}>{label}</button>
-          ))}
-        </div>
+        <SlidingPillTabs
+          groupId="discovery-rail-tab"
+          size="xs"
+          ariaLabel="研究导航切换"
+          value={tab}
+          onChange={setTab}
+          className="grid w-full grid-cols-3"
+          options={[
+            { value: "recent", label: "近期研究" },
+            { value: "templates", label: "快捷范例" },
+            { value: "reports", label: "历史报告" },
+          ]}
+        />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
         {tab === "templates" ? (
@@ -86,9 +98,21 @@ export function DiscoveryLeftRail({
                   );
                 })}
               </div>
-            ) : <p className="rounded-[var(--radius-tile)] bg-[var(--color-paper)] p-3 text-[11.5px] text-[var(--color-ink-muted)]">{isAuthenticated ? "暂无近期研究记录。" : "登录后可同步个人历史研究。"}</p>}
+            ) : !isAuthenticated ? (
+              <div className="surface-card space-y-2.5 p-3.5">
+                <p className="text-[12px] font-semibold text-[var(--color-ink)]">登录同步近期研究</p>
+                <p className="text-[11.5px] leading-relaxed text-[var(--color-ink-muted)]">登录后自动展示个人历史研究与抓取结果。</p>
+                <Button size="sm" variant="primary" icon={<LogIn className="size-3.5" />} className="w-full" onClick={onSignIn}>立即登录</Button>
+              </div>
+            ) : <p className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-paper)] p-3 text-[11.5px] text-[var(--color-ink-muted)]">暂无近期研究记录，可在上方输入关键词或点击“联网补采”。</p>}
           </div>
-        ) : isAuthenticated ? <ReportHistory /> : <p className="rounded-[var(--radius-tile)] bg-[var(--color-paper)] p-3 text-[11.5px] text-[var(--color-ink-muted)]">登录后可查看已保存的分析报告。</p>}
+        ) : isAuthenticated ? <ReportHistory /> : (
+          <div className="surface-card space-y-2.5 p-3.5">
+            <p className="text-[12px] font-semibold text-[var(--color-ink)]">登录查看历史报告</p>
+            <p className="text-[11.5px] leading-relaxed text-[var(--color-ink-muted)]">已生成的趋势、痛点与 A vs B 对照报告集中保存在此。</p>
+            <Button size="sm" variant="primary" icon={<LogIn className="size-3.5" />} className="w-full" onClick={onSignIn}>立即登录</Button>
+          </div>
+        )}
       </div>
     </aside>
   );
@@ -150,11 +174,14 @@ export function DiscoveryTopBar({
       </form>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        <div className="inline-flex rounded-[var(--radius-control)] bg-[var(--color-inset)] p-0.5">
-          {[7, 30, 90].map((d) => (
-            <button key={d} type="button" aria-pressed={days === d} onClick={() => onChangeFilter({ days: String(d) })} className={`cursor-pointer rounded-[6px] px-2 py-0.5 text-[11.5px] font-semibold tabular-nums ${days === d ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}>{d}D</button>
-          ))}
-        </div>
+        <SlidingPillTabs
+          groupId="discovery-days-pill"
+          size="xs"
+          ariaLabel="时间窗"
+          value={String(days)}
+          onChange={(d) => onChangeFilter({ days: d })}
+          options={[{ value: "7", label: "7D" }, { value: "30", label: "30D" }, { value: "90", label: "90D" }]}
+        />
 
         <div className="relative">
           <button type="button" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((v) => !v)} className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border px-2.5 py-1 text-[12px] font-medium ${filterCount > 0 || filtersOpen ? "border-[var(--color-primary)] bg-[var(--color-accent-soft)] text-[var(--color-primary)]" : "border-[var(--color-border)] bg-[var(--color-paper)] text-[var(--color-ink-secondary)]"}`}>

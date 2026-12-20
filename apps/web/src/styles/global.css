@@ -31,9 +31,9 @@
   }
 
   :focus-visible {
-    outline: 2px solid rgba(28, 25, 23, 0.36);
+    outline: 2px solid rgba(91, 72, 194, 0.42);
     outline-offset: 2px;
-    border-radius: 7px;
+    border-radius: 8px;
   }
 
   a {
@@ -43,7 +43,7 @@
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(28, 25, 23, 0.14) transparent;
+    scrollbar-color: rgba(33, 34, 57, 0.14) transparent;
   }
 }
 
@@ -51,17 +51,113 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Ambient softly lit workspace canvas */
+.canvas-ambient {
+  background: var(--bg-canvas-ambient);
+}
+
+/* Dimensional elevated card surfaces (replacing flat newspaper boxes) */
+.surface-card {
+  border-radius: var(--radius-panel);
+  background: linear-gradient(180deg, #ffffff 0%, #fcfdff 100%);
+  box-shadow: var(--shadow-card);
+  transition:
+    box-shadow 220ms var(--sift-ease-out),
+    transform 220ms var(--sift-ease-out),
+    border-color 200ms ease;
+}
+
+.surface-card-interactive {
+  border-radius: var(--radius-panel);
+  background: linear-gradient(180deg, #ffffff 0%, #fcfdff 100%);
+  box-shadow: var(--shadow-card);
+  transition:
+    box-shadow 240ms var(--sift-ease-out),
+    transform 240ms var(--sift-ease-out),
+    background-color 180ms ease;
+}
+
+.surface-card-interactive:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card-hover);
+}
+
+/* Soft frosted glass header / overlay */
+.surface-glass {
+  background: var(--color-surface-glass);
+  backdrop-filter: blur(14px) saturate(140%);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+}
+
+/* Tactile micro-press */
 .tactile-press {
   transition:
-    transform 130ms var(--sift-ease-out),
-    background-color 150ms ease,
-    border-color 150ms ease,
-    color 150ms ease,
-    box-shadow 150ms ease;
+    transform 150ms var(--sift-ease-out),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 180ms var(--sift-ease-out);
 }
 
 .tactile-press:active:not(:disabled) {
-  transform: scale(0.975);
+  transform: scale(0.97);
+}
+
+/* Silky lavender-tinted diagonal shimmer skeleton */
+@keyframes sift-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.shimmer-block {
+  background: linear-gradient(
+    105deg,
+    #eceff8 25%,
+    #f6f7fd 48%,
+    #e8eaf6 72%
+  );
+  background-size: 240% 100%;
+  animation: sift-shimmer 1.65s var(--sift-ease-out) infinite;
+}
+
+/* Breathing live pulse halo */
+@keyframes sift-live-ring {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.7;
+  }
+  70% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
+}
+
+.live-pulse-ring {
+  animation: sift-live-ring 2.2s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+
+/* Smooth fade-lift utility for CSS-only staggered enters */
+@keyframes sift-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: sift-fade-up 340ms var(--sift-ease-out) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -71,5 +167,6 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

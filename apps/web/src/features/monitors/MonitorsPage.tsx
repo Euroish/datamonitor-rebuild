@@ -1,7 +1,7 @@
 import type { MonitorEstimate } from "@contracts/intelligence";
 import type { Static } from "@sinclair/typebox";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LayoutGrid, Plus } from "lucide-react";
+import { Activity, CalendarRange, LayoutGrid, Plus, Radar, RefreshCw } from "lucide-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { apiRequest } from "@/api/client";
@@ -13,6 +13,9 @@ import {
   type AnalyticsEvidenceRef,
   type EvidenceRailItem,
 } from "@/ui/EvidenceRail";
+import { SlidingPillTabs } from "@/ui/MotionPrimitives";
+import { SkeletonBlock } from "@/ui/Skeleton";
+import { WorkspaceAuthGate } from "@/ui/WorkspaceAuthGate";
 import { WorkspaceTerminalFrame } from "@/ui/WorkspaceTerminalFrame";
 import { MonitorDetailCanvas, type MonitorDrillFilter } from "./MonitorDetailCanvas";
 import { MonitorEvidencePane } from "./MonitorEvidencePane";
@@ -155,21 +158,18 @@ export default function MonitorsPage() {
               {monitor ? monitor.name : "持续跟踪 · 自选异动总览"}
             </h1>
             <div className="flex items-center gap-2">
-              <div className="inline-flex rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-muted)] p-0.5">
-                {[7, 30, 90].map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    aria-pressed={days === d}
-                    onClick={() => patchParams({ window: `${d}d` })}
-                    className={`rounded px-2 py-0.5 text-[11.5px] font-medium tabular-nums ${
-                      days === d ? "bg-[var(--color-surface-elevated)] shadow-xs" : "text-[var(--color-ink-tertiary)]"
-                    }`}
-                  >
-                    {d}D
-                  </button>
-                ))}
-              </div>
+              <SlidingPillTabs
+                groupId="monitors-window-pill"
+                size="xs"
+                ariaLabel="时间窗"
+                value={String(days)}
+                onChange={(d) => patchParams({ window: `${d}d` })}
+                options={[
+                  { value: "7", label: "7D" },
+                  { value: "30", label: "30D" },
+                  { value: "90", label: "90D" },
+                ]}
+              />
             </div>
           </div>
         }
@@ -190,12 +190,41 @@ export default function MonitorsPage() {
         }
       >
         {!isAuthenticated ? (
-          <div className="m-4 flex items-center justify-between rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-5 text-[13px]">
-            <span>登录后可查看个人自选跟踪、未读异动计数与定时采集覆盖。</span>
-            <Button onClick={() => openAuthPrompt("登录后查看持续跟踪")}>登录查看</Button>
-          </div>
+          <WorkspaceAuthGate
+            badge="持续跟踪工作台"
+            title="实时掌握社区与竞品的定时异动"
+            description="登录后即可打开你的全部自选监测任务，查看新增声量异动、定时收录健康度与一键痛点归因。"
+            ctaLabel="立即登录查看监测"
+            onSignIn={() => openAuthPrompt("登录后查看持续跟踪与定时监测")}
+            features={[
+              { icon: Radar, title: "多源自动监测", desc: "按计划周期追踪 Reddit 社区与 X 关键词动态" },
+              { icon: CalendarRange, title: "30 天覆盖矩阵", desc: "直观可视化每日主帖与评论收录完整度与缺口" },
+              { icon: Activity, title: "未读异动总览", desc: "自动汇聚飙升信号，一键标记已读或进入深度对照" },
+            ]}
+          />
         ) : q.isPending ? (
-          <p role="status" className="p-6 text-sm text-[var(--color-ink-secondary)]">正在读取自选跟踪列表…</p>
+          <div className="space-y-4 p-5">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <SkeletonBlock className="h-24" />
+              <SkeletonBlock className="h-24" />
+              <SkeletonBlock className="h-24" />
+            </div>
+            <SkeletonBlock className="h-64" />
+          </div>
+        ) : q.isError ? (
+          <div className="p-6">
+            <div className="surface-card flex flex-wrap items-center justify-between gap-3 p-5 text-[13px]">
+              <div>
+                <p className="font-semibold text-[var(--color-ink)]">自选监测列表读取失败</p>
+                <p className="mt-0.5 text-[12px] text-[var(--color-ink-muted)]">
+                  可能是网络波动或登录会话已过期，请刷新重试。
+                </p>
+              </div>
+              <Button variant="primary" size="sm" icon={<RefreshCw className="size-3.5" />} onClick={() => void q.refetch()}>
+                重新加载
+              </Button>
+            </div>
+          </div>
         ) : !monitor ? (
           <MonitorWatchlistOverview
             monitors={monitors}

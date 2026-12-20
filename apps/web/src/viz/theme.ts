@@ -1,6 +1,5 @@
 /**
- * Sole Evidence.dev-inspired minimalist ECharts theme factory harmonized with warm editorial paper.
- * Warm stone typography, whisper-soft horizontal gridlines, restrained data hues.
+ * Luminous dimensional ECharts theme harmonized with Openfield's soft studio light canvas.
  */
 
 interface VizTheme {
@@ -19,22 +18,22 @@ interface VizTheme {
 
 export const VIZ_THEME: VizTheme = {
   series: [
-    "#2557D6", // Editorial Cobalt (volume)
-    "#6D4AFF", // Refined Iris (engagement)
-    "#0F766E", // Editorial Pine (authors)
-    "#C85A32", // Warm Persimmon
-    "#C26D1C", // Warm Ochre
-    "#059669", // Emerald
+    "#5B48C2", // Luminous Iris (primary volume)
+    "#2563EB", // Vivid Cobalt (engagement)
+    "#0D9488", // Radiant Jade (authors / rising)
+    "#EA580C", // Warm Coral (alerts / peak)
+    "#D97706", // Amber Gold
+    "#EC4899", // Rose Accent
   ],
-  ink: "#1C1917",
-  inkSecondary: "#57534E",
-  inkMuted: "#78716C",
-  gridLine: "#EFECE5",
-  focusBand: "rgba(37, 87, 214, 0.06)",
-  focusBorder: "rgba(37, 87, 214, 0.34)",
-  mutedBar: "rgba(120, 113, 108, 0.2)",
-  tooltipBg: "rgba(253, 252, 250, 0.98)",
-  tooltipBorder: "rgba(28, 25, 23, 0.08)",
+  ink: "#1B1D36",
+  inkSecondary: "#525874",
+  inkMuted: "#757C98",
+  gridLine: "rgba(33, 34, 57, 0.06)",
+  focusBand: "rgba(91, 72, 194, 0.07)",
+  focusBorder: "rgba(91, 72, 194, 0.36)",
+  mutedBar: "rgba(117, 124, 152, 0.16)",
+  tooltipBg: "rgba(255, 255, 255, 0.92)",
+  tooltipBorder: "rgba(91, 72, 194, 0.14)",
   fontFamily:
     '"Inter Variable", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif',
 };
@@ -53,13 +52,13 @@ export function buildSoftTooltip(theme: VizTheme = VIZ_THEME) {
     backgroundColor: theme.tooltipBg,
     borderColor: theme.tooltipBorder,
     borderWidth: 1,
-    padding: [10, 14],
+    padding: [11, 15],
     textStyle: {
       color: theme.ink,
       fontFamily: theme.fontFamily,
       fontSize: 12.5,
     },
     extraCssText:
-      "border-radius: 12px; box-shadow: 0 12px 32px -10px rgba(28, 25, 23, 0.14), 0 2px 8px -2px rgba(28, 25, 23, 0.05); font-variant-numeric: tabular-nums;",
+      "border-radius: 14px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: 0 16px 38px -12px rgba(27, 29, 54, 0.2), 0 2px 8px -2px rgba(27, 29, 54, 0.06); font-variant-numeric: tabular-nums;",
   };
 }

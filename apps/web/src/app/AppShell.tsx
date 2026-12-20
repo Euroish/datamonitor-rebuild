@@ -165,8 +165,8 @@ export function AppShell() {
         onOpenMonitorWizard={() => setMonitorWizard(true)}
       />
 
-      <main className="min-h-0 min-w-0 flex-1 overflow-hidden lg:py-1.5 lg:pr-1.5">
-        <div className="h-full w-full overflow-hidden bg-[var(--color-canvas)] lg:rounded-[var(--radius-frame)] lg:shadow-[var(--shadow-sheet)]">
+      <main className="min-h-0 min-w-0 flex-1 overflow-hidden lg:py-2 lg:pr-2">
+        <div className="canvas-ambient h-full w-full overflow-hidden lg:rounded-[var(--radius-frame)] lg:border lg:border-white/75 lg:shadow-[var(--shadow-sheet)]">
           <AppErrorBoundary>
             <Outlet context={ctx} />
           </AppErrorBoundary>

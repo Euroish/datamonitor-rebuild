@@ -94,7 +94,7 @@ export function CoverageGanttStrip({
                   {row.label}
                 </button>
 
-                <div className="flex h-4 items-stretch gap-[2px]">
+                <div className="flex h-4.5 items-stretch gap-[3px]">
                   {calendarDays.map((day) => {
                     const hit = byDay.get(day);
                     const total = (hit?.posts ?? 0) + (hit?.comments ?? 0) + (hit?.articles ?? 0);
@@ -104,10 +104,10 @@ export function CoverageGanttStrip({
                         <span
                           key={day}
                           title={`${row.label} · ${day} UTC：${hit?.posts ?? 0} 帖 / ${hit?.comments ?? 0} 评`}
-                          className={`flex-1 rounded-[2px] ${
+                          className={`flex-1 rounded-[4px] transition-transform duration-150 hover:scale-y-125 ${
                             hasComments
-                              ? "bg-[var(--color-series-blue)]"
-                              : "bg-[var(--color-series-blue)]/45"
+                              ? "bg-gradient-to-b from-[#6351cc] to-[#4f3eb3] shadow-[0_1px_3px_rgba(91,72,194,0.3)]"
+                              : "bg-gradient-to-b from-[#8f82e6]/70 to-[#6d5dd3]/65"
                           }`}
                         />
                       );
@@ -120,7 +120,7 @@ export function CoverageGanttStrip({
                           onSelectGap?.({ sourceId: row.sourceId, label: row.label, day })
                         }
                         title={`${row.label} · ${day} UTC 无可见入库（点击按此缺口核价补采）`}
-                        className="flex-1 cursor-pointer rounded-[2px] border border-dashed border-[var(--color-border-strong)] bg-white/70 transition-colors hover:border-[var(--color-primary)] hover:bg-[var(--color-accent-soft)]"
+                        className="flex-1 cursor-pointer rounded-[4px] border border-dashed border-[var(--color-border-strong)] bg-white/80 transition-all hover:scale-y-125 hover:border-[var(--color-primary)] hover:bg-[var(--color-accent-soft)]"
                       />
                     );
                   })}

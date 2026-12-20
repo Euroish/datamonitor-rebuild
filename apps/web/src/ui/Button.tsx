@@ -14,11 +14,11 @@ interface ButtonProps extends useRender.ComponentProps<"button"> {
 
 const VARIANT_CLASS: Record<ButtonVariant, string> = {
   primary:
-    "border-transparent bg-[var(--color-primary)] text-[var(--color-primary-foreground)] [box-shadow:inset_0_1px_0_rgba(255,255,255,0.14),0_1px_3px_rgba(28,25,23,0.16)] hover:bg-[var(--color-primary-hover)]",
+    "border-transparent bg-gradient-to-b from-[#6955d1] to-[#523fb6] text-[var(--color-primary-foreground)] shadow-[var(--shadow-primary-btn)] hover:from-[#5e4ac7] hover:to-[#4735a3] hover:-translate-y-[0.5px]",
   outline:
-    "border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)] hover:bg-[var(--color-canvas)]",
+    "border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-ink)] shadow-[var(--shadow-xs)] hover:border-[var(--color-accent)]/30 hover:bg-white hover:shadow-[var(--shadow-tile)]",
   secondary:
-    "border-transparent bg-[var(--color-inset)] text-[var(--color-ink)] hover:bg-[var(--color-surface-hover)]",
+    "border-transparent bg-[var(--color-inset)] text-[var(--color-ink)] shadow-[inset_0_1px_0_rgba(255,255,255,0.65)] hover:bg-[var(--color-surface-hover)]",
   ghost:
     "border-transparent bg-transparent text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-ink)]",
 };
