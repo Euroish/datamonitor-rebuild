@@ -492,10 +492,11 @@ async function commitCollectedPage(
   };
   await client.query(
     `UPDATE source_collection_job SET status=CASE WHEN $12::text IS NOT NULL THEN 'failed' WHEN $9 THEN 'queued' ELSE 'succeeded' END,
-      error=$12::text,
+      error=$12::text,failure_kind=CASE WHEN $12::text IS NOT NULL THEN 'permanent' END,
       provider_state=CASE WHEN $9 AND $11::jsonb IS NOT NULL THEN jsonb_build_object(
           'completedRuns',COALESCE(provider_state->'completedRuns','[]'::jsonb)||jsonb_build_array(
             (provider_state-'completedRuns'-'readRetries'-'kaixProgress')||$11::jsonb||'{"phase":"committed"}'::jsonb))
+        WHEN $9 AND provider_state ? 'monitorIds' THEN jsonb_build_object('monitorIds',provider_state->'monitorIds')
         WHEN $9 THEN '{}' ELSE (provider_state-'readRetries'-'kaixProgress')||COALESCE($11::jsonb,'{}'::jsonb)||'{"phase":"committed"}' END,
       provider_run_id=CASE WHEN $9 THEN NULL ELSE provider_run_id END,
       page_request_attempts=CASE WHEN $9 THEN 0 ELSE page_request_attempts END,
@@ -511,7 +512,9 @@ async function commitCollectedPage(
   // incremental_to tracks the scheduled scan, not upstream completeness.
   const advanceCursor = scheduled && job.operation !== "hydrate" && !nextPage &&
     !runFailure && (page.exhausted || job.provider === "kaix");
-  const updateSchedule = scheduled && !nextPage && finishingSource.schedule.enabled && finishingSource.state === "active";
+  // Monitor cadence was advanced atomically with admission. Do not replace
+  // it with an adaptive interval measured from the last page's completion.
+  const updateSchedule = scheduled && !(current.provider_state.monitorAuthorized && current.requested_by_user_id) && !nextPage && finishingSource.schedule.enabled && finishingSource.state === "active";
   await client.query(
     `UPDATE collection_source SET last_checked_at=now(),coverage='partial',
       last_success_at=CASE WHEN $13::text IS NOT NULL OR $14 THEN last_success_at ELSE now() END,
@@ -575,7 +578,7 @@ export async function prepareAndCommitPage(
         }
         // PostgreSQL aborted this transaction. Reuse the purchased page; the next
         // transaction rechecks the lease and membership under the source/job locks.
-        if (!(error instanceof DatabaseError) || !["55P03", "40P01"].includes(error.code ?? "")) throw error;
+        if (!(error instanceof DatabaseError) || !["55P03", "40P01", "40001"].includes(error.code ?? "")) throw error;
         await sleep(200 * 2 ** attempt + Math.random() * 150, undefined, { signal: leaseSignal });
         continue;
       }

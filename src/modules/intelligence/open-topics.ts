@@ -6,6 +6,8 @@ import { normalizePublicSearchText } from "../content/index";
 import { fail } from "../../shared/errors";
 import { stripHtmlToPlainText } from "../../shared/text/html";
 
+import { BASELINE30 } from "../../shared/analytics-scope";
+
 const DAY = 86_400_000;
 
 type CommunityOptions = { timeBasis?: 'published' | 'published_at_or_first_seen'; version?: string; day?: string; offset?: number };
@@ -14,6 +16,7 @@ type Filters = { query: string | null; community: string | null };
 type PageItem = { id: string; title: string | null; excerpt: string | null; url: string | null;
   platform: ContentPlatform; community: string | null; eventAt: string; cursorTime: string };
 type Row = {
+  directory: { subreddit: string; count: number; latest: string | null; representative: {id:string;title:string}|null; trend:{day:string;postCount:number}[] }[] | null;
   version: string; fallback_count: number;
   slug: string; question: string; monitor_paused: boolean; as_of: Date;
   sample_size: number; authorized_sources: number; active_sources: number; blocked_sources: number;
@@ -73,18 +76,30 @@ async function queryTopics(pool: Pool, options: {
       SELECT $1::text slug, $2::timestamptz from_at, $3::timestamptz to_at, $4::text term,
         $5::text community, $6::timestamptz cursor_at, $7::uuid cursor_id,
         $8::int page_size, $9::text after_slug, $10::int topic_limit, $11::boolean details
-    ), topics AS MATERIALIZED (
+    ), published AS MATERIALIZED (
       SELECT CASE WHEN $12::boolean THEN 'communities' ELSE t.slug END slug,t.slug policy_slug,t.question,t.monitor_id,m.enabled FROM intel_open_topic t
       JOIN intel_monitor m ON m.id=t.monitor_id CROSS JOIN input i
       WHERE t.published AND (i.slug IS NULL OR t.slug=i.slug)
         AND (i.slug IS NOT NULL OR i.after_slug IS NULL OR t.slug>i.after_slug)
       ORDER BY t.slug LIMIT (SELECT topic_limit FROM input)
+    ), topics AS MATERIALIZED (
+      SELECT * FROM published
+      UNION ALL SELECT 'communities',NULL,NULL,NULL,true WHERE $12
     ), sources AS MATERIALIZED (
       SELECT t.slug,os.collection_source_id,os.allowed_providers,os.allow_title,os.allow_excerpt,os.allow_url,os.allow_community,
         cs.state,cs.automatic_collection_blocked,cs.last_success_at
       FROM topics t JOIN intel_open_topic_source os ON os.topic_slug=t.policy_slug AND os.enabled AND cardinality(os.allowed_providers)>0
       JOIN intel_monitor_source ms ON ms.monitor_id=t.monitor_id AND ms.collection_source_id=os.collection_source_id
       JOIN collection_source cs ON cs.id=os.collection_source_id AND cs.feed_lane='monitor_only'
+      UNION ALL
+      SELECT 'communities',cs.id,ARRAY[cs.primary_provider]::text[],true,true,true,true,
+        cs.state,cs.automatic_collection_blocked,cs.last_success_at
+      FROM collection_source cs JOIN source platform ON platform.id=cs.platform_id
+      WHERE $12 AND platform.code='reddit' AND cs.target->>'type'='community'
+        AND lower(cs.target->>'community')=ANY($16::text[])
+        AND cs.feed_lane<>'monitor_only' AND NOT cs.monitor_managed AND NOT cs.user_managed
+        AND NOT EXISTS (SELECT 1 FROM intel_open_topic_source os WHERE os.collection_source_id=cs.id)
+        AND NOT EXISTS (SELECT 1 FROM intel_monitor_source ms WHERE ms.collection_source_id=cs.id)
     ), eligible AS MATERIALIZED (
       SELECT s.slug,c.id,p.code platform,c.title,c.clean_excerpt,c.permalink,c.url,c.community_name,
         c.created_at_source IS NULL fallback, COALESCE(c.created_at_source,MIN(d.first_fetched_at)) event_at,MAX(d.last_fetched_at) evidence_at,
@@ -140,12 +155,27 @@ async function queryTopics(pool: Pool, options: {
           AND e.title !~ '[<&]'
           AND position(i.term in btrim(regexp_replace(lower(normalize(e.title,NFKC)),'[[:space:]]+',' ','g')))>0
           AND position(i.term in substring(doc.search_text from 1 for doc.title_length))>0))
-        AND (i.community IS NULL OR (e.allow_community AND left(e.community_name,120)=i.community))
+        AND (i.community IS NULL OR (e.allow_community AND CASE WHEN $12 THEN lower(e.community_name) ELSE left(e.community_name,120) END=i.community))
     )
     SELECT DISTINCT ON (t.slug) t.slug,t.question,NOT t.enabled monitor_paused,NOW() as_of,
+      CASE WHEN $12 AND i.community IS NULL THEN (
+        WITH daily AS (
+          SELECT lower(public_community) subreddit,(event_at AT TIME ZONE 'UTC')::date AS day,
+            count(*) n,max(event_at) FILTER(WHERE NOT fallback) latest,
+            (array_agg(jsonb_build_object('id',id,'title',public_title) ORDER BY event_at DESC,id DESC)
+              FILTER(WHERE public_title IS NOT NULL))[1] representative
+          FROM filtered GROUP BY 1,2
+        )
+        SELECT jsonb_agg(d) FROM (
+          SELECT subreddit,sum(n) count,max(latest) latest,
+            (array_agg(representative ORDER BY day DESC) FILTER(WHERE representative IS NOT NULL))[1] representative,
+            jsonb_agg(jsonb_build_object('day',day,'postCount',n) ORDER BY day) trend
+          FROM daily GROUP BY subreddit
+        ) d
+      ) END directory,
       (SELECT count(*)::int FROM filtered f WHERE f.slug=t.slug) sample_size,
       CASE WHEN $12 THEN (SELECT count(*)::int FROM filtered f WHERE f.slug=t.slug AND fallback) END fallback_count,
-      CASE WHEN $12 THEN (SELECT md5(jsonb_build_array(i.community,i.from_at,i.to_at,$13,string_agg(md5(jsonb_build_array(
+      CASE WHEN $12 AND i.community IS NOT NULL THEN (SELECT md5(jsonb_build_array(i.community,i.from_at,i.to_at,$13,string_agg(md5(jsonb_build_array(
         f.id,f.event_at,f.fallback,f.public_title,CASE WHEN allow_excerpt THEN clean_excerpt END,
         CASE WHEN allow_url THEN COALESCE(permalink,url) END)::text),'' ORDER BY f.id))::text)
         FROM filtered f WHERE f.slug=t.slug) END version,
@@ -177,7 +207,7 @@ async function queryTopics(pool: Pool, options: {
     options.slug, options.window.from, options.window.to, options.filters.query, options.filters.community,
     options.cursor?.time ?? null, options.cursor?.id ?? null, options.pageSize,
     options.after, options.topicLimit, options.details, options.communityView ?? false,
-    options.communityOptions?.timeBasis==='published',options.communityOptions?.day ?? null,options.communityOptions?.offset ?? 0,
+    options.communityOptions?.timeBasis==='published',options.communityOptions?.day ?? null,options.communityOptions?.offset ?? 0, BASELINE30,
   ]);
   return rows;
 }
@@ -209,18 +239,34 @@ export async function readOpenCommunities(pool: Pool, input: CommunityOptions & 
   const to = new Date().toISOString();
   const window = input.range ?? { from: input.community ? new Date(Date.parse(to)-(input.days ?? 30)*DAY).toISOString() : '1970-01-01T00:00:00.000Z', to };
   const [row] = await queryTopics(pool, { slug: null, after: null, topicLimit: 1000, window,
-    filters: { query: null, community: input.community ?? null }, cursor: null, pageSize: 30, details: true, communityView: true, communityOptions: input });
+    filters: { query: null, community: input.community ?? null }, cursor: null, pageSize: 30, details: Boolean(input.community), communityView: true,
+    communityOptions: {...input,timeBasis:input.timeBasis ?? (input.range && !input.community ? 'published' : 'published_at_or_first_seen')} });
   if (input.community) {
     if (input.version && (row?.version!==input.version || !row.sample_size)) fail(409,'Published sample changed; refresh the report');
-    if (!row?.sample_size) fail(404, 'Published community sample not found');
+    if (!row || (!row.sample_size && !BASELINE30.includes(input.community))) fail(404, 'Published community sample not found');
     return { subreddit: input.community, window: {...window,timeBasis:input.timeBasis ?? 'published_at_or_first_seen'}, public: true,
       version:row.version, fallbackCount:row.fallback_count, nextOffset:row.evidence.length>30 ? (input.offset ?? 0)+30 : null, buckets: row.buckets,
       evidence: row.evidence.slice(0,30).map(item => ({ id: item.id, title: safeText(item.title,500), excerpt: safeText(item.excerpt,220), url: safeUrl(item.url), community: item.community, eventAt: item.eventAt })) };
   }
-  const names = (row?.communities ?? []).flatMap(c => c.community ? [c.community.toLowerCase()] : [])
+  return publicCommunityDirectory(row?.directory ?? null,input);
+}
+
+export function publicCommunityDirectory(directory: Row["directory"], input: {search?:string; after?:string; limit?:number; range?:Window}) {
+  const samples = new Map(directory?.map(item => [item.subreddit,item]));
+  const names = [...new Set([...BASELINE30,...samples.keys()])]
     .filter(name => name > (input.after ?? '') && name.includes((input.search ?? '').toLowerCase())).sort();
   const selected = names.slice(0,input.limit ?? 100);
-  return { items: selected.map(subreddit => ({ subreddit, collectionState: 'published' })), nextCursor: names.length > selected.length ? selected.at(-1) : null };
+  return { ...(input.range ? {window:input.range} : {}), items: selected.map(subreddit => {
+    const sample = samples.get(subreddit);
+    const post = sample?.representative;
+    const title = post && safeText(post.title,500);
+    const postCount = sample?.count ?? 0;
+    return { subreddit, collectionState: sample ? 'published' : 'historical', ...(input.range ? {summary:{
+      postCount, commentCount:0, totalCount:postCount, latestPostPublishedAt:sample?.latest ?? null,
+      latestCommentPublishedAt:null, representativePost:post && title ? {id:post.id,title} : null,
+      trend:sample?.trend ?? [],
+    }} : {}) };
+  }), nextCursor: names.length > selected.length ? selected.at(-1) : null };
 }
 
 export async function listOpenTopics(pool: Pool, query: { after?: string; limit?: number }) {

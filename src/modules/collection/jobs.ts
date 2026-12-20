@@ -101,7 +101,7 @@ export async function jobRoutes(
          j.provider_state->>'phase' AS phase, j.page_size AS "pageSize",
          j.records_processed AS "recordsProcessed", j.records_inserted AS "recordsInserted",
          j.records_updated AS "recordsUpdated", j.request_count AS "requestCount",
-         j.request_duration_ms AS "requestDurationMs", j.error,
+         j.request_duration_ms AS "requestDurationMs", j.error, j.failure_kind AS "failureKind",
          ${jobStopReason} AS "stopReason",
          j.from_at AS "from", j.to_at AS "to", j.exhausted,
          CASE WHEN j.provider='kaix' AND cs.target->>'type'='community' AND NOT cs.target ? 'query'
@@ -116,12 +116,13 @@ export async function jobRoutes(
            AND j.purpose='collect' AND j.provider='kaix',false) AS "ownApproval",
          COALESCE(j.checkpoint->>'phase' IN ('hydrate_comments','sweep_passes','fanout') AND j.provider_run_id IS NULL AND j.provider_state->>'runId' IS NULL
            AND j.pages_committed>0 AND j.pages_committed<j.max_pages
-           AND jsonb_array_length(j.provider_state->'completedRuns')=j.pages_committed
-           AND (j.request_json#>>'{approval,sourceRevision}')::int=cs.revision,false) AS "nextGroup",
+           AND CASE WHEN jsonb_typeof(j.provider_state->'completedRuns')='array'
+             THEN jsonb_array_length(j.provider_state->'completedRuns')=j.pages_committed ELSE false END
+           AND j.request_json#>>'{approval,sourceRevision}'=cs.revision::text,false) AS "nextGroup",
          COALESCE(j.result_summary @> '{"paused":true}',false) AND j.status IN ('queued','running','retrying') AS paused,
          j.request_json->'limit' AS "targetPosts", j.request_json->'maxCommentPosts' AS "targetThreads",
          j.result_summary->'stages' AS stages, j.result_summary->'insertedEligibleText' AS "insertedEligibleText",
-         COALESCE(jsonb_array_length(j.checkpoint->'postIds'),0) AS "remainingThreads",
+         CASE WHEN jsonb_typeof(j.checkpoint->'postIds')='array' THEN jsonb_array_length(j.checkpoint->'postIds') ELSE 0 END AS "remainingThreads",
          CASE WHEN $11 AND j.purchase_batch_id IS NOT NULL THEN (
            SELECT (b.limit_usd-COALESCE(sum(COALESCE(r.actual,r.reserved)),0))::text
            FROM source_purchase_batch b LEFT JOIN source_purchase_receipt r ON r.purchase_batch_id=b.id
@@ -181,7 +182,7 @@ export async function jobRoutes(
         )
       : new Map<string, string>();
     const jobs = rows.map(r => {
-      const stages: CollectionStage[] | null = r.stages;
+      const stages: CollectionStage[] | null = Array.isArray(r.stages) ? r.stages : null;
       const charges: { unit: string; settled: string | null; pending: number }[] = r.charges ?? [];
       const pending = charges.some(c => c.pending > 0);
       const active = ["queued", "running", "retrying"].includes(r.status);
@@ -210,7 +211,7 @@ export async function jobRoutes(
       };
       return { ...summary, ...receipt, requesterEmail: isAdmin && r.requestedByUserId ? (emails.get(r.requestedByUserId) ?? null) : null };
     });
-    return { jobs, scope: isAdmin && !grouped ? "all" : "personal" };
+    return { jobs, scope: isAdmin && !request.query.mine && !grouped ? "all" : "personal" };
   });
   api.get("/v1/source-jobs", { config: { auth: { access: "authenticated", machineScope: "read" } }, schema: { querystring: JobStatusQuery } }, async (request) => {
     const isViewer = request.actor!.role === "viewer";
@@ -398,6 +399,8 @@ export async function jobRoutes(
               )
             )
               fail(409, "Job cannot be resumed in its current state");
+            if (job.status === "retrying" && job.provider_state.providerCooldown)
+              fail(409, "Provider cooldown in progress; the worker will resume automatically");
             // Between paid pages there is no current Run. Only the original buyer can
             // explicitly authorize the next unstarted page after settling prior receipts.
             const actor = request.actor!;
@@ -452,7 +455,7 @@ export async function jobRoutes(
             }
             await client.query(
               `UPDATE source_collection_job SET status='queued',provider_state=$2,provider_run_id=$3,
-          next_run_at=NOW(),lease_token=NULL,lease_until=NULL,finished_at=NULL,error=NULL,page_request_attempts=CASE WHEN $4 THEN page_request_attempts ELSE 0 END WHERE id=$1`,
+          next_run_at=NOW(),lease_token=NULL,lease_until=NULL,finished_at=NULL,error=NULL,failure_kind=NULL,page_request_attempts=CASE WHEN $4 THEN page_request_attempts ELSE 0 END WHERE id=$1`,
               [
                 job.id,
                 resume || nextKaixStage ? job.provider_state : {},

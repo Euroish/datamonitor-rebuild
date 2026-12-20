@@ -352,10 +352,10 @@ export function packXConversationBatches(ids: string[]): string[][] {
   return batches;
 }
 
-function parseRetryAfterSeconds(header: string | null, status: number): number {
-  if (header && /^\d{1,4}$/.test(header.trim())) {
-    const parsed = Number(header.trim());
-    if (parsed >= 1 && parsed <= 120) return parsed;
+export function parseRetryAfterSeconds(header: string | null, status: number, now = Date.now()): number {
+  if (header) {
+    const delay = /^\d+$/.test(header.trim()) ? Number(header) : Math.ceil((Date.parse(header) - now) / 1000);
+    if (delay > 0) return Math.min(delay, 86400);
   }
   return status === 429 ? 15 : 5;
 }

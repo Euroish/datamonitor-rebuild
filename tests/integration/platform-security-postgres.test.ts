@@ -26,6 +26,11 @@ test("PG16 rehash, session issuance version check, idle timeouts and machine exp
   assert.doesNotMatch(ownerCookie, /Max-Age/);
   const readSession = (cookie: string) => app.inject({ url: "/v1/auth/session", headers: { cookie: cookie.split(";")[0] } });
   const ownerSession = owner.json().user.sessionId;
+  assert.match(ownerCookie, /HttpOnly; SameSite=Lax; Path=\/; Secure/);
+  await db.pool.query("UPDATE app_session SET last_seen_at=NOW()-interval '4 minutes' WHERE id=$1", [ownerSession]);
+  assert.equal((await readSession(ownerCookie)).json().user.sessionId, ownerSession);
+  assert.ok((await db.pool.query("SELECT last_seen_at>NOW()-interval '1 minute' AS touched FROM app_session WHERE id=$1", [ownerSession])).rows[0].touched);
+  await db.pool.query("UPDATE app_session SET expires_at=created_at+interval '7 days' WHERE id=$1", [ownerSession]);
   await db.pool.query("UPDATE app_session SET last_seen_at=NOW()-interval '31 minutes' WHERE id=$1", [ownerSession]);
   assert.equal((await readSession(ownerCookie)).json().user, null);
 

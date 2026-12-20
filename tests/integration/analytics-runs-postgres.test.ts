@@ -103,6 +103,13 @@ test("seven-module run, frozen-input cache, evidence spans and shared account qu
   const scored=await remote.run<{summary:{sampleCount:number}}>({sourceEntry:"src/modules/research/worker.ts",compiledEntry:"dist/src/modules/research/worker.js",workerData:{taskType:"sentiment",docs:[],lang:"en",numTopics:2,maxVocab:50},timeoutMs:5000});assert.equal(scored.summary.sampleCount,0);
   const empty=await submitAnalyticsRun(db.pool,actor,{...body,scope:{...body.scope,sourceIds:[]},modules:[{id:"topics",parameters:{}}],coverage:"all"},"empty");
   assert.equal((await wait(empty.runId)).status,"succeeded");assert.equal((await readAnalyticsResults(db.pool,actor,empty.runId)).scopeCoverage.totalScopedCount,0);
+  await db.pool.query("UPDATE intel_research_analysis_result SET expires_at=now() WHERE task_id=$1",[empty.runId]);
+  await assert.rejects(readAnalyticsResults(db.pool,actor,empty.runId),{statusCode:410});
+  await db.pool.query("UPDATE intel_research_task SET expires_at=now() WHERE id=$1",[empty.runId]);
+  const history=await app.inject({url:"/v1/analytics/runs"});
+  assert.equal(history.statusCode,200);
+  assert.ok(!history.body.includes(empty.runId));
+  assert.equal((await app.inject({url:"/v1/analytics/runs/"+empty.runId})).statusCode,410);
   const viewer=randomUUID();await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'quota@test.local','viewer','active')",[viewer]);
   const principal={...actor,userId:viewer,role:"viewer" as const};
   await transaction(db.pool,c=>admitViewerCollection(c,principal,{provider:"kaix",sourceId,limit:4999,resources:4999}));

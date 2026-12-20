@@ -13,8 +13,7 @@ export { hashPassword, verifyPassword } from "./password";
 
 export const tokenHash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
-const browserIdlePolicy = `s.expires_at=s.created_at+interval '7 days' OR
-             s.last_seen_at>NOW()-CASE
+const browserIdlePolicy = `s.last_seen_at>NOW()-CASE
                WHEN u.role<>'viewer' THEN interval '30 minutes'
                WHEN s.expires_at>s.created_at+interval '1 day' THEN interval '7 days'
                ELSE interval '2 hours'
@@ -39,8 +38,7 @@ export async function findActor(
        ), touch AS (
          UPDATE app_session s SET last_seen_at=NOW() FROM valid v
          WHERE s.id=v.id AND $2='browser'
-           AND s.expires_at<>s.created_at+interval '7 days'
-           AND s.last_seen_at<=NOW()-interval '5 minutes'
+           AND s.last_seen_at<NOW()
        )
        SELECT * FROM valid`,
       [tokenHash(token), clientKind, requireMfa],
@@ -133,6 +131,12 @@ export async function createSession(
   if (!row) fail(401, "Account no longer active");
   return { token, id: row.id as string };
 }
+export function browserSessionLifetime(role: Actor["role"], remember: boolean) {
+  const persistent = remember && role === "viewer";
+  const days = persistent ? 30 : 1;
+  return { days, maxAge: persistent ? days * 86400 : undefined };
+}
+
 export async function createLoginSession(
   pool: Pool,
   userId: string,
@@ -155,11 +159,10 @@ export async function createLoginSession(
         [userId, rehash.previous, rehash.next],
       );
     }
-    const persistent = remember && valid.rows[0].role === "viewer";
-    const days = persistent ? 30 : 1;
+    const { days, maxAge } = browserSessionLifetime(valid.rows[0].role, remember);
     const session = await createSession(client, userId, "browser", scopes, null, days);
     if (requestId) await recordAuthEvent(client, userId, "auth.login", requestId);
-    return { ...session, maxAge: persistent ? days * 86400 : undefined };
+    return { ...session, maxAge };
   });
 }
 

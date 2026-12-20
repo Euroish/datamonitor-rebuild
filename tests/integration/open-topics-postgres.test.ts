@@ -76,6 +76,30 @@ test("open topics share one authorized snapshot, recheck revocation and never co
 
   const from = "2026-01-01T00:00:00.000Z", to = "2026-01-05T00:00:00.000Z";
   const window = `from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+  // No published topics: the public directory must not depend on editorial setup.
+  await db.pool.query(`UPDATE collection_source SET target='{"type":"community","community":"books"}' WHERE id=$1`,[sources[3]]);
+  await db.pool.query("UPDATE content SET community_name='books' WHERE id=$1",[ids[8]]);
+  const directory = "/v1/intelligence/communities";
+  const baseline = await app.inject({url:directory+"?window=30d&summary=true"});
+  assert.equal(baseline.statusCode,200,baseline.body);
+  assert.equal(baseline.json().items.length,30);
+  assert.equal(baseline.json().items[1].summary.totalCount,0);
+  const books = directory+"?summary=true&search=books&"+window;
+  assert.equal((await app.inject({url:books})).json().items[0].summary.postCount,0);
+  await db.pool.query("UPDATE content_discovery SET collection_source_id=$1 WHERE content_id=$2",[sources[3],ids[4]]);
+  await db.pool.query("UPDATE content_observation SET collection_source_id=$1 WHERE content_id=$2",[sources[3],ids[4]]);
+  await db.pool.query("UPDATE content SET community_name='books' WHERE id=$1",[ids[4]]);
+  const sample = (await app.inject({url:books})).json().items[0].summary;
+  assert.equal(sample.postCount,1);
+  assert.equal(sample.representativePost.id,ids[4]);
+  assert.deepEqual(sample.trend,[{day:"2026-01-02",postCount:1}]);
+  const detail = (await app.inject({url:directory+"/books?"+window})).json();
+  assert.deepEqual(detail.evidence.map((item:{id:string})=>item.id),[ids[4]]);
+  await db.pool.query("UPDATE content SET community_name='other' WHERE id=$1",[ids[4]]);
+  await db.pool.query("UPDATE content_discovery SET collection_source_id=$1 WHERE content_id=$2",[sources[2],ids[4]]);
+  await db.pool.query("UPDATE content_observation SET collection_source_id=$1 WHERE content_id=$2",[sources[2],ids[4]]);
+  await db.pool.query("UPDATE content SET community_name='brew' WHERE id=$1",[ids[8]]);
+  await db.pool.query("UPDATE collection_source SET target='{\"type\":\"search\",\"query\":\"open-3\"}' WHERE id=$1",[sources[3]]);
   const get = (params = "", extraHeaders = {}) => app.inject({ url: `/v1/open/topics/coffee?${window}${params}`, headers: extraHeaders });
   await assert.rejects(readOpenTopic(db.pool, "coffee", { from, to }), (error: { statusCode?: number; stack?: string }) => {
     assert.equal(error.statusCode, 404, error.stack);

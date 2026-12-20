@@ -74,6 +74,13 @@ export async function listSources(
 ): Promise<CollectionSource[]> {
   const values: unknown[] = [actor.allowedSourceIds];
   const where = ["($1::uuid[] IS NULL OR cs.id=ANY($1))"];
+  if (actor.role === "viewer") {
+    const user = "$" + values.push(actor.userId);
+    where.push(`(NOT cs.user_managed OR EXISTS (SELECT 1 FROM user_source_subscription sub
+      WHERE sub.collection_source_id=cs.id AND sub.user_id=${user}))`,
+      `(NOT cs.monitor_managed OR EXISTS (SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
+        WHERE ms.collection_source_id=cs.id AND m.owner_user_id=${user}))`);
+  }
   if (query.sourceGroup) where.push(`cs.source_group=$${values.push(query.sourceGroup)}`);
   if (query.tier) where.push(`cs.tier=$${values.push(query.tier)}`);
   if (query.state) where.push(`cs.state=$${values.push(query.state)}`);
@@ -253,7 +260,8 @@ export async function listPublicSources(
       `SELECT cs.id, cs.label, s.code AS platform, cs.source_group, cs.tier, cs.locale, cs.state, cs.feed_lane, cs.last_success_at, cs.created_at
        FROM collection_source cs
        JOIN source s ON s.id = cs.platform_id
-       WHERE cs.state = 'active' AND ($1::uuid[] IS NULL OR cs.id = ANY($1))`,
+       WHERE cs.state = 'active' AND ($1::uuid[] IS NULL OR cs.id = ANY($1))
+         AND NOT cs.user_managed AND NOT cs.monitor_managed AND cs.feed_lane<>'monitor_only'`,
       [actor.allowedSourceIds],
     ),
   ]);

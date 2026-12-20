@@ -215,6 +215,7 @@ test("tier limits (free=5000, pro=10000, admin Kaix=50000/500 comments), X multi
   const recent = async (filter: string) => {
     const response = await app.inject({url: "/v1/source-jobs/recent?mine=true" + filter, headers: {cookie:ownerCookie}});
     assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.json().scope, "personal");
     return response.json().jobs;
   };
   const researchId = (await recent(""))[0].researchId;

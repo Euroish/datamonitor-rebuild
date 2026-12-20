@@ -161,7 +161,7 @@ export async function subscribeUserRss(
       `SELECT id, state, user_managed, normalized_feed_url
        FROM collection_source
        WHERE primary_provider = 'feed'
-         AND state <> 'archived'
+         AND state <> 'archived' AND NOT monitor_managed AND feed_lane<>'monitor_only'
          AND (normalized_feed_url = $1 OR LOWER(REGEXP_REPLACE(SPLIT_PART(target->>'url', '#', 1), '/+$', '')) = $1)
        ORDER BY created_at ASC, id ASC
        LIMIT 1
