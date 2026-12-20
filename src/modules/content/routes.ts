@@ -20,7 +20,7 @@ import type { ContentTranslationRuntime } from "./translation-runtime";
 import { readTranslationTask } from './translation-runtime';
 import { fail } from "../../shared/errors";
 import { exportRoutes, type ExportAdmission } from "./export";
-import { contentFacets } from "./facets";
+import { createFacetReader } from "./facets";
 import {
   compileContentFilter,
   contentColumns,
@@ -180,6 +180,7 @@ export async function contentRoutes(
   translator?: ContentTranslationRuntime,
 ) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();
+  const readFacets = createFacetReader(pool, resolveProjectScope, resolveContentVisibility);
   const publicReadAuth = { auth: { access: "public_read" as const, machineScope: "read" as const } };
   const projectReadAuth = { auth: { access: "authenticated" as const, machineScope: "read" as const } };
 
@@ -191,7 +192,7 @@ export async function contentRoutes(
   api.get(
     "/v1/content/facets",
     { config: publicReadAuth, schema: { querystring: ContentFacetsQuery, response: { 200: ContentFacets } } },
-    (request) => contentFacets(pool, request.actor!, request.query, resolveProjectScope, resolveContentVisibility),
+    (request) => readFacets(request.actor!, request.query),
   );
   api.get(
     "/v1/content/feed",

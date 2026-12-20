@@ -85,24 +85,38 @@ test('a 40-community summary aggregates its sample once per branch and hydrates 
   await db.pool.query('ANALYZE content; ANALYZE content_discovery; ANALYZE collection_source');
   await db.pool.query("SET work_mem='64kB'");
   let statement:{sql:string;values:unknown[]}|undefined;
+  let directory:{sql:string;values:unknown[]}|undefined;
+  let summaries=0;
   const observed=new Proxy(db.pool,{get(target,key){
     if(key==='query')return (...args:unknown[])=>{
-      if(typeof args[0]==='string'&&args[0].includes('WITH sample AS MATERIALIZED'))
+      if(typeof args[0]==='string'&&args[0].startsWith('SELECT DISTINCT lower(cs.target'))
+        directory={sql:args[0],values:args[1] as unknown[]};
+      if(typeof args[0]==='string'&&args[0].includes('WITH sample AS MATERIALIZED')){
+        summaries++;
         statement={sql:args[0],values:args[1] as unknown[]};
+      }
       return Reflect.apply(target.query,target,args);
     };
     const value:unknown=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
   }}) as Pool;
   const page=await readCommunityDirectory(observed,actor,{summary:true,...range,limit:40});
+  const hit=await readCommunityDirectory(observed,actor,{summary:true,...range,limit:40});
+  assert.equal(summaries,1);
+  assert.deepEqual(hit.items[0].summary,page.items[0].summary);
   assert.equal(page.items.length,40);assert.equal(page.nextCursor,null);
   assert.equal(page.items[0].summary.postCount,74);assert.equal(page.items[0].summary.commentCount,1);
   assert.equal(page.items[0].summary.representativePost!.title!.length>1000,true);
   const comments=page.items[39].summary;
   assert.deepEqual([comments.postCount,comments.commentCount,comments.representativePost,comments.trend],[0,75,null,[]]);
   assert.ok(statement);
-  type Plan={'Node Type':string;'CTE Name'?:string;'Actual Loops':number;Plans?:Plan[]};
+  type Plan={'Node Type':string;'CTE Name'?:string;'Relation Name'?:string;'Actual Loops':number;Plans?:Plan[]};
   const {rows}=await db.pool.query<{ 'QUERY PLAN':{Plan:Plan}[] }>('EXPLAIN (ANALYZE,FORMAT JSON) '+statement.sql,statement.values);
   const flatten=(plan:Plan):Plan[]=>[plan,...(plan.Plans??[]).flatMap(flatten)];
+  assert.ok(directory);
+  const lookup=await db.pool.query<{ 'QUERY PLAN':{Plan:Plan}[] }>('EXPLAIN (ANALYZE,FORMAT JSON) '+directory.sql,directory.values);
+  const repeated=flatten(lookup.rows[0]['QUERY PLAN'][0].Plan).some(plan=>
+    plan['Relation Name']==='content'&&plan['Node Type']==='Seq Scan'&&plan['Actual Loops']>1);
+  assert.equal(repeated,false,'directory must not rescan content per source');
   const scans=flatten(rows[0]['QUERY PLAN'][0].Plan).filter(plan=>plan['CTE Name']==='sample');
   assert.ok(scans.length>0);
   assert.ok(scans.every(plan=>plan['Actual Loops']===1),'sample must not be rescanned for every community');

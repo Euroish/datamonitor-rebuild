@@ -85,4 +85,10 @@ test('all coverage freezes more than 10000 full-text posts since Reddit founding
   const next=await app.inject({method:'GET',url:`/v1/analytics/evidence?ref=${ref}&limit=5&after=${page.json().next}`});
   assert.equal(next.statusCode,200,next.body);assert.equal(next.json().total,total);
   assert.equal(new Set([...page.json().items,...next.json().items].map(item=>item.contentId)).size,10);
+  // Batch remains authorized, but one frozen document no longer belongs to it.
+  await db.pool.query(`DELETE FROM collection_batch_item WHERE batch_id=$1 AND content_id=(
+    SELECT content_id FROM intel_research_task_item WHERE task_id=$2 LIMIT 1)`,[batch.batchId,run.runId]);
+  await assert.rejects(readAnalyticsResults(db.pool,actor,run.runId,"evidence"),{
+    statusCode:409,message:"Analytics input changed or access was revoked",
+  });
 });

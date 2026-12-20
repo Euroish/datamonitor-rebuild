@@ -3,6 +3,7 @@ import { load } from "cheerio";
 import { canonicalizeUrl, httpsUrl, read, type ReadPage } from "../../connectors/web/http";
 import { stripHtmlToPlainText } from "../../shared/text/html";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
+import { SwrCache } from "../../shared/swr-cache";
 
 const optional = Type.Optional(Type.String());
 const Item = Type.Object({
@@ -88,25 +89,53 @@ function itemsFor([id,,,,unit,base]:typeof boards[number],body:string){
   return items;
 }
 
-export function trendingReader(shutdown:AbortSignal,request:ReadPage=read,now=Date.now){
-  let cache:Static<typeof TrendingResponse>|undefined;
-  let pending:Promise<Static<typeof TrendingResponse>>|undefined;
-  async function refresh(){
-    const results=await Promise.all(boards.map(async (source,index):Promise<Board>=>{
-      const [id,platform,title,subtitle,,endpoint]=source;
+type Snapshot = Static<typeof TrendingResponse>;
+const freshMs = 180_000;
+const maxAgeMs = 3_600_000;
+
+function unavailable([id, platform, title, subtitle]: typeof boards[number]): Board {
+  return { id, platform, title, subtitle, updatedAt: null, status: "unavailable", items: [] };
+}
+
+export function trendingReader(shutdown: AbortSignal, request: ReadPage = read, now = Date.now) {
+  // These six fixed public boards contain no actor- or database-derived data.
+  const cache = new SwrCache<Snapshot>({ maxEntries: 1, freshMs, staleMs: maxAgeMs - freshMs, now });
+  const empty = (): Snapshot => ({ updatedAt: new Date(now()).toISOString(), boards: boards.map(unavailable) });
+
+  async function refresh(previous?: Snapshot): Promise<Snapshot> {
+    if (shutdown.aborted) return empty();
+    const results = await Promise.all(boards.map(async (source, index): Promise<Board> => {
+      const endpoint = new URL(source[5]);
       try {
-        const {body}=await request(new URL(endpoint),shutdown,undefined,5000,{maxBytes:1024*1024,allowRedirect:u=>u.origin===new URL(endpoint).origin});
-        const items=itemsFor(source,body);
-        if(items.length)return {id,platform,title,subtitle,updatedAt:new Date(now()).toISOString(),status:"ok",items};
+        const { body } = await request(endpoint, shutdown, undefined, 5000, {
+          maxBytes: 1024 * 1024, allowRedirect: url => url.origin === endpoint.origin,
+        });
+        const items = itemsFor(source, body);
+        if (items.length) return { ...unavailable(source), updatedAt: new Date(now()).toISOString(), status: "ok", items };
       } catch { /* A failed source never invalidates the other boards. */ }
-      const old=cache?.boards[index];
-      if(old?.updatedAt && now()-Date.parse(old.updatedAt)<3600000)return {...old,status:"stale"};
-      return {id,platform,title,subtitle,updatedAt:null,status:"unavailable",items:[]};
+      const old = previous?.boards[index];
+      return old?.updatedAt && now() - Date.parse(old.updatedAt) < maxAgeMs
+        ? { ...old, status: "stale" } : unavailable(source);
     }));
-    return cache={updatedAt:new Date(now()).toISOString(),boards:results};
+    return { updatedAt: new Date(now()).toISOString(), boards: results };
   }
-  return ()=>{
-    if(cache && now()-Date.parse(cache.updatedAt)<180000)return Promise.resolve(cache);
-    return pending??=refresh().finally(()=>{pending=undefined;});
-  };
+
+  async function snapshot(): Promise<Snapshot> {
+    const result = await cache.get("boards", refresh, empty);
+    // A failed source can age out before the next refresh of the board set.
+    const cutoff = now() - maxAgeMs;
+    const expired = (board: Board) => board.updatedAt !== null && Date.parse(board.updatedAt) <= cutoff;
+    if (!result.boards.some(expired)) return result;
+    return { ...result, boards: result.boards.map((board, i) => expired(board) ? unavailable(boards[i]) : board) };
+  }
+
+  function start(enabled: () => boolean) {
+    if (shutdown.aborted || !enabled()) return;
+    const warm = () => { if (enabled()) void snapshot(); };
+    warm();
+    const timer = setInterval(warm, 30_000);
+    timer.unref();
+    shutdown.addEventListener("abort", () => clearInterval(timer), { once: true });
+  }
+  return { snapshot, start };
 }

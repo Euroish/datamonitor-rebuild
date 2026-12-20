@@ -15,6 +15,7 @@ import { refreshBrowserActor } from "../access/index";
 import { compileAnalyticsScope } from "../content/index";
 import { resolveAnalyticsScopeAccess } from "./scope";
 import { REDDIT_FOUNDED_AT, normalizeScope } from "../../shared/analytics-scope";
+import { canonical } from "../../shared/canonical";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { withResearchRead } from "./read-gate";
@@ -57,9 +58,13 @@ const failure=(error:unknown,stage:string)=>{
 };
 function initialSummary(body:CreateAnalyticsRun):Summary {return {modules:MODULE_ORDER.filter(id=>body.modules.some(m=>m.id===id)).map(id=>{
   const module=body.modules.find(m=>m.id===id)!;return {moduleId:id,parameters:module.parameters,methodVersion:MODULE_METHODS[id],status:"queued",resultId:null,cacheHit:false,error:null};})};}
-async function loadOwned(db:Pool|PoolClient,actor:Actor,id:string,lock=false) {
+async function loadOwnedRow(db:Pool|PoolClient,actor:Actor,id:string,lock=false) {
   const {rows:[row]}=await db.query<Row>(`SELECT * FROM intel_research_task WHERE id=$1 AND task_type='analysis' AND adhoc_owner_id=$2${lock?" FOR UPDATE":""}`,[id,actor.userId]);
   if(!row)fail(404,"Analysis run not found");if(row.expires_at.getTime()<=Date.now())fail(410,"Analysis run expired");
+  return row;
+}
+async function loadOwned(db:Pool|PoolClient,actor:Actor,id:string,lock=false) {
+  const row=await loadOwnedRow(db,actor,id,lock);
   await resolveAnalyticsScopeAccess(db,actor,row.scope_json);
   return row;
 }
@@ -115,9 +120,10 @@ async function saveModule(pool:Pool,row:Row,token:string,summary:Summary,state:M
       eligibleTextCount:input.eligibleTextCount,selectedCount:input.documents.length,
       fitPopulation:state.moduleId==="topics"?(output.data.fitPopulation??input.documents.length):null,assignedPopulation:output.data.assignedPopulation??null,unclassifiedCount:output.data.unclassifiedCount??null,
       omittedStrata:input.strata.filter(s=>!s.sampledCount),truncatedByByteBudget:input.truncatedByByteBudget}};
+    const responseJson = JSON.stringify(response);
     await db.query(`INSERT INTO intel_research_analysis_result(id,owner_user_id,kind,fingerprint,request_hash,scope_json,dependencies_json,response_json,stored_bytes,expires_at,task_id,module_key)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,[resultId,row.execution_user_id,state.moduleId,input.fingerprint,analyticsHash(state.parameters),input.scope,
-      {inputSnapshotId:row.config_json.inputSnapshotId??row.id},JSON.stringify(response),evidence.length+Buffer.byteLength(JSON.stringify(response)),row.expires_at,row.id,key]);
+      {inputSnapshotId:row.config_json.inputSnapshotId??row.id},responseJson,evidence.length+Buffer.byteLength(responseJson),row.expires_at,row.id,key]);
     if(cache)await db.query(`INSERT INTO intel_research_analysis_evidence(result_id,bucket,index_bytes) SELECT $1,bucket,index_bytes FROM intel_research_analysis_evidence WHERE result_id=$2`,[resultId,cache.id]);
     else await db.query("INSERT INTO intel_research_analysis_evidence(result_id,bucket,index_bytes) VALUES($1,0,$2)",[resultId,evidence]);
     if(cache)await db.query(`UPDATE intel_research_task_item ti SET
@@ -246,18 +252,35 @@ export async function submitAnalyticsRun(pool:Pool,actor:Actor,body:CreateAnalyt
 export async function readAnalyticsResults(pool:Pool,actor:Actor,id:string,module?:string){
   return withResearchRead(signal=>transaction(pool,async db=>{
     await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    const current=await refreshBrowserActor(db,actor);const row=await loadOwned(db,current,id);const input=await loadManifest(db,row);
-    const valid=await validateAnalyticsInput(db,current,input,input.coverage==='all');
+    const current = await refreshBrowserActor(db, actor);
+    const row = await loadOwnedRow(db, current, id);
+    // freezeInput stores the same scope on the task and the snapshot. Validation
+    // resolves it once, retaining both access checks for divergent legacy rows.
+    if (!row.dependencies_json || canonical(row.scope_json) !== canonical(row.dependencies_json.scope)) {
+      await resolveAnalyticsScopeAccess(db, current, row.scope_json);
+    }
+    const input = row.dependencies_json?.dbDigest ? row.dependencies_json : await loadManifest(db, row);
+    const valid = await validateAnalyticsInput(db, current, input, input.coverage === "all", {
+      taskId: row.id, sampleCount: row.sample_count,
+    });
     const states=row.summary_json.modules.filter(m=>module===undefined||m.moduleId===module);
     if(module!==undefined&&!states.length)fail(422,"Module was not selected for this run");
-    const {rows}=await db.query<{id:string;response_json:Record<string,unknown>}>("SELECT id,response_json FROM intel_research_analysis_result WHERE task_id=$1 AND expires_at>now()",[id]);
-    if(states.some(state=>state.status==="succeeded"&&!rows.some(result=>result.id===state.resultId && result.response_json)))
-      fail(410,"Analysis result is no longer available");
+    const resultIds = states.flatMap(state => state.resultId ? [state.resultId] : []);
+    const results = new Map<string, Record<string, unknown>>();
+    if (resultIds.length) {
+      const { rows } = await db.query<{ id: string; response_json: Record<string, unknown> }>(
+        `SELECT id,response_json FROM intel_research_analysis_result
+         WHERE task_id=$1 AND owner_user_id=$2 AND id=ANY($3::uuid[]) AND expires_at>now()`,
+        [row.id, current.userId, resultIds]);
+      for (const result of rows) results.set(result.id, result.response_json);
+    }
+    if (states.some(state => state.status === "succeeded" && (!state.resultId || !results.has(state.resultId))))
+      fail(410, "Analysis result is no longer available");
     return {schemaVersion:"analytics-v3",scopeKey:input.scopeKey,resolvedScope:input.scope,inputSnapshotId:row.config_json.inputSnapshotId??id,snapshotAt:input.snapshotAt,
       window:input.window,aclRevision:input.aclRevision,dataRevision:input.dataRevision,execution:{layer:"async",parameters:row.config_json,coverage:input.coverage},
       scopeCoverage:{state:"ready",upstreamCoverage:"unknown",basis:input.supplement?"stored_with_confirmed_batch":"authorized_stored",supplement:input.supplement??null,otherStoredCount:input.total-(input.supplement?.matchedCount??0),totalScopedCount:input.total,storedPosts:input.counts.posts,storedComments:input.counts.comments,storedArticles:input.counts.articles,missingBuckets:0},
       freshness:{state:valid.dataRevision===input.dataRevision?"fresh":"stale",generatedAt:row.finished_at?.toISOString()??null},sampling:{mode:input.coverage,sampleLimit:input.sampleLimit,seed:input.seed,strata:input.strata,inputBytes:input.inputBytes},
-      modules:states.map(s=>{const saved=rows.find(r=>r.id===s.resultId)?.response_json;return {...s,...saved,inputSnapshotId:row.config_json.inputSnapshotId??id,
+      modules:states.map(s=>{const saved=s.resultId ? results.get(s.resultId) : undefined;return {...s,...saved,inputSnapshotId:row.config_json.inputSnapshotId??id,
         evidenceRefs:((saved?.evidenceRefs??[]) as Array<{nodeId:string;coverage:string}>).map(ref=>({...ref,runId:id,resultId:s.resultId,moduleId:s.moduleId}))};})};
   },signal));
 }

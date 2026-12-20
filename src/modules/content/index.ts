@@ -15,6 +15,7 @@ export {
   type EnrichedContentFields,
 } from "./enrich";
 export { summarizeScopedContent } from "./facets";
+export { contentRevisionSql, readContentRevision } from "./read-revision";
 export {
   countDiscoveriesBySourceSince,
   sourceDiscoveryDays,
@@ -28,6 +29,7 @@ export {
 export { contentRoutes, contentRoutes as registerContentModule } from "./routes";
 export {
   compileContentFilter,
+  contentCandidateTables,
   contentSourceTables,
   contentTables,
   legacyPublicContentBoundary,

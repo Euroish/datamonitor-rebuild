@@ -18,7 +18,9 @@ import { notifyChannel } from "../../platform/pg-notify";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { getUserRoleStatus } from "../access/index";
-import { canonical } from "../content/index";
+import { canonical, contentRevisionSql } from "../content/index";
+import { SwrCache } from "../../shared/swr-cache";
+import type { WatchlistCounts } from "./watchlist";
 import {
   automaticRestriction,
   readAutomaticCollectionPolicy,
@@ -135,120 +137,126 @@ async function selectMonitor(db: Pool | PoolClient, actor: Actor, id: string, lo
   return row;
 }
 
-async function monitorReadVersions(
-  db: Pool | PoolClient,
-  actor: Actor,
-  monitorIds: readonly string[],
-) {
-  const { rows: metaRows } = await db.query<{
-    id: string;
-    revision: number;
-    acl_revision: string;
-    scope_revision: string | null;
-    sources_meta: unknown[];
-    last_read_at: Date | null;
-    last_read_data_version: string | null;
-  }>(
-    `SELECT m.id, m.revision, a.revision::text AS acl_revision, s.revision::text AS scope_revision,
-       COALESCE((SELECT jsonb_agg(jsonb_build_array(cs.id, cs.evidence_revision::text, cs.revision) ORDER BY cs.id)
-         FROM intel_monitor_source ms JOIN collection_source cs ON cs.id=ms.collection_source_id
-         WHERE ms.monitor_id=m.id), '[]'::jsonb) AS sources_meta,
-       rs.last_read_at, rs.last_read_data_version
-     FROM intel_monitor m
-     CROSS JOIN intel_precompute_acl a
-     LEFT JOIN intel_precompute_scope s ON s.kind='monitor' AND s.subject=m.id::text AND s.audience_id=m.owner_user_id
-     LEFT JOIN intel_monitor_read_state rs ON rs.monitor_id=m.id AND rs.user_id=$2::uuid
-     WHERE m.id=ANY($1::uuid[])`,
-    [monitorIds, actor.userId],
-  );
-  return metaRows.map(mr => ({
-    ...mr,
-    currentDataVersion: createHash("sha256")
-      .update(JSON.stringify([actor.userId, actor.allowedSourceIds, Number(mr.revision), mr.acl_revision, mr.scope_revision, mr.sources_meta]))
-      .digest("hex"),
-  }));
+interface MonitorReadRow {
+  id: string;
+  revision: number;
+  acl_revision: string;
+  scope_revision: string | null;
+  sources_meta: unknown[];
+  last_read_at: Date | null;
+  last_read_data_version: string | null;
+  watch: WatchlistCounts | null;
+  today: string;
+  content_revision?: string;
 }
 
-async function loadMonitorsReadEnrichment(db: Pool | PoolClient, actor: Actor, monitorIds: readonly string[]) {
-  const out = new Map<string, MonitorReadEnrichment>();
-  if (!monitorIds.length) return out;
-  const metaRows = await monitorReadVersions(db, actor, monitorIds);
-  const visibility = contentVisibility(actor);
-  const values: unknown[] = [monitorIds, actor.userId, actor.allowedSourceIds];
-  const visSql = ` AND ${visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`;
-  const { rows: deltaRows } = await db.query<{
-    monitor_id: string;
-    inserted_posts: number;
-    revised_items: number;
-    cur_7d_posts: number;
-    prev_7d_posts: number;
-    d6: number; d5: number; d4: number; d3: number; d2: number; d1: number; d0: number;
-  }>(
-    `WITH mon_items AS (
-       SELECT DISTINCT ON (ms.monitor_id, c.id)
-         ms.monitor_id, c.id, c.kind, c.first_seen_at, c.metrics_updated_at,
-         COALESCE(c.created_at_source, c.first_seen_at) AS ts,
-         rs.last_read_at,
-         (rs.last_read_at IS NOT NULL AND c.first_seen_at <= rs.last_read_at AND EXISTS (
-           SELECT 1 FROM collection_batch_item cbi JOIN collection_batch cb ON cb.id=cbi.batch_id
-           WHERE cbi.content_id=c.id AND cb.collection_source_id=ms.collection_source_id
-             AND cb.discarded_at IS NULL AND cb.created_at > rs.last_read_at
-         )) AS batch_after_read
+function monitorReadVersion(actor: Actor, row: MonitorReadRow) {
+  return createHash("sha256")
+    .update(JSON.stringify([actor.userId, actor.allowedSourceIds, Number(row.revision), row.acl_revision, row.scope_revision, row.sources_meta]))
+    .digest("hex");
+}
+
+interface MonitorDelta {
+  monitor_id: string;
+  inserted_posts: number;
+  revised_items: number;
+  cur_7d_posts: number;
+  prev_7d_posts: number;
+  sparkline: number[];
+}
+
+async function liveMonitorDeltas(db: Pool | PoolClient, actor: Actor, monitorIds: string[], changedIds: string[]) {
+  const values: unknown[] = [monitorIds, actor.userId, actor.allowedSourceIds, changedIds];
+  const visible = contentVisibility(actor).contains(v => `$${values.push(v)}`, "d.content_id");
+  const { rows } = await db.query<MonitorDelta>(
+    `WITH recent_batches AS (
+       SELECT DISTINCT ms.monitor_id, ms.collection_source_id, i.content_id
+       FROM intel_monitor_source ms
+       JOIN intel_monitor_read_state rs ON rs.monitor_id=ms.monitor_id AND rs.user_id=$2::uuid
+       JOIN collection_batch b ON b.collection_source_id=ms.collection_source_id
+         AND b.discarded_at IS NULL AND b.created_at>rs.last_read_at
+       JOIN collection_batch_item i ON i.batch_id=b.id
+       WHERE ms.monitor_id=ANY($4::uuid[])
+     ), mon_items AS (
+       SELECT DISTINCT ON (ms.monitor_id, c.id) ms.monitor_id,
+         c.kind <> 'comment' AS post,
+         (now() AT TIME ZONE 'UTC')::date -
+           (COALESCE(c.created_at_source,c.first_seen_at) AT TIME ZONE 'UTC')::date AS age,
+         rs.last_read_at IS NULL AS never_read,
+         c.first_seen_at > rs.last_read_at OR rb.content_id IS NOT NULL AS inserted,
+         c.first_seen_at <= rs.last_read_at AND rb.content_id IS NULL AND c.metrics_updated_at > rs.last_read_at AS revised
        FROM intel_monitor_source ms
        LEFT JOIN intel_monitor_read_state rs ON rs.monitor_id=ms.monitor_id AND rs.user_id=$2::uuid
+         AND ms.monitor_id=ANY($4::uuid[])
        JOIN content_discovery d ON d.collection_source_id=ms.collection_source_id
        JOIN content c ON c.id=d.content_id
+       LEFT JOIN recent_batches rb ON rb.monitor_id=ms.monitor_id AND rb.collection_source_id=d.collection_source_id
+         AND rb.content_id=c.id
        WHERE ms.monitor_id=ANY($1::uuid[])
          AND ($3::uuid[] IS NULL OR d.collection_source_id=ANY($3))
          AND c.availability='available'
-         AND (
-           COALESCE(c.created_at_source, c.first_seen_at) >= date_trunc('day', now() AT TIME ZONE 'UTC') - interval '13 days'
-           OR (rs.last_read_at IS NOT NULL AND (c.first_seen_at > rs.last_read_at OR c.metrics_updated_at > rs.last_read_at))
-         )${visSql}
+         AND (c.kind <> 'comment' OR c.metrics_updated_at > rs.last_read_at)
+         AND (COALESCE(c.created_at_source, c.first_seen_at) >= date_trunc('day', now(), 'UTC') - interval '13 days'
+           ${changedIds.length ? "OR c.first_seen_at > rs.last_read_at OR c.metrics_updated_at > rs.last_read_at" : ""})
+         AND ${visible}
        ORDER BY ms.monitor_id, c.id
-     ),
-     ref_day AS (SELECT (now() AT TIME ZONE 'UTC')::date AS today)
-     SELECT
-       mi.monitor_id,
-       COUNT(*) FILTER (WHERE mi.kind <> 'comment' AND (
-         CASE WHEN mi.last_read_at IS NULL
-           THEN (mi.ts AT TIME ZONE 'UTC')::date >= (SELECT today - 6 FROM ref_day)
-           ELSE (mi.first_seen_at > mi.last_read_at OR mi.batch_after_read)
-         END
-       ))::int AS inserted_posts,
-       COUNT(*) FILTER (WHERE mi.last_read_at IS NOT NULL
-         AND mi.first_seen_at <= mi.last_read_at AND NOT mi.batch_after_read
-         AND mi.metrics_updated_at IS NOT NULL AND mi.metrics_updated_at > mi.last_read_at)::int AS revised_items,
-       COUNT(*) FILTER (WHERE mi.kind <> 'comment' AND (mi.ts AT TIME ZONE 'UTC')::date >= (SELECT today - 6 FROM ref_day))::int AS cur_7d_posts,
-       COUNT(*) FILTER (WHERE mi.kind <> 'comment'
-         AND (mi.ts AT TIME ZONE 'UTC')::date >= (SELECT today - 13 FROM ref_day)
-         AND (mi.ts AT TIME ZONE 'UTC')::date < (SELECT today - 6 FROM ref_day))::int AS prev_7d_posts,
-       COUNT(*) FILTER (WHERE mi.kind <> 'comment' AND (mi.ts AT TIME ZONE 'UTC')::date = (SELECT today - 6 FROM ref_day))::int AS d6,
-       COUNT(*) FILTER (WHERE mi.kind <> 'comment' AND (mi.ts AT TIME ZONE 'UTC')::date = (SELECT today - 5 FROM ref_day))::int AS d5,
-       COUNT(*) FILTER (WHERE mi.kind <> 'comment' AND (mi.ts AT TIME ZONE 'UTC')::date = (SELECT today - 4 FROM ref_day))::int AS d4,
-       COUNT(*) FILTER (WHERE mi.kind <> 'comment' AND (mi.ts AT TIME ZONE 'UTC')::date = (SELECT today - 3 FROM ref_day))::int AS d3,
-       COUNT(*) FILTER (WHERE mi.kind <> 'comment' AND (mi.ts AT TIME ZONE 'UTC')::date = (SELECT today - 2 FROM ref_day))::int AS d2,
-       COUNT(*) FILTER (WHERE mi.kind <> 'comment' AND (mi.ts AT TIME ZONE 'UTC')::date = (SELECT today - 1 FROM ref_day))::int AS d1,
-       COUNT(*) FILTER (WHERE mi.kind <> 'comment' AND (mi.ts AT TIME ZONE 'UTC')::date = (SELECT today FROM ref_day))::int AS d0
-     FROM mon_items mi
-     GROUP BY mi.monitor_id`,
+     )
+     SELECT monitor_id,
+       count(*) FILTER (WHERE post AND CASE WHEN never_read THEN age<=6 ELSE inserted END)::int inserted_posts,
+       count(*) FILTER (WHERE revised)::int revised_items,
+       count(*) FILTER (WHERE post AND age<=6)::int cur_7d_posts,
+       count(*) FILTER (WHERE post AND age BETWEEN 7 AND 13)::int prev_7d_posts,
+       ARRAY[${[6, 5, 4, 3, 2, 1, 0].map(day => `count(*) FILTER (WHERE post AND age=${day})::int`).join(", ")}] sparkline
+     FROM mon_items GROUP BY monitor_id`,
     values,
   );
-  const deltaMap = new Map(deltaRows.map((d) => [d.monitor_id, d]));
-  for (const mr of metaRows) {
-    const { currentDataVersion } = mr;
-    const d = deltaMap.get(mr.id);
-    const sameVersion = Boolean(mr.last_read_data_version && mr.last_read_data_version === currentDataVersion);
-    const cur7d = d?.cur_7d_posts ?? 0;
-    const prev7d = d?.prev_7d_posts ?? 0;
-    out.set(mr.id, {
-      lastReadAt: mr.last_read_at instanceof Date ? mr.last_read_at.toISOString() : null,
-      lastReadDataVersion: mr.last_read_data_version ?? null,
+  return new Map(rows.map(d => [d.monitor_id, d]));
+}
+
+const deltaCaches = new WeakMap<Pool, SwrCache<Map<string, MonitorDelta>>>();
+
+async function loadMonitorsReadEnrichment(db: Pool | PoolClient, actor: Actor, rows: MonitorReadRow[]) {
+  const out = new Map<string, MonitorReadEnrichment>();
+  if (!rows.length) return out;
+  // Only pool-backed list requests share results. Transactional reads must see their own writes.
+  const revision = rows[0].content_revision;
+  const pending: string[] = [];
+  const changed: string[] = [];
+  const versions = rows.map(row => {
+    const version = monitorReadVersion(actor, row);
+    const same = row.last_read_data_version === version;
+    const unread = row.last_read_at !== null && !same;
+    const watch = !unread && row.watch && row.watch.version === revision && row.watch.day === row.today ? row.watch : null;
+    if (!watch) pending.push(row.id);
+    if (unread) changed.push(row.id);
+    return { row, version, same, watch };
+  });
+  const load = () => liveMonitorDeltas(db, actor, pending, changed);
+  let deltas: Map<string, MonitorDelta> | undefined;
+  if (pending.length && revision && !("release" in db)) {
+    let cache = deltaCaches.get(db);
+    if (!cache) {
+      cache = new SwrCache({ maxEntries: 64, freshMs: 30_000, staleMs: 0 });
+      deltaCaches.set(db, cache);
+    }
+    const key = JSON.stringify([revision, actor.userId, actor.role, actor.clientKind, actor.allowedSourceIds,
+      versions.filter(v => !v.watch).map(({ row, version }) => [row.id, row.today, version, row.last_read_at, row.last_read_data_version])]);
+    deltas = await cache.get(key, load);
+  } else if (pending.length) {
+    deltas = await load();
+  }
+  for (const { row, same, watch } of versions) {
+    const delta = deltas?.get(row.id);
+    const current = watch?.current ?? delta?.cur_7d_posts ?? 0;
+    const previous = watch?.previous ?? delta?.prev_7d_posts ?? 0;
+    out.set(row.id, {
+      lastReadAt: row.last_read_at?.toISOString() ?? null,
+      lastReadDataVersion: row.last_read_data_version,
       unreadDelta: {
-        insertedPosts: sameVersion ? 0 : (d?.inserted_posts ?? 0),
-        revisedItems: sameVersion ? 0 : (d?.revised_items ?? 0),
-        deltaPct: prev7d > 0 ? Number((((cur7d - prev7d) / prev7d) * 100).toFixed(2)) : null,
-        sparkline: d ? [d.d6, d.d5, d.d4, d.d3, d.d2, d.d1, d.d0] : [0, 0, 0, 0, 0, 0, 0],
+        insertedPosts: same ? 0 : watch?.current ?? delta?.inserted_posts ?? 0,
+        revisedItems: same ? 0 : delta?.revised_items ?? 0,
+        deltaPct: previous > 0 ? Number((((current - previous) / previous) * 100).toFixed(2)) : null,
+        sparkline: [...(watch?.sparkline ?? delta?.sparkline ?? [0, 0, 0, 0, 0, 0, 0])],
       },
     });
   }
@@ -261,8 +269,12 @@ export async function markMonitorRead(
   id: string,
   body: Static<typeof MonitorReadBody> = {},
 ): Promise<{ monitor: IntelMonitorDto }> {
-  await selectMonitor(pool, actor, id);
-  const dataVersion = body.dataVersion ?? (await monitorReadVersions(pool, actor, [id]))[0]?.currentDataVersion ?? null;
+  const { rows: [row] } = await pool.query<MonitorReadRow>(
+    `${monitorSummarySql} WHERE m.id=$1 AND ${monitorAccess}`,
+    [id, ...monitorAccessParameters(actor), actor.userId, actor.role],
+  );
+  if (!row) fail(404, "Monitor not found");
+  const dataVersion = body.dataVersion ?? monitorReadVersion(actor, row);
   await pool.query(
     `INSERT INTO intel_monitor_read_state (user_id, monitor_id, last_read_at, last_read_data_version)
      VALUES ($1, $2, COALESCE($3::timestamptz, now()), $4)
@@ -278,10 +290,19 @@ export async function markMonitorRead(
 const monitorSummarySql = `SELECT m.id, m.kind, m.name, m.config, m.schedule_interval_hours, m.enabled,
     m.project_id, m.paused_reason, m.last_dispatched_at, m.next_due_at, m.revision, m.created_at, m.updated_at,
     CASE WHEN u.role IN ('owner','admin') THEN NULL ELSE m.daily_item_budget END AS effective_daily_item_budget,
+    a.revision::text acl_revision, s.revision::text scope_revision, rs.last_read_at, rs.last_read_data_version,
+    (now() AT TIME ZONE 'UTC')::date::text today,
+    CASE WHEN m.owner_user_id=$4 AND m.rollup_owner_role=$5 AND m.rollup_input->'revision'=to_jsonb(m.revision)
+      AND m.rollup_input->'sources'=stats.rollup_sources THEN m.rollup_input->'watch' END watch,
     stats.*
   FROM intel_monitor m LEFT JOIN app_user u ON u.id=m.owner_user_id
+  CROSS JOIN intel_precompute_acl a
+  LEFT JOIN intel_precompute_scope s ON s.kind='monitor' AND s.subject=m.id::text AND s.audience_id=m.owner_user_id
+  LEFT JOIN intel_monitor_read_state rs ON rs.monitor_id=m.id AND rs.user_id=$4::uuid
   CROSS JOIN LATERAL (
     SELECT COALESCE(array_agg(cs.id ORDER BY cs.id), '{}') AS source_ids,
+      COALESCE(jsonb_agg(jsonb_build_array(cs.id,cs.evidence_revision::text) ORDER BY cs.id),'[]') AS rollup_sources,
+      COALESCE(jsonb_agg(jsonb_build_array(cs.id,cs.evidence_revision::text,cs.revision) ORDER BY cs.id),'[]') AS sources_meta,
       MAX(cs.last_success_at) AS last_success_at,
       COUNT(*) FILTER (WHERE cs.state='active')::int AS active_sources,
       COUNT(*) FILTER (WHERE cs.health->>'lastStatus'='failed')::int AS failed_sources
@@ -291,12 +312,13 @@ const monitorSummarySql = `SELECT m.id, m.kind, m.name, m.config, m.schedule_int
 
 export async function listMonitors(pool: Pool, actor: Actor, kind?: string): Promise<IntelMonitorDto[]> {
   const { rows } = await pool.query(
-    `SELECT summary.*, (SELECT COUNT(*)::int FROM intel_monitor_target mt WHERE mt.monitor_id=summary.id) AS target_count
+    `SELECT summary.*, (${contentRevisionSql}) AS content_revision,
+       (SELECT COUNT(*)::int FROM intel_monitor_target mt WHERE mt.monitor_id=summary.id) AS target_count
      FROM (${monitorSummarySql} WHERE ($1::text IS NULL OR m.kind=$1) AND ${monitorAccess}) summary
      ORDER BY summary.updated_at DESC, summary.id DESC`,
-    [kind ?? null, ...monitorAccessParameters(actor)],
+    [kind ?? null, ...monitorAccessParameters(actor), actor.userId, actor.role],
   );
-  const readMap = await loadMonitorsReadEnrichment(pool, actor, rows.map(r => r.id));
+  const readMap = await loadMonitorsReadEnrichment(pool, actor, rows);
   return rows.map(r => mapMonitorRow(r, r.source_ids.length, r.target_count,
     r.last_success_at?.toISOString() ?? null, readMap.get(r.id)));
 }
@@ -307,12 +329,12 @@ export async function loadMonitorOverview(db: Pool | PoolClient, actor: Actor, i
          'platform', mt.platform) ORDER BY mt.target_kind, mt.platform, mt.target_value)
          FROM intel_monitor_target mt WHERE mt.monitor_id=summary.id), '[]') AS targets
      FROM (${monitorSummarySql} WHERE m.id=$1 AND ${monitorAccess}) summary`,
-    [id, ...monitorAccessParameters(actor)],
+    [id, ...monitorAccessParameters(actor), actor.userId, actor.role],
   );
   if (!row) fail(404, "Monitor not found");
   const sourceIds: string[] = row.source_ids;
   const targets: MonitorWithSources["targets"] = row.targets;
-  const readMap = await loadMonitorsReadEnrichment(db, actor, [row.id]);
+  const readMap = await loadMonitorsReadEnrichment(db, actor, [row]);
   return {
     monitor: mapMonitorRow(row, sourceIds.length, targets.length, row.last_success_at?.toISOString() ?? null, readMap.get(row.id)),
     sourceIds,

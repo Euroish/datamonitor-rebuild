@@ -116,4 +116,14 @@ test("seven-module run, frozen-input cache, evidence spans and shared account qu
   const outcomes=await Promise.allSettled(["kaix","twitterapis"].map(provider=>transaction(db.pool,c=>admitViewerCollection(c,principal,{provider,sourceId,limit:1,resources:1}))));
   assert.equal(outcomes.filter(r=>r.status==="fulfilled").length,1);
   assert.equal(Number((await db.pool.query("SELECT SUM(resources_reserved) n FROM user_provider_usage WHERE user_id=$1",[viewer])).rows[0].n),5000);
+
+  // Old runs must still validate document fingerprints. New runs distinguish
+  // missing manifest rows from revoked batch access, even after a successful read.
+  await db.pool.query("UPDATE intel_research_task SET dependencies_json=dependencies_json-'dbDigest' WHERE id=$1",[second.runId]);
+  assert.equal((await readAnalyticsResults(db.pool,actor,second.runId)).modules[0].resultId,cached.modules[0].resultId);
+  await db.pool.query(`DELETE FROM intel_research_task_item WHERE task_id=$1 AND content_id=(
+    SELECT content_id FROM intel_research_task_item WHERE task_id=$1 LIMIT 1)`,[updated.runId]);
+  await assert.rejects(readAnalyticsResults(db.pool,actor,updated.runId),{statusCode:409,message:"Analysis input manifest changed"});
+  await db.pool.query("UPDATE collection_batch SET discarded_at=now() WHERE id=$1",[batch.id]);
+  await assert.rejects(readAnalyticsResults(db.pool,actor,run.runId,"comparison"),{statusCode:409,message:"Analytics authorization changed"});
 });

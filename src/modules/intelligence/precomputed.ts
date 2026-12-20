@@ -8,7 +8,8 @@ import type { CommunityListQuery } from '../../../packages/contracts/src/intelli
 import type { CommunityDirectory, CommunityDirectorySummary } from '../../../packages/contracts/src/community';
 import { getUserRoleStatus } from '../access/index';
 import { automaticRestriction, readAutomaticCollectionPolicy, contentVisibility } from '../collection/index';
-import { compileAnalyticsScope, compileContentFilter, contentSourceTables } from '../content/index';
+import { compileAnalyticsScope, compileContentFilter, contentSourceTables, readContentRevision } from '../content/index';
+import { SwrCache } from '../../shared/swr-cache';
 import { BASELINE30 } from '../../shared/analytics-scope';
 import { extractCooccurringTerms } from './metrics';
 import { transaction } from '../../storage/db';
@@ -237,18 +238,60 @@ export function communityDirectoryWindow(input: DirectoryInput) {
   return {from:new Date(from).toISOString(),to:new Date(to).toISOString(),timeBasis:input.timeBasis ?? 'published' as const};
 }
 
+type DirectoryOverview = { subreddit: string; overview: Record<string, unknown> };
+type LegacyDirectory = { items: (DirectoryOverview & { collectionState: string })[]; nextCursor: string | null };
+type DirectoryPage = { nextCursor: string | null } & (
+  { window: CommunityDirectory['window']; items: { subreddit: string; summary: CommunityDirectorySummary }[] }
+  | { items: DirectoryOverview[] }
+);
+const directoryCaches = new WeakMap<Pool, SwrCache<DirectoryPage>>();
+
 export async function readCommunityDirectory(pool:Pool,actor:Actor,input:DirectoryInput & {summary:true}):Promise<CommunityDirectory>;
-export async function readCommunityDirectory(pool:Pool,actor:Actor,input:DirectoryInput):Promise<CommunityDirectory | {items:{subreddit:string;collectionState:string;overview:Record<string,unknown>}[];nextCursor:string|null}>;
-export async function readCommunityDirectory(pool:Pool,actor:Actor,input:DirectoryInput):Promise<CommunityDirectory | {items:{subreddit:string;collectionState:string;overview:Record<string,unknown>}[];nextCursor:string|null}>{
-  const range=communityDirectoryWindow(input);
-  const monitor=input.monitorId?await loadMonitor(pool,actor,input.monitorId):undefined;
-  const sourceIds=monitor?.sourceIds;
-  const filter=monitor?.monitor.config.bindingMode==='bind_existing'?{communities:monitor.monitor.config.subreddits}:{};
+export async function readCommunityDirectory(pool:Pool,actor:Actor,input:DirectoryInput):Promise<CommunityDirectory | LegacyDirectory>;
+export async function readCommunityDirectory(pool:Pool,actor:Actor,input:DirectoryInput):Promise<CommunityDirectory | LegacyDirectory>{
+  const range = communityDirectoryWindow(input);
+  // Resolve the current binding on every read. The scope-only overload skips watchlist deltas and targets.
+  const monitor = input.monitorId ? (await loadMonitor(pool, actor, [input.monitorId]))[0] : undefined;
+  const sourceIds = monitor?.sourceIds;
+  const filter = monitor?.monitor.config.bindingMode === 'bind_existing' ? { communities: monitor.monitor.config.subreddits } : {};
+  const load = () => queryDirectoryPage(pool, actor, input, range, sourceIds, filter);
+  let page: DirectoryPage;
+  if (actor.userId === GUEST) {
+    page = await load();
+  } else {
+    let cache = directoryCaches.get(pool);
+    if (!cache) {
+      cache = new SwrCache({ maxEntries: 64, freshMs: 10_000, staleMs: 30_000 });
+      directoryCaches.set(pool, cache);
+    }
+    const key = JSON.stringify([await readContentRevision(pool), actor.userId, actor.role, actor.clientKind,
+      actor.allowedSourceIds, sourceIds, filter, input]);
+    // Keep a relative window and its counts together, including during background refresh.
+    page = await cache.get(key, load);
+  }
+  const states = page.items.length ? await communityCollectionStates(pool, actor, page.items.map(r => r.subreddit)) : new Map<string, 'historical'>();
+  const state = (name: string) => states.get(name) ?? 'historical' as const;
+  if ('window' in page) return { ...page, items: page.items.map(r => ({
+    ...r, collectionState: state(r.subreddit), summary: { ...r.summary },
+  })) };
+  return { ...page, items: page.items.map(r => ({ ...r, collectionState: state(r.subreddit) })) };
+}
+
+async function queryDirectoryPage(pool: Pool, actor: Actor, input: DirectoryInput, range: CommunityDirectory['window'],
+  sourceIds: string[] | undefined, filter: { communities?: string[] }): Promise<DirectoryPage> {
   const compiled=compileContentFilter(actor,filter,sourceIds,{},false,contentVisibility(actor));
   const useServerSort = Boolean(input.summary && input.sort);
   const queryAfter = useServerSort ? '' : (input.after ?? '');
   const queryLimit = useServerSort ? 500 : (input.limit ?? 100) + 1;
   const values=[...compiled.values,queryAfter,`%${(input.search??'').replace(/[\\%_]/g,'\\$&').toLowerCase()}%`,queryLimit];
+  // Start at the source's discovery index and stop on its first visible match.
+  // Keep the PK lookup correlated: otherwise PostgreSQL can rescan all content
+  // for each source to evaluate the case-insensitive community comparison.
+  const direct = `EXISTS (SELECT 1 FROM content_discovery d
+    CROSS JOIN LATERAL (SELECT id,community_name,source_id FROM content WHERE id=d.content_id OFFSET 0) c
+    WHERE d.collection_source_id=cs.id AND lower(c.community_name)=lower(cs.target->>'community')
+      AND ${compiled.discovery} ${filter.communities ? 'AND ' + compiled.text : ''}
+      ${input.view === 'historical' ? 'AND c.source_id=cs.platform_id' : ''} OFFSET 0)`;
   const {rows}=await pool.query<{subreddit:string}>(input.view==='historical'
     ? `WITH names AS MATERIALIZED (
         SELECT DISTINCT c.community_name FROM content c WHERE c.source_id=(SELECT id FROM source WHERE code='reddit')
@@ -256,9 +299,7 @@ export async function readCommunityDirectory(pool:Pool,actor:Actor,input:Directo
       direct AS MATERIALIZED (
         SELECT DISTINCT lower(cs.target->>'community') subreddit FROM collection_source cs
         WHERE cs.platform_id=(SELECT id FROM source WHERE code='reddit') AND cs.target->>'type'='community'
-          AND EXISTS (SELECT 1 FROM content_discovery d JOIN content c ON c.id=d.content_id JOIN source p ON p.id=c.source_id
-            WHERE d.collection_source_id=cs.id AND c.source_id=cs.platform_id AND lower(c.community_name)=lower(cs.target->>'community')
-              AND ${compiled.discovery} AND ${compiled.text}))
+          AND ${direct})
       SELECT DISTINCT lower(n.community_name) subreddit FROM names n
       WHERE NOT EXISTS (SELECT 1 FROM direct WHERE direct.subreddit=lower(n.community_name))
         AND EXISTS (SELECT 1 FROM ${contentSourceTables} WHERE c.source_id=(SELECT id FROM source WHERE code='reddit')
@@ -267,9 +308,7 @@ export async function readCommunityDirectory(pool:Pool,actor:Actor,input:Directo
     : `SELECT DISTINCT lower(cs.target->>'community') subreddit FROM collection_source cs
       WHERE cs.platform_id=(SELECT id FROM source WHERE code='reddit') AND cs.target->>'type'='community'
         AND lower(cs.target->>'community')>$${values.length-2} AND lower(cs.target->>'community') LIKE $${values.length-1}
-        AND EXISTS (SELECT 1 FROM content_discovery d JOIN content c ON c.id=d.content_id JOIN source p ON p.id=c.source_id
-          WHERE d.collection_source_id=cs.id AND lower(c.community_name)=lower(cs.target->>'community')
-            AND ${compiled.discovery} AND ${compiled.text})
+        AND ${direct}
       ORDER BY subreddit LIMIT $${values.length}`,values);
   const candidates = useServerSort ? rows : rows.slice(0, input.limit ?? 100);
   if(input.summary){
@@ -279,9 +318,9 @@ export async function readCommunityDirectory(pool:Pool,actor:Actor,input:Directo
     const scope=compileContentFilter(actor,{...filter,communities:candidates.map(r=>r.subreddit),platform:'reddit',kinds:['post','comment'],availableOnly:true,timeBasis:range.timeBasis},sourceIds,{},false,contentVisibility(actor));
     const bind=(value:unknown)=>'$'+scope.values.push(value);
     const prevFromP=bind(prevFromIso),from=bind(range.from),to=bind(range.to);
-    const {rows:summaries}=await pool.query<{subreddit:string;p90_eng:number|null;sum_score:number;active_days:number;controversy:number|null;summary:CommunityDirectorySummary}>(`WITH sample AS MATERIALIZED (
+    const {rows:summaries}=await pool.query<{subreddit:string;p90_eng:number|null;sum_score:number;active_days:number;controversy:number|null;titles:string[]|null;summary:CommunityDirectorySummary}>(`WITH sample AS MATERIALIZED (
       SELECT c.id,c.community_name subreddit,c.kind,c.author_handle,c.metric_score,c.upvote_ratio,
-        c.created_at_source,${scope.timeExpression} ts,c.engagement_score,c.velocity_score
+        c.created_at_source,${scope.timeExpression} ts,c.engagement_score,c.velocity_score,c.title IS NOT NULL has_title
       FROM ${contentSourceTables} WHERE ${scope.text}
         AND ${scope.timeExpression}>=${prevFromP}::timestamptz AND ${scope.timeExpression}<${to}::timestamptz
     ), daily AS MATERIALIZED (
@@ -300,20 +339,27 @@ export async function readCommunityDirectory(pool:Pool,actor:Actor,input:Directo
         count(*) FILTER(WHERE ts<${from}::timestamptz AND kind='post')::int prev_posts,
         count(DISTINCT author_handle) FILTER(WHERE ts>=${from}::timestamptz AND author_handle IS NOT NULL)::int unique_authors,
         coalesce(sum(metric_score) FILTER(WHERE ts>=${from}::timestamptz AND kind='post' AND metric_score IS NOT NULL),0)::float8 sum_score,
-        percentile_cont(0.9) WITHIN GROUP(ORDER BY engagement_score) FILTER(WHERE ts>=${from}::timestamptz AND kind='post')::float8 p90_eng,
-        avg(CASE WHEN upvote_ratio IS NOT NULL THEN 1.0-abs(upvote_ratio-0.5)*2.0 END) FILTER(WHERE ts>=${from}::timestamptz AND kind='post')::float8 controversy
+        ${input.sort==='heat' ? `percentile_cont(0.9) WITHIN GROUP(ORDER BY engagement_score) FILTER(WHERE ts>=${from}::timestamptz AND kind='post')` : 'NULL'}::float8 p90_eng,
+        ${input.sort==='controversial' ? `avg(1.0-abs(upvote_ratio-0.5)*2.0) FILTER(WHERE ts>=${from}::timestamptz AND kind='post')` : 'NULL'}::float8 controversy
       FROM sample GROUP BY subreddit
-    ), representatives AS MATERIALIZED (
-      SELECT DISTINCT ON(subreddit) subreddit,id FROM sample WHERE ts>=${from}::timestamptz AND kind='post'
+    ), posts AS MATERIALIZED (
+      SELECT subreddit,id,ts,metric_score,engagement_score,velocity_score,has_title FROM sample
+      WHERE ts>=${from}::timestamptz AND kind='post'
+    ), representatives AS (
+      SELECT DISTINCT ON(subreddit) subreddit,id FROM posts
       ORDER BY subreddit,engagement_score+0.5*velocity_score DESC,ts DESC,id
-    ), top_drivers AS MATERIALIZED (
-      SELECT DISTINCT ON(subreddit) subreddit,id AS driver_id,metric_score AS driver_score FROM sample
-      WHERE ts>=${from}::timestamptz AND kind='post' AND metric_score IS NOT NULL
+    ), top_drivers AS (
+      SELECT DISTINCT ON(subreddit) subreddit,id AS driver_id,metric_score AS driver_score FROM posts
+      WHERE metric_score IS NOT NULL
       ORDER BY subreddit,metric_score DESC,ts DESC,id
-    ), subs AS MATERIALIZED (
-      SELECT DISTINCT subreddit FROM sample
+    ), ranked_titles AS (
+      SELECT subreddit,id,row_number() OVER(PARTITION BY subreddit ORDER BY engagement_score DESC,id) rn
+      FROM posts WHERE has_title
+    ), terms AS (
+      SELECT t.subreddit,array_agg(left(c.title,160) ORDER BY t.rn) titles
+      FROM ranked_titles t JOIN content c ON c.id=t.id WHERE t.rn<=15 GROUP BY t.subreddit
     )
-    SELECT b.subreddit,st.p90_eng,coalesce(st.sum_score,0)::float8 sum_score,coalesce(s.active_days,0)::int active_days,st.controversy,
+    SELECT st.subreddit,st.p90_eng,st.sum_score,coalesce(s.active_days,0)::int active_days,st.controversy,terms.titles,
       jsonb_build_object('postCount',coalesce(s.posts,0),'commentCount',coalesce(s.comments,0),
         'previousPostCount',coalesce(st.prev_posts,0),
         'deltaPct',CASE WHEN coalesce(st.prev_posts,0)>0 THEN round(((coalesce(s.posts,0)-st.prev_posts)::numeric/st.prev_posts)*100,2)::float8 END,
@@ -323,7 +369,7 @@ export async function readCommunityDirectory(pool:Pool,actor:Actor,input:Directo
         'latestPostPublishedAt',s.post_published,'latestCommentPublishedAt',s.comment_published,
         'representativePost',CASE WHEN r.id IS NOT NULL THEN jsonb_build_object('id',r.id,'title',c.title) END,
         'trend',coalesce(s.trend,'[]'::jsonb)) summary
-      FROM subs b LEFT JOIN totals s USING(subreddit) LEFT JOIN stats st USING(subreddit)
+      FROM stats st LEFT JOIN totals s USING(subreddit) LEFT JOIN terms USING(subreddit)
       LEFT JOIN representatives r USING(subreddit) LEFT JOIN top_drivers td USING(subreddit)
       LEFT JOIN content c ON c.id=r.id LEFT JOIN content cd ON cd.id=td.driver_id`,scope.values);
     const emptySummary=():CommunityDirectorySummary=>({postCount:0,commentCount:0,previousPostCount:0,deltaPct:null,uniqueAuthors:0,topDriver:null,topTerms:[],latestPostPublishedAt:null,latestCommentPublishedAt:null,representativePost:null,trend:[]});
@@ -353,33 +399,14 @@ export async function readCommunityDirectory(pool:Pool,actor:Actor,input:Directo
     const pageNext = useServerSort
       ? (startIdx + pageSlice.length < ordered.length ? pageSlice.at(-1)!.subreddit : null)
       : (rows.length > candidates.length ? candidates.at(-1)!.subreddit : null);
-    const activeSubs = pageSlice.filter(x => x.summary.postCount > 0).map(x => x.subreddit);
-    const termsBySub = new Map<string, string[]>();
-    if (activeSubs.length) {
-      const tScope = compileContentFilter(actor, { ...filter, communities: activeSubs, platform: 'reddit', kinds: ['post'], availableOnly: true, timeBasis: range.timeBasis }, sourceIds, {}, false, contentVisibility(actor));
-      const tFrom = '$' + tScope.values.push(range.from), tTo = '$' + tScope.values.push(range.to);
-      const { rows: titleRows } = await pool.query<{ subreddit: string; title: string | null }>(`SELECT subreddit, title FROM (
-        SELECT c.community_name subreddit, left(c.title, 160) title,
-          row_number() OVER(PARTITION BY c.community_name ORDER BY c.engagement_score DESC, c.id) rn
-        FROM ${contentSourceTables} WHERE ${tScope.text} AND c.title IS NOT NULL
-          AND ${tScope.timeExpression}>=${tFrom}::timestamptz AND ${tScope.timeExpression}<${tTo}::timestamptz
-      ) ranked_titles WHERE rn <= 15`, tScope.values);
-      const grouped = new Map<string, Array<{ title: string | null; excerpt: string | null; hashtags: string[] }>>();
-      for (const tr of titleRows) {
-        const list = grouped.get(tr.subreddit) ?? [];
-        list.push({ title: tr.title, excerpt: null, hashtags: [] });
-        grouped.set(tr.subreddit, list);
-      }
-      for (const [sub, list] of grouped) {
-        termsBySub.set(sub, extractCooccurringTerms(list, [sub], 3).map(t => t.term));
-      }
-    }
-    const states=await communityCollectionStates(pool,actor,pageSlice.map(r=>r.subreddit));
-    return {window:range,items:pageSlice.map(r=>({subreddit:r.subreddit,collectionState:states.get(r.subreddit)??'historical',
-      summary:{...r.summary,topTerms:termsBySub.get(r.subreddit)??[]}})),nextCursor:pageNext};
+    return { window: range, nextCursor: pageNext, items: pageSlice.map(({ subreddit, summary }) => {
+      const titles = byName.get(subreddit)?.titles ?? [];
+      const docs = titles.map(title => ({ title, excerpt: null, hashtags: [] }));
+      const topTerms = docs.length ? extractCooccurringTerms(docs, [subreddit], 3).map(t => t.term) : [];
+      return { subreddit, summary: { ...summary, topTerms } };
+    }) };
   }
   const selected=candidates;
-  const states=await communityCollectionStates(pool,actor,selected.map(r=>r.subreddit));
   const nextCursor=rows.length>selected.length?selected.at(-1)!.subreddit:null;
   const days=input.window?Number(input.window.slice(0,-1)):input.days??30;
   if(![7,30,90].includes(days))fail(422,'Precomputed windows are 7, 30 or 90 days');
@@ -398,7 +425,7 @@ export async function readCommunityDirectory(pool:Pool,actor:Actor,input:Directo
         : String(s.revision)!==String(s.current_revision)?{...s.response_json,freshness:{...(s.response_json.freshness as object),state:'stale'}}:s.response_json);
     }
   }
-  return {items:selected.map(r=>({subreddit:r.subreddit,collectionState:states.get(r.subreddit)??'historical',overview:overviews.get(r.subreddit)??{
+  return {items:selected.map(r=>({subreddit:r.subreddit,overview:overviews.get(r.subreddit)??{
     schemaVersion:'analytics-v3',...(actor.allowedSourceIds===null&&actor.userId===GUEST?{scopeKey:scopeKey(null,'community',r.subreddit)}:{}),
     scopeCoverage:{state:actor.allowedSourceIds!==null?'restricted':'not_ready',counts:null,reasonCode:actor.allowedSourceIds!==null?'custom_source_scope':actor.userId!==GUEST?'public_snapshot_audience':'backfill_pending'},
     freshness:{state:'not_ready',generatedAt:null},modules:[]}})),nextCursor};
@@ -427,7 +454,6 @@ export async function bindExistingCommunity(pool:Pool,actor:Actor,raw:string){
 }
 
 export async function communityCollectionStates(pool:Pool,actor:Actor,names:string[]){
-  const worker = await readAutomaticCollectionPolicy(pool);
   const {rows}=await pool.query<{name:string;id:string;primary_provider:string;blocked:boolean;scheduled:boolean}>(
     `SELECT lower(cs.target->>'community') name,cs.id,cs.primary_provider,cs.automatic_collection_blocked blocked,
       cs.state='active' AND cs.delivery_mode='pull' AND cs.schedule @> '{"enabled":true}' AND cs.next_due_at IS NOT NULL AS scheduled
@@ -435,11 +461,12 @@ export async function communityCollectionStates(pool:Pool,actor:Actor,names:stri
       AND lower(cs.target->>'community')=ANY($1::text[]) AND ($2::uuid[] IS NULL OR cs.id=ANY($2))
       AND ($3::boolean OR NOT EXISTS(SELECT 1 FROM collection_batch b WHERE b.collection_source_id=cs.id AND b.visibility='private' AND b.created_by_user_id<>$4 AND b.discarded_at IS NULL))
     `,[names,actor.allowedSourceIds,actor.role!=='viewer',actor.userId]);
+  const worker = rows.some(row => row.scheduled && !row.blocked) ? await readAutomaticCollectionPolicy(pool) : undefined;
   const priority = { paused: 0, blocked: 1, offline: 2, provider_disabled: 3, excluded: 4, manual_only: 5, collecting: 6 };
   const states = new Map<string, keyof typeof priority>();
   for (const row of rows) {
     const state = row.blocked ? 'blocked' : !row.scheduled ? 'paused'
-      : automaticRestriction(worker,row.primary_provider,row.id)?.status ?? 'collecting';
+      : !worker ? 'offline' : automaticRestriction(worker,row.primary_provider,row.id)?.status ?? 'collecting';
     const prior = states.get(row.name);
     if (!prior || priority[state] > priority[prior]) states.set(row.name,state);
   }
