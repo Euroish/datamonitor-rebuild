@@ -284,8 +284,11 @@ async function queryDirectoryPage(pool: Pool, actor: Actor, input: DirectoryInpu
   const queryAfter = useServerSort ? '' : (input.after ?? '');
   const queryLimit = useServerSort ? 500 : (input.limit ?? 100) + 1;
   const values=[...compiled.values,queryAfter,`%${(input.search??'').replace(/[\\%_]/g,'\\$&').toLowerCase()}%`,queryLimit];
-  // A matching discovery already proves visibility. Only a bound community has an extra content filter.
-  const direct = `EXISTS (SELECT 1 FROM content_discovery d JOIN content c ON c.id=d.content_id
+  // Start at the source's discovery index and stop on its first visible match.
+  // Keep the PK lookup correlated: otherwise PostgreSQL can rescan all content
+  // for each source to evaluate the case-insensitive community comparison.
+  const direct = `EXISTS (SELECT 1 FROM content_discovery d
+    CROSS JOIN LATERAL (SELECT id,community_name,source_id FROM content WHERE id=d.content_id OFFSET 0) c
     WHERE d.collection_source_id=cs.id AND lower(c.community_name)=lower(cs.target->>'community')
       AND ${compiled.discovery} ${filter.communities ? 'AND ' + compiled.text : ''}
       ${input.view === 'historical' ? 'AND c.source_id=cs.platform_id' : ''} OFFSET 0)`;
