@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { workOnce } from "../../src/modules/collection/dispatch";
+import { twitterApis } from "../../src/connectors/x/twitterapis";
+import { authorizeScheduledSourceDispatch } from "../../src/modules/intelligence/index";
+import { scheduleDueSourcesOnce } from "../../src/modules/collection/schedule";
 import { testDatabase } from "../helpers/database";
 
 test("collection dispatch balances due discovery, paid recovery and queue age", async t => {
@@ -31,6 +34,41 @@ test("collection dispatch balances due discovery, paid recovery and queue age", 
   }
   async function clear() { await db.pool.query("DELETE FROM source_collection_job"); }
 
+  await t.test("X dispatch serializes workers, cools the provider and resumes the same monitor scan", async () => {
+    const monitor = randomUUID(), owner = randomUUID();
+    await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'pace@example.test','owner','active')",[owner]);
+    await db.pool.query(`INSERT INTO intel_monitor(id,owner_user_id,kind,name,config,enabled,automatic_authorized,next_due_at)
+      VALUES($1,$2,'keyword','pace','{"scheduleMode":"per_source"}',true,true,now())`,[monitor,owner]);
+    await db.pool.query("UPDATE source_provider_budget SET enabled=true,minimum_interval_ms=0,daily_requests=100,monthly_requests=100 WHERE provider='twitterapis'");
+    for (const keyword of ["one","two"]) {
+      const id = randomUUID();
+      await db.pool.query(`INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,created_at,updated_at,schedule,next_due_at)
+        SELECT $1,id,'twitterapis','pace',$2,'post','pull',now(),now(),'{"enabled":true,"maxPages":2}',now() FROM source WHERE code='x'`,
+        [id,{type:"search",query:keyword}]);
+      await db.pool.query(`INSERT INTO intel_monitor_source(monitor_id,collection_source_id,authorization_scope)
+        SELECT $1,id,jsonb_build_object('target',target,'provider',primary_provider) FROM collection_source WHERE id=$2`,[monitor,id]);
+    }
+    let calls=0;
+    const x=twitterApis({SOURCE_NETWORK_ENABLED:"true",TWITTERAPIS_API_KEY:"fixture"},async()=>{
+      calls++;
+      if(calls===1)return new Response(null,{status:429,headers:{"Retry-After":"60"}});
+      return Response.json({tweets:[],has_more:calls===2,next_cursor:calls===2?"next":null});
+    });
+    const tick=()=>workOnce(db.pool,[x],undefined,undefined,{automaticSourceIds:[],authorizeScheduledSourceDispatch});
+    assert.equal((await scheduleDueSourcesOnce(db.pool,[x],[])).enqueuedCount,2);
+    await db.pool.query("UPDATE source_collection_job SET next_run_at=now()");
+    assert.deepEqual((await Promise.all([tick(),tick()])).sort(),[false,true]);
+    assert.equal(await tick(),false);
+    const {rows:[retry]}=await db.pool.query("SELECT id,failure_kind,next_run_at>now()+interval '45 seconds' delayed FROM source_collection_job WHERE status='retrying'");
+    assert.equal(retry.failure_kind,"transient");
+    assert.equal(retry.delayed,true);
+    await db.pool.query("UPDATE source_collection_job SET next_run_at=CASE WHEN id=$1 THEN now() ELSE now()+interval '1 hour' END",[retry.id]);
+    assert.equal(await tick(),true);
+    assert.equal(await tick(),true);
+    const {rows:[done]}=await db.pool.query("SELECT status,pages_committed,failure_kind FROM source_collection_job WHERE id=$1",[retry.id]);
+    assert.deepEqual(done,{status:"succeeded",pages_committed:2,failure_kind:null});
+    assert.equal((await db.pool.query("SELECT requests FROM intel_monitor_usage WHERE monitor_id=$1",[monitor])).rows[0].requests,2);
+  });
   await t.test("a fresh scheduled scan precedes a slightly older backfill", async () => {
     await clear();
     const scheduledSource = await source();

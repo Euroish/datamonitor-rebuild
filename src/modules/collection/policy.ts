@@ -200,7 +200,6 @@ export async function checkAndDebitViewerQuota(
   await client.query(
     `UPDATE user_provider_usage
      SET requests_reserved=requests_reserved+1,
-         requests_executed=requests_executed+1,
          resources_reserved=resources_reserved+$3
      WHERE user_id=$1 AND provider=$2 AND day=(NOW() AT TIME ZONE 'UTC')::date`,
     [userId, provider, resources],

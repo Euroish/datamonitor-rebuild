@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
-import { buildXTimeSlices, twitterApis, validateXCompiledQuery, X_MAX_QUERY_BYTES } from "../../src/connectors/x/twitterapis";
+import { parseRetryAfterSeconds, buildXTimeSlices, twitterApis, validateXCompiledQuery, X_MAX_QUERY_BYTES } from "../../src/connectors/x/twitterapis";
 import { ContentProviderError } from "../../src/connectors/shared/content-provider.interface";
-import { classifyJobFailure } from "../../src/modules/collection/runner";
+import { classifyJobFailure, retryDelaySeconds } from "../../src/modules/collection/runner";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import type { CollectionSource, JsonValue } from "../../packages/contracts/src/source-content";
 
@@ -353,6 +353,20 @@ test("Kaix defaults to new/all for bounded samples, independent of window length
     assert.equal(supplemental.subreddit, "videos");
     assert.equal(supplemental.sort, sort);
     assert.equal(supplemental.time, time);
+  }
+});
+
+test("transient dispatch backoff grows, respects Retry-After and bounds jitter", () => {
+  assert.equal(parseRetryAfterSeconds("300",429),300);
+  assert.equal(parseRetryAfterSeconds("Thu, 01 Jan 1970 00:04:00 GMT",503,0),240);
+  assert.deepEqual([1,2,3,15].map(n=>retryDelaySeconds(n,0,0)),[5,10,20,300]);
+  assert.equal(retryDelaySeconds(1,120,0.8),122);
+  for(const code of ["40P01","55P03","40001"]) {
+    const failure = Object.assign(new Error("aborted"),{code});
+    const plan = (attempts:number)=>classifyJobFailure([], {attempts,page_request_attempts:0}, {},undefined,"",false,failure);
+    assert.equal(plan(1).failureKind,"transient");
+    assert.equal(plan(1).retryStart,true);
+    assert.equal(plan(5).retryStart,false);
   }
 });
 

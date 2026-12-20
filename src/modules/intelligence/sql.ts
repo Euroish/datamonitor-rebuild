@@ -901,8 +901,8 @@ async function isMonitorOwnerEntitled(
 
 export async function authorizeScheduledSourceDispatch(
   client: PoolClient,
-  info: { sourceId: string; provider: string; resources: number; jobId?: string; editorial?: boolean; monitorId?: string },
-): Promise<{ admitted: boolean; deferReason?: string; deferUntilIso?: string }> {
+  info: { sourceId: string; provider: string; resources: number; jobId?: string; editorial?: boolean; monitorId?: string; continuation?: string[]; retryOwner?: string },
+): Promise<{ admitted: boolean; monitorIds?: string[]; deferReason?: string; deferUntilIso?: string }> {
   const { rows: monitors } = await client.query<{
     id: string;
     owner_user_id: string | null;
@@ -910,17 +910,20 @@ export async function authorizeScheduledSourceDispatch(
     daily_item_budget: number | null;
     next_due_at: Date | null;
     per_source: boolean;
+    due: boolean;
   }>(
     `SELECT m.id, m.owner_user_id, m.schedule_interval_hours, m.daily_item_budget,
        COALESCE(m.config->>'scheduleMode'='per_source', false) AS per_source,
+       COALESCE(CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END<=now(),true) AS due,
        CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END AS next_due_at
      FROM intel_monitor_source ms
      JOIN intel_monitor m ON m.id=ms.monitor_id
      JOIN collection_source cs ON cs.id=ms.collection_source_id
      WHERE ms.collection_source_id=$1 AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
        AND m.enabled=TRUE AND m.automatic_authorized AND ($2::uuid IS NULL OR m.id=$2)
+       AND ($3::uuid[] IS NULL OR m.id=ANY($3)) AND ($4::uuid IS NULL OR m.owner_user_id=$4)
      ORDER BY m.id FOR UPDATE OF m, ms`,
-    [info.sourceId,info.monitorId??null],
+    [info.sourceId,info.monitorId??null,info.continuation??null,info.retryOwner??null],
   );
   if (!monitors.length) {
     if (info.editorial && !(await client.query('SELECT 1 FROM intel_monitor_source WHERE collection_source_id=$1 LIMIT 1',[info.sourceId])).rowCount) return {admitted:true};
@@ -932,14 +935,20 @@ export async function authorizeScheduledSourceDispatch(
   const duePaying: Array<{ id: string; intervalHours: number; perSource: boolean; ownerUserId:string; policy:Awaited<ReturnType<typeof loadEffectivePolicyForUser>> }> = [];
 
   let billingUserId: string | undefined;
+  let nextDue: Date | undefined;
   for (const m of monitors) {
     const ent = await isMonitorOwnerEntitled(client, m.owner_user_id, m.schedule_interval_hours, info.provider, info.sourceId);
     if (!ent.ok) {
       pausedIds.push(m.id);
       continue;
     }
-    const isDue = !m.next_due_at || m.next_due_at.getTime() <= Date.now();
-    if (!isDue) continue;
+    // A confirmed rejection already reserved this page. A new page must
+    // debit again, but only for the monitors admitted for this scan.
+    if (info.retryOwner) return {admitted:true, monitorIds:info.continuation};
+    if (!info.continuation && !m.due && m.next_due_at) {
+      if (!nextDue || m.next_due_at < nextDue) nextDue = m.next_due_at;
+      continue;
+    }
     const used = await readMonitorResourcesUsedToday(client, m.id);
     if (ent.enforceMonitorBudget && m.daily_item_budget !== null && used + info.resources > m.daily_item_budget) {
       deferredIds.push(m.id);
@@ -965,6 +974,7 @@ export async function authorizeScheduledSourceDispatch(
     if (info.jobId) await assignScheduledBillingPrincipal(client, info.jobId, billingUserId!);
     for (const m of duePaying) {
       await recordMonitorUsage(client, m.id, 1, info.resources);
+      if (info.continuation) continue;
       await client.query(
         `UPDATE intel_monitor_source SET next_due_at=NOW() + make_interval(hours => $3)
          WHERE monitor_id=$1 AND collection_source_id=$2`,
@@ -979,7 +989,7 @@ export async function authorizeScheduledSourceDispatch(
         [m.id, m.perSource, m.intervalHours],
       );
     }
-    return { admitted: true };
+    return { admitted: true, monitorIds:duePaying.map(m=>m.id) };
   }
 
   if (pausedIds.length === monitors.length) {
@@ -995,5 +1005,5 @@ export async function authorizeScheduledSourceDispatch(
       deferUntilIso: new Date(utcTomorrow.iso).toISOString(),
     };
   }
-  return { admitted: false, deferReason: "No monitor is currently due for this source" };
+  return { admitted: false, deferReason: "Waiting for next monitor window", deferUntilIso:nextDue?.toISOString() };
 }

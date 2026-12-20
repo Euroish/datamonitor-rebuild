@@ -296,6 +296,16 @@ test("monitor scheduling respects cadence, revocation, daily budget and due-only
   assert.ok(vUsage[0].resources_reserved > 0);
   assert.equal(oUsage.length, 0, "Non-due shared monitor must not be charged when another monitor runs");
 
+  const billing = (await db.pool.query("SELECT requests_reserved,requests_executed FROM user_provider_usage WHERE user_id=$1 AND provider='kaix'",[viewerId])).rows[0];
+  assert.deepEqual(billing,{requests_reserved:1,requests_executed:1});
+  const clocks = (await db.pool.query(`SELECT cs.next_due_at=MIN(CASE WHEN m.config->>'scheduleMode'='per_source'
+    THEN ms.next_due_at ELSE m.next_due_at END) aligned FROM collection_source cs
+    JOIN intel_monitor_source ms ON ms.collection_source_id=cs.id JOIN intel_monitor m ON m.id=ms.monitor_id
+    WHERE cs.id=$1 GROUP BY cs.id`,[sharedSourceId])).rows[0];
+  assert.equal(clocks.aligned,true);
+  await db.pool.query("UPDATE collection_source SET next_due_at=now() WHERE id=$1",[sharedSourceId]);
+  assert.equal((await scheduleDueSourcesOnce(db.pool,[kaix],[sharedSourceId])).enqueuedCount,0);
+
   // 3. Pre-dispatch entitlement revocation (RB18):
   // Revoke allowAutoSchedule on viewer's override, queue a scheduled job -> workOnce auto-pauses vMon and makes 0 upstream calls!
   await app.inject({

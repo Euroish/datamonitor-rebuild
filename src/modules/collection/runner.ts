@@ -10,6 +10,11 @@ const workerActor = { allowedSourceIds: null } as Actor;
 const maxReadRetries = 12;
 export const jobLeaseSeconds = 180; // Supported 120s provider timeout plus local work.
 
+export function retryDelaySeconds(attempt: number, retryAfter = 0, random = Math.random()) {
+  const backoff = Math.min(300, 5 * 2 ** Math.min(6, Math.max(0, attempt - 1)));
+  return Math.ceil(Math.max(backoff, retryAfter) + random * backoff / 2);
+}
+
 function isTransientCollectionError(error: unknown) {
   if (error instanceof ContentProviderError) return error.retryable;
   const pgCode = typeof error === "object" && error !== null && "code" in error ? String((error as { code?: unknown }).code) : "";
@@ -67,21 +72,23 @@ export function classifyJobFailure(
   const rejected = httpStatus === 402
     ? confirmedCapacity || providerError?.startOutcome?.outcomeUnknown === false
     : confirmedCapacity || (httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408);
-  const uncharged = rejected;
-  const paidStart = (provider?.capability.automaticRequestReplay === false || isApifyProvider(job.provider, providers)) &&
+  const uncharged = rejected && providerError?.startOutcome?.outcomeUnknown !== true;
+  const paidStart = (provider?.capability.automaticRequestReplay === false || isApifyProvider(job.provider, providers) ||
+    (!provider && providerCredentialVendor(job.provider, providers) !== null)) &&
     phase === "starting" && !hasRunId;
   const unknown = phase === "unknown" || (paidStart && !uncharged);
   const retryRejectedCapacity = !unknown && phase === "starting" && !hasRunId &&
     confirmedCapacity && transient && job.page_request_attempts < 6;
   const preStartTransient = !unknown && !phase && !hasRunId && transient && Number(job.attempts ?? 0) < 5;
   const retryStart = !unknown && !hasRunId && (preStartTransient || retryRejectedCapacity ||
-    (httpStatus !== 402 && provider?.capability.automaticRequestReplay !== false && transient && job.page_request_attempts < 3));
+    (phase === "starting" && httpStatus !== 402 && provider?.capability.automaticRequestReplay !== false && transient && job.page_request_attempts < 3));
   const canRetryRead = !unknown && hasRunId && (phase === "running" || phase === "reading") &&
     httpStatus !== 402 && (transient || httpStatus === 429 || (httpStatus ?? 0) >= 500);
   const readRetries = Number(job.provider_state?.readRetries ?? 0);
   const retryRead = canRetryRead && readRetries < maxReadRetries;
-  const fallback = findFallbackProvider(providers, job, failedSource, phase, hasRunId, httpStatus);
-  return { retryStart, retryRejectedCapacity, preStartTransient, retryRead, fallback, unknown };
+  const fallback = unknown ? undefined : findFallbackProvider(providers, job, failedSource, phase, hasRunId, httpStatus);
+  return { retryStart, retryRejectedCapacity, preStartTransient, retryRead, fallback, unknown,
+    failureKind: transient && !unknown ? "transient" : "permanent" };
 }
 
 export async function handleJobError(
@@ -97,7 +104,7 @@ export async function handleJobError(
 ) {
   const failedSource = await lockSource(client, workerActor, source.id, false);
   const current = (
-    await client.query("SELECT provider_state FROM source_collection_job WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>NOW() FOR UPDATE", [
+    await client.query("SELECT provider_state FROM source_collection_job WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp() FOR UPDATE", [
       job.id, token,
     ])
   ).rows[0];
@@ -108,7 +115,8 @@ export async function handleJobError(
   // A shutdown cannot turn an unresolved paid POST into a fresh attempt.
   if (signal?.aborted && phase !== "unknown" &&
       !(phase === "starting" && !hasRunId &&
-        (provider?.capability.automaticRequestReplay === false || isApifyProvider(job.provider, providers)))) {
+        (provider?.capability.automaticRequestReplay === false || isApifyProvider(job.provider, providers) ||
+          (!provider && providerCredentialVendor(job.provider, providers) !== null)))) {
     await client.query(
       "UPDATE source_collection_job SET status='queued',next_run_at=NOW(),lease_token=NULL,lease_until=NULL,error=NULL WHERE id=$1 AND lease_token=$2",
       [job.id, token],
@@ -121,26 +129,27 @@ export async function handleJobError(
     await client.query("UPDATE source_provider_budget SET enabled=false WHERE provider=ANY($1::text[])", [listConnectorsByCredentialVendor(vendor, providers)]);
   }
   if(state.dispatchId && error instanceof ContentProviderError && phase==='starting' && !hasRunId &&
+      error.startOutcome?.outcomeUnknown!==true &&
       (error.startOutcome?.confirmedPreStartRejection || error.startOutcome?.outcomeUnknown===false)){
     await client.query("UPDATE source_purchase_receipt SET actual=0,settlement_reference='confirmed-prestart-rejection' WHERE dispatch_id=$1 AND actual IS NULL",[state.dispatchId]);
   }
   const plan = classifyJobFailure(providers, { ...job, provider_state: state }, failedSource, provider, phase, hasRunId, error);
   if (plan.retryStart || plan.retryRead) {
-    const baseRetry = error instanceof ContentProviderError ? error.retryAfterSeconds : 25;
-    const retryAfter = plan.preStartTransient
-      ? 5 + Math.random() * 5
-      : plan.retryRejectedCapacity
-      ? Math.min(175, baseRetry * 2 ** Math.max(0, job.page_request_attempts - 1)) + Math.random() * 5
-      : error instanceof ContentProviderError ? error.retryAfterSeconds : 30;
-    const freeBackoff = !vendor ? Math.min(3600, 15 * 2 ** Math.min(job.page_request_attempts, 7)) * (0.5 + Math.random()/2) : 0;
+    const attempt = plan.retryRead ? Number(state.readRetries ?? 0) + 1
+      : plan.preStartTransient ? Number(job.attempts) : job.page_request_attempts;
+    const retryAfter = error instanceof ContentProviderError && error.httpStatus === 402 && plan.retryRejectedCapacity
+      ? Math.ceil(Math.max(error.retryAfterSeconds, Math.min(175, 25 * 2 ** (attempt - 1))) + Math.random() * 5)
+      : retryDelaySeconds(attempt, error instanceof ContentProviderError ? error.retryAfterSeconds : 0);
     const retryState = plan.retryRead
       ? { ...state, readRetries: Number(state.readRetries ?? 0) + 1 }
       : { ...(Array.isArray(state.completedRuns) && state.completedRuns.length ? { completedRuns: state.completedRuns } : {}),
-          ...((plan.retryRejectedCapacity || plan.preStartTransient) && state.monitorAuthorized === true ? { monitorAuthorized: true } : {}) };
+          ...(state.monitorAuthorized === true ? { monitorAuthorized: true } : {}),
+          ...(state.monitorIds ? {monitorIds:state.monitorIds} : {}),
+          ...(job.provider === "twitterapis" && plan.retryRejectedCapacity ? {providerCooldown:true} : {}) };
     await client.query(
-      `UPDATE source_collection_job SET status='retrying',provider_state=$4,next_run_at=now()+make_interval(secs => $3),
+      `UPDATE source_collection_job SET status='retrying',failure_kind='transient',provider_state=$4,next_run_at=clock_timestamp()+make_interval(secs => $3),
         lease_token=NULL,lease_until=NULL,request_duration_ms=request_duration_ms+$5 WHERE id=$1 AND lease_token=$2`,
-      [job.id, token, Math.ceil(Math.max(retryAfter,freeBackoff)), retryState, elapsedMs],
+      [job.id, token, retryAfter, retryState, elapsedMs],
     );
     return;
   }
@@ -157,10 +166,10 @@ export async function handleJobError(
   const nextPhase = plan.unknown ? "unknown"
     : phase === "running" || phase === "reading" ? phase : "failed";
   await client.query(
-    `UPDATE source_collection_job SET status='failed',error=$3,provider_state=provider_state||$4::jsonb,
+    `UPDATE source_collection_job SET status='failed',failure_kind=$6,error=$3,provider_state=provider_state||$4::jsonb,
       finished_at=NOW(),lease_token=NULL,lease_until=NULL,request_duration_ms=request_duration_ms+$5
      WHERE id=$1 AND lease_token=$2`,
-    [job.id, token, errorMessage, JSON.stringify({ phase: nextPhase }), elapsedMs],
+    [job.id, token, errorMessage, JSON.stringify({ phase: nextPhase }), elapsedMs, plan.failureKind],
   );
   await client.query(
     `UPDATE collection_source SET

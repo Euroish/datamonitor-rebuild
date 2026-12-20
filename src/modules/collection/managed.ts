@@ -74,6 +74,22 @@ export async function wakeManagedSources(client: PoolClient, sourceIds: readonly
     AND state='active' AND monitor_managed AND schedule @> '{"enabled":true}'`,[sourceIds]);
 }
 
+// Use the earliest live binding, including a newly enabled monitor sharing
+// an unchanged source cadence. A disabled or retargeted binding cannot wake it.
+export async function alignMonitorDue(client: PoolClient, sourceIds: readonly string[], managedOnly: boolean) {
+  await client.query(`WITH due AS (
+    SELECT cs.id,MIN(COALESCE(CASE WHEN m.config->>'scheduleMode'='per_source'
+      THEN ms.next_due_at ELSE m.next_due_at END,now())) AS at
+    FROM collection_source cs JOIN intel_monitor_source ms ON ms.collection_source_id=cs.id
+    JOIN intel_monitor m ON m.id=ms.monitor_id
+    WHERE cs.id=ANY($1::uuid[]) AND (NOT $2 OR cs.monitor_managed) AND cs.state='active'
+      AND cs.schedule @> '{"enabled":true}' AND m.enabled AND m.automatic_authorized
+      AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
+    GROUP BY cs.id
+  ) UPDATE collection_source cs SET next_due_at=due.at FROM due
+    WHERE cs.id=due.id AND cs.next_due_at IS DISTINCT FROM due.at`, [sourceIds,managedOnly]);
+}
+
 export async function syncManagedMonitorSchedules(
   client: PoolClient,
   schedules: ReadonlyArray<{ sourceId: string; cadenceSeconds: number | null }>,
@@ -103,6 +119,7 @@ export async function syncManagedMonitorSchedules(
          AND j.status IN ('queued','retrying') AND j.provider_state='{}'`,
     [sourceIds, schedules.map(item => item.cadenceSeconds)],
   );
+  await alignMonitorDue(client, sourceIds, true);
 }
 
 function collectionProvider(source: QueryResultRow, body: Static<typeof Collect>, providers: ContentProvider[]) {

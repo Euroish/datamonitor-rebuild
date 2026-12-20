@@ -117,8 +117,10 @@ export async function readMonitorSync(pool:Pool,actor:Actor,id:string,providers:
   blockers.sort((a,b)=>(a.sourceId??'').localeCompare(b.sourceId??'')||a.code.localeCompare(b.code));
   const latest=states.rows.flatMap(s=>s.last_run?[s.last_run]:[]).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.jobId.localeCompare(a.jobId))[0];
   const latestAt=(key:'success_at'|'inserted_at'|'revised_at')=>states.rows.map(s=>s[key]?.toISOString()).filter((v):v is string=>Boolean(v)).sort().at(-1)??null;
-  const due=states.rows.map(s=>Math.max(s.next_due_at?.getTime()??0,s.monitor_due?.getTime()??0,
-    s.last_run&&['queued','retrying'].includes(s.last_run.status)?Date.parse(s.last_run.nextRunAt):0)).filter(Boolean);
+  const due=states.rows.map(s=>{
+    const pending=s.last_run && ['queued','retrying'].includes(s.last_run.status) ? Date.parse(s.last_run.nextRunAt) : NaN;
+    return Number.isFinite(pending) ? pending : Math.max(s.next_due_at?.getTime()??0,s.monitor_due?.getTime()??0);
+  }).filter(Boolean);
   const activeJobs=states.rows.reduce((sum,s)=>({queued:sum.queued+s.active.queued,running:sum.running+s.active.running,retrying:sum.retrying+s.active.retrying}),{queued:0,running:0,retrying:0});
   const dataVersion=hash([actor.userId,actor.allowedSourceIds,m.revision,m.acl_revision,m.scope_revision,states.rows.map(s=>[s.id,s.evidence_revision,s.revision])]);
   const state={monitorId:id,dataVersion,enabled:m.enabled,scheduleAuthorization:m.authorization,

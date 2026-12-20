@@ -3,6 +3,26 @@ import type { Pool } from "pg";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { notifyChannel } from "../../platform/pg-notify";
 
+// An allowlisted source may have a separate purchase authority, but that
+// never makes a bound monitor due ahead of its own clock.
+const scheduleGate = `AND ((($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider=ANY($3::text[])))
+          AND NOT EXISTS (SELECT 1 FROM intel_monitor_source bound WHERE bound.collection_source_id=cs.id))
+          OR EXISTS (SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
+            WHERE ms.collection_source_id=cs.id AND m.enabled AND m.automatic_authorized
+              AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
+              AND (CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END IS NULL
+                OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END<=now())
+              AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider=ANY($3::text[]))
+                OR NOT COALESCE((SELECT bp.batch_only FROM source_billing_price bp WHERE bp.provider=cs.primary_provider),false)
+                OR EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
+                  WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=cs.primary_provider
+                    AND COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id),0)+bp.fixed_upper+
+                      bp.resource_upper*(1+LEAST(COALESCE((cs.schedule->>'pageSize')::int,25),
+                        COALESCE((cs.fetch_policy->>'maxItems')::int,100),pc.cap))<=pb.limit_usd)
+                OR NOT EXISTS (SELECT 1 FROM source_collection_job prev
+                  WHERE prev.collection_source_id=cs.id AND prev.purpose='scheduled' AND prev.status='cancelled'
+                    AND prev.created_at>=m.updated_at))))`;
+
 export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvider[], sourceIds?: readonly string[]) {
   const limits = Object.fromEntries(
     providers
@@ -29,19 +49,7 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
       JOIN provider_caps pc ON pc.primary_provider = cs.primary_provider
       WHERE cs.state='active' AND cs.delivery_mode='pull' AND NOT cs.automatic_collection_blocked
         AND cs.schedule @> '{"enabled":true}' AND cs.next_due_at<=now()
-        AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider=ANY($3::text[]))
-          OR EXISTS (SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
-            WHERE ms.collection_source_id=cs.id AND m.enabled AND m.automatic_authorized
-              AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
-              AND (CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END IS NULL
-                OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END<=now())
-              AND (NOT COALESCE((SELECT bp.batch_only FROM source_billing_price bp WHERE bp.provider=cs.primary_provider),false)
-                OR EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
-                  WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=cs.primary_provider
-                    AND COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id),0)+bp.fixed_upper<=pb.limit_usd)
-                OR NOT EXISTS (SELECT 1 FROM source_collection_job prev
-                  WHERE prev.collection_source_id=cs.id AND prev.purpose='scheduled' AND prev.status='cancelled'
-                    AND prev.created_at>=m.updated_at))))
+        ${scheduleGate}
     ), provider_readiness AS MATERIALIZED (
       SELECT primary_provider, cost, provider_ready_at(primary_provider, cost) <= now() AS is_ready
       FROM provider_costs
@@ -52,7 +60,7 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
           now() - make_interval(hours => COALESCE((cs.schedule->>'initialLookbackHours')::int,24))),
           now() - CASE WHEN cs.incremental_to IS NULL
             THEN make_interval(hours => COALESCE((cs.schedule->>'initialLookbackHours')::int,24))
-            WHEN cs.primary_provider IN ('feed','kaix') AND cs.schedule->>'maxCatchupHours' IS NULL
+            WHEN cs.primary_provider IN ('feed','kaix','twitterapis') AND cs.schedule->>'maxCatchupHours' IS NULL
             THEN GREATEST(interval '6 hours', make_interval(secs =>
               COALESCE((cs.schedule->>'intervalSeconds')::int,(cs.schedule->>'cadenceSeconds')::int,3600)
               + COALESCE((cs.schedule->>'overlapSeconds')::int,300) + 300))
@@ -70,19 +78,7 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
         AND pr.cost = (CASE WHEN cs.primary_provider IN ('twitterapis','scrapebadger') THEN pc.cap ELSE page.size + 1 END)
       WHERE cs.state='active' AND cs.delivery_mode='pull' AND NOT cs.automatic_collection_blocked
         AND cs.schedule @> '{"enabled":true}' AND cs.next_due_at<=now() AND pr.is_ready
-        AND ($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary_provider=ANY($3::text[]))
-          OR EXISTS (SELECT 1 FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
-            WHERE ms.collection_source_id=cs.id AND m.enabled AND m.automatic_authorized
-              AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
-              AND (CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END IS NULL
-                OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END<=now())
-              AND (NOT COALESCE((SELECT bp.batch_only FROM source_billing_price bp WHERE bp.provider=cs.primary_provider),false)
-                OR EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
-                  WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=cs.primary_provider
-                    AND COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id),0)+bp.fixed_upper<=pb.limit_usd)
-                OR NOT EXISTS (SELECT 1 FROM source_collection_job prev
-                  WHERE prev.collection_source_id=cs.id AND prev.purpose='scheduled' AND prev.status='cancelled'
-                    AND prev.created_at>=m.updated_at))))
+        ${scheduleGate}
         AND NOT EXISTS (SELECT 1 FROM source_collection_job j WHERE j.collection_source_id=cs.id
           AND j.status IN ('queued','retrying','running') AND j.operation<>'hydrate')
       ORDER BY cs.next_due_at,cs.id LIMIT 32 FOR UPDATE OF cs SKIP LOCKED
@@ -90,7 +86,8 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
       INSERT INTO source_collection_job(id,collection_source_id,status,purpose,operation,provider,from_at,to_at,
         page_size,max_pages,next_run_at,created_at,request_json)
       SELECT gen_random_uuid(),id,'queued','scheduled','radar',primary_provider,
-        LEAST(from_at,to_at - interval '1 second'),to_at,page_size,COALESCE((schedule->>'maxPages')::int,5),now(),now(),jsonb_build_object('scheduledFor',next_due_at)
+        LEAST(from_at,to_at - interval '1 second'),to_at,page_size,COALESCE((schedule->>'maxPages')::int,5),
+        now()+CASE WHEN primary_provider='twitterapis' THEN random()*interval '5 seconds' ELSE interval '0' END,now(),jsonb_build_object('scheduledFor',next_due_at)
       FROM due RETURNING collection_source_id
     )
     UPDATE collection_source cs SET next_due_at=now() + make_interval(secs =>

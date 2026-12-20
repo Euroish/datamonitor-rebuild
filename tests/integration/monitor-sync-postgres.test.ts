@@ -109,8 +109,9 @@ test('X 429 retry resumes the committed cursor and preserves purchase receipts',
   const headers={origin,cookie:`app_session=${session.token}.${createHmac('sha256',secret).update(session.token).digest('hex')}`};
   assert.equal(await workOnce(db.pool,providers),true);assert.equal(await workOnce(db.pool,providers),true);
   const before=(await db.pool.query('SELECT status,checkpoint,pages_committed,records_processed,provider_state FROM source_collection_job WHERE id=$1',[job.jobId])).rows[0];
-  assert.equal(before.status,'failed');assert.equal(before.provider_state.phase,'failed');assert.deepEqual(before.checkpoint,{cursor:'cursor1'});
-  const retry=await app.inject({method:'POST',url:`/v1/source-jobs/${job.jobId}/retry`,headers,payload:{}});assert.equal(retry.statusCode,200,retry.body);
+  assert.equal(before.status,'retrying');assert.equal(before.provider_state.providerCooldown,true);assert.deepEqual(before.checkpoint,{cursor:'cursor1'});
+  const retry=await app.inject({method:'POST',url:`/v1/source-jobs/${job.jobId}/retry`,headers,payload:{}});assert.equal(retry.statusCode,409,retry.body);
+  await db.pool.query('UPDATE source_collection_job SET next_run_at=now() WHERE id=$1',[job.jobId]);
   const after=(await db.pool.query('SELECT checkpoint,pages_committed,records_processed FROM source_collection_job WHERE id=$1',[job.jobId])).rows[0];
   assert.deepEqual(after,{checkpoint:before.checkpoint,pages_committed:1,records_processed:20});
   assert.equal(await workOnce(db.pool,providers),true);assert.equal(await workOnce(db.pool,providers),true);
