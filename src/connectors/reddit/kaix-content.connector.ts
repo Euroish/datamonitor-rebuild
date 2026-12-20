@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import type { ContentReference } from "../../../packages/contracts/src/content";
 import type { JsonValue } from "../../../packages/contracts/src/common";
 import type { SourceCapability } from "../../../packages/contracts/src/collection";
-import { collectionBatchLimit, KAIX_DYNAMIC_FLAIR_SHARDS, KAIX_FANOUT_COMMUNITIES } from "../../../packages/contracts/src/collection-budget";
+import {
+  collectionBatchLimit, KAIX_DYNAMIC_FLAIR_SHARDS, KAIX_SEEN_POST_LIMIT, kaixFanoutPages, kaixTargetMeta,
+} from "../../../packages/contracts/src/collection-budget";
 import { type CommentCandidate, kaixCommunityName, kaixPageScope, selectCommentThreads } from "./kaix-pages";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
 import type { KaixConfig } from "./kaix.config";
@@ -118,23 +120,21 @@ export class KaixContentConnector implements ContentProvider {
       request.source.contentKind,
     );
     request.signal?.throwIfAborted();
-    const pinnedSort = Boolean("sort" in target && target.sort);
-    const hasCommunityQuery = Boolean(target.type === "community" && target.query);
-    const { stage, passes, activePass, batchIds, maxItems, comments, commentLimit, maxRows, fanoutPages, hydratePosts } =
-      kaixPageScope(target.type, request.limit, { ...request, pinnedSort, hasCommunityQuery }, request.checkpoint);
+    const meta = kaixTargetMeta(target);
+    const pinnedSort = meta.pinnedSort || request.pinnedSort;
+    const { stage, priorAccepted, passes, activePass, batchIds, maxItems, comments, commentLimit, maxRows, fanoutPages, hydratePosts } =
+      kaixPageScope(target.type, request.limit, { ...request, ...meta, pinnedSort }, request.checkpoint);
     const threadIds = new Set(target.type === "post" ? [`t3_${target.postId}`] : batchIds);
     const fanoutSub = stage?.phase === "fanout" ? stage.subreddits[stage.subIndex] : undefined;
     const community = fanoutSub ?? (target.type === "community" ? target.community : undefined);
-    const sort = "sort" in target ? target.sort : undefined;
+    const sort = pinnedSort && "sort" in target ? target.sort : undefined;
     const time = "timeRange" in target ? target.timeRange : undefined;
     const passIndex = stage?.phase === "sweep_passes" ? stage.passIndex : 0;
     const complementary = fanoutSub && to - from > 31 * 86_400_000 && !sort && !time;
     const effectiveSort = stage?.phase === "fanout"
       ? sort ?? (complementary ? "top" : "new")
       : sort ?? activePass?.sort ?? "new";
-    const effectiveTime = stage?.phase === "fanout"
-      ? time ?? (complementary ? "year" : "all")
-      : time ?? activePass?.time ?? "all";
+    const effectiveTime = time ?? activePass?.time ?? passes[0].time;
     const input: Row = {
       depth: "detailed",
       includeNsfw: true,
@@ -205,8 +205,10 @@ export class KaixContentConnector implements ContentProvider {
     let overflowCount = 0;
     let hasComments = Boolean(previous?.hasComments);
     const staged = passes.length > 1 || fanoutPages > 0 || hydratePosts > 0;
-    const runItemCap = passes.length > 1 && stage?.phase !== "fanout" ? maxItems : request.limit;
-    const seen = new Set<string>(previous ? previous.seen as string[] : stage?.phase === "fanout" ? stage.seenPostIds : []);
+    const priorSeen = stage && stage.phase !== "hydrate_comments" ? stage.seenPostIds ?? [] : [];
+    const seen = new Set<string>(previous ? previous.seen as string[] : priorSeen);
+    let acceptedCount = typeof previous?.acceptedCount === "number" ? previous.acceptedCount
+      : priorAccepted + seen.size - priorSeen.length;
     const commentThreads = new Set<string>(previous ? previous.commentThreads as string[] : []);
     const acceptedByThread = new Map<string, number>(previous?.acceptedByThread as [string, number][] | undefined);
     const coveredThreads = new Set<string>(previous?.coveredThreads as string[] | undefined);
@@ -279,10 +281,11 @@ export class KaixContentConnector implements ContentProvider {
           duplicatesSkipped++;
           continue;
         }
-        if (seen.size >= runItemCap) {
+        if (acceptedCount >= request.limit) {
           overflowCount++;
           continue;
         }
+        acceptedCount++;
         seen.add(item.externalId);
       }
       items.push(item);
@@ -312,12 +315,14 @@ export class KaixContentConnector implements ContentProvider {
     }
     const hasMore = data.length === limit;
     const datasetOffset = offset + data.length;
+    // Keep the most recent IDs for cross-page overlap. The batch transaction remains authoritative.
+    const retainedIds = [...seen].slice(-KAIX_SEEN_POST_LIMIT);
     const runChunk = {
       hasMore,
       ...(base.remoteStatus !== "SUCCEEDED" ? { failure: `Apify run ${runId} ended ${base.remoteStatus}; partial dataset recovered` } : {}),
       state: hasMore ? {
         ...base, datasetOffset,
-        kaixProgress: { seen: [...seen], commentThreads: [...commentThreads], candidates,
+        kaixProgress: { seen: retainedIds, acceptedCount, commentThreads: [...commentThreads], candidates,
           acceptedByThread: [...acceptedByThread], coveredThreads: [...coveredThreads],
           density: [...density.entries()], flairCounts: [...flairCounts.entries()], reportedComments, hasComments },
       } : { ...base, datasetOffset },
@@ -360,22 +365,17 @@ export class KaixContentConnector implements ContentProvider {
       missingComments = stage.missingComments || batchIds.some(id => !commentThreads.has(id));
       const postIds = stage.postIds.slice(batchIds.length);
       if (postIds.length) nextCheckpoint = { phase: "hydrate_comments", postIds, missingComments };
-    } else if (stage?.phase === "fanout") {
-      const subIndex = stage.subIndex + 1;
-      if (seen.size < request.limit && subIndex < stage.subreddits.length)
-        nextCheckpoint = { phase: "fanout", subreddits: stage.subreddits, subIndex, seenPostIds: [...seen].slice(0, 5000), candidates };
-      else if (candidates.length)
-        nextCheckpoint = { phase: "hydrate_comments", postIds: candidates.map(({ id }) => id), missingComments: false };
-    } else if (passes.length > 1) {
-      const flairs = stage?.phase === "sweep_passes" ? [...stage.flairs] : [];
+    } else if (staged) {
+      const sweep = stage?.phase === "sweep_passes" ? stage : null;
+      const flairs = sweep?.flairs.slice() ?? [];
       for (const [flair] of [...flairCounts.entries()].sort(([a, n], [b, m]) => m - n || a.localeCompare(b))) {
         if (flairs.length >= KAIX_DYNAMIC_FLAIR_SHARDS) break;
         if (!flairs.includes(flair)) flairs.push(flair);
       }
-      const existingSubs = stage?.phase === "sweep_passes" && stage.subreddits ? [...stage.subreddits] : [];
+      const subreddits = stage?.subreddits?.slice() ?? [];
       for (const [sub] of [...density.entries()].sort(([a, n], [b, m]) => m - n || a.localeCompare(b))) {
-        if (existingSubs.length >= KAIX_FANOUT_COMMUNITIES) break;
-        if (!existingSubs.includes(sub)) existingSubs.push(sub);
+        if (subreddits.length >= fanoutPages) break;
+        if (!subreddits.includes(sub)) subreddits.push(sub);
       }
       let nextPass = passIndex + 1;
       while (nextPass < passes.length && passes[nextPass].kind === "flair") {
@@ -383,38 +383,22 @@ export class KaixContentConnector implements ContentProvider {
         if (flairs[flairOrdinal]) break;
         nextPass++;
       }
-      const priorAccepted = stage?.phase === "sweep_passes" ? stage.acceptedCount : 0;
-      const acceptedEstimate = passIndex === 0 ? seen.size : Math.min(request.limit - 1, priorAccepted + items.length);
-      const reachedOnFirstPass = passIndex === 0 && seen.size >= request.limit;
-      if (!reachedOnFirstPass && nextPass < passes.length) {
+      const remaining = request.limit - acceptedCount;
+      const subIndex = stage?.phase === "fanout" ? stage.subIndex + 1 : 0;
+      if (remaining > 0 && !fanoutSub && nextPass < passes.length) {
         nextCheckpoint = {
-          phase: "sweep_passes",
-          passIndex: nextPass,
-          acceptedCount: acceptedEstimate,
-          flairs,
-          candidates,
-          ...(fanoutPages && existingSubs.length ? { subreddits: existingSubs } : {}),
+          phase: "sweep_passes", passIndex: nextPass, acceptedCount, flairs, candidates, seenPostIds: retainedIds,
+          ...(subreddits.length ? { subreddits } : {}),
         };
-      } else if (!reachedOnFirstPass && fanoutPages && existingSubs.length) {
+      } else if (remaining > 0 && subIndex < subreddits.length && (!fanoutSub || acceptedCount > priorAccepted)) {
         nextCheckpoint = {
-          phase: "fanout",
-          subreddits: existingSubs,
-          subIndex: 0,
-          seenPostIds: [...seen].slice(0, 5000),
-          candidates,
+          phase: "fanout", subreddits: subreddits.slice(0, subIndex + kaixFanoutPages(remaining)), subIndex,
+          seenPostIds: retainedIds, candidates,
+          ...(acceptedCount !== retainedIds.length ? { acceptedCount } : {}),
         };
       } else if (candidates.length) {
         nextCheckpoint = { phase: "hydrate_comments", postIds: candidates.map(({ id }) => id), missingComments: false };
       }
-    } else if (staged) {
-      const subreddits = [...density]
-        .sort(([a, n], [b, m]) => m - n || a.localeCompare(b))
-        .slice(0, KAIX_FANOUT_COMMUNITIES)
-        .map(([sub]) => sub);
-      if (fanoutPages && seen.size < request.limit && subreddits.length)
-        nextCheckpoint = { phase: "fanout", subreddits, subIndex: 0, seenPostIds: [...seen], candidates };
-      else if (candidates.length)
-        nextCheckpoint = { phase: "hydrate_comments", postIds: candidates.map(({ id }) => id), missingComments: false };
     }
     const checkpointPhase = nextCheckpoint && typeof nextCheckpoint === "object" && !Array.isArray(nextCheckpoint)
       ? (nextCheckpoint as { phase?: string }).phase : undefined;

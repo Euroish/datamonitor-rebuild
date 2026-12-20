@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { Value } from "@sinclair/typebox/value";
 import {
   kaixCollectionBudget,
+  kaixTargetMeta,
   providerResourceReservation,
   viewerCollectionDemand,
   xReplyHydrationBudget,
@@ -36,7 +37,7 @@ describe("source configuration and collection budget contracts", () => {
     assert.equal(providerResourceReservation({ provider: "kaix", targetType: "search", pageSize: 10, includeComments: true, maxCommentsPerPost: 2 }), 31);
     assert.equal(providerResourceReservation({ provider: "kaix", targetType: "community", pageSize: 10000, includeComments: true, maxCommentsPerPost: 100 }), 1010001);
     assert.deepEqual(kaixCollectionBudget("search", 10000, { includeComments: true }), {
-      sweepPasses: 1, fanoutPages: 5, hydratePosts: 50, requests: 8, systemResources: 12058, personalResources: 12050,
+      sweepPasses: 4, fanoutPages: 40, hydratePosts: 50, requests: 46, systemResources: 23846, personalResources: 23800,
     });
     assert.deepEqual(kaixCollectionBudget("community", 10000, { includeComments: true, maxCommentsPerPost: 100 }), {
       sweepPasses: 5, fanoutPages: 0, hydratePosts: 50, requests: 7, systemResources: 11557, personalResources: 11550,
@@ -48,7 +49,15 @@ describe("source configuration and collection budget contracts", () => {
     });
     assert.equal(kaixCollectionBudget("community", 10000, { pinnedSort: true }).sweepPasses, 1);
     assert.equal(kaixCollectionBudget("search", 250, {}).requests, 1);
-    assert.equal(kaixCollectionBudget("search", 251, {}).requests, 6);
+    assert.equal(kaixCollectionBudget("search", 251, {}).requests, 3);
+    const defaults = kaixTargetMeta({ type: "search", sort: "new" });
+    assert.equal(kaixCollectionBudget("search", 1000, defaults).sweepPasses, 1);
+    assert.deepEqual(kaixCollectionBudget("search", 50_000, defaults), {
+      sweepPasses: 4, fanoutPages: 100, hydratePosts: 0, requests: 104, systemResources: 78104, personalResources: 78000,
+    });
+    assert.equal(kaixCollectionBudget("search", 50_000, { ...defaults, queryHints: { sort: "new" } }).sweepPasses, 1);
+    assert.equal(kaixCollectionBudget("community", 5000, defaults).sweepPasses, 5);
+    assert.equal(kaixCollectionBudget("community", 5000, kaixTargetMeta({ type: "community", sort: "top" })).sweepPasses, 1);
     assert.equal(kaixCollectionBudget("account", 10000, { includeComments: true }).requests, 1);
   });
 });

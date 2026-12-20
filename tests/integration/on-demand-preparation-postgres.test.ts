@@ -46,7 +46,7 @@ test('staff can quote an unregistered Kaix target, explicitly prepare once, then
   assert.equal(initial.json().executable,false);assert.deepEqual(initial.json().blockers,[]);
   assert.deepEqual(initial.json().restrictions,[]);assert.equal(initial.json().quoteId,undefined);
   const large=(await post('preview',{...plan,limit:300})).json();
-  assert.equal(large.estimate.requests,6);assert.equal(large.purchase.maximum,'7.500000');
+  assert.equal(large.estimate.requests,3);assert.equal(large.purchase.maximum,'3.750000');
   const community={platform:'reddit',targetType:'community',targetValue:'r/NewCommunity'};
   const communityQuote=(await post('preview',{...range,...community})).json();
   assert.equal(communityQuote.requiresPreparation,true);assert.equal(communityQuote.purchase.maximum,'1.250000');
@@ -55,7 +55,7 @@ test('staff can quote an unregistered Kaix target, explicitly prepare once, then
   await db.pool.query("UPDATE source_provider_budget SET daily_requests=1 WHERE provider='kaix'");
   const blocked=(await post('preview',{...plan,limit:300})).json();
   assert.ok(blocked.blockers.some((message:string)=>message.includes('channel')));
-  assert.equal(blocked.requiresPreparation,true);assert.equal(blocked.purchase.maximum,'7.500000');
+  assert.equal(blocked.requiresPreparation,true);assert.equal(blocked.purchase.maximum,'3.750000');
   await db.pool.query("UPDATE source_provider_budget SET daily_requests=100 WHERE provider='kaix'");
   const target={platform:plan.platform,targetType:plan.targetType,targetValue:plan.targetValue};
   const [a,b]=await Promise.all([post('prepare-source',target),post('prepare-source',target)]);

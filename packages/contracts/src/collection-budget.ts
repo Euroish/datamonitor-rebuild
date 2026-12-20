@@ -48,7 +48,32 @@ export function collectionBatchLimit(provider?: string, target?: string) {
 }
 
 export const KAIX_FANOUT_PAGE_SIZE = 250;
-export const KAIX_FANOUT_COMMUNITIES = 5;
+export const KAIX_FANOUT_COMMUNITIES = 100;
+export const KAIX_SEEN_POST_LIMIT = 25_000;
+
+export function kaixTargetMeta(target: { type: string; sort?: string; query?: string }) {
+  return {
+    // Sources provisioned with the default new sort may still use complementary passes.
+    pinnedSort: Boolean(target.sort && target.sort !== "new"),
+    hasCommunityQuery: Boolean(target.type === "community" && target.query),
+  };
+}
+
+export function redditTimeBucket(windowMs: number): KaixSweepPass["time"] {
+  const days = windowMs / 86_400_000;
+  if (!(days > 0)) return "all";
+  if (days <= 1 / 24) return "hour";
+  if (days <= 1) return "day";
+  if (days <= 7) return "week";
+  if (days <= 31) return "month";
+  if (days <= 365) return "year";
+  return "all";
+}
+
+export function kaixFanoutPages(remaining: number) {
+  return Math.min(KAIX_FANOUT_COMMUNITIES, Math.ceil(remaining / KAIX_FANOUT_PAGE_SIZE));
+}
+
 export const KAIX_COMMENT_POST_CAP = 2000;
 export const KAIX_LARGE_SAMPLE = { posts: 10000, threads: 500, perThread: 50 } as const;
 export const KAIX_COMMENT_BATCH_SIZE = 40;
@@ -65,8 +90,8 @@ export const KAIX_SUBREDDIT_SEARCH_SHARDS = [
 
 export type KaixSweepPass = {
   kind: "listing" | "shard" | "flair";
-  sort: "new" | "hot" | "top";
-  time: "month" | "year" | "all";
+  sort: "new" | "hot" | "top" | "relevance";
+  time: "hour" | "day" | "week" | "month" | "year" | "all";
   keyword?: string;
   maxItems: number;
 };
@@ -83,14 +108,19 @@ export function buildKaixSweepPasses(
     : 0;
   const pinned = Boolean(request.pinnedSort || request.queryHints?.sort);
   const isCommunity = targetType === "community";
-  const multiPass = !pinned && isCommunity && (limit > 1000 || windowDays > 14);
-  if (!multiPass) {
-    return [{ kind: "listing", sort: "new", time: "all", maxItems: limit }];
+  const time = isCommunity || targetType === "search" ? redditTimeBucket(toMs - fromMs) : "all";
+  if (!pinned && targetType === "search" && limit > KAIX_RANK_PASS_SIZE) {
+    return (["new", "relevance", "top", "hot"] as const).map(sort => ({
+      kind: "listing", sort, time, maxItems: sort === "new" ? limit : KAIX_RANK_PASS_SIZE,
+    }));
+  }
+  if (pinned || !isCommunity || (limit <= 1000 && windowDays <= 14)) {
+    return [{ kind: "listing", sort: "new", time, maxItems: limit }];
   }
 
   const passes: KaixSweepPass[] = [
-    { kind: "listing", sort: "new", time: "all", maxItems: Math.min(limit, KAIX_SWEEP_PASS_CAP) },
-    { kind: "listing", sort: "hot", time: "all", maxItems: Math.min(limit, KAIX_RANK_PASS_SIZE) },
+    { kind: "listing", sort: "new", time, maxItems: Math.min(limit, KAIX_SWEEP_PASS_CAP) },
+    { kind: "listing", sort: "hot", time, maxItems: Math.min(limit, KAIX_RANK_PASS_SIZE) },
   ];
   if (windowDays === 0 || windowDays >= 14) {
     passes.push({ kind: "listing", sort: "top", time: "month", maxItems: Math.min(limit, KAIX_RANK_PASS_SIZE) });
@@ -119,7 +149,7 @@ export function kaixCollectionBudget(targetType: string, limit: number, request:
   const passes = buildKaixSweepPasses(targetType, limit, request);
   const sweepPasses = passes.length;
   const discoveryRows = passes.reduce((sum, p) => sum + p.maxItems, 0);
-  const fanoutPages = targetType === "search" && limit > KAIX_FANOUT_PAGE_SIZE ? KAIX_FANOUT_COMMUNITIES : 0;
+  const fanoutPages = targetType === "search" && limit > KAIX_FANOUT_PAGE_SIZE ? kaixFanoutPages(limit) : 0;
   const hydratePosts = request.includeComments && (targetType === "search" || targetType === "community")
     ? Math.min(limit, request.maxCommentPosts ?? 50, KAIX_COMMENT_POST_CAP)
     : 0;

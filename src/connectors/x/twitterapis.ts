@@ -295,14 +295,14 @@ function isTweetInScope(
   return Boolean(handle && allowedHandles.has(handle));
 }
 
-const X_TIME_SLICE_MS = 7 * 86_400_000;
+const DAY_MS = 86_400_000;
 
-export function buildXTimeSlices(fromMs: number, toMs: number): Array<{ from: number; to: number }> {
+export function buildXTimeSlices(fromMs: number, toMs: number, maxPages = 1): Array<{ from: number; to: number }> {
   if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) return [];
-  if (toMs - fromMs <= X_TIME_SLICE_MS) return [{ from: fromMs, to: toMs }];
+  const sliceMs = maxPages >= 50 && toMs - fromMs <= 14 * DAY_MS ? DAY_MS : 7 * DAY_MS;
   const slices: Array<{ from: number; to: number }> = [];
-  for (let end = toMs; end > fromMs; end -= X_TIME_SLICE_MS) {
-    slices.push({ from: Math.max(fromMs, end - X_TIME_SLICE_MS), to: end });
+  for (let end = toMs; end > fromMs; end -= sliceMs) {
+    slices.push({ from: Math.max(fromMs, end - sliceMs), to: end });
   }
   return slices;
 }
@@ -355,7 +355,7 @@ export function packXConversationBatches(ids: string[]): string[][] {
 export function parseRetryAfterSeconds(header: string | null, status: number, now = Date.now()): number {
   if (header) {
     const delay = /^\d+$/.test(header.trim()) ? Number(header) : Math.ceil((Date.parse(header) - now) / 1000);
-    if (delay > 0) return Math.min(delay, 86400);
+    if (delay > 0) return delay;
   }
   return status === 429 ? 15 : 5;
 }
@@ -639,6 +639,7 @@ export function twitterApis(
     async collectPage(request: CollectContentPageRequest) {
       if (!capability.enabled)
         throw new ContentProviderError("TwitterAPIs requires networking and credentials", false);
+      request.signal?.throwIfAborted();
       const target = normalizeXTarget(request.source.target, request.source.contentKind);
       const url = new URL("https://api.twitterapis.com/twitter/tweet/advanced_search");
       const from = Date.parse(request.from), to = Date.parse(request.to);
@@ -657,7 +658,9 @@ export function twitterApis(
           const retryAfter = parseRetryAfterSeconds(response.headers.get("retry-after"), response.status);
           await response.body?.cancel();
           if (response.status === 429 || response.status === 502 || response.status === 503) {
-            throw new ContentProviderError(`TwitterAPIs returned HTTP ${response.status}`, true, retryAfter, response.status,
+            // An unrepresentable server deadline must not wrap, overflow the queue, or trigger an early retry.
+            const schedulable = Number.isFinite(new Date(Date.now() + retryAfter * 1000).getTime());
+            throw new ContentProviderError(`TwitterAPIs returned HTTP ${response.status}`, schedulable, retryAfter, response.status,
               { confirmedPreStartRejection: true, outcomeUnknown: false });
           }
           if (response.status >= 400 && response.status < 500 && response.status !== 408) {
@@ -727,7 +730,11 @@ export function twitterApis(
           },
         };
       }
-      const slices = buildXTimeSlices(from, to);
+      let slices = buildXTimeSlices(from, to, request.maxPages);
+      // Cursors are scoped to the original query. Resume pre-daily jobs on their original weekly grid.
+      if (request.checkpoint && (!Array.isArray(cp.slices) || cp.slices.length !== slices.length)) {
+        slices = buildXTimeSlices(from, to);
+      }
       const sliceCount = slices.length;
       const multiSlice = sliceCount > 1;
       const parsedSlices = multiSlice ? parseXSliceCheckpoint(cp, slices) : null;

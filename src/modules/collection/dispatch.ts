@@ -5,7 +5,7 @@ import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { JsonValue } from "../../../packages/contracts/src/common";
 import { kaixPageScope } from "../../connectors/reddit/kaix-pages";
-import { providerResourceReservation } from "../../../packages/contracts/src/collection-budget";
+import { kaixTargetMeta, providerResourceReservation } from "../../../packages/contracts/src/collection-budget";
 import { type CollectedPage, type ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { createCpuExecutor, type CpuExecutor } from "../../platform/cpu-executor";
 import { createPgNotifier } from "../../platform/pg-notify";
@@ -248,8 +248,8 @@ async function admitJobDispatch(
     ...job.request_json,
     from: job.from_at.toISOString(),
     to: job.to_at.toISOString(),
-    pinnedSort: Boolean(source.target?.sort),
-    hasCommunityQuery: Boolean(source.target?.type === "community" && source.target?.query),
+    ...kaixTargetMeta(source.target),
+    maxPages: job.max_pages,
   }, job.checkpoint) : null;
   const resources = stage
     ? 1 + stage.maxRows

@@ -1,4 +1,4 @@
-import { collectionBatchLimit } from "../../../packages/contracts/src/collection-budget";
+import { collectionBatchLimit, kaixTargetMeta } from "../../../packages/contracts/src/collection-budget";
 import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
@@ -225,10 +225,7 @@ async function previewMatchedSource(
     ?? queryHintsRestriction(providerName, matched.target.type, body.queryHints)
     ?? compiledQueryRestriction(providerName, matched.target, matched.content_kind ?? "post", body.from, body.to, body.queryHints);
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
-  const targetMeta = {
-    pinnedSort: Boolean(matched.target?.sort),
-    hasCommunityQuery: Boolean(matched.target?.type === "community" && matched.target?.query),
-  };
+  const targetMeta = kaixTargetMeta(matched.target);
   const { maxPages, requests, systemResources, personalResources, commentSample } = collectionDemand(
     providerName, provider, matched.target.type, { ...body, ...targetMeta },
   );

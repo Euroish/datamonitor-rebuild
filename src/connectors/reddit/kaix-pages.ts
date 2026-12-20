@@ -5,7 +5,7 @@ import {
   KAIX_DYNAMIC_FLAIR_SHARDS,
   KAIX_FANOUT_COMMUNITIES,
   KAIX_FANOUT_PAGE_SIZE,
-  type KaixSweepPass,
+  KAIX_SEEN_POST_LIMIT,
   kaixCollectionBudget,
   requestedCommentLimit,
 } from "../../../packages/contracts/src/collection-budget";
@@ -53,11 +53,13 @@ export type Sweep = {
   flairs: string[];
   candidates: CommentCandidate[];
   subreddits?: string[];
+  seenPostIds?: string[];
 };
 export type Fanout = {
   phase: "fanout";
   subreddits: string[];
   subIndex: number;
+  acceptedCount?: number;
   seenPostIds: string[];
   candidates: CommentCandidate[];
 };
@@ -100,6 +102,7 @@ function parseCheckpoint(
   fanoutPages: number,
   hydratePosts: number,
   limit: number,
+  legacyFlat: boolean,
 ): KaixStageCheckpoint | null {
   if (value === null) return null;
   if (!value || typeof value !== "object" || Array.isArray(value)) return checkpointError();
@@ -110,14 +113,15 @@ function parseCheckpoint(
   }
   if (c.phase === "sweep_passes") {
     const keys = Object.keys(c);
-    const allowedKeys = keys.every((k) => ["phase", "passIndex", "acceptedCount", "flairs", "candidates", "subreddits"].includes(k));
+    const allowedKeys = keys.every((k) => ["phase", "passIndex", "acceptedCount", "flairs", "candidates", "subreddits", "seenPostIds"].includes(k));
     if (
       allowedKeys &&
       typeof c.passIndex === "number" && Number.isInteger(c.passIndex) && c.passIndex >= 1 && c.passIndex < sweepPasses &&
       typeof c.acceptedCount === "number" && Number.isInteger(c.acceptedCount) && c.acceptedCount >= 0 && c.acceptedCount < limit &&
       uniqueStrings(c.flairs, safeFlair, 0, KAIX_DYNAMIC_FLAIR_SHARDS) &&
       validCandidates(c.candidates, hydratePosts) &&
-      (c.subreddits === undefined || uniqueStrings(c.subreddits, kaixCommunityName, 1, KAIX_FANOUT_COMMUNITIES))
+      (c.seenPostIds === undefined || uniqueStrings(c.seenPostIds, postId, 0, KAIX_SEEN_POST_LIMIT)) &&
+      (c.subreddits === undefined || uniqueStrings(c.subreddits, kaixCommunityName, 1, fanoutPages))
     ) {
       return {
         phase: "sweep_passes",
@@ -125,17 +129,23 @@ function parseCheckpoint(
         acceptedCount: c.acceptedCount,
         flairs: c.flairs,
         candidates: c.candidates,
+        ...(c.seenPostIds ? { seenPostIds: c.seenPostIds } : {}),
         ...(c.subreddits ? { subreddits: c.subreddits } : {}),
       };
     }
     return checkpointError();
   }
-  if (c.phase === "fanout" && Object.keys(c).length === 5 &&
+  const seenLimit = legacyFlat ? limit - 1 : Math.min(limit - 1, KAIX_SEEN_POST_LIMIT);
+  if (c.phase === "fanout" && Object.keys(c).length === (c.acceptedCount === undefined ? 5 : 6) &&
       uniqueStrings(c.subreddits, kaixCommunityName, 1, Math.min(fanoutPages, KAIX_FANOUT_COMMUNITIES)) &&
       typeof c.subIndex === "number" && Number.isInteger(c.subIndex) && c.subIndex >= 0 && c.subIndex < c.subreddits.length &&
-      uniqueStrings(c.seenPostIds, postId, sweepPasses > 1 ? 0 : c.subreddits.length, Math.max(limit - 1, 5000)) &&
-      validCandidates(c.candidates, hydratePosts, sweepPasses > 1 ? undefined : new Set(c.seenPostIds))) {
-    return { phase: c.phase, subreddits: c.subreddits, subIndex: c.subIndex, seenPostIds: c.seenPostIds, candidates: c.candidates };
+      uniqueStrings(c.seenPostIds, postId, c.subreddits.length, seenLimit) &&
+      (c.acceptedCount === undefined || (typeof c.acceptedCount === "number" && Number.isInteger(c.acceptedCount) &&
+        c.acceptedCount >= 0 && c.acceptedCount < limit)) &&
+      validCandidates(c.candidates, hydratePosts, c.seenPostIds.length >= KAIX_SEEN_POST_LIMIT
+        ? undefined : new Set(c.seenPostIds))) {
+    return { phase: c.phase, subreddits: c.subreddits, subIndex: c.subIndex, seenPostIds: c.seenPostIds.slice(-KAIX_SEEN_POST_LIMIT),
+      acceptedCount: c.acceptedCount ?? c.seenPostIds.length, candidates: c.candidates };
   }
   return checkpointError();
 }
@@ -143,25 +153,30 @@ function parseCheckpoint(
 /** Resolve the same bounded paid input for both dispatch reservation and dataset reading. */
 export function kaixPageScope(targetType: string, limit: number, request: CollectionOptions & {
   singleRun?: boolean;
+  maxPages?: number;
 }, checkpoint: unknown) {
-  const passes: KaixSweepPass[] = request.singleRun
-    ? [{ kind: "listing", sort: "new", time: "all", maxItems: limit }]
-    : buildKaixSweepPasses(targetType, limit, request);
-  const { fanoutPages, hydratePosts } = request.singleRun
-    ? { fanoutPages: 0, hydratePosts: 0 }
-    : kaixCollectionBudget(targetType, limit, request);
-  const stage = parseCheckpoint(checkpoint, passes.length, fanoutPages, hydratePosts, limit);
+  const budget = kaixCollectionBudget(targetType, limit, request);
+  const hydratePosts = request.singleRun ? 0 : budget.hydratePosts;
+  // Older admissions reserved one listing and at most five search supplements. Never
+  // spend their comment runs on new rankings or change the size of a paid listing.
+  const legacyFanout = targetType === "search" && limit > KAIX_FANOUT_PAGE_SIZE ? 5 : 0;
+  const legacyFlat = request.maxPages !== budget.requests &&
+    request.maxPages === 1 + legacyFanout + Math.ceil(hydratePosts / KAIX_COMMENT_BATCH_SIZE);
+  const fanoutPages = request.singleRun ? 0 : legacyFlat ? legacyFanout : budget.fanoutPages;
+  const passes = buildKaixSweepPasses(targetType, limit,
+    request.singleRun || legacyFlat ? { ...request, pinnedSort: true } : request);
+  const stage = parseCheckpoint(checkpoint, passes.length, fanoutPages, hydratePosts, limit, legacyFlat);
   const thread = targetType === "post";
   const batchIds = stage?.phase === "hydrate_comments" ? stage.postIds.slice(0, KAIX_COMMENT_BATCH_SIZE) : [];
   const activePass = !stage ? passes[0] : stage.phase === "sweep_passes" ? passes[stage.passIndex] : undefined;
-  const maxItems = stage?.phase === "fanout"
-    ? Math.min(KAIX_FANOUT_PAGE_SIZE, Math.max(1, limit - stage.seenPostIds.length))
-    : activePass ? activePass.maxItems : limit;
+  const priorAccepted = stage && stage.phase !== "hydrate_comments" ? stage.acceptedCount ?? 0 : 0;
+  const pageCap = stage?.phase === "fanout" ? KAIX_FANOUT_PAGE_SIZE : activePass?.maxItems ?? limit;
+  const maxItems = targetType === "search" ? Math.min(pageCap, Math.max(1, limit - priorAccepted)) : pageCap;
   const comments = thread || batchIds.length > 0 || (Boolean(request.includeComments) && hydratePosts === 0);
   const commentLimit = requestedCommentLimit("kaix", targetType, limit, request) ?? request.maxCommentsPerPost ?? 15;
   if (!Number.isInteger(commentLimit) || commentLimit < 1 || commentLimit > 500) {
     throw new ContentProviderError("Kaix comments per post must be 1–500", false);
   }
   const maxRows = (thread ? 1 : batchIds.length || maxItems) * (comments ? 1 + commentLimit : 1);
-  return { stage, passes, activePass, batchIds, maxItems, comments, commentLimit, maxRows, fanoutPages, hydratePosts };
+  return { stage, priorAccepted, passes, activePass, batchIds, maxItems, comments, commentLimit, maxRows, fanoutPages, hydratePosts };
 }
