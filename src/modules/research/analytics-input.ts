@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { CreateAnalyticsRun, AnalyticsModule } from "../../../packages/contracts/src/analytics";
 import type { QueryExpression, Scope } from "../../../packages/contracts/src/analytics-scope";
-import { compileAnalyticsScope, ensureTextFeatures, contentTables, contentSourceTables } from "../content/index";
+import { compileAnalyticsScope, ensureTextFeatures, contentCandidateTables, contentTables, contentSourceTables } from "../content/index";
 import { loadAuthorizedBatches } from "../collection/index";
 import { resolveAnalyticsScopeAccess } from "./scope";
 import { computeExactTrendsSql } from "./trends-sql";
@@ -158,21 +158,49 @@ export async function loadAnalyticsInput(db: PoolClient, actor: Actor, body: Cre
     counts:totals,beforeFilterTotal:beforeFilterTotal??totals.total,exactParameters,documents:selected,manifest,dbDigest,seed,inputBytes,truncatedByByteBudget,strata:[...strata.values()],exact,
     fingerprint:analyticsHash([analyticsCoverage(body),scope.scope,scope.resolvedWindow,selected.map(d=>[d.id,d.fingerprint,d.engagement,d.score,d.likes,d.comments] as const).sort(([a],[b])=>a.localeCompare(b)),totals,beforeFilterTotal??totals.total])};
 }
-export async function computeDbManifestDigest(db:PoolClient,scope:Awaited<ReturnType<typeof compileAnalyticsScope>>,ids:string[],full:boolean):Promise<string>{
-  if(!ids.length)return "empty:0";
-  let countSum=0;let xorAcc=0n;let sumAcc=0n;
+type FrozenManifest = { taskId: string; sampleCount: number };
+type DigestRow = { cnt: number; bx: string; bs: string };
+
+// The hashes are order-independent. Both the worker's bounded batches and a
+// persisted run must hash exactly the same projection, including text limits.
+function digestColumns(timeExpression: string, full: boolean) {
   const titleExpr=full?"COALESCE(c.title,'')":"COALESCE(LEFT(c.title,512),'')";
   const bodyExpr=full?"COALESCE(c.body_text,'')":"COALESCE(LEFT(c.body_text,4000),'')";
-  const tables=scope.compiled.needsSearchDocument?contentTables:contentSourceTables;
-  for(let offset=0;offset<ids.length;offset+=5000){
-    const batch=ids.slice(offset,offset+5000);
-    const {rows:[r]}=await db.query<{cnt:number;bx:string;bs:string}>(
-      `SELECT COUNT(*)::int AS cnt,
-         COALESCE(BIT_XOR(hashtextextended(concat_ws(E'\\x1f',c.id::text,p.code,c.kind,COALESCE(c.community_name,''),COALESCE(c.author_handle,''),COALESCE(c.language,''),COALESCE(c.external_domain,''),COALESCE(to_char(${scope.compiled.timeExpression} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),${titleExpr},${bodyExpr},COALESCE(c.permalink,c.url,'')),0)),0)::text AS bx,
-         COALESCE(SUM(hashtextextended(concat_ws(E'\\x1f',c.id::text,${titleExpr},${bodyExpr}),1)::numeric),0)::text AS bs
-       FROM ${tables} WHERE c.availability='available' AND c.id=ANY($${scope.compiled.values.length+1}::uuid[]) AND ${scope.compiled.text}`,
-      [...scope.compiled.values,batch]);
-    countSum+=r.cnt;xorAcc^=BigInt(r.bx);sumAcc+=BigInt(r.bs.split(".")[0]);
+  return `COUNT(*)::int AS cnt,
+    COALESCE(BIT_XOR(hashtextextended(concat_ws(E'\\x1f',c.id::text,p.code,c.kind,COALESCE(c.community_name,''),COALESCE(c.author_handle,''),COALESCE(c.language,''),COALESCE(c.external_domain,''),COALESCE(to_char(${timeExpression} AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),${titleExpr},${bodyExpr},COALESCE(c.permalink,c.url,'')),0)),0)::text AS bx,
+    COALESCE(SUM(hashtextextended(concat_ws(E'\\x1f',c.id::text,${titleExpr},${bodyExpr}),1)::numeric),0)::text AS bs`;
+}
+
+export async function computeDbManifestDigest(
+  db: PoolClient, scope: Awaited<ReturnType<typeof compileAnalyticsScope>>, manifest: string[] | FrozenManifest, full: boolean,
+): Promise<string> {
+  const { timeExpression, values, text, needsSearchDocument } = scope.compiled;
+  const columns = digestColumns(timeExpression, full);
+  const param = `$${values.length + 1}`;
+  if (!Array.isArray(manifest)) {
+    // The (task_id, content_id) PK supplies the manifest without decoding or
+    // sorting findings_json. Count it before applying live visibility filters.
+    const { rows: [row] } = await db.query<DigestRow & { stored: number }>(
+      `WITH manifest AS MATERIALIZED (
+         SELECT content_id AS id FROM intel_research_task_item WHERE task_id=${param}
+       )
+       SELECT (SELECT COUNT(*)::int FROM manifest) AS stored, ${columns}
+       FROM ${contentCandidateTables("manifest", needsSearchDocument)}
+       WHERE c.availability='available' AND ${text}`, [...values, manifest.taskId]);
+    if (row.stored !== manifest.sampleCount) fail(409, "Analysis input manifest changed");
+    return row.stored ? `${row.cnt}:${BigInt(row.bx).toString(16)}:${BigInt(row.bs).toString(16)}` : "empty:0";
+  }
+  if (!manifest.length) return "empty:0";
+  let countSum = 0, xorAcc = 0n, sumAcc = 0n;
+  const tables = needsSearchDocument ? contentTables : contentSourceTables;
+  for (let offset = 0; offset < manifest.length; offset += 5000) {
+    const { rows: [row] } = await db.query<DigestRow>(
+      `SELECT ${columns} FROM ${tables}
+       WHERE c.availability='available' AND c.id=ANY(${param}::uuid[]) AND ${text}`,
+      [...values, manifest.slice(offset, offset + 5000)]);
+    countSum += row.cnt;
+    xorAcc ^= BigInt(row.bx);
+    sumAcc += BigInt(row.bs);
   }
   return `${countSum}:${xorAcc.toString(16)}:${sumAcc.toString(16)}`;
 }
@@ -186,13 +214,14 @@ export async function readAnalyticsDocuments(db:PoolClient,_actor:Actor,scope:Aw
     FROM ${scope.compiled.needsSearchDocument?contentTables:contentSourceTables} WHERE c.availability='available' AND c.id=ANY($${scope.compiled.values.length+1}::uuid[]) AND ${scope.compiled.text}`,[...scope.compiled.values,ids]);
   return rows.map(d=>({...d,fingerprint:analyticsHash([d.id,d.platform,d.kind,d.community,d.author,d.language,d.domain,d.ts,d.title,d.body,d.url])}));
 }
-export async function validateAnalyticsInput(db:PoolClient,actor:Actor,input:AnalyticsInput,full:boolean) {
+export async function validateAnalyticsInput(db:PoolClient,actor:Actor,input:AnalyticsInput,full:boolean,frozen?:FrozenManifest) {
   const scope=await compileAnalyticsScope(db,actor,input.scope,resolveAnalyticsScopeAccess,new Date(input.snapshotAt),{checkFeatureCoverage:false,coverageAll:input.coverage==='all'});
   const acl=await permissions(db,actor,[scope.access.revision,scope.access.sourceIds]);
-  if(acl.identity!==input.acl.identity||input.acl.batches.some(id=>!acl.batches.includes(id)))fail(409,"Analytics authorization changed");
-  if(input.dbDigest && (input.manifest?.length ?? input.documents.length) > 0){
-    const ids=(input.manifest ?? input.documents).map(d=>d.id);
-    const currentDigest=await computeDbManifestDigest(db,scope,ids,full);
+  const authorizedBatches = new Set(acl.batches);
+  if(acl.identity!==input.acl.identity||input.acl.batches.some(id=>!authorizedBatches.has(id)))fail(409,"Analytics authorization changed");
+  if(input.dbDigest){
+    const manifest = frozen ?? (input.manifest ?? input.documents).map(d=>d.id);
+    const currentDigest=await computeDbManifestDigest(db,scope,manifest,full);
     if(currentDigest!==input.dbDigest)fail(409,"Analytics input changed or access was revoked");
   }else if((input.manifest?.length ?? input.documents.length) > 0){
     const expected=input.manifest ?? input.documents;
