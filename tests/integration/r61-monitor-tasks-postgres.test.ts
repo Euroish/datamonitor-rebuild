@@ -17,7 +17,7 @@ import { createContentTranslationRuntime, startContentTranslationWorker } from "
 import { exportResearchEvidence } from "../../src/modules/research/evidence-export";
 import type { ResearchEvidencePack } from "../../packages/contracts/src/research";
 
-async function fixture(t: TestContext, cpuExecutor?: CpuExecutor, pollIntervalMs = 25) {
+async function fixture(t: TestContext, cpuExecutor?: CpuExecutor, polling: { intervalMs: number; timeoutMs?: number } = { intervalMs: 25 }) {
   const db = await testDatabase();
   const origin = "http://r61-tasks.test", secret = "r61-monitor-task-fixture-secret".repeat(2);
   const translations = createContentTranslationRuntime({ provider: "fixture", enabled: true,
@@ -62,12 +62,15 @@ async function fixture(t: TestContext, cpuExecutor?: CpuExecutor, pollIntervalMs
   const url = `/v1/intelligence/monitors/${monitorId}/research/tasks`;
   const ownHeaders = headers(session.token);
   const poll = async (taskId: string, base = url) => {
-    for (let i = 0; i < 5_000 / pollIntervalMs; i++) {
+    const { intervalMs, timeoutMs } = polling;
+    const deadline = timeoutMs === undefined ? Infinity : performance.now() + timeoutMs;
+    const maxAttempts = (timeoutMs ?? 5_000) / intervalMs;
+    for (let i = 0; i < maxAttempts && performance.now() < deadline; i++) {
       const response = await app.inject({ url: `${base}/${taskId}`, headers: ownHeaders });
       assert.equal(response.statusCode, 200, response.body);
       const task = response.json().task;
       if (["succeeded", "failed", "cancelled"].includes(task.status)) return task;
-      await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
+      await new Promise(resolve => setTimeout(resolve, Math.min(intervalMs, deadline - performance.now())));
     }
     assert.fail("Monitor task did not reach a terminal state");
   };
@@ -86,7 +89,7 @@ async function fixture(t: TestContext, cpuExecutor?: CpuExecutor, pollIntervalMs
 
 test("monitor sentiment and NMF tasks reuse the durable lifecycle without projects, private evidence or collection", async t => {
   // Three task polls share the HTTP rate limit with the lifecycle assertions.
-  const f = await fixture(t, undefined, 200);
+  const f = await fixture(t, undefined, { intervalMs: 200 });
   const { app, db, url, ownHeaders } = f;
   const input = { taskType: "sentiment", scope: {} };
   const key = randomUUID();
@@ -493,7 +496,8 @@ test("publication revalidation shares SQL admission with interactive reads", asy
 });
 
 test("evidence export streams a full 5000-record task and requires export rather than read scope", async t => {
-  const f = await fixture(t);
+  // Leave room for the export and authorization checks under the shared 120 requests/minute limit.
+  const f = await fixture(t, undefined, { intervalMs: 200, timeoutMs: 20_000 });
   // Source-bound keys can only access enabled monitors under the existing monitor policy.
   await f.db.pool.query("UPDATE intel_monitor SET enabled=true WHERE id=$1", [f.monitorId]);
   await f.db.pool.query(`WITH inserted AS (
