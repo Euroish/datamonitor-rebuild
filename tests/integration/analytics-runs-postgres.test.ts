@@ -91,6 +91,11 @@ test("seven-module run, frozen-input cache, evidence spans and shared account qu
   assert.equal(sum(comparison)-sum(result.modules.find(m=>m.moduleId==="comparison")),18);
   assert.equal(sum((await readAnalyticsResults(db.pool,actor,run.runId,"comparison")).modules[0]),sum(comparison)-18);
   const state=terminal.summary_json.modules.find((m:{moduleId:string})=>m.moduleId==="sentiment");
+  const frozenEvidence=(snapshotId:string)=>app.inject({method:"GET",url:"/v1/analytics/evidence?ref="+encodeURIComponent(JSON.stringify({
+    runId:second.runId,snapshotId,resultId:cached.modules[0].resultId,moduleId:"sentiment",nodeId:"scope",
+  }))});
+  assert.equal((await frozenEvidence(run.runId)).statusCode,200);
+  assert.equal((await frozenEvidence(second.runId)).statusCode,422);
   const evidence=await app.inject({method:"GET",url:`/v1/analytics/evidence?ref=${encodeURIComponent(JSON.stringify({runId:run.runId,resultId:state.resultId,moduleId:"sentiment",nodeId:"scope"}))}`});
   assert.equal(evidence.statusCode,200,evidence.body);for(const item of evidence.json().items){const field=item.reference.field==="title"?item.title:item.body;
     assert.equal(field.slice(item.reference.start,item.reference.end),item.reference.text);}

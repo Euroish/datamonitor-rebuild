@@ -31,6 +31,23 @@ type Row = { id:string; task_type:string; status:string; scope_hash:string; scop
   summary_json:Summary; dependencies_json:AnalyticsInput|null; execution_user_id:string; execution_session_id:string; execution_role:Actor["role"];
   lease_token:string; retry_count:number; sample_count:number; progress_pct:number; progress_stage:string; input_fingerprint:string|null;
   expires_at:Date; created_at:Date; finished_at:Date|null; error_message:string|null; request_hash:string };
+const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+type EvidenceRef = { resultId:string; moduleId:string; nodeId:string };
+export function parseEvidenceRef(raw:string) {
+  let ref: Partial<EvidenceRef> & {runId?:string; snapshotId?:string};
+  try { ref=JSON.parse(raw); } catch { fail(422,"Invalid evidence reference"); }
+  if (!ref || typeof ref.nodeId!=="string" || !ref.nodeId.trim() || Object.hasOwn(Object.prototype,ref.nodeId)
+      || typeof ref.resultId!=="string" || typeof ref.moduleId!=="string") fail(422,"Invalid evidence reference");
+  const {snapshotId,runId,resultId,moduleId,nodeId}=ref;
+  if (typeof runId==="string" && uuid.test(runId) && uuid.test(resultId)
+      && (snapshotId===undefined || (typeof snapshotId==="string" && uuid.test(snapshotId)))
+      && MODULE_ORDER.includes(moduleId as ModuleId)) return {kind:"run" as const,runId,snapshotId,resultId,moduleId,nodeId};
+  if (typeof snapshotId==="string" && (
+    (/^overview:[\w-]+$/.test(snapshotId) && resultId==="statistics" && ["evidence","comparison","trends","facets"].includes(moduleId)) ||
+    (/^[a-f0-9]{64}:(7|30|90)$/.test(snapshotId) && uuid.test(resultId) && ["topics","sentiment","pain_points"].includes(moduleId))
+  )) return {kind:"precomputed" as const,snapshotId,resultId,moduleId,nodeId};
+  fail(422,"Invalid evidence reference");
+}
 const identityActor=(row:Row):Actor=>({userId:row.execution_user_id,sessionId:row.execution_session_id,role:row.execution_role,clientKind:"browser",email:"",scopes:[],allowedSourceIds:null});
 const failure=(error:unknown,stage:string)=>{
   const value=error as {code?:unknown;name?:string;statusCode?:number};
@@ -303,16 +320,12 @@ export async function analyticsRunRoutes(app:FastifyInstance,pool:Pool){
     role:Type.Optional(Type.Union([Type.Literal("first"),Type.Literal("measured"),Type.Literal("counter")])),
     limit:Type.Optional(Type.Integer({minimum:1,maximum:100})),
   })}},async req=>{
-    let ref:{runId:string;snapshotId?:string;resultId:string;moduleId:string;nodeId:string};try{ref=JSON.parse(req.query.ref);}catch{fail(422,"Invalid evidence reference");}
-    if(ref?.snapshotId){
-      const statistics=ref.snapshotId.startsWith('overview:')&&ref.resultId==='statistics';
-      if((!statistics&&(!/^[a-f0-9]{64}:(7|30|90)$/.test(ref.snapshotId)||!/^[a-f0-9-]{36}$/i.test(ref.resultId)))||typeof ref.nodeId!=='string')fail(422,'Invalid precomputed evidence reference');
-      return readPrecomputedEvidence(pool,req.actor!,{...ref,snapshotId:ref.snapshotId},req.query.after,req.query.limit);
-    }
-    if(!ref || !/^[a-f0-9-]{36}$/i.test(ref.runId) || !/^[a-f0-9-]{36}$/i.test(ref.resultId) || !MODULE_ORDER.includes(ref.moduleId as ModuleId) || typeof ref.nodeId!=="string")fail(422,"Invalid evidence reference");
+    const ref=parseEvidenceRef(req.query.ref);
+    if(ref.kind==="precomputed")return readPrecomputedEvidence(pool,req.actor!,ref,req.query.after,req.query.limit);
     return transaction(pool,async db=>{
       await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
       const row=await loadOwned(db,req.actor!,ref.runId);
+      if(ref.snapshotId && ref.snapshotId!==(row.config_json.inputSnapshotId??row.id))fail(422,"Evidence snapshot does not match run");
       const meta=await loadManifest(db,row);
       const full=meta.coverage==='all';
       const valid=await validateAnalyticsInput(db,req.actor!,meta,full);
