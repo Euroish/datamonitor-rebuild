@@ -13,8 +13,7 @@ export { hashPassword, verifyPassword } from "./password";
 
 export const tokenHash = (token: string) =>
   createHash("sha256").update(token).digest("hex");
-const browserIdlePolicy = `s.expires_at=s.created_at+interval '7 days' OR
-             s.last_seen_at>NOW()-CASE
+const browserIdlePolicy = `s.last_seen_at>NOW()-CASE
                WHEN u.role<>'viewer' THEN interval '30 minutes'
                WHEN s.expires_at>s.created_at+interval '1 day' THEN interval '7 days'
                ELSE interval '2 hours'
@@ -39,8 +38,7 @@ export async function findActor(
        ), touch AS (
          UPDATE app_session s SET last_seen_at=NOW() FROM valid v
          WHERE s.id=v.id AND $2='browser'
-           AND s.expires_at<>s.created_at+interval '7 days'
-           AND s.last_seen_at<=NOW()-interval '5 minutes'
+           AND s.last_seen_at<NOW()
        )
        SELECT * FROM valid`,
       [tokenHash(token), clientKind, requireMfa],
