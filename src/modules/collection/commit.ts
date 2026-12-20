@@ -427,7 +427,7 @@ async function commitCollectedPage(
   let effectiveContinueAfterLimit = Boolean(page.continueAfterLimit);
   if (effectiveCheckpoint && typeof effectiveCheckpoint === "object" && !Array.isArray(effectiveCheckpoint)) {
     const cpObj = effectiveCheckpoint as Record<string, unknown>;
-    if (cpObj.phase === "sweep_passes" && acceptedForLimit !== null && acceptedForLimit < targetLimit) {
+    if ((cpObj.phase === "sweep_passes" || cpObj.phase === "fanout") && acceptedForLimit !== null && acceptedForLimit < targetLimit) {
       effectiveCheckpoint = { ...(cpObj as Record<string, JsonValue>), acceptedCount: acceptedForLimit };
     }
     if (reachedTargetLimit && !effectiveContinueAfterLimit) {

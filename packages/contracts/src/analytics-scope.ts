@@ -9,9 +9,11 @@ export const QueryExpression = Type.Recursive(Self => Type.Union([
 export type QueryExpression = Static<typeof QueryExpression>;
 const Strings = Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 100 });
 const Ids = Type.Array(Id, { maxItems: 200 });
+export const ResearchId = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const Scope = Type.Object({
   universe: Type.Union([Type.Literal("authorized"), Type.Literal("baseline30")]),
   monitorIds: Type.Optional(Ids), projectId: Type.Optional(Id), sourceIds: Type.Optional(Ids), batchIds: Type.Optional(Ids),
+  researchId: Type.Optional(ResearchId),
   communities: Type.Optional(Strings), platforms: Type.Optional(Type.Array(Platform, { maxItems: 4 })),
   query: Type.Optional(QueryExpression),
   authors: Type.Optional(Type.Array(Type.Object({ platform: Platform, id: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })), handle: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })) }), { maxItems: 100 })),

@@ -216,7 +216,7 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
       payload: { ...scope, sourceId } });
     assert.equal(preview.statusCode, 200, preview.body);
     assert.deepEqual(preview.json().estimate, {
-      requests: 7, systemResources: 1583, personalResources: 1576,
+      requests: 4, systemResources: 830, personalResources: 826,
       commentSample: { threads: 25, perThread: 2, requests: 1 },
     });
     const collected = await app.inject({ method: "POST", url: `/v1/sources/${sourceId}/collect`,
@@ -233,7 +233,7 @@ test("PG16 stages share one batch, reserve per Run, and do not replay an uncerta
     }
   };
   await createJob("Staged success");
-  assert.equal((await job()).max_pages, 7);
+  assert.equal((await job()).max_pages, 4);
   for (const [index, phase] of ["fanout", "hydrate_comments"].entries()) {
     await runStage();
     const state = await job();

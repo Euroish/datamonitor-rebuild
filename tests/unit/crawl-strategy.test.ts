@@ -3,7 +3,8 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { parseRetryAfterSeconds, buildXTimeSlices, twitterApis, validateXCompiledQuery, X_MAX_QUERY_BYTES } from "../../src/connectors/x/twitterapis";
 import { ContentProviderError } from "../../src/connectors/shared/content-provider.interface";
-import { classifyJobFailure, retryDelaySeconds } from "../../src/modules/collection/runner";
+import { assertProviderReadyForJob, classifyJobFailure, retryDelaySeconds } from "../../src/modules/collection/runner";
+import { computePlanCoverageGuidance } from "../../src/modules/collection/config";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import type { CollectionSource, JsonValue } from "../../packages/contracts/src/source-content";
 
@@ -68,6 +69,35 @@ test("buildXTimeSlices keeps <=7d as 1 slice and splits 30d into 5 7-day slices"
   assert.equal(slices30.length, 5);
   assert.equal(slices30[0]!.to, to);
   assert.equal(slices30[slices30.length - 1]!.from, from30);
+});
+
+test("twitterApis high-volume short jobs round-robin contiguous daily slices, preserving legacy cursors", async () => {
+  const end = Date.parse(now) + 817, day = 86_400_000;
+  const from = new Date(end - 7 * day).toISOString(), to = new Date(end).toISOString();
+  assert.equal(buildXTimeSlices(end - 7 * day, end, 49).length, 1);
+  assert.equal(buildXTimeSlices(end - 14 * day, end, 50).length, 14);
+  assert.equal(buildXTimeSlices(end - 14 * day - 1, end, 2500).length, 3);
+  const maxPages = 2500;
+  assert.equal(computePlanCoverageGuidance({ provider: "twitterapis", fromIso: from, toIso: to, maxPages }).sliceCount, 7);
+  const cursors: Array<string | null> = [];
+  const provider = twitterApis({ SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "fixture" }, async raw => {
+    cursors.push(new URL(String(raw)).searchParams.get("cursor"));
+    return Response.json({ tweets: [], has_more: true, next_cursor: `cursor${cursors.length}` });
+  });
+  const request = { source: xSource(), from, to, limit: 20, maxPages };
+  let checkpoint: JsonValue | null = null;
+  for (let n = 0; n <= 7; n++) {
+    const page = await provider.collectPage({ ...request, checkpoint });
+    assert.equal(page.diagnostics?.sliceTo, new Date(end - n % 7 * day).toISOString());
+    assert.equal(page.diagnostics?.sliceFrom, new Date(end - (n % 7 + 1) * day).toISOString());
+    checkpoint = page.nextCheckpoint;
+  }
+  assert.deepEqual(cursors, [...Array(7).fill(null), "cursor1"]);
+  const resumed = await provider.collectPage({ ...request, checkpoint: { cursor: "weekly" } });
+  assert.equal(resumed.diagnostics?.sliceCount, 1);
+  assert.equal(cursors.at(-1), "weekly");
+  await assert.rejects(provider.collectPage({ ...request, checkpoint, signal: AbortSignal.abort() }), { name: "AbortError" });
+  assert.equal(cursors.length, 9);
 });
 
 test("twitterApis round-robins >7d windows across 7-day slices even when newest slice has continuous cursors", async () => {
@@ -295,7 +325,7 @@ test("twitterApis rejects compiled queries exceeding 511 UTF-8 bytes and oversiz
   );
 });
 
-test("Kaix defaults to new/all for bounded samples, independent of window length or end", async () => {
+test("Kaix maps the requested window to Reddit buckets unless time or sort is explicitly set", async () => {
   const captureInput = async (
     target: CollectionSource["target"],
     from: string,
@@ -327,22 +357,25 @@ test("Kaix defaults to new/all for bounded samples, independent of window length
 
   const search = { type: "search", query: "tiktok" } as const;
   const to = "2026-11-25T13:05:27.817Z";
-  for (const [target, from, end] of [
-    [search, "2026-11-18T13:05:27.817Z", to],
-    [search, "2026-10-26T13:05:27.817Z", to],
-    [search, "2026-08-27T13:05:27.817Z", to],
-    [search, "2026-09-01T13:05:27.817Z", "2026-09-08T13:05:27.817Z"],
-    [{ type: "community", community: "videos", query: "tiktok" }, "2026-08-27T13:05:27.817Z", to],
+  for (const [target, from, end, time] of [
+    [search, "2026-11-25T12:05:27.817Z", to, "hour"],
+    [search, "2026-11-24T13:05:27.817Z", to, "day"],
+    [search, "2026-11-18T13:05:27.817Z", to, "week"],
+    [search, "2026-10-26T13:05:27.817Z", to, "month"],
+    [search, "2026-08-27T13:05:27.817Z", to, "year"],
+    [search, "2025-08-27T13:05:27.817Z", to, "all"],
+    [search, "2026-09-01T13:05:27.817Z", "2026-09-08T13:05:27.817Z", "week"],
+    [{ type: "community", community: "videos", query: "tiktok" }, "2026-08-27T13:05:27.817Z", to, "year"],
   ] as const) {
     const input = await captureInput(target, from, end);
     assert.equal(input.sort, "new");
-    assert.equal(input.time, "all");
+    assert.equal(input.time, time);
   }
 
   const from = "2026-10-26T13:05:27.817Z";
   for (const [hints, sort, time] of [
     [{ sort: "top", timeRange: "month" }, "top", "month"],
-    [{ sort: "relevance" }, "relevance", "all"],
+    [{ sort: "relevance" }, "relevance", "month"],
     [{ timeRange: "week" }, "new", "week"],
   ] as const) {
     const input = await captureInput({ ...search, ...hints }, from, to);
@@ -352,15 +385,18 @@ test("Kaix defaults to new/all for bounded samples, independent of window length
     const supplemental = await captureInput({ ...search, ...hints }, "2026-08-27T13:05:27.817Z", to, fanout);
     assert.equal(supplemental.subreddit, "videos");
     assert.equal(supplemental.sort, sort);
-    assert.equal(supplemental.time, time);
+    assert.equal(supplemental.time, "timeRange" in hints ? time : "year");
   }
 });
 
 test("transient dispatch backoff grows, respects Retry-After and bounds jitter", () => {
   assert.equal(parseRetryAfterSeconds("300",429),300);
+  assert.equal(parseRetryAfterSeconds("90001",429),90001);
   assert.equal(parseRetryAfterSeconds("Thu, 01 Jan 1970 00:04:00 GMT",503,0),240);
   assert.deepEqual([1,2,3,15].map(n=>retryDelaySeconds(n,0,0)),[5,10,20,300]);
   assert.equal(retryDelaySeconds(1,120,0.8),122);
+  assert.equal(retryDelaySeconds(15,0,0.8,true),900);
+  assert.equal(retryDelaySeconds(14,3600,0.2,true),3600);
   for(const code of ["40P01","55P03","40001"]) {
     const failure = Object.assign(new Error("aborted"),{code});
     const plan = (attempts:number)=>classifyJobFailure([], {attempts,page_request_attempts:0}, {},undefined,"",false,failure);
@@ -404,6 +440,17 @@ test("twitterApis classifies 502/503 as retryable pre-start rejections, 429 as u
   const plan429 = classifyJobFailure([rateLimited], { provider: "twitterapis", purpose: "collect", pages_committed: 0, page_request_attempts: 1 }, mockDbSrc, rateLimited, "starting", false, err429);
   assert.equal(plan429.retryStart, true);
   assert.equal(plan429.unknown, false);
+
+  const job = { provider: "twitterapis", purpose: "collect", pages_committed: 1, provider_state: {}, page_request_attempts: 14 };
+  assert.doesNotThrow(() => assertProviderReadyForJob(job, rateLimited, [rateLimited]));
+  for (const status of [429, 503, 502]) {
+    const error = new ContentProviderError("capacity", true, 60, status, { confirmedPreStartRejection: true });
+    const plan = (attempts: number) => classifyJobFailure([rateLimited], { ...job, page_request_attempts: attempts },
+      mockDbSrc, rateLimited, "starting", false, error);
+    assert.equal(plan(14).retryStart, status !== 502);
+    assert.equal(plan(15).retryStart, false);
+  }
+  assert.throws(() => assertProviderReadyForJob({ ...job, page_request_attempts: 15 }, rateLimited, [rateLimited]), /attempt limit/);
 
   const ambiguous = twitterApis(
     { SOURCE_NETWORK_ENABLED: "true", TWITTERAPIS_API_KEY: "test-key" },

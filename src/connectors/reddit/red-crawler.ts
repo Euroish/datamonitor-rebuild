@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { redditTimeBucket } from "../../../packages/contracts/src/collection-budget";
 import type { ContentReference } from "../../../packages/contracts/src/content";
 import type { SourceCapability, SourceTarget } from "../../../packages/contracts/src/collection";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
@@ -215,7 +216,9 @@ export function redCrawler(
         throw new ContentProviderError("red_crawler requires an enabled bounded search or a post comment task", false);
       const post = target.type === "post";
       const limit = post ? Math.min(50, request.limit) : Math.min(100, request.limit);
-      const { actor, input } = buildRedCrawlerInput(target, request.source.contentKind, limit, request.commentSort);
+      const scopedTarget = (target.type === "search" || target.type === "community") && !target.timeRange
+        ? { ...target, timeRange: redditTimeBucket(Date.parse(request.to) - Date.parse(request.from)) } : target;
+      const { actor, input } = buildRedCrawlerInput(scopedTarget, request.source.contentKind, limit, request.commentSort);
       const state = object(execution.state);
       const base = { nextCheckpoint: null, coverage: "partial" as const, warning: null };
       const run = await client.run({

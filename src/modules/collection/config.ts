@@ -129,12 +129,12 @@ export function computePlanCoverageGuidance(input: {
   const warnings: string[] = [];
 
   if (input.provider === "twitterapis") {
-    const slices = buildXTimeSlices(fromMs, toMs);
+    const slices = buildXTimeSlices(fromMs, toMs, input.maxPages);
     const sliceCount = Math.max(1, slices.length);
     const coveredSliceCount = Math.min(sliceCount, Math.max(0, input.maxPages));
     if (input.maxPages < sliceCount) {
       warnings.push(
-        `Page budget (${input.maxPages}) is smaller than the ${sliceCount} seven-day slices in this window; only ${coveredSliceCount}/${sliceCount} slices can be queried at most. Multiple pages are spread across the window; raise the limit or narrow the window.`,
+        `Page budget (${input.maxPages}) is smaller than the ${sliceCount} time slices in this window; only ${coveredSliceCount}/${sliceCount} slices can be queried at most. Multiple pages are spread across the window; raise the limit or narrow the window.`,
       );
     }
     return { timeWindowFilterMode: mode, sliceCount, coveredSliceCount, warnings };

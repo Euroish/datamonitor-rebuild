@@ -6,7 +6,7 @@ import { resolveAnalyticsScopeAccess } from "./scope";
 
 export async function analyticsEvidenceContext(db:PoolClient,actor:Actor,scope:Scope,ids:string[]){
   const access=await resolveAnalyticsScopeAccess(db,actor,scope);
-  const base=compileContentFilter(actor,{sourceIds:scope.sourceIds,batchIds:scope.batchIds},access.sourceIds,{},access.pullOnly,access.visibility);
+  const base=compileContentFilter(actor,{sourceIds:scope.sourceIds,batchIds:scope.batchIds,researchId:scope.researchId},access.sourceIds,{},access.pullOnly,access.visibility);
   const idsParam=`$${base.values.length+1}`;
   const parents=await db.query<{child_id:string;relation:string;content_id:string;kind:string;title:string|null;body:string|null;score:number|null}>(
     `SELECT child.id child_id,r.v->>'relation' relation,c.id content_id,c.kind,c.title,LEFT(c.body_text,800) body,c.metric_score score

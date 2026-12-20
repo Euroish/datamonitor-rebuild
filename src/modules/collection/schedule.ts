@@ -54,7 +54,7 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
       SELECT primary_provider, cost, provider_ready_at(primary_provider, cost) <= now() AS is_ready
       FROM provider_costs
     ), due AS MATERIALIZED (
-      SELECT cs.id,cs.primary_provider,cs.schedule,cs.next_due_at,page.size AS page_size,
+      SELECT cs.id,cs.primary_provider,cs.schedule,cs.next_due_at,cs.target,page.size AS page_size,
         GREATEST(COALESCE(cs.incremental_to - make_interval(secs =>
           COALESCE((cs.schedule->>'overlapSeconds')::int,300)),
           now() - make_interval(hours => COALESCE((cs.schedule->>'initialLookbackHours')::int,24))),
@@ -87,7 +87,13 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
         page_size,max_pages,next_run_at,created_at,request_json)
       SELECT gen_random_uuid(),id,'queued','scheduled','radar',primary_provider,
         LEAST(from_at,to_at - interval '1 second'),to_at,page_size,COALESCE((schedule->>'maxPages')::int,5),
-        now()+CASE WHEN primary_provider='twitterapis' THEN random()*interval '5 seconds' ELSE interval '0' END,now(),jsonb_build_object('scheduledFor',next_due_at)
+        now()+CASE WHEN primary_provider='twitterapis' THEN random()*interval '5 seconds' ELSE interval '0' END,now(),
+        jsonb_build_object('scheduledFor',next_due_at) ||
+          CASE WHEN target->>'type'='search' AND NULLIF(btrim(target->>'query'), '') IS NOT NULL
+            THEN jsonb_build_object('researchKeyword', btrim(target->>'query'))
+            WHEN target->>'type'='community' AND NOT target ? 'query' AND NULLIF(btrim(target->>'community'), '') IS NOT NULL
+            THEN jsonb_build_object('researchCommunity', btrim(target->>'community'))
+            ELSE '{}'::jsonb END
       FROM due RETURNING collection_source_id
     )
     UPDATE collection_source cs SET next_due_at=now() + make_interval(secs =>

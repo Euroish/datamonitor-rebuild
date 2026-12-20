@@ -289,6 +289,23 @@ test("monitor scheduling respects cadence, revocation, daily budget and due-only
   assert.equal(await workOnce(db.pool, [kaix], undefined, undefined, { authorizeScheduledSourceDispatch }), true);
   assert.equal(upstreamCalls, 1);
 
+  // The principal is bound on dispatch, after claim. An ownerless shared batch
+  // belongs in that browser's history, not every browser bound to the source.
+  const history = async (url: string, headers = vHeaders) => {
+    const result = await app.inject({ url: `/v1/${url}?mine=true&sourceId=${sharedSourceId}`, headers });
+    assert.equal(result.statusCode, 200, result.body);
+    return result.json();
+  };
+  const [scheduled] = (await history("source-jobs/recent")).jobs;
+  assert.equal(scheduled.researchKeyword, "shared topic stage3");
+  assert.match(scheduled.researchId, /^[a-f0-9]{64}$/);
+  const [batch] = (await history("batches")).batches;
+  assert.equal(batch.id, scheduled.batchId);
+  assert.equal(batch.researchId, scheduled.researchId);
+  assert.equal(batch.canManage, false);
+  assert.deepEqual((await history("batches", ownerHeaders)).batches, []);
+  assert.deepEqual((await app.inject({ url: `/v1/content?researchId=${scheduled.researchId}`, headers: ownerHeaders })).json().items, []);
+
   // vMon was due -> debited in intel_monitor_usage; oShared was NOT due -> untouched!
   const vUsage = (await db.pool.query("SELECT requests, resources_reserved FROM intel_monitor_usage WHERE monitor_id=$1", [vMon.id])).rows;
   const oUsage = (await db.pool.query("SELECT requests, resources_reserved FROM intel_monitor_usage WHERE monitor_id=$1", [oSharedId])).rows;

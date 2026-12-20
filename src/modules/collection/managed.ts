@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Static } from "@sinclair/typebox";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
+import { kaixTargetMeta } from "../../../packages/contracts/src/collection-budget";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { Collect, CollectionSource, SourceInput } from "../../../packages/contracts/src/collection";
 import { ContentProviderError, type ContentProvider } from "../../connectors/shared/content-provider.interface";
@@ -143,7 +144,7 @@ function collectionProvider(source: QueryResultRow, body: Static<typeof Collect>
 
 function comparableRequest(obj: Record<string, unknown> | null | undefined) {
   if (!obj) return {};
-  const { projectVisibility: _, researchKeyword: _keyword, ...rest } = obj;
+  const { projectVisibility: _, researchKeyword: _keyword, researchCommunity: _community, ...rest } = obj;
   return rest;
 }
 
@@ -190,10 +191,7 @@ export async function enqueueCollectionForSource(
   if (purchaseBatch && providerName !== purchaseBatch.provider) fail(409, "Provider does not match the machine key's purchase batch");
   if ((body.projectId || projectVisibility) && await isCollectionBudgetDisabled(client, providerName))
     fail(409, "System channel budget is disabled or zero");
-  const targetMeta = {
-    pinnedSort: Boolean(source.target?.sort),
-    hasCommunityQuery: Boolean(source.target?.type === "community" && source.target?.query),
-  };
+  const targetMeta = kaixTargetMeta(source.target);
   const { pageSize, maxPages, personalResources, systemResources } = collectionDemand(providerName,
     providers.find(p => p.capability.provider === providerName && p.capability.platform === source.platform), source.target.type, { ...body, ...targetMeta });
   await admitViewerCollection(client, actor, {
@@ -205,6 +203,9 @@ export async function enqueueCollectionForSource(
     ...(projectVisibility ? { projectVisibility } : {}),
     ...(actor.clientKind === "browser" && !body.projectId && source.target.type === "search"
       ? { researchKeyword: source.target.query } : {}),
+    ...(actor.clientKind === "browser" && !body.projectId && source.platform === "reddit" &&
+      source.target.type === "community" && !("query" in source.target)
+      ? { researchCommunity: source.target.community } : {}),
   };
   const id = randomUUID();
   if (approval) {

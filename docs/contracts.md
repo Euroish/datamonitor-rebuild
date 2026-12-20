@@ -21,6 +21,7 @@
 - Scope 定义位于 packages/contracts/src/analytics-scope.ts。统一授权全库、baseline30、monitor/project、来源/批次、社区、平台、作者、Boolean 表达式及 UTC 窗口。显式空数组为空选。
 - POST /v1/analytics/query 使用 browserOnly。接受 Scope、dimensions、metrics=['count']、limit 和 execution=auto/instant/async。即时结果返回 scopeKey、resolvedScope、绝对 window、snapshotAt、版本、精确计数和分面。当前 dimensions 支持 platform/community/kind/language/author/domain。
 - Scope 预设为 7d/30d/90d；instant 与 sampled 自定义跨度最多 90 天。异步 all 的明确绝对窗可从 Reddit 建站日 2005-06-23 起，要求 community、batchIds、sourceIds、monitorIds 或 projectId 至少一个范围；community 可与 kinds 交集，已购 batchIds 同样支持长窗。Boolean 表达式最多 64 叶节点、8 层。
+- 本人浏览器可通过 `/content`、`/content/facets` 的 `researchId` 或 `/analytics/query`、`/analytics/runs` 的 `scope.researchId` 读取研究内全部获准、未丢弃的批次，不受历史列表分页限制。按同来源发现取批次交集、按内容去重；与 `batchIds` 等筛选同时传入时均须匹配。未知或他人的研究返回空范围。`/content` 不传日期时不裁剪历史；显式 `batchIds` 的限制不变（内容 100、分析 200）。
 - 内容检索和分面共用 Boolean、作者、域名、独立原生指标及时间谓词。collected 采用获准 discovery 的首次发现时间。
 - 情绪/意图过滤要求 classificationVersion。即时查询在特征缺失时返回 409 feature_pending；异步运行先补齐特征。
 
@@ -56,10 +57,13 @@
 - `/sources/:id/collect` 与 `/ingest` 用 Idempotency-Key，同源同键同体复用，异体 `409`。摄入每批 1..100 条、解压后 ≤1 MiB；受限机器摄入还须绑定来源。
 - 浏览器用户可用 `PATCH /me/batches/:id` 修改本人独立采集成功批次的名称 `label` 和可见性 `visibility`（`private` / `shared`）。`/batches` 返回 `canManage`。`/batches` 与 `/source-jobs/recent` 支持 `mine=true`。采集表单用 `/quotas/summary?mine=true` 读取本人策略、用量和重置时间。
 - `GET /sources` 为已开启调度的拉取来源返回 `automation`。状态区分仅手动、名单外、渠道停用、调度离线、来源暂停、待核对、处理中、逾期和已排期。无在途定时任务且超过到期时间 5 分钟时标记逾期。仅统计保留的定时发现任务：`lastSuccessAt` 为最近成功时间，`lastNonemptyAt` 为最近处理至少一条内容的成功时间。手动任务只更新来源级成功时间。
-- `/source-jobs/recent` 向本人浏览器返回独立 Reddit / X 搜索任务的 researchKeyword 快照和按用户与关键词（去首尾空格、忽略大小写）派生的稳定 researchId，可用同名参数查询关联任务，旧任务仅在审批版本匹配或无审批且来源仍为初始版本时回读。本人浏览器可传 `groupResearch=true`，按筛选后可见的研究分组再分页，每组返回最新任务、`researchJobCount` 和去重的 `researchPlatforms`；项目、社区等无研究标识的任务各自单列。省略该参数时保留逐笔回执。机器任务不合并。按任务返回窗口、最近提交时间、实际观测发布时间范围、已提交页与 datasetOffset、扫描、窗外过滤、跳过重复、超限、未变化、新增和修订。Kaix 的 bounded_sample 表示已读完供应商返回的有界样本，评论独立于帖子上限。指定 jobId 时 eligibleText 为当前批次可用有效文本条数。管理浏览器可见 charges，按单位分列已结金额和未结笔数。`/batches` 返回关联任务的 `jobStatus`、`from`、`to`。
+- `/source-jobs/recent` 对本人浏览器提交的独立 Reddit / X 搜索按用户和关键词（去首尾空白、折叠空白、忽略大小写）返回稳定 `researchId` 与 `researchKeyword`。独立 Reddit 社区（无 `query`）显示 `r/<community>`，与同名搜索分开。`collect` 和已绑定本人的 `scheduled` 任务共用规则。优先用创建时快照；历史任务仅在审批版本匹配或无审批且来源仍为初始版本时回填或回读。无法核验原目标、项目或无研究标识的任务各自单列，不按当前标签推断。机器任务不合并。
+- 本人浏览器可传 `groupResearch=true`，先筛选、分组再分页。每组返回最新任务、`researchJobCount`、去重 `researchPlatforms` / `researchSourceIds`、全部未丢弃的 `researchBatchIds`（非空优先）、有效内容去重数 `researchTotalItems`、`researchActiveCount` 与最新 50 条 `researchRuns`。`purpose=collect|scheduled|research` 中 `research` 选两个平台的手动与定时 radar 任务。省略分组参数时保留逐笔回执。按任务返回窗口、最近提交时间、实际观测发布时间范围、已提交页与 datasetOffset、扫描、窗外过滤、跳过重复、超限、未变化、新增和修订。Kaix 的 bounded_sample 表示已读完供应商返回的有界样本，评论独立于帖子上限。指定 jobId 时 eligibleText 为当前批次可用有效文本条数。管理浏览器可见 charges，按单位分列已结金额和未结笔数。
+- `/batches` 返回关联任务的 `jobStatus`、`from`、`to` 和本人研究的 `researchKeyword` / `researchId`。`mine=true` 也包含无所有者、绑定本人且有权读取的定时 radar 批次，不增加管理权限。`/batches` 和 `/source-jobs/recent` 均可按 `researchId` 筛选，以创建时间、ID 倒序分页，`limit` 最大 100，续页传 `offset=nextOffset`，顶层 `nextOffset=null` 为末页。
+- `/batches` 逐批和 `/source-jobs/recent?groupResearch=true` 整组返回 `publishedFrom` / `publishedTo`，表示全部可用内容的 UTC 首末时间（均含，空为 null）。口径为 `published_at_or_first_seen`：缺发布时间时用范围内同来源的最早首次发现。用于半开时间窗时，末端加 1 毫秒。
 - 七模块支持“存量 + 本次补采”。先用同一目标和时间窗预览；用户确认后由采集入口执行，待 job 成功，从 `GET /v1/batches?jobId=…` 取获准批次 ID。在 `POST /v1/analytics/runs` 的顶层传 `supplementBatchId` 并保持原 Scope；`scope.batchIds` 仅用于主动缩小分析总体。分析本身仅使用已提交数据，执行和重试均无爬取副作用。
 - `scopeCoverage.totalScopedCount` 是快照中去重的授权总体；`supplement.matchedCount` 是该总体与补采批次的交集，`otherStoredCount` 是其余记录，`supplement.selectedCount` 是进入文本样本的补采记录数。重复发现的内容计入交集一次。`upstreamCoverage=unknown` 标明未测得全网覆盖率。省略批次时依据为 `authorized_stored`；输入快照固定批次及计数。空范围表示授权存量没有命中。
-- 独立研究采集先 POST `/research/collection-plans/preview` 读存量、字段、费用和阻塞，再由用户确认 POST `…/collect`。预览对独立 X / Reddit 关键词搜索返回与任务历史一致的 `researchId`，其他范围为 null。双平台按同一研究分别预览、确认、计费，按授权批次并集分析。预览返回 `estimate.requests`、`estimate.personalResources` 与收费报价 `purchase.{unit,maximum}`。确认时使用 `matchedSource.id` 作为 `sourceId`。独立任务可指定获授权的 pull 来源；项目任务仅支持研究来源。projectId 可省略，此时创建发起人的私有批次。派发重验权限与预算。
+- 独立研究采集先 POST `/research/collection-plans/preview` 读存量、字段、费用和阻塞，再由用户确认 POST `…/collect`。预览对独立 X / Reddit 关键词搜索及独立 Reddit 社区返回与任务历史一致的 `researchId`，其他范围为 null。双平台按同一研究分别预览、确认、计费，按授权批次并集分析。预览返回 `estimate.requests`、`estimate.personalResources` 与收费报价 `purchase.{unit,maximum}`。确认时使用 `matchedSource.id` 作为 `sourceId`。独立任务可指定获授权的 pull 来源；项目任务仅支持研究来源。projectId 可省略，此时创建发起人的私有批次。派发重验权限与预算。
 - staff 浏览器可对未注册 Reddit search/community 先只读预览：按新采购批次计算 `purchase.{unit,maximum}` 与 `estimate.requests`，返回 `requiresPreparation:true`、`executable:false`，purchase 保持无 approval；准备为唯一阻碍时 blockers/restrictions 为空，其余渠道、凭据、预算等实际阻塞保留。预览保持零建源、零采购。用户明确探索后调用 `POST /research/collection-plans/prepare-source`，提交 `{platform:'reddit'|'x',targetType:'community'|'search'|'account',targetValue}`；Reddit 支持社区/搜索，X 支持账号/搜索。仅 staff 浏览器可调用，按规范化来源身份事务锁自然幂等，无需 Idempotency-Key，返回 `{sourceId,sourceRevision}`。新来源为私有研究用途、关闭调度，已有暂停/归档来源返回 409 并保留原状态。随后按 sourceId 重新预览，核对目标、最高费用与请求数后使用现有 approve-once（继续要求 MFA、Idempotency-Key、sourceRevision、quoteId 与费用上限）。X 未匹配账号/搜索沿用已有按需 preview → collect，自动建源及私有批次，按账号及渠道额度派发。
 - 预览匹配来源时，`limits` 区分个人、渠道和账户余量；账户可用额与未结预留仅管理浏览器可见。`blockersByStage` 给出受阻阶段、原因、下一动作和可重试时间。`alternatives` 提供缩减规模的候选，选中后按新参数重新预览。Web 将五分钟有效的 `quoteId` 随审批提交，创建前在锁内核对主体、来源版本、时间窗、参数、启动数、费率和最高费用；同一幂等键先复用已有任务。
 - `GET /source-jobs/recent?jobId=…` 返回请求窗、批次唯一内容、有效文本和分 Run 的 `stages`。评论组重取根帖单列；批次有效文本按当前可见内容统计，新增有效文本按写入时首次插入统计。同单位费用全部结清且分母为正时返回单条成本，否则查看 `costStatus`。历史缺项保留 null。
@@ -166,7 +170,7 @@ type TrendingResponse = {
 
 Reddit 社区页按权限读取库存，最近窗口只预览付费方案。快速更新最多 100 帖，批量采集在采集中心配置，均须确认。原生 RSS 入口和调度已移除。discussion 统计窗口内最近 200 个非空标题的重复词组（至少两帖），每组带最多三个原帖入口。
 
-GET /sources/coverage 按授权来源（ids 最多 20 个）与 days=7/30/90 查询 UTC 首次发现日、可见帖子/评论/文章数和最近一次定时任务状态。当天为部分日；跨来源可重复，首次发现与任务全局新增分开计数。
+GET /sources/coverage 按授权来源（ids 最多 20 个）、days=7/30/90 与可选 `basis=fetched|published`（默认 `fetched`）查询 UTC 日覆盖（按首次发现时间或 `COALESCE(created_at_source, first_fetched_at)` 发布时间）、可见帖子/评论/文章数和最近一次定时任务状态。当天为部分日；跨来源可重复，首次发现与任务全局新增分开计数。
 
 progress 按来源和定时扫描、主动发现、评论、指标分列最近任务与保留期内的成功、新增、连续零新增轮数，缺行表示无记录。nextFrom 是同一来源无额外筛选的成功扫描结束时间减重叠量（默认 300 秒），供下一轮明确授权时使用。Kaix 只推进样本扫描位置，覆盖仍为 partial。历史回填与评论、指标任务独立于定时追新。AppView 和 Reddit 原生订阅已退出采集，历史库存保留。
 

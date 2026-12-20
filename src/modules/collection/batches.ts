@@ -4,18 +4,21 @@ import type { FastifyInstance } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
-import { BatchVisibilityInput } from "../../../packages/contracts/src/collection";
+import { BatchVisibilityInput, RecentJobsQuery } from "../../../packages/contracts/src/collection";
 import { Id, ParamsId } from "../../../packages/contracts/src/common";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { getUserRoleStatus } from "../access/index";
 import { legacyPublicContentBoundary } from "../content/index";
+import { personalBatchSql, researchJobJoinSql } from "../../shared/research-history";
 
 const BatchesQuery = Type.Object(
   {
     sourceId: Type.Optional(Id),
     jobId: Type.Optional(Id),
     forProjectId: Type.Optional(Id),
+    researchId: RecentJobsQuery.properties.researchId,
+    offset: RecentJobsQuery.properties.offset,
     mine: Type.Optional(Type.Boolean()),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
   },
@@ -107,12 +110,14 @@ export async function batchRoutes(app: FastifyInstance, pool: Pool, project?: {
     const actor = request.actor!;
     const isViewer = actor.role === "viewer";
     const limit = request.query.limit ?? 50;
+    const offset = request.query.offset ?? 0;
     let attachedIds: string[] | null = null;
     if (request.query.forProjectId) {
       if (!project) fail(500, "Project scope resolver is unavailable");
       await project.assertWritable(pool, actor, request.query.forProjectId);
       attachedIds = await project.listBatchIds(pool, actor, request.query.forProjectId);
     }
+    const mine = personalBatchSql("$5::uuid");
     const { rows } = await pool.query<{
       id: string;
       jobId: string | null;
@@ -131,8 +136,13 @@ export async function batchRoutes(app: FastifyInstance, pool: Pool, project?: {
       createdAt: string;
       createdByUserId: string | null;
       canManage: boolean;
+      publishedFrom: Date | null;
+      publishedTo: Date | null;
+      researchKeyword: string | null;
+      researchId: string | null;
     }>(
-      `SELECT cb.id,
+      `WITH page AS (
+       SELECT cb.id,
               cb.job_id AS "jobId",
               j.status AS "jobStatus", j.from_at AS "from", j.to_at AS "to",
               cb.collection_source_id AS "sourceId",
@@ -146,32 +156,47 @@ export async function batchRoutes(app: FastifyInstance, pool: Pool, project?: {
               cb.visibility,
               cb.created_at AS "createdAt",
               cb.created_by_user_id AS "createdByUserId",
-              (cb.created_by_user_id=$5 AND ${personalCollection}) IS TRUE AS "canManage"
+              (cb.created_by_user_id=$5 AND ${personalCollection}) IS TRUE AS "canManage",
+              research.keyword AS "researchKeyword",
+              research.id AS "researchId"
        FROM collection_batch cb
        JOIN collection_source cs ON cs.id = cb.collection_source_id
        JOIN source p ON p.id = cs.platform_id
-       LEFT JOIN source_collection_job j ON j.id = cb.job_id
+       LEFT JOIN source_collection_job j ON j.id=cb.job_id AND j.collection_source_id=cb.collection_source_id
+       ${researchJobJoinSql(`$9 AND ${mine}`, "$5::uuid")}
        WHERE cb.discarded_at IS NULL
          AND ($1::uuid[] IS NULL OR cb.collection_source_id = ANY($1::uuid[]))
          AND ($2::uuid IS NULL OR cb.collection_source_id = $2)
          AND ($3::uuid IS NULL OR cb.job_id = $3)
          AND (NOT $4::boolean OR cb.visibility = 'shared' OR cb.created_by_user_id = $5::uuid)
-         AND (NOT $8::boolean OR cb.created_by_user_id=$5)
+         AND (NOT $8::boolean OR ${mine})
          AND ($7::uuid[] IS NULL OR (cs.usage_domain = 'research' AND cb.item_count > 0 AND NOT (cb.id = ANY($7))))
+         AND ($10::text IS NULL OR research.id = $10)
        ORDER BY cb.created_at DESC, cb.id DESC
-       LIMIT $6`,
+       LIMIT $6 OFFSET $11
+       ) SELECT page.*, bounds.* FROM page
+       CROSS JOIN LATERAL (
+         SELECT min(COALESCE(c.created_at_source,d.first_fetched_at)) AS "publishedFrom",
+                max(COALESCE(c.created_at_source,d.first_fetched_at)) AS "publishedTo"
+         FROM collection_batch_item i JOIN content c ON c.id=i.content_id
+         JOIN content_discovery d ON d.content_id=i.content_id AND d.collection_source_id=page."sourceId"
+         WHERE i.batch_id=page.id AND c.availability='available'
+       ) bounds ORDER BY page."createdAt" DESC, page.id DESC`,
       [
         actor.allowedSourceIds,
         request.query.sourceId ?? null,
         request.query.jobId ?? null,
         isViewer,
         actor.userId ?? null,
-        limit,
+        limit + 1,
         attachedIds,
         request.query.mine ?? false,
+        actor.clientKind === "browser",
+        request.query.researchId ?? null,
+        offset,
       ],
     );
-    return { batches: rows };
+    return { batches: rows.slice(0, limit), nextOffset: rows.length > limit ? offset + limit : null };
   });
 
   api.patch(

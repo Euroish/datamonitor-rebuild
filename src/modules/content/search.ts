@@ -4,6 +4,7 @@ import type { Actor } from "../../../packages/contracts/src/access";
 import type { QueryExpression } from "../../../packages/contracts/src/analytics-scope";
 import type { Filter } from "../../../packages/contracts/src/content";
 import { fail } from "../../shared/errors";
+import { personalBatchSql, researchJobJoinSql } from "../../shared/research-history";
 import { stripHtmlToPlainText } from "../../shared/text/html";
 
 // Public legacy projections contain canonical fields, so any monitor or open
@@ -22,6 +23,7 @@ export type ContentVisibilityResolver = (
 ) => BatchMembership;
 
 export type ScopedFilterInput = Filter & {
+  researchId?: string;
   excludeContentIds?: string[];
   excludeThreadRoots?: string[];
   excludeAuthors?: string[];
@@ -232,7 +234,7 @@ function applyScopeFilter(
 }
 
 export function compileContentFilter(
-  actor: Pick<Actor, "allowedSourceIds"> & Partial<Pick<Actor, "role" | "userId">>,
+  actor: Pick<Actor, "allowedSourceIds"> & Partial<Pick<Actor, "role" | "userId" | "clientKind">>,
   requestFilter: ScopedFilterInput,
   projectSourceIds?: readonly string[],
   projectFilter: ScopedFilterInput = {},
@@ -246,6 +248,19 @@ export function compileContentFilter(
     values.push(value);
     return `$${values.length}`;
   };
+  // Resolve the complete group once per SQL statement, without clipping it to
+  // the manual batch picker limit. An unknown (or foreign) group is an empty array.
+  let researchBatchIds: string | undefined;
+  if (requestFilter.researchId !== undefined) {
+    if (actor.clientKind !== "browser" || !actor.userId) fail(403, "Research history requires a browser session");
+    const user = `${bind(actor.userId)}::uuid`;
+    researchBatchIds = `ARRAY(SELECT cb.id FROM source_collection_job j
+      JOIN collection_batch cb ON cb.job_id=j.id AND cb.collection_source_id=j.collection_source_id
+      JOIN collection_source cs ON cs.id=j.collection_source_id JOIN source p ON p.id=cs.platform_id
+      ${researchJobJoinSql("TRUE", user)}
+      WHERE j.requested_by_user_id=${user} AND cb.discarded_at IS NULL AND ${personalBatchSql(user)}
+        AND research.id=${bind(requestFilter.researchId)})`;
+  }
   const discovery = ["d.content_id=c.id"];
   if (actor.allowedSourceIds !== null) {
     discovery.push(`d.collection_source_id=ANY(${bind(actor.allowedSourceIds)}::uuid[])`);
@@ -263,12 +278,13 @@ export function compileContentFilter(
   for (const scope of [projectFilter, requestFilter]) {
     if (scope.sourceId) discovery.push(`d.collection_source_id=${bind(scope.sourceId)}::uuid`);
     if (scope.sourceIds) discovery.push(`d.collection_source_id=ANY(${bind(scope.sourceIds)}::uuid[])`);
-    if (scope.batchIds) {
+    if (scope.batchIds || scope.researchId !== undefined) {
       const batchConds = [
-        `b.id=ANY(${bind(scope.batchIds)}::uuid[])`,
         "b.discarded_at IS NULL",
         "b.collection_source_id=d.collection_source_id",
       ];
+      if (scope.batchIds) batchConds.push(`b.id=ANY(${bind(scope.batchIds)}::uuid[])`);
+      if (scope.researchId !== undefined) batchConds.push(`b.id=ANY(${researchBatchIds})`);
       if (!actor.role || actor.role === "viewer") {
         batchConds.push(`(b.visibility='shared' OR b.created_by_user_id=${bind(actor.userId ?? null)}::uuid)`);
       }
@@ -307,6 +323,7 @@ export function compileContentFilter(
     : timeBasis === "published_at_or_first_seen" ? `COALESCE(c.created_at_source,${firstSeenExpression})` : "c.created_at_source";
   return {
     discoveryJoin,
+    researchBatchIds,
     firstSeenExpression,
     timeExpression,
     text: where.join(" AND "),

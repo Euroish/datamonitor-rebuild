@@ -8,11 +8,14 @@ import { lockSource, sourceFromRow } from "./sql";
 
 const workerActor = { allowedSourceIds: null } as Actor;
 const maxReadRetries = 12;
+const twitterCapacityAttempts = 15;
 export const jobLeaseSeconds = 180; // Supported 120s provider timeout plus local work.
 
-export function retryDelaySeconds(attempt: number, retryAfter = 0, random = Math.random()) {
-  const backoff = Math.min(300, 5 * 2 ** Math.min(6, Math.max(0, attempt - 1)));
-  return Math.ceil(Math.max(backoff, retryAfter) + random * backoff / 2);
+export function retryDelaySeconds(attempt: number, retryAfter = 0, random = Math.random(), extended = false) {
+  const cap = extended ? 900 : 300;
+  const backoff = Math.min(cap, 5 * 2 ** Math.min(8, Math.max(0, attempt - 1)));
+  const delay = Math.max(backoff, retryAfter) + random * backoff / 2;
+  return Math.ceil(extended ? Math.max(retryAfter, Math.min(cap, delay)) : delay);
 }
 
 function isTransientCollectionError(error: unknown) {
@@ -77,8 +80,9 @@ export function classifyJobFailure(
     (!provider && providerCredentialVendor(job.provider, providers) !== null)) &&
     phase === "starting" && !hasRunId;
   const unknown = phase === "unknown" || (paidStart && !uncharged);
+  const extendedBackoff = job.provider === "twitterapis" && (httpStatus === 429 || httpStatus === 503);
   const retryRejectedCapacity = !unknown && phase === "starting" && !hasRunId &&
-    confirmedCapacity && transient && job.page_request_attempts < 6;
+    confirmedCapacity && transient && job.page_request_attempts < (extendedBackoff ? twitterCapacityAttempts : 6);
   const preStartTransient = !unknown && !phase && !hasRunId && transient && Number(job.attempts ?? 0) < 5;
   const retryStart = !unknown && !hasRunId && (preStartTransient || retryRejectedCapacity ||
     (phase === "starting" && httpStatus !== 402 && provider?.capability.automaticRequestReplay !== false && transient && job.page_request_attempts < 3));
@@ -87,7 +91,7 @@ export function classifyJobFailure(
   const readRetries = Number(job.provider_state?.readRetries ?? 0);
   const retryRead = canRetryRead && readRetries < maxReadRetries;
   const fallback = unknown ? undefined : findFallbackProvider(providers, job, failedSource, phase, hasRunId, httpStatus);
-  return { retryStart, retryRejectedCapacity, preStartTransient, retryRead, fallback, unknown,
+  return { retryStart, retryRejectedCapacity, extendedBackoff, preStartTransient, retryRead, fallback, unknown,
     failureKind: transient && !unknown ? "transient" : "permanent" };
 }
 
@@ -139,7 +143,7 @@ export async function handleJobError(
       : plan.preStartTransient ? Number(job.attempts) : job.page_request_attempts;
     const retryAfter = error instanceof ContentProviderError && error.httpStatus === 402 && plan.retryRejectedCapacity
       ? Math.ceil(Math.max(error.retryAfterSeconds, Math.min(175, 25 * 2 ** (attempt - 1))) + Math.random() * 5)
-      : retryDelaySeconds(attempt, error instanceof ContentProviderError ? error.retryAfterSeconds : 0);
+      : retryDelaySeconds(attempt, error instanceof ContentProviderError ? error.retryAfterSeconds : 0, Math.random(), plan.extendedBackoff);
     const retryState = plan.retryRead
       ? { ...state, readRetries: Number(state.readRetries ?? 0) + 1 }
       : { ...(Array.isArray(state.completedRuns) && state.completedRuns.length ? { completedRuns: state.completedRuns } : {}),
@@ -237,6 +241,7 @@ export async function fetchProviderPage(
         checkpoint,
         deferDataset: providerUsesDeferredDataset(job.provider, providers),
         singleRun: job.provider === "kaix" && (job.purpose !== "collect" || job.max_pages === 1),
+        pinnedSort: Boolean(hints?.sort),
         scheduledDiscovery: job.provider === "feed" && job.purpose === "scheduled",
         signal,
         includeComments: job.request_json.includeComments,
@@ -254,7 +259,8 @@ export function assertProviderReadyForJob(
 ): asserts provider is ContentProvider {
   if (!provider?.capability.enabled) fail(422, "Provider is disabled");
   const phase = job.provider_state.phase;
-  const maxAttempts = isApifyProvider(provider.capability.provider, providers) ||
+  const maxAttempts = provider.capability.provider === "twitterapis" ? twitterCapacityAttempts
+    : isApifyProvider(provider.capability.provider, providers) ||
     providerCredentialVendor(provider.capability.provider, providers) !== null ? 6 : 3;
   if (job.page_request_attempts >= maxAttempts && phase !== "running" && phase !== "reading") {
     fail(409, "Page request attempt limit reached");

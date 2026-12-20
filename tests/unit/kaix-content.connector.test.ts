@@ -174,6 +174,53 @@ test("community keyword discovery preserves query, community and sorting in Acto
   }
 });
 
+test("large weekly search rotates default new, deduplicates rankings and stops fanout on no gain", async () => {
+  const request = { from: "2026-11-09T12:00:00.000Z", to: now, limit: 50_000,
+    source: sourceFixture({ target: { type: "search", query: "fixture", sort: "new" } }) };
+  const seed = Array.from({ length: 8 }, (_, n) => post(`seed${n}`, { subreddit: `sub${n}` }));
+  const f = fixture([seed, [seed[0], post("extra")], [seed[0]], [seed[1]], [seed[0]]]
+    .flatMap(rows => [receipt("SUCCEEDED"), rows]));
+  let checkpoint: JsonValue | null = null;
+  for (let i = 0; i < 5; i++) {
+    const page = await f.connector.collectPage({ ...request, checkpoint,
+      execution: { ...f.execution(), state: { phase: "starting" } } });
+    checkpoint = page.nextCheckpoint;
+    assert.equal(page.items.length, [8, 1, 0, 0, 0][i]);
+    if (i === 3) {
+      const fanout = checkpoint as { phase: string; subreddits: string[]; seenPostIds: string[] };
+      assert.equal(fanout.phase, "fanout");
+      assert.equal(fanout.subreddits.length, 9);
+      assert.equal(fanout.seenPostIds.length, 9);
+    }
+  }
+  assert.equal(checkpoint, null);
+  const inputs = f.requests.flatMap(r => r.input ? [r.input] : []);
+  assert.deepEqual(inputs.map(input => input.sort), ["new", "relevance", "top", "hot", "new"]);
+  assert.ok(inputs.every(input => input.time === "week" && input.keyword === "fixture"));
+  assert.equal(inputs[4].subreddit, "sub0");
+});
+
+test("Kaix preserves the original flat discovery budget for in-flight jobs", async () => {
+  const f = fixture([receipt("SUCCEEDED"), [post("first", { numComments: 1 })]]);
+  const page = await f.connector.collectPage({ ...bounds, source: sourceFixture(), limit: 50_000,
+    maxPages: 7, includeComments: true, maxCommentPosts: 1, checkpoint: null, execution: f.execution() });
+  assert.equal(f.requests[0].input?.maxItems, 50_000);
+  assert.equal((page.nextCheckpoint as { phase: string }).phase, "fanout");
+});
+
+test("Kaix caps retained IDs at 25k without resetting the remaining target", async () => {
+  const ids = Array.from({ length: 25_000 }, (_, n) => `t3_post${n}`);
+  const f = fixture([receipt("SUCCEEDED"), [post("post24999"), post("extra")]]);
+  const page = await f.connector.collectPage({ ...bounds, source: sourceFixture(), limit: 50_000,
+    checkpoint: { phase: "sweep_passes", passIndex: 1, flairs: [], candidates: [], acceptedCount: 49_998, seenPostIds: ids },
+    execution: f.execution() });
+  assert.equal(f.requests[0].input?.maxItems, 2);
+  assert.deepEqual(page.items.map(i => i.externalId), ["t3_extra"]);
+  const next = page.nextCheckpoint as { acceptedCount: number; seenPostIds: string[] };
+  assert.equal(next.acceptedCount, 49_999);
+  assert.equal(next.seenPostIds.length, 25_000);
+});
+
 test("staged search ranks in-window communities, adds older unique posts, then hydrates only qualified threads", async () => {
   const a = post("alpha", { numComments: 3 });
   const b = post("beta");
@@ -183,7 +230,7 @@ test("staged search ranks in-window communities, adds older unique posts, then h
   const low = post("low", { score: 4, numComments: 100 });
   const reply = { ...comment, linkId: old.fullName, parentId: old.fullName };
   const request = { ...bounds, source: sourceFixture({ target: { type: "search", query: "tiktok", minLikes: 5 } }),
-    limit: 251, includeComments: true, maxCommentsPerPost: 2 };
+    limit: 255, includeComments: true, maxCommentsPerPost: 2 };
   const page = async (rows: unknown[], checkpoint: JsonValue | null) => {
     const f = fixture([receipt("SUCCEEDED"), rows]);
     const result = await f.connector.collectPage({
@@ -194,7 +241,7 @@ test("staged search ranks in-window communities, adds older unique posts, then h
   const seed = await page([a, b, a, c, { ...tooOld, subreddit: "outside" }, { ...low, subreddit: "filtered" }], null);
   assert.deepEqual(seed.items.map(({ externalId }) => externalId), [a.fullName, b.fullName, c.fullName]);
   assert.equal(seed.diagnostics?.duplicatesSkipped, 1);
-  assert.deepEqual([seed.input.sort, seed.input.time, seed.input.includeComments], ["new", "all", false]);
+  assert.deepEqual([seed.input.sort, seed.input.time, seed.input.includeComments], ["new", "year", false]);
   assert.deepEqual(seed.nextCheckpoint, { phase: "fanout", subreddits: ["fixture", "another"], subIndex: 0,
     seenPostIds: [a.fullName, b.fullName, c.fullName], candidates: [
       { id: c.fullName, count: 9, score: 10, published: c.createdUtc * 1000 },
@@ -202,11 +249,11 @@ test("staged search ranks in-window communities, adds older unique posts, then h
     ] });
   const fanout = await page([a, old, old, tooOld, low], seed.nextCheckpoint);
   assert.deepEqual([fanout.input.mode, fanout.input.keyword, fanout.input.subreddit, fanout.input.sort,
-    fanout.input.time, fanout.input.maxItems, fanout.input.includeComments], ["search", "tiktok", "fixture", "top", "year", 248, false]);
+    fanout.input.time, fanout.input.maxItems, fanout.input.includeComments], ["search", "tiktok", "fixture", "top", "year", 250, false]);
   assert.deepEqual(fanout.items.map(({ externalId }) => externalId), [old.fullName]);
   const last = await page([c], fanout.nextCheckpoint);
   assert.equal(last.input.subreddit, "another");
-  assert.equal(last.input.maxItems, 247);
+  assert.equal(last.input.maxItems, 250);
   assert.deepEqual(last.items, []);
   assert.deepEqual(last.nextCheckpoint, {
     phase: "hydrate_comments", postIds: [old.fullName, c.fullName, a.fullName], missingComments: false,
@@ -326,8 +373,8 @@ test("multi-pass 365d community sweep runs orthogonal rankings, lexical shards, 
   const inputs = f.requests.flatMap((r) => (r.input ? [r.input] : []));
   assert.equal(inputs.length, 13);
   assert.deepEqual(inputs.slice(0, 5).map((inp) => `${inp.mode}:${inp.sort}:${inp.time}`), [
-    "subreddit:new:all",
-    "subreddit:hot:all",
+    "subreddit:new:year",
+    "subreddit:hot:year",
     "subreddit:top:month",
     "subreddit:top:year",
     "subreddit:top:all",
@@ -434,7 +481,7 @@ test("staged Kaix ranking and deduplication survive a chunk boundary", async () 
     return Response.json(rows.slice(offset, offset + Number(url.searchParams.get("limit"))));
   }, () => now);
   let state: JsonValue = { phase: "starting" };
-  const request = { ...bounds, source: sourceFixture(), limit: 600, checkpoint: null,
+  const request = { ...bounds, source: sourceFixture(), limit: 800, checkpoint: null,
     includeComments: true, maxCommentsPerPost: 2 };
   const run = () => connector.collectPage({ ...request, execution: { state, saveState: async value => { state = value; } } });
   const first = await run();
@@ -451,7 +498,7 @@ test("staged Kaix ranking and deduplication survive a chunk boundary", async () 
   assert.equal(next.candidates[0].id, "t3_fresh1");
 });
 
-test("kaix still enforces the exact window and both engagement thresholds on new/all results", async () => {
+test("kaix still enforces the exact window and both engagement thresholds on time-bucketed results", async () => {
   const from = "2026-08-27T13:05:27.817Z";
   const to = "2026-11-25T13:05:27.817Z";
   const post = (id: string, date: string, score = 50, numComments = 10) => ({
@@ -481,11 +528,11 @@ test("kaix still enforces the exact window and both engagement thresholds on new
   });
 
   assert.equal(f.requests[0].input?.sort, "new");
-  assert.equal(f.requests[0].input?.time, "all");
+  assert.equal(f.requests[0].input?.time, "year");
   assert.deepEqual(page.items.map((item) => item.externalId), ["t3_atstart", "t3_recent"]);
   assert.equal(page.coverage, "partial");
   assert.deepEqual(page.nextCheckpoint, {
-    phase: "fanout", subreddits: ["fixture"], subIndex: 0,
+    phase: "sweep_passes", passIndex: 1, acceptedCount: 2, flairs: [], subreddits: ["fixture"],
     seenPostIds: ["t3_atstart", "t3_recent"], candidates: [],
   });
   assert.equal(f.requests.filter((request) => request.input).length, 1);

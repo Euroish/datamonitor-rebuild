@@ -13,7 +13,8 @@ import { tryReserveHydrationPost } from "./hydrate";
 import { admitViewerCollection, viewerCollectionDemand } from "./policy";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { isApifyProvider, providerCredentialVendor, providerSupportsRunReconcile } from "./provider-registry";
-import { assertSource, audit, jobStopReason, lockSource, researchIdSql } from "./sql";
+import { assertSource, audit, jobStopReason, lockSource } from "./sql";
+import { personalBatchSql, researchJobJoinSql } from "../../shared/research-history";
 
 export async function jobRoutes(
   app: FastifyInstance,
@@ -62,41 +63,55 @@ export async function jobRoutes(
     const projectId = request.query.projectId;
     if (projectId && (!listProjectBatches || actor.clientKind !== "browser")) fail(403, "Project job history requires a browser session");
     const batchIds = projectId && listProjectBatches ? await listProjectBatches(pool, actor, projectId) : [];
+    // collection_batch.job_id is unique. Keep discarded or inaccessible batches
+    // out of both the complete group and each receipt without dropping the job.
+    const batchJoin = `LEFT JOIN collection_batch cb ON cb.job_id=j.id AND cb.collection_source_id=j.collection_source_id
+      AND cb.discarded_at IS NULL AND (($4 AND $13::text IS NULL) OR ${personalBatchSql("$5")})
+      AND ($15 OR cb.visibility='shared' OR cb.created_by_user_id=$5)`;
     const { rows } = await pool.query(
       `WITH visible AS (
-         SELECT j.id, j.created_at, p.code AS platform, research.keyword, research_key.id AS research_id
+         SELECT j.id, j.created_at, p.code AS platform, research.keyword, research.id AS research_id${grouped ? `,
+           j.collection_source_id AS source_id,
+           cb.id AS valid_batch_id,
+           cb.item_count AS valid_item_count,
+           j.status,
+           j.provider_state->>'phase' AS phase,
+           (COALESCE(j.result_summary @> '{"paused":true}', false) AND j.status IN ('queued','running','retrying')) AS paused` : ""}
        FROM source_collection_job j
        JOIN collection_source cs ON cs.id = j.collection_source_id
        JOIN source p ON p.id = cs.platform_id
-       CROSS JOIN LATERAL (SELECT CASE WHEN $12 AND j.requested_by_user_id=$5 AND j.requested_by_client_kind='browser'
-           AND j.purpose='collect' AND j.operation='radar' AND NOT j.request_json ? 'projectId'
-           AND p.code IN ('reddit','x')
-           THEN COALESCE(j.request_json->>'researchKeyword',
-             CASE WHEN cs.target->>'type'='search' AND
-               (j.request_json#>>'{approval,sourceRevision}'=cs.revision::text OR
-                (cs.revision=1 AND NOT j.request_json ? 'approval'))
-               THEN cs.target->>'query' END)
-         END AS keyword) research
-       CROSS JOIN LATERAL (SELECT ${researchIdSql("j.requested_by_user_id", "research.keyword")} AS id) research_key
-       LEFT JOIN collection_batch cb ON cb.job_id = j.id
+       ${researchJobJoinSql("$12", "$5")}
+       ${batchJoin}
        WHERE ($1::uuid[] IS NULL OR j.collection_source_id = ANY($1::uuid[]))
          AND ($2::text IS NULL OR j.status = $2)
          AND ($3::uuid IS NULL OR j.collection_source_id = $3)
          AND ($4 OR (j.requested_by_user_id = $5 AND j.requested_by_client_kind = 'browser'))
          AND ($8::uuid IS NULL OR j.request_json->>'projectId' = $8::text OR cb.id=ANY($9::uuid[]))
          AND ($10::uuid IS NULL OR j.id = $10)
-         AND ($13::text IS NULL OR research_key.id = $13)
+         AND ($13::text IS NULL OR research.id = $13)
+         AND ($14::text IS NULL
+           OR ($14 = 'collect' AND j.purpose = 'collect')
+           OR ($14 = 'scheduled' AND j.purpose = 'scheduled')
+           OR ($14 = 'research' AND j.purpose IN ('collect', 'scheduled') AND j.operation = 'radar' AND p.code IN ('reddit', 'x')))
        ), page AS (
          ${grouped ? `SELECT (array_agg(id ORDER BY created_at DESC, id DESC))[1] AS id,
            (array_agg(keyword ORDER BY created_at DESC, id DESC))[1] AS keyword,
            max(research_id) AS research_id, max(created_at) AS created_at, count(*)::int AS "researchJobCount",
-           array_agg(DISTINCT platform ORDER BY platform) AS "researchPlatforms"
+           array_agg(DISTINCT platform ORDER BY platform) AS "researchPlatforms",
+           COALESCE(
+             array_agg(valid_batch_id ORDER BY (valid_item_count > 0) DESC, created_at DESC, id DESC)
+               FILTER (WHERE valid_batch_id IS NOT NULL),
+             ARRAY[]::uuid[]
+           ) AS "researchBatchIds",
+           array_agg(DISTINCT source_id ORDER BY source_id) AS "researchSourceIds",
+           count(*) FILTER (WHERE status IN ('queued','running','retrying') AND NOT paused AND phase IS DISTINCT FROM 'unknown')::int AS "researchActiveCount",
+           (array_agg(id ORDER BY created_at DESC, id DESC))[1:50] AS run_ids
            FROM visible GROUP BY coalesce(research_id, id::text)` : "SELECT id, created_at, keyword, research_id FROM visible"}
          ORDER BY created_at DESC, id DESC LIMIT $6 OFFSET $7
        )
        SELECT j.id, j.collection_source_id AS "sourceId", cs.label AS "sourceLabel",
          page.keyword AS "researchKeyword", page.research_id AS "researchId",
-         ${grouped ? 'page."researchJobCount", page."researchPlatforms",' : ""}
+         ${grouped ? 'page."researchJobCount", page."researchPlatforms", page."researchBatchIds", page."researchSourceIds", page."researchActiveCount", totals.*, runs."researchRuns",' : ""}
          p.code AS platform, j.status, j.purpose, j.operation, j.provider,
          j.provider_state->>'phase' AS phase, j.page_size AS "pageSize",
          j.records_processed AS "recordsProcessed", j.records_inserted AS "recordsInserted",
@@ -132,8 +147,8 @@ export async function jobRoutes(
          j.result_summary->'accounting'->'duplicatesSkipped' AS "duplicatesSkipped",
          j.result_summary->'accounting'->'overflowCount' AS "overflowCount",
          j.records_processed-j.records_inserted-j.records_updated AS unchanged,
-         CASE WHEN cb.discarded_at IS NULL THEN cb.item_count END AS "uniqueItems",
-         CASE WHEN cb.discarded_at IS NULL AND cb.id IS NOT NULL AND $10::uuid IS NOT NULL THEN (
+         cb.item_count AS "uniqueItems",
+         CASE WHEN cb.id IS NOT NULL AND $10::uuid IS NOT NULL THEN (
            SELECT count(*)::int FROM collection_batch_item i JOIN content c ON c.id=i.content_id
            WHERE i.batch_id=cb.id AND c.availability='available' AND c.eligible_text
          ) END AS "eligibleText",
@@ -157,7 +172,43 @@ export async function jobRoutes(
        JOIN source_collection_job j ON j.id=page.id
        JOIN collection_source cs ON cs.id=j.collection_source_id
        JOIN source p ON p.id=cs.platform_id
-       LEFT JOIN collection_batch cb ON cb.job_id=j.id
+       ${batchJoin}
+       ${grouped ? `CROSS JOIN LATERAL (
+         SELECT count(*)::int AS "researchTotalItems", min(published) AS "publishedFrom", max(published) AS "publishedTo"
+         FROM (
+           SELECT COALESCE(c.created_at_source,min(d.first_fetched_at)) AS published
+           FROM collection_batch b JOIN collection_batch_item i ON i.batch_id=b.id
+           JOIN content c ON c.id=i.content_id
+           JOIN content_discovery d ON d.content_id=c.id AND d.collection_source_id=b.collection_source_id
+           WHERE b.id=ANY(page."researchBatchIds") AND c.availability='available'
+           GROUP BY c.id
+         ) items
+       ) totals
+       CROSS JOIN LATERAL (
+         SELECT jsonb_agg(jsonb_build_object(
+             'id', j.id,
+             'sourceId', j.collection_source_id,
+             'sourceLabel', cs.label,
+             'platform', p.code,
+             'purpose', j.purpose,
+             'status', j.status,
+             'phase', j.provider_state->>'phase',
+             'paused', (COALESCE(j.result_summary @> '{"paused":true}', false) AND j.status IN ('queued','running','retrying')),
+             'recordsProcessed', COALESCE(j.records_processed, 0),
+             'recordsInserted', COALESCE(j.records_inserted, 0),
+             'batchId', cb.id,
+             'uniqueItems', cb.item_count,
+             'from', to_char(j.from_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+             'to', to_char(j.to_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+             'createdAt', to_char(j.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+             'finishedAt', to_char(j.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+           ) ORDER BY j.created_at DESC, j.id DESC) AS "researchRuns"
+         FROM source_collection_job j
+         JOIN collection_source cs ON cs.id=j.collection_source_id
+         JOIN source p ON p.id=cs.platform_id
+         ${batchJoin}
+         WHERE j.id=ANY(page.run_ids)
+       ) runs` : ""}
        ORDER BY j.created_at DESC, j.id DESC`,
       [
         actor.allowedSourceIds,
@@ -165,7 +216,7 @@ export async function jobRoutes(
         request.query.sourceId ?? null,
         isAdmin && !request.query.mine && !grouped,
         actor.userId,
-        limit,
+        limit + 1,
         offset,
         projectId ?? null,
         batchIds,
@@ -173,8 +224,12 @@ export async function jobRoutes(
         isAdmin && actor.clientKind === "browser",
         actor.clientKind === "browser",
         request.query.researchId ?? null,
+        request.query.purpose ?? null,
+        isAdmin,
       ],
     );
+    const nextOffset = rows.length > limit ? offset + limit : null;
+    if (nextOffset !== null) rows.pop();
     const emails = isAdmin
       ? await getUserEmailsByIds(
           pool,
@@ -211,7 +266,7 @@ export async function jobRoutes(
       };
       return { ...summary, ...receipt, requesterEmail: isAdmin && r.requestedByUserId ? (emails.get(r.requestedByUserId) ?? null) : null };
     });
-    return { jobs, scope: isAdmin && !request.query.mine && !grouped ? "all" : "personal" };
+    return { jobs, nextOffset, scope: isAdmin && !request.query.mine && !grouped ? "all" : "personal" };
   });
   api.get("/v1/source-jobs", { config: { auth: { access: "authenticated", machineScope: "read" } }, schema: { querystring: JobStatusQuery } }, async (request) => {
     const isViewer = request.actor!.role === "viewer";

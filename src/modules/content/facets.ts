@@ -79,10 +79,11 @@ async function facetStatement(
   // Candidate IDs bound the work only. The full discovery predicate still
   // enforces same-source membership and the actual first visible discovery.
   const batchIds = filter.batchIds ?? project?.filter.batchIds;
-  const batchCandidates = batchIds
+  const batchSelector = batchIds ? `$${compiled.values.push(batchIds)}::uuid[]` : compiled.researchBatchIds;
+  const batchCandidates = batchSelector
     ? `batch_candidates AS MATERIALIZED (
-        SELECT ${batchIds.length === 1 ? "" : "DISTINCT"} content_id AS id FROM collection_batch_item
-        WHERE batch_id=ANY($${compiled.values.push(batchIds)}::uuid[])
+        SELECT ${batchIds?.length === 1 ? "" : "DISTINCT"} content_id AS id FROM collection_batch_item
+        WHERE batch_id=ANY(${batchSelector})
       ),` : "";
   if (!batchCandidates && (filter.timeBasis === "collected" || filter.timeBasis === "published_at_or_first_seen")) {
     const start = `$${compiled.values.push(filter.from)}::timestamptz`;
