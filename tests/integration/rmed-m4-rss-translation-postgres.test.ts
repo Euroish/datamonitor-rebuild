@@ -220,7 +220,11 @@ test("PG16 R Trans: reads stay cache-only; explicit submissions, body pages, ver
 
   const runtime = createContentTranslationRuntime(spyTranslator, refreshBrowserActor,undefined,{visibility:contentVisibility});
   const translationWorker=startContentTranslationWorker(db.pool,runtime,error=>{throw error;});
-  const pending=async()=>Number((await db.pool.query("SELECT COUNT(*)::int n FROM content_translation_work WHERE status IN ('queued','running')")).rows[0].n);
+  // Background fragments run serially, one claim per worker tick. Wait for committed results.
+  const waitForTranslations = () => t.waitFor(async () => {
+    const { rows } = await db.pool.query("SELECT status FROM content_translation_work WHERE status <> 'ready'");
+    assert.deepEqual(rows, []);
+  }, { timeout: 10_000 });
   t.after(()=>translationWorker.stop());
   const app = await buildApp({
     pool: db.pool,
@@ -235,7 +239,7 @@ test("PG16 R Trans: reads stay cache-only; explicit submissions, body pages, ver
 
   const cookie = await registerAndCookie(app, origin, "reader@m4.test", "viewer-pass-123");
   const waitReady = async (id: string, variant = "card") => {
-    for(let i=0;i<200&&await pending();i++)await new Promise(resolve=>setTimeout(resolve,20));
+    await waitForTranslations();
     const response=await app.inject({url:`/v1/content/${id}/translation?variant=${variant}`});
     assert.equal(response.statusCode,200,response.body);
     assert.equal(response.json().status,'ready');
@@ -419,7 +423,7 @@ test("PG16 R Trans: reads stay cache-only; explicit submissions, body pages, ver
   });
   const prewarmResult = await prewarmTopFeedTranslations(db.pool, runtime, { topWindow: 20, maxItems: 5 });
   assert.equal(prewarmResult.submitted, 1);
-  for (let i = 0; i < 100 && (await pending()); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await waitForTranslations();
   assert.ok(translatorCalls > detailCalls);
 
   // Default 60-item window must allocate fragments to the first candidates,
@@ -439,11 +443,10 @@ test("PG16 R Trans: reads stay cache-only; explicit submissions, body pages, ver
     await client.query("UPDATE content SET engagement_score=1000 WHERE external_id LIKE 'https://news.example.org/warm-%'");
   });
   assert.deepEqual(await prewarmTopFeedTranslations(db.pool, runtime), { scanned: 60, submitted: 4 });
-  for (let i = 0; i < 100 && (await pending()); i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal((await pending()), 0);
+  await waitForTranslations();
   const firstRoundCalls = translatorCalls;
   assert.deepEqual(await prewarmTopFeedTranslations(db.pool, runtime), { scanned: 60, submitted: 4 });
-  for (let i = 0; i < 100 && (await pending()); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  await waitForTranslations();
   assert.ok(translatorCalls > firstRoundCalls, "cached first four candidates must not starve the remaining window");
 
   await db.pool.query("UPDATE content SET body_text='Edited English body, with the original evidence replaced.' WHERE id=$1", [enCard.id]);

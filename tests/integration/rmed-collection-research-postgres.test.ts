@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
+import type { Pool } from "pg";
 import type { Actor } from "../../packages/contracts/src/access";
+import type { ContentProvider } from "../../src/connectors/shared/content-provider.interface";
 import { twitterApis } from "../../src/connectors/x/twitterapis";
 import { bootstrapOwner } from "../../src/modules/access/sql";
 import {
@@ -11,10 +13,26 @@ import {
   readAndVerifyRawChunk,
   remapRawChunk,
 } from "../../src/modules/collection/index";
-import { workOnce } from "../../src/modules/collection/dispatch";
+import { workOnce, type WorkerHooks } from "../../src/modules/collection/dispatch";
 import { createCpuExecutor, type CpuExecutor } from "../../src/platform/cpu-executor";
 import { transaction } from "../../src/storage/db";
 import { testDatabase } from "../helpers/database";
+
+async function drainXJob(pool: Pool, jobId: string, provider: ContentProvider, pages: number, hooks: WorkerHooks = {}) {
+  // Each page may need one extra claim for the vendor pacing window. Advance only
+  // that exact wait in this isolated fixture, never quota resets or provider retries.
+  for (let i = 0; i < 2 * pages; i++) {
+    if (!await workOnce(pool, [provider], undefined, undefined, hooks)) break;
+    await pool.query(`WITH paced AS (
+      UPDATE source_provider_budget b SET last_request_at=b.last_request_at-b.minimum_interval_ms*interval '1 millisecond'
+      FROM source_collection_job j WHERE j.id=$1 AND j.provider=b.provider AND b.provider='twitterapis'
+        AND j.status='queued' AND j.error='Waiting for provider budget'
+        AND j.next_run_at=b.last_request_at+b.minimum_interval_ms*interval '1 millisecond'
+      RETURNING j.id
+    ) UPDATE source_collection_job SET next_run_at=now() WHERE id IN (SELECT id FROM paced)`, [jobId]);
+  }
+  assert.equal((await pool.query("SELECT 1 FROM source_purchase_receipt WHERE job_id=$1", [jobId])).rowCount, pages);
+}
 
 test("PG16 M1+M2: X limit=30 caps deduplicated primary members, preserves full paid raw pages, remaps without resurrecting deleted rows, and purges cleanly", async (t) => {
   const db = await testDatabase();
@@ -102,10 +120,7 @@ test("PG16 M1+M2: X limit=30 caps deduplicated primary members, preserves full p
     client.release();
   }
 
-  // Drain worker until job completes (2 pages)
-  while (await workOnce(db.pool, [xProvider])) {
-    // loop until idle
-  }
+  await drainXJob(db.pool, jobId, xProvider, 2);
 
   assert.equal(fetchCalls, 2, "Must stop after 2 pages once deduplicated primary target limit (30) is met");
 
@@ -221,8 +236,7 @@ test("PG16 M1+M2: X limit=30 caps deduplicated primary members, preserves full p
     },
     async stop() {},
   };
-  assert.equal(await workOnce(db.pool, [xProvider], undefined, undefined, { cpuExecutor: interleaving }), true);
-  assert.equal(await workOnce(db.pool, [xProvider], undefined, undefined, { cpuExecutor: interleaving }), true);
+  await drainXJob(db.pool, raceJob.jobId, xProvider, 2, { cpuExecutor: interleaving });
   const { rows: [raced] } = await db.pool.query<{ status: string; pages_committed: number; item_count: number; raw_count: string }>(
     `SELECT j.status,j.pages_committed,b.item_count,(SELECT count(*) FROM source_collection_raw_chunk r WHERE r.job_id=j.id) AS raw_count
      FROM source_collection_job j JOIN collection_batch b ON b.job_id=j.id WHERE j.id=$1`, [raceJob.jobId],
@@ -261,7 +275,7 @@ test("PG16 X records an incomplete slice while continuing other historical slice
   } finally {
     client.release();
   }
-  while (await workOnce(db.pool, [provider])) { /* drain */ }
+  await drainXJob(db.pool, jobId, provider, 3);
   const { rows: [job] } = await db.pool.query("SELECT status,exhausted,pages_committed,result_summary FROM source_collection_job WHERE id=$1", [jobId]);
   assert.equal(calls, 3);
   assert.equal(job.status, "succeeded");

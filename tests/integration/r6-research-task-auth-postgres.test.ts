@@ -81,19 +81,21 @@ test("research task backlog admission is atomic under concurrent requests", asyn
   const db = await testDatabase();
   t.after(db.close);
   const userId = randomUUID(), projectId = randomUUID(), sourceId = randomUUID();
-  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'r6-backlog@example.test','owner','active')", [userId]);
+  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'r6-backlog@example.test','viewer','active')", [userId]);
   const { rows: [platform] } = await db.pool.query<{ id: string }>("SELECT id FROM source WHERE code='reddit'");
   await db.pool.query(`INSERT INTO collection_source(id,platform_id,primary_provider,label,target,content_kind,delivery_mode,state,created_at,updated_at)
     VALUES($1,$2,'external_ingest','backlog source','{"type":"search","query":"backlog"}','post','push','active',NOW(),NOW())`, [sourceId, platform.id]);
   await db.pool.query(`INSERT INTO monitor_project(id,name,owner_user_id,visibility,dataset_mode,created_at,updated_at)
     VALUES($1,'Backlog',$2,'private','source_filter',NOW(),NOW())`, [projectId, userId]);
   await db.pool.query("INSERT INTO monitor_project_source(project_id,collection_source_id) VALUES($1,$2)", [projectId, sourceId]);
-  const actor: Actor = { sessionId: randomUUID(), userId, email: "r6-backlog@example.test", role: "owner",
+  const session = await createSession(db.pool, userId, "browser", [], null, 1);
+  const actor: Actor = { sessionId: session.id, userId, email: "r6-backlog@example.test", role: "viewer",
     clientKind: "browser", scopes: [], allowedSourceIds: null };
   let wakes = 0;
   const runtime: ResearchTaskRuntime = { start() {}, wake() { wakes++; }, cancel() {}, async stop() {} };
-  const attempts = await Promise.allSettled(Array.from({ length: 12 }, () => createResearchTask(db.pool, actor, projectId,
-    { taskType: "sentiment", scope: {}, config: {} }, randomUUID(), runtime)));
+  const submit = (requester: Actor) => createResearchTask(db.pool, requester, projectId,
+    { taskType: "sentiment", scope: {}, config: {} }, randomUUID(), runtime);
+  const attempts = await Promise.allSettled(Array.from({ length: 12 }, () => submit(actor)));
   assert.equal(attempts.filter((result) => result.status === "fulfilled").length, 5);
   assert.equal(attempts.filter((result) => result.status === "rejected" && result.reason.statusCode === 429).length, 7);
   assert.equal(wakes, 5);
@@ -111,6 +113,15 @@ test("research task backlog admission is atomic under concurrent requests", asyn
   assert.equal(wakes, 6);
   const { rows: [retried] } = await db.pool.query<{ retry_count: number }>("SELECT retry_count FROM intel_research_task WHERE id=$1", [failedId]);
   assert.equal(retried.retry_count, 1);
+
+  // Only a revalidated staff session can exceed the viewer's five active tasks.
+  const ownerId = randomUUID();
+  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'r6-staff@example.test','owner','active')", [ownerId]);
+  const owner: Actor = { ...actor, userId: ownerId, email: "r6-staff@example.test", role: "owner", sessionId: randomUUID() };
+  await assert.rejects(submit(owner), { statusCode: 401 });
+  const ownerSession = await createSession(db.pool, ownerId, "browser", [], null, 1);
+  assert.equal((await submit({ ...owner, sessionId: ownerSession.id })).status, "queued");
+  assert.equal(wakes, 7);
 });
 
 test("a cancelled execution cannot cancel or publish over its retry", async (t) => {
