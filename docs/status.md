@@ -1,5 +1,7 @@
 # 生产快照 · 2026-12-20 UTC
 
+03:03 UTC，API、单 Worker、Web 已统一滚动发布 `main-345720b`（沿用迁移 113）。后端合入证据 422 修复（`17013cf`）、RSS 正文/配图补抓与去重排序（`0347eef`）、6 平台缓存热搜接口 `GET /v1/feed/trending`（`a04b772`）及内容/监测/研究路由性能与复杂度收敛（`16260a2`、`640d52a`、`069587e`）；前端合入 `feat/r7-web`（`88ddcca`），上线全网多平台热搜面板、Three.js 懒加载 3D 可视化（社区声量星图 / 监测活跃地形 / 研究结构星云）、研究页去抽屉化与计费回执收敛、清除 TradingView 提示词术语并下线空公开话题与单薄热点故事入口。验收：`/readyz` 200、公网 `/healthz` 200、匿名 `/api/v1/sources` 401、公网 `/api/v1/feed/trending` 200（`hn`/`github`/`bilibili`/`lobsters`/`dev`/`google-us` 6 榜 104 条全部 `ok`）、公网 `/read`/`/feed`/`/explore`/`/monitors`/`/collect` 均与 `/assets/app-ghdrC4Do.js` 构建一致。
+
 02:02 UTC，API、单 Worker、Web 已统一滚动发布 `main-48b45a2`（沿用迁移 113）。修复社区自动水合与定时派发在 `app_user` 及社交预算锁（`728419,3`）上的加锁顺序反转，并为未进入供应商启动阶段的数据库锁竞争补充快速重试，补齐 GitHub Actions 科学计算 Python 运行时配置；`/readyz`、公网 `/healthz` 200，匿名 `/api/v1/collection/sources` 401。
 
 - **全量启用态监测计划自动调度授权**：完成线上其余 5 个启用态监测计划的自动调度确认与 Kaix 采购批次授权（`R Open · 开放社区 · 30 个领域来源` 上限 `60.00 USD`、`vLLM vs TensorRT-LLM` 上限 `20.00 USD`、`r/books 社区动态` 上限 `10.00 USD`，以及 `R Open · 跨领域 X 话题 · 1/2` 共 20 个 X 来源唤醒），全库 `7/7` 启用态监测（共绑定 59 路来源）全部进入 `automatic_authorized=true` 常态定时运行。首轮自动触发 33 路 Kaix 社区/关键词雷达与 38 路热门帖评论自动水合全部 `succeeded`，71 笔 Apify 回执 100% 自动结算（累计实付 `0.018984 USD`，未结回执 `0`），数据库 `0` 死锁；TwitterAPIs 按 `6.2s` 速率窗口平稳排队派发。
