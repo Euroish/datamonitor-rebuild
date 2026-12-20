@@ -740,6 +740,7 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
     subscriptions.data?.items.map((item) => [item.sourceId, item.label]),
   );
   const [issuesOnly, setIssuesOnly] = useState(false);
+  const [showMatrix, setShowMatrix] = useState(false);
   const sources = useQuery({
     queryKey: ["collection", authGeneration, "sources"],
     refetchInterval: 60_000,
@@ -790,7 +791,6 @@ function Sources({ onJob }: { onJob: (id: string) => void }) {
       : (filter as keyof typeof targetTypes) ||
         parseBackfillTarget(term)?.platform ||
         "reddit";
-  const [showMatrix, setShowMatrix] = useState(false);
   const current =
     selected === "new"
       ? undefined

@@ -1,4 +1,5 @@
-import { scoreObservation, type BatchMembership } from "../content/index";
+import { readContentRevision, scoreObservation, type BatchMembership } from "../content/index";
+import { SwrCache } from "../../shared/swr-cache";
 import { groupStories } from "./story-groups";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
@@ -353,6 +354,17 @@ export async function loadFeedObservationHistory(
   return histories;
 }
 
+const baselineCaches = new WeakMap<Pool, SwrCache<Map<ContentPlatform, PlatformEngagementBaseline>>>();
+
+function getBaselineCache(pool: Pool): SwrCache<Map<ContentPlatform, PlatformEngagementBaseline>> {
+  let cache = baselineCaches.get(pool);
+  if (!cache) {
+    cache = new SwrCache({ maxEntries: 64, freshMs: 60_000, staleMs: 180_000 });
+    baselineCaches.set(pool, cache);
+  }
+  return cache;
+}
+
 export async function loadPlatformEngagementBaselines(
   pool: Pool | PoolClient,
   actor: Actor,
@@ -362,33 +374,53 @@ export async function loadPlatformEngagementBaselines(
   const visSql = visibility
     ? ` AND ${visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
     : "";
-  const { rows } = await pool.query<{
-    platform: ContentPlatform;
-    p50: number;
-    p75: number;
-    p90: number;
-    max: number;
-  }>(
-    `SELECT
-       s.code AS platform,
-       COALESCE(PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY c.engagement_score), 0)::float8 AS p50,
-       COALESCE(PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY c.engagement_score), 0)::float8 AS p75,
-       COALESCE(PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY c.engagement_score), 0)::float8 AS p90,
-       COALESCE(MAX(c.engagement_score), 1)::float8 AS max
-     FROM content c
-     JOIN source s ON s.id = c.source_id
-     WHERE c.availability = 'available'
-       AND c.kind IN ('post', 'article')
-       AND COALESCE(c.created_at_source, c.first_seen_at) >= NOW() - interval '7 days'
-       AND EXISTS (
-         SELECT 1 FROM content_discovery d JOIN collection_source cs ON cs.id=d.collection_source_id
-         WHERE d.content_id=c.id AND cs.state='active' AND cs.feed_lane IN ('discussion','release','news','monitor_only')
-           AND ($1::uuid[] IS NULL OR cs.id=ANY($1::uuid[]))${visSql}
+  const runQuery = async () => {
+    const { rows } = await pool.query<{
+      platform: ContentPlatform;
+      p50: number;
+      p75: number;
+      p90: number;
+      max: number;
+    }>(
+      `WITH eligible_sources AS MATERIALIZED (
+         SELECT cs.id
+         FROM collection_source cs
+         WHERE cs.state = 'active'
+           AND cs.feed_lane IN ('discussion', 'release', 'news', 'monitor_only')
+           AND ($1::uuid[] IS NULL OR cs.id = ANY($1::uuid[]))
+       ),
+       recent AS MATERIALIZED (
+         SELECT c.id, c.source_id, c.engagement_score
+         FROM content c
+         WHERE c.availability = 'available'
+           AND c.kind IN ('post', 'article')
+           AND COALESCE(c.created_at_source, c.first_seen_at) >= NOW() - interval '7 days'
+       ),
+       visible_recent AS (
+         SELECT DISTINCT ON (c.id) c.id, c.source_id, c.engagement_score
+         FROM recent c
+         JOIN content_discovery d ON d.content_id = c.id
+         JOIN eligible_sources es ON es.id = d.collection_source_id
+         WHERE TRUE${visSql}
+         ORDER BY c.id
        )
-     GROUP BY s.code`,
-    values,
-  );
-  return new Map(rows.map((row) => [row.platform, row]));
+       SELECT
+         s.code AS platform,
+         COALESCE(PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY c.engagement_score), 0)::float8 AS p50,
+         COALESCE(PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY c.engagement_score), 0)::float8 AS p75,
+         COALESCE(PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY c.engagement_score), 0)::float8 AS p90,
+         COALESCE(MAX(c.engagement_score), 1)::float8 AS max
+       FROM visible_recent c
+       JOIN source s ON s.id = c.source_id
+       GROUP BY s.code`,
+      values,
+    );
+    return new Map(rows.map((row) => [row.platform, row]));
+  };
+  if ("release" in pool) return runQuery();
+  const revision = await readContentRevision(pool);
+  const key = JSON.stringify([revision, actor.allowedSourceIds ?? null, visSql, values.slice(1)]);
+  return getBaselineCache(pool).get(key, runQuery);
 }
 
 export async function loadTopCommentsForPosts(
