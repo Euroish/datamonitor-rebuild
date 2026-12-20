@@ -47,7 +47,7 @@ export function CommunityKpiStrip({
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] px-3.5 py-2.5 text-[12.5px]">
         <div className="flex flex-wrap items-center gap-2 text-[var(--color-ink-secondary)]">
-          <span className="font-semibold text-[var(--color-ink)]">行情判读：</span>
+          <span className="font-semibold text-[var(--color-ink)]">趋势解读：</span>
           <span>
             收录 <strong className="tabular-nums text-[var(--color-ink)]">{fmt(s.postCount)}</strong> 帖
             {postDelta !== null && (

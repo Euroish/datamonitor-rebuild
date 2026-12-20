@@ -55,6 +55,8 @@ export function MonitorDetailCanvas({
 
   const overviewQuery = useQuery({
     queryKey: ["monitor", "trend-sheet", monitor.id, days, authGeneration],
+    staleTime: 120_000,
+    refetchOnWindowFocus: false,
     retry: false,
     queryFn: async ({ signal }) =>
       (
@@ -134,8 +136,17 @@ export function MonitorDetailCanvas({
       </div>
 
       {overviewQuery.isPending ? (
-        <div className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-6 text-sm text-[var(--color-ink-secondary)]" role="status">
-          正在加载 {monitor.name} 时序异动与声量结构…
+        <div className="space-y-3 rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] p-5 shadow-[var(--shadow-xs)]" role="status">
+          <div className="flex items-center justify-between text-[13px]">
+            <span className="font-medium text-[var(--color-ink)]">正在汇总「{monitor.name}」近 {days} 天趋势与讨论结构…</span>
+            <span className="text-[11.5px] text-[var(--color-ink-muted)]">{sources.length} 个来源</span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="h-16 animate-pulse rounded-[var(--radius-tile)] bg-[var(--color-inset)]" />
+            <div className="h-16 animate-pulse rounded-[var(--radius-tile)] bg-[var(--color-inset)]" />
+            <div className="h-16 animate-pulse rounded-[var(--radius-tile)] bg-[var(--color-inset)]" />
+          </div>
+          <div className="h-44 animate-pulse rounded-[var(--radius-tile)] bg-[var(--color-inset)]" />
         </div>
       ) : overviewQuery.isError ? (
         <div className="flex items-center justify-between rounded-xl border border-[var(--color-danger)]/30 bg-[var(--color-surface-elevated)] p-4 text-sm">

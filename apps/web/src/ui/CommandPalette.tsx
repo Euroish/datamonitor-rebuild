@@ -115,7 +115,7 @@ export function CommandPalette({
                       className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium data-[selected=true]:bg-[var(--color-inset)]"
                     >
                       <Compass className="size-4 text-[var(--color-accent)]" />
-                      <span>打开 r/{name} 单标的行情终端</span>
+                      <span>查看 r/{name} 社区主页</span>
                     </Command.Item>
                     <Command.Item
                       value={"explore-community:" + name}
@@ -211,12 +211,12 @@ export function CommandPalette({
                     <span>探索讨论</span>
                   </Command.Item>
                   <Command.Item
-                    value="发现 社区行情 市场筛选器 screener"
+                    value="发现 社区趋势 社区列表 discover"
                     onSelect={() => runAndClose(() => navigate("/read"))}
                     className="flex cursor-pointer items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-[13px] text-[var(--color-ink)] outline-none data-[selected=true]:bg-[var(--color-inset)]"
                   >
                     <Compass className="size-4 text-[var(--color-ink-secondary)]" />
-                    <span>发现 · 社区行情筛选器</span>
+                    <span>发现 · 社区趋势总览</span>
                   </Command.Item>
                   <Command.Item
                     value="全部推荐 信息流"

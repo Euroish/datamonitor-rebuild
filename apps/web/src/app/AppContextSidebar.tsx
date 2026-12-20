@@ -26,9 +26,9 @@ export const navItems = [
 export type WorkspaceMode = (typeof navItems)[number]["key"];
 
 export const FEED_CHANNELS = [
-  { key: "foryou", label: "为你推荐", icon: Inbox, to: "/feed" },
-  { key: "hot", label: "热门讨论", icon: Flame, to: "/read?mode=hot&lane=social" },
-  { key: "stories", label: "热点故事", icon: Sparkles, to: "/stories" },
+  { key: "trending", label: "全网热搜", icon: Flame, to: "/feed?mode=trending" },
+  { key: "foryou", label: "为你推荐", icon: Inbox, to: "/feed?mode=foryou" },
+  { key: "hot", label: "热门讨论", icon: Sparkles, to: "/read?mode=hot&lane=social" },
   { key: "following", label: "我的关注", icon: Bookmark, to: "/read?mode=following" },
   { key: "saved", label: "已收藏", icon: Library, to: "/read?mode=saved" },
 ] as const;

@@ -1,4 +1,6 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
+import { Box, Grid2X2, List } from "lucide-react";
+import { lazy, Suspense, useState } from "react";
 import { Link } from "react-router";
 import type { Static } from "@sinclair/typebox";
 import type { MonitorEstimate } from "@contracts/intelligence";
@@ -10,6 +12,10 @@ import { buildCalendarDays } from "@/viz/models/chartModels";
 import { supplyLabel, type Stored } from "../reading/community";
 import { monitorBlocker } from "./parseMonitorPrompt";
 import { coverageGroups, sourceHistory } from "./supply";
+
+const LazyMonitor3DTerrain = lazy(() =>
+  import("@/viz/three/Monitor3DTerrain").then((m) => ({ default: m.Monitor3DTerrain })),
+);
 
 type Sources = Static<typeof MonitorEstimate>["sources"];
 type Baseline = { communities: Pick<Stored, "subreddit" | "collectionState">[] };
@@ -34,11 +40,14 @@ export function MonitorSupply({ sources, enabled, days, communityBundle }: {
   sources: Sources; enabled: boolean; days: number; communityBundle: boolean;
 }) {
   const { authGeneration } = useAuthSession();
+  const [viewMode, setViewMode] = useState<"3d" | "list" | "matrix">("3d");
   const groups = coverageGroups(sources.map(s => s.sourceId));
   const history = useQueries({ queries: groups.map(ids => ({
     queryKey: ["monitor", "supply", authGeneration, days, ids],
     retry: false,
-    refetchInterval: 60_000,
+    staleTime: 180_000,
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
     queryFn: async ({signal}: {signal: AbortSignal}) => (await apiRequest<SourceCoverage>("/sources/coverage", {
       query: { ids: ids.join(","), days: String(days) }, signal, authGeneration,
     })).data,
@@ -62,17 +71,36 @@ export function MonitorSupply({ sources, enabled, days, communityBundle }: {
     days: allDaily.filter(d => d.sourceId === s.sourceId),
   }));
   return (
-    <section aria-label="来源执行与收录" className="space-y-3">
-      {calDays.length > 0 && ganttRows.length > 0 && (
+    <section aria-label="来源执行与收录" className="space-y-3 rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] p-4 shadow-[var(--shadow-xs)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] pb-2.5">
+        <div>
+          <h3 className="text-[14px] font-semibold text-[var(--color-ink)]">监测来源活跃度与覆盖 · {sources.length} 个来源</h3>
+          <p className={muted}>近 {days} 天按来源统计主帖与评论收录情况，点击右上角可切换 3D 地形、列表或矩阵视图。</p>
+        </div>
+        <div role="group" aria-label="来源视图切换" className="inline-flex rounded-[var(--radius-control)] bg-[var(--color-inset)] p-0.5 text-[11.5px]">
+          <button type="button" aria-pressed={viewMode === "3d"} onClick={() => setViewMode("3d")} className={`inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2.5 py-1 font-medium ${viewMode === "3d" ? "bg-[var(--color-paper)] text-[var(--color-primary)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}><Box className="size-3.5" />3D 地形</button>
+          <button type="button" aria-pressed={viewMode === "list"} onClick={() => setViewMode("list")} className={`inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2.5 py-1 font-medium ${viewMode === "list" ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}><List className="size-3.5" />健康列表</button>
+          <button type="button" aria-pressed={viewMode === "matrix"} onClick={() => setViewMode("matrix")} className={`inline-flex cursor-pointer items-center gap-1 rounded-[6px] px-2.5 py-1 font-medium ${viewMode === "matrix" ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}><Grid2X2 className="size-3.5" />2D 矩阵</button>
+        </div>
+      </div>
+      {viewMode === "3d" && calDays.length > 0 && ganttRows.length > 0 && (
+        <Suspense fallback={<div className="flex h-[280px] items-center justify-center rounded-[var(--radius-tile)] bg-[var(--color-canvas)] text-xs text-[var(--color-ink-muted)]">正在载入 3D 活跃地形…</div>}>
+          <LazyMonitor3DTerrain
+            title={`3D 来源活跃地形 (${sources.length} 源)`}
+            calendarDays={calDays}
+            rows={ganttRows}
+            height={280}
+          />
+        </Suspense>
+      )}
+      {viewMode === "matrix" && calDays.length > 0 && ganttRows.length > 0 && (
         <CoverageGanttStrip
-          title={`跟踪来源 × UTC 自然日覆盖甘特 (${sources.length})`}
-          subtitle="深浅代表当日入库量，空白格表示当日无新入库或空窗"
+          title={`跟踪来源 × UTC 自然日覆盖矩阵 (${sources.length})`}
+          subtitle="深浅代表当日入库量，空白格表示当日无新入库"
           calendarDays={calDays}
           rows={ganttRows}
         />
       )}
-      <h3 className="font-semibold">来源执行与收录 · {sources.length}</h3>
-      <p className={muted}>UTC · 定时任务单列。近 {days} 个自然日按来源首次收录统计，含手动采集；同一内容可被多个来源收录。</p>
       {communityBundle && missing && missing.length > 0 && (
         <details open={missing.length <= 3}>
           <summary className="cursor-pointer text-sm">基准名单中有 {missing.length} 个社区未绑定到此任务</summary>
@@ -84,7 +112,8 @@ export function MonitorSupply({ sources, enabled, days, communityBundle }: {
         </details>
       )}
       {communityBundle && baseline.isError && <p role="alert">基准名单读取失败，以下为此任务的实际来源。</p>}
-      <div className="max-h-[52vh] overflow-y-auto divide-y divide-[var(--color-border-subtle)] text-sm tabular-nums">
+      {viewMode === "list" && (
+        <div className="max-h-[52vh] overflow-y-auto divide-y divide-[var(--color-border-subtle)] text-sm tabular-nums">
         {ordered.map(s => {
           const query = history[groups.findIndex(g => g.includes(s.sourceId))]!;
           const row = query.data && sourceHistory(query.data,s.sourceId);
@@ -114,7 +143,8 @@ export function MonitorSupply({ sources, enabled, days, communityBundle }: {
             </article>
           );
         })}
-      </div>
+        </div>
+      )}
     </section>
   );
 }

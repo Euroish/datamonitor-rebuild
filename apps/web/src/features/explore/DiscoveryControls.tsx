@@ -1,4 +1,4 @@
-import { ArrowUpRight, Globe2, History, Search, SlidersHorizontal, Sparkles } from "lucide-react";
+import { ChevronDown, Globe2, History, Search, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { dateLabel, type Job } from "./collectionModel";
@@ -36,85 +36,60 @@ export function DiscoveryLeftRail({
   activeJobId: string | null;
   isAuthenticated: boolean;
 }) {
+  const [tab, setTab] = useState<"recent" | "templates" | "reports">("recent");
+  const cleanTitle = (raw: string) =>
+    raw.replace(/^KW\s+(?:Reddit|X|Twitter):\s*/i, "").replace(/^(?:REDDIT|X|TWITTER|Subreddit):\s*/i, "").trim();
+
   return (
-    <aside className="flex h-full flex-col divide-y divide-[var(--color-border-subtle)] overflow-y-auto bg-[var(--color-surface-muted)] text-[12.5px]">
-      <div className="p-3">
-        <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[var(--color-ink-tertiary)] uppercase">
-          <Sparkles className="h-3.5 w-3.5 text-[var(--color-accent)]" />
-          研究范例模板
-        </div>
-        <div className="space-y-1.5">
-          {STARTER_CASES.map((c) => (
-            <Link
-              key={c.title}
-              to={`/explore?${new URLSearchParams(c.params).toString()}`}
-              className="block rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] p-2.5 transition-colors hover:border-[var(--color-accent)]"
-            >
-              <span className="text-[10.5px] font-semibold text-[var(--color-accent)]">{c.tag}</span>
-              <div className="mt-0.5 font-medium text-[var(--color-ink)]">{c.title}</div>
-              <div className="mt-0.5 text-[11px] text-[var(--color-ink-tertiary)]">{c.desc}</div>
-            </Link>
+    <aside className="flex h-full flex-col bg-[var(--color-sidebar)]/55 text-[12.5px]">
+      <div className="border-b border-[var(--color-border-subtle)] p-2.5">
+        <div role="tablist" aria-label="研究导航切换" className="grid grid-cols-3 gap-0.5 rounded-[var(--radius-control)] bg-[var(--color-inset)] p-0.5 text-[11.5px]">
+          {([["recent", "近期研究"], ["templates", "快捷范例"], ["reports", "历史报告"]] as const).map(([key, label]) => (
+            <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => setTab(key)} className={`cursor-pointer rounded-[6px] py-1 font-medium transition-colors ${tab === key ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"}`}>{label}</button>
           ))}
         </div>
       </div>
-
-      <div className="p-3">
-        <div className="mb-2 flex items-center justify-between text-[11px] font-semibold tracking-wider text-[var(--color-ink-tertiary)] uppercase">
-          <span className="inline-flex items-center gap-1">
-            <History className="h-3.5 w-3.5" /> 近期联网研究
-          </span>
-          <Link to="/collect?tab=jobs" className="text-[var(--color-accent)] hover:underline">
-            全部 ↗
-          </Link>
-        </div>
-        {recentGroups.length > 0 ? (
-          <div className="space-y-1">
-            {recentGroups.slice(0, 8).map((g) => {
-              const j = g[0]!;
-              const active = g.some((row) => row.id === activeJobId);
-              const dual = g.some((row) => row.platform !== j.platform);
-              return (
-                <Link
-                  key={j.id}
-                  to={`/explore?liveJob=${j.id}`}
-                  aria-current={active ? "page" : undefined}
-                  className={`flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[12px] ${
-                    active
-                      ? "bg-[var(--color-accent-soft)] font-semibold text-[var(--color-accent-ink)]"
-                      : "hover:bg-[var(--color-surface-hover)]"
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="truncate font-medium">
-                      {j.researchKeyword || j.sourceLabel.replace(/^(Reddit · |Subreddit: |X: )/i, "")}
-                    </div>
-                    <div className="text-[10.5px] text-[var(--color-ink-tertiary)]">
-                      {dual ? "Reddit+X" : j.platform} · {dateLabel(j.createdAt).slice(5, 10)} · {jobStatusText(j)}
-                    </div>
-                  </div>
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--color-ink-secondary)]">
-                    {g.length > 1 ? `${g.length}批` : j.recordsProcessed.toLocaleString()}
-                  </span>
-                </Link>
-              );
-            })}
+      <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+        {tab === "templates" ? (
+          <div className="space-y-2">
+            {STARTER_CASES.map((c) => (
+              <Link key={c.title} to={`/explore?${new URLSearchParams(c.params).toString()}`} className="block rounded-[var(--radius-tile)] border border-[var(--color-border)] bg-[var(--color-paper)] p-2.5 hover:border-[var(--color-primary)]">
+                <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[var(--color-primary)]"><Sparkles className="size-3" />{c.tag}</span>
+                <div className="mt-1 font-medium text-[var(--color-ink)]">{c.title}</div>
+                <div className="mt-0.5 text-[11px] text-[var(--color-ink-muted)]">{c.desc}</div>
+              </Link>
+            ))}
           </div>
-        ) : (
-          <p className="text-[11.5px] text-[var(--color-ink-tertiary)]">
-            {isAuthenticated ? "暂无近期联网采集批次。" : "登录后可同步个人历史采集与报告。"}
-          </p>
-        )}
+        ) : tab === "recent" ? (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-1 text-[11px] text-[var(--color-ink-muted)]">
+              <span className="inline-flex items-center gap-1"><History className="size-3" />最近研究</span>
+              <Link to="/collect?tab=jobs" className="text-[var(--color-primary)] hover:underline">全部 ↗</Link>
+            </div>
+            {recentGroups.length > 0 ? (
+              <div className="space-y-1">
+                {recentGroups.slice(0, 12).map((g) => {
+                  const j = g[0]!;
+                  const active = g.some((row) => row.id === activeJobId);
+                  const dual = g.some((row) => row.platform !== j.platform);
+                  return (
+                    <Link key={j.id} to={`/explore?liveJob=${j.id}`} aria-current={active ? "page" : undefined} className={`flex items-center justify-between gap-2 rounded-[var(--radius-control)] px-2.5 py-2 ${active ? "bg-[var(--color-accent-soft)] font-semibold text-[var(--color-primary)]" : "hover:bg-[var(--color-paper)]"}`}>
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-[var(--color-ink)]">{cleanTitle(j.researchKeyword || j.sourceLabel)}</div>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[var(--color-ink-muted)]">
+                          <span className="rounded bg-[var(--color-inset)] px-1.5 text-[10px] font-medium text-[var(--color-ink-secondary)]">{dual ? "Reddit+X" : j.platform === "x" ? "X" : "Reddit"}</span>
+                          <span>{dateLabel(j.createdAt).slice(5, 10)} · {jobStatusText(j)}</span>
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--color-ink-secondary)]">{g.length > 1 ? `${g.length}批` : j.recordsProcessed.toLocaleString()}</span>
+                    </Link>
+                  );
+                })}
+              </div>
+            ) : <p className="rounded-[var(--radius-tile)] bg-[var(--color-paper)] p-3 text-[11.5px] text-[var(--color-ink-muted)]">{isAuthenticated ? "暂无近期研究记录。" : "登录后可同步个人历史研究。"}</p>}
+          </div>
+        ) : isAuthenticated ? <ReportHistory /> : <p className="rounded-[var(--radius-tile)] bg-[var(--color-paper)] p-3 text-[11.5px] text-[var(--color-ink-muted)]">登录后可查看已保存的分析报告。</p>}
       </div>
-
-      {isAuthenticated && (
-        <div className="p-3">
-          <div className="mb-2 flex items-center justify-between text-[11px] font-semibold tracking-wider text-[var(--color-ink-tertiary)] uppercase">
-            <span>已存分析报告</span>
-            <ArrowUpRight className="h-3.5 w-3.5" />
-          </div>
-          <ReportHistory />
-        </div>
-      )}
     </aside>
   );
 }
@@ -125,118 +100,103 @@ export function DiscoveryTopBar({
   kind,
   days,
   propagationMode,
+  livePanelOpen,
   onSubmitQuery,
   onChangeFilter,
-  onOpenLiveQuote,
-  onOpenComposer,
+  onToggleLivePanel,
 }: {
   queryText: string;
   platform?: string;
   kind?: string;
   days: number;
   propagationMode: string;
+  livePanelOpen: boolean;
   onSubmitQuery: (q: string) => void;
   onChangeFilter: (fields: Record<string, string>) => void;
-  onOpenLiveQuote: () => void;
-  onOpenComposer: () => void;
+  onToggleLivePanel: () => void;
 }) {
   const [draft, setDraft] = useState(queryText);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterCount = (platform ? 1 : 0) + (kind ? 1 : 0) + (propagationMode !== "all" ? 1 : 0);
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px]">
+    <div className="flex flex-1 flex-wrap items-center justify-between gap-2 text-[12px]">
       <form
-        className="flex min-w-[260px] flex-1 items-center gap-2"
+        className="flex min-w-[220px] flex-1 items-center gap-1.5"
         onSubmit={(e) => {
           e.preventDefault();
-          onSubmitQuery(draft.trim());
+          const trimmed = draft.trim();
+          if (trimmed.toLowerCase().startsWith("r/")) {
+            onChangeFilter({ community: trimmed.slice(2), q: "", liveJob: "", batchIds: "", day: "" });
+          } else {
+            onSubmitQuery(trimmed);
+          }
         }}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-2.5 py-1.5">
-          <Search className="h-3.5 w-3.5 shrink-0 text-[var(--color-ink-tertiary)]" />
+        <div className="flex min-w-0 max-w-[460px] flex-1 items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--color-border-strong)] bg-[var(--color-paper)] px-2.5 py-1.5 focus-within:border-[var(--color-primary)]">
+          <Search className="size-3.5 shrink-0 text-[var(--color-ink-muted)]" />
           <input
             type="search"
             aria-label="研究关键词或社区"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="输入关键词、r/社区 或 A vs B 对照回车即刻出图…"
-            className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--color-ink)] outline-none"
+            placeholder="输入关键词、r/社区 或 A vs B，回车即出图…"
+            className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[var(--color-ink)] outline-none"
           />
         </div>
-        <button
-          type="submit"
-          className="rounded-lg bg-[var(--color-ink)] px-3 py-1.5 text-[12px] font-medium text-[var(--color-canvas)] hover:opacity-90"
-        >
-          检索库存
+        <button type="submit" className="cursor-pointer rounded-[var(--radius-control)] bg-[var(--color-primary)] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--color-primary-hover)]">
+          研究
         </button>
       </form>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        <select
-          aria-label="平台筛选"
-          value={platform ?? ""}
-          onChange={(e) => onChangeFilter({ platform: e.target.value, community: "" })}
-          className="rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] px-2 py-1"
-        >
-          <option value="">全部平台</option>
-          {Object.entries(platforms).map(([k, v]) => (
-            <option key={k} value={k}>{v}</option>
-          ))}
-        </select>
-
-        <select
-          aria-label="类型筛选"
-          value={kind ?? ""}
-          onChange={(e) => onChangeFilter({ kind: e.target.value })}
-          className="rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] px-2 py-1"
-        >
-          <option value="">全部类型</option>
-          {Object.entries(kinds).map(([k, v]) => (
-            <option key={k} value={k}>{v}</option>
-          ))}
-        </select>
-
-        <div className="inline-flex rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-muted)] p-0.5">
+        <div className="inline-flex rounded-[var(--radius-control)] bg-[var(--color-inset)] p-0.5">
           {[7, 30, 90].map((d) => (
-            <button
-              key={d}
-              type="button"
-              aria-pressed={days === d}
-              onClick={() => onChangeFilter({ days: String(d) })}
-              className={`rounded px-2 py-0.5 text-[11.5px] font-medium tabular-nums ${
-                days === d ? "bg-[var(--color-surface-elevated)] text-[var(--color-ink)] shadow-xs" : "text-[var(--color-ink-tertiary)]"
-              }`}
-            >
-              {d}D
-            </button>
+            <button key={d} type="button" aria-pressed={days === d} onClick={() => onChangeFilter({ days: String(d) })} className={`cursor-pointer rounded-[6px] px-2 py-0.5 text-[11.5px] font-semibold tabular-nums ${days === d ? "bg-[var(--color-paper)] text-[var(--color-ink)] shadow-[var(--shadow-xs)]" : "text-[var(--color-ink-muted)]"}`}>{d}D</button>
           ))}
         </div>
 
-        <select
-          aria-label="传播去重模式"
-          value={propagationMode}
-          onChange={(e) => onChangeFilter({ propagation: e.target.value === "all" ? "" : e.target.value })}
-          className="rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-elevated)] px-2 py-1 text-[11.5px]"
-        >
-          <option value="all">传播: 全部样本</option>
-          <option value="original_and_quotes">传播: 原创+引用</option>
-          <option value="independent_only">传播: 仅独立声量</option>
-        </select>
+        <div className="relative">
+          <button type="button" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((v) => !v)} className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border px-2.5 py-1 text-[12px] font-medium ${filterCount > 0 || filtersOpen ? "border-[var(--color-primary)] bg-[var(--color-accent-soft)] text-[var(--color-primary)]" : "border-[var(--color-border)] bg-[var(--color-paper)] text-[var(--color-ink-secondary)]"}`}>
+            <SlidersHorizontal className="size-3.5" />
+            <span>筛选{filterCount > 0 ? ` (${filterCount})` : ""}</span>
+            <ChevronDown className="size-3" />
+          </button>
+          {filtersOpen ? (
+            <div className="absolute right-0 z-30 mt-1.5 w-[260px] space-y-2.5 rounded-[var(--radius-panel)] border border-[var(--color-border-strong)] bg-[var(--color-paper)] p-3 text-[12px] shadow-[var(--shadow-float)]">
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-[var(--color-ink-muted)]">平台来源</span>
+                <select aria-label="平台筛选" value={platform ?? ""} onChange={(e) => onChangeFilter({ platform: e.target.value, community: "" })} className="w-full rounded-[var(--radius-control)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-2 py-1.5">
+                  <option value="">全部平台</option>
+                  {Object.entries(platforms).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-[var(--color-ink-muted)]">内容类型</span>
+                <select aria-label="类型筛选" value={kind ?? ""} onChange={(e) => onChangeFilter({ kind: e.target.value })} className="w-full rounded-[var(--radius-control)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-2 py-1.5">
+                  <option value="">全部类型</option>
+                  {Object.entries(kinds).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[11px] font-medium text-[var(--color-ink-muted)]">传播去重</span>
+                <select aria-label="传播去重模式" value={propagationMode} onChange={(e) => onChangeFilter({ propagation: e.target.value === "all" ? "" : e.target.value })} className="w-full rounded-[var(--radius-control)] border border-[var(--color-border-strong)] bg-[var(--color-canvas)] px-2 py-1.5">
+                  <option value="all">全部样本</option>
+                  <option value="original_and_quotes">原创 + 引用</option>
+                  <option value="independent_only">仅独立声量</option>
+                </select>
+              </label>
+              <div className="flex items-center justify-between pt-1">
+                <button type="button" onClick={() => { onChangeFilter({ platform: "", kind: "", propagation: "" }); setFiltersOpen(false); }} className="cursor-pointer text-[11.5px] text-[var(--color-ink-muted)]">重置</button>
+                <button type="button" onClick={() => setFiltersOpen(false)} className="cursor-pointer rounded-md bg-[var(--color-primary)] px-2.5 py-1 text-[11.5px] font-medium text-white">完成</button>
+              </div>
+            </div>
+          ) : null}
+        </div>
 
-        <button
-          type="button"
-          onClick={onOpenLiveQuote}
-          className="inline-flex items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-2.5 py-1 font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)]"
-        >
-          <Globe2 className="h-3.5 w-3.5 text-[var(--color-accent)]" /> 联网补采
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenComposer}
-          className="inline-flex items-center gap-1 rounded-md border border-[var(--color-border-subtle)] px-2 py-1 text-[var(--color-ink-secondary)] hover:text-[var(--color-ink)]"
-          title="自定义分析模块与参数"
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5" /> 高级配置
+        <button type="button" aria-pressed={livePanelOpen} onClick={onToggleLivePanel} className={`inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-control)] border px-2.5 py-1 text-[12px] font-medium ${livePanelOpen ? "border-[var(--color-primary)] bg-[var(--color-primary)] text-white" : "border-[var(--color-border)] bg-[var(--color-paper)] text-[var(--color-ink)] hover:border-[var(--color-primary)]"}`}>
+          <Globe2 className="size-3.5" />
+          <span>{livePanelOpen ? "收起补采" : "联网补采"}</span>
         </button>
       </div>
     </div>

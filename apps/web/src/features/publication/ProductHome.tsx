@@ -93,7 +93,7 @@ function Board({workspace,range,days,refresh}:{workspace:boolean;range:Range;day
         </div>
       </section>
       <aside className="market-ranks">
-        <div className="market-flex"><h2>最近发帖社区</h2><a href="/topics">社区行情 <ArrowUpRight size={14}/></a></div>
+        <div className="market-flex"><h2>最近发帖社区</h2><a href="/topics">社区趋势 <ArrowUpRight size={14}/></a></div>
         <p className="market-note">{directory?.data ? "按窗口内最新 "+directory.data.items.length+" 篇主帖统计" : directory?.failed?"社区分布读取失败":"正在读取社区分布…"}</p>
         <ol>{groups.slice(0,6).map(([name,n],i)=><li key={name}>
           <button aria-pressed={community===name} onClick={()=>{focus(community===name?"":name);select("")}}>

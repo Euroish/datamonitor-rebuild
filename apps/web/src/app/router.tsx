@@ -1,5 +1,5 @@
 import { Suspense, lazy } from "react";
-import { createBrowserRouter, useSearchParams } from "react-router";
+import { createBrowserRouter, Navigate, useSearchParams } from "react-router";
 import { AppShell } from "./AppShell";
 import { ReadingPage } from "@/features/reading/ReadingPage";
 
@@ -37,7 +37,8 @@ export const router = createBrowserRouter([
     path: "/",
     element: <AppShell />,
     children: [
-      ...["stories", "topics", "topics/communities/:subreddit", "communities", "communities/:subreddit", "authors/:platform/:handle"].map(path => ({path, lazy: () => import("@/features/reading/ReadingLibrary")})),
+      ...["topics", "topics/communities/:subreddit", "communities", "communities/:subreddit", "authors/:platform/:handle"].map(path => ({path, lazy: () => import("@/features/reading/ReadingLibrary")})),
+      { path: "stories", element: <Navigate to="/feed?mode=trending" replace /> },
       {
         path: "read",
         element: <ReadingPage />,
@@ -55,11 +56,7 @@ export const router = createBrowserRouter([
       },
       {
         path: "topics/published",
-        element: (
-          <Suspense fallback={<WorkspaceRouteFallback />}>
-            <LazyOpenTopicsPage />
-          </Suspense>
-        ),
+        element: <Navigate to="/read" replace />,
       },
       {
         path: "topics/:slug",

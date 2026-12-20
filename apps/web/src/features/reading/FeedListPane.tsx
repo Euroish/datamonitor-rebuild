@@ -64,8 +64,7 @@ export function FeedListPane({
   const location = useLocation();
   const shellCtx = useOutletContext<AppShellOutletContext | undefined>();
   const params = new URLSearchParams(location.search);
-  const currentChannel =
-    location.pathname === "/stories" ? "stories" : (params.get("mode") ?? "foryou");
+  const currentChannel = params.get("mode") ?? "foryou";
 
   const mediaCount = items.filter((item) => item.coverUrl !== null).length;
   const scrollRoot = useRef<HTMLDivElement>(null);

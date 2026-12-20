@@ -73,9 +73,9 @@ export function ReportResults({
   const { summary } = reportRows(mod, res.window);
 
   const handleChoose = (nodeId: string, label: string) => {
+    // Run-backed analytics results must NOT pass snapshotId; backend routes snapshotId into precomputed validation.
     const refObj: AnalyticsEvidenceRef = {
       runId: id,
-      snapshotId: res.inputSnapshotId,
       resultId,
       moduleId: mod.moduleId,
       nodeId,

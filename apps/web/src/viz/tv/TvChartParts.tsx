@@ -107,7 +107,7 @@ export function TvCoverageStrip({
           覆盖轨道：有样本 {covered}/{points.length} 桶
           {points.some((p) => p.value === null) ? " · 留白为未观测缺口（不计作 0）" : ""}
         </span>
-        <span>滚轮缩放 · 点击数据点核对右侧证据</span>
+        <span>拖拽平移 · 点击数据点查看当日原文</span>
       </div>
     </div>
   );

@@ -81,7 +81,7 @@ export function MarketScreenerTable({
       },
       {
         id: "symbol",
-        header: "社区标的",
+        header: "社区",
         size: 168,
         cell: ({ row }) => {
           const item = row.original;
@@ -120,7 +120,7 @@ export function MarketScreenerTable({
       },
       {
         id: "posts",
-        header: "新帖 (较前窗)",
+        header: "主帖 (较前窗)",
         size: 124,
         cell: ({ row }) => {
           const s = row.original.summary;
@@ -151,7 +151,7 @@ export function MarketScreenerTable({
       },
       {
         id: "comments",
-        header: "可读评论",
+        header: "收录评论",
         size: 92,
         cell: ({ row }) => {
           const s = row.original.summary;
@@ -187,7 +187,7 @@ export function MarketScreenerTable({
                 to={`/communities/${encodeURIComponent(row.original.subreddit)}`}
                 className="text-xs text-[var(--color-primary)] hover:underline"
               >
-                打开单标的终端查看样本 →
+                查看社区详情 →
               </Link>
             );
           }
@@ -252,7 +252,7 @@ export function MarketScreenerTable({
 
   return (
     <section
-      aria-label="全市场社区行情筛选表"
+      aria-label="社区活跃度与趋势列表"
       data-slot="market-screener-table"
       className="rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] shadow-[var(--shadow-xs)]"
     >
@@ -321,7 +321,7 @@ export function MarketScreenerTable({
       {hasMore ? (
         <div className="border-t border-[var(--color-border-subtle)] py-2.5 text-center">
           <Button size="sm" variant="secondary" disabled={isFetchingMore} onClick={onLoadMore}>
-            {isFetchingMore ? "正在载入更多社区…" : `加载更多标的（已载入 ${items.length}）`}
+            {isFetchingMore ? "正在载入更多社区…" : `加载更多社区（已载入 ${items.length}）`}
           </Button>
         </div>
       ) : null}

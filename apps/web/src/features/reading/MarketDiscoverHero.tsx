@@ -77,14 +77,14 @@ export function MarketDiscoverHero({
               to={`/communities/${encodeURIComponent(focusedName.slice(2))}?days=${days}`}
               className="tactile-press inline-flex shrink-0 items-center gap-1 rounded-[var(--radius-control)] bg-[var(--color-primary)] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--color-primary-hover)]"
             >
-              <span>进入单标的终端</span>
+              <span>查看社区主页</span>
               <ArrowUpRight className="size-3.5" />
             </Link>
           ) : null}
         </div>
 
         <TvMultiPaneChart
-          title={`${focusedName} · 市场脉冲与评论量`}
+          title={`${focusedName} · 每日讨论声量与互动`}
           seriesList={heroSeries}
           rangeOptions={[
             { id: "7", label: "7D" },
@@ -99,9 +99,9 @@ export function MarketDiscoverHero({
         />
       </div>
 
-      {/* Right 5/12: 4-Tab TradingView Mover Watchboard */}
+      {/* Right 5/12: 4-Tab Community Watchboard */}
       <section
-        aria-label="市场异动排行"
+        aria-label="社区热度排行"
         className="flex flex-col rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] p-3.5 shadow-[var(--shadow-xs)] xl:col-span-5"
       >
         <div className="flex items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] pb-2">
@@ -132,7 +132,7 @@ export function MarketDiscoverHero({
         <div className="mt-2 flex-1 divide-y divide-[var(--color-border-subtle)] overflow-y-auto">
           {moverItems.length === 0 ? (
             <p className="py-10 text-center text-[12.5px] text-[var(--color-ink-muted)]">
-              正在汇总本窗口异动标的…
+              正在加载热门社区…
             </p>
           ) : (
             moverItems.slice(0, 7).map((item) => {
@@ -171,7 +171,7 @@ export function MarketDiscoverHero({
                     <p className="truncate text-[11.5px] text-[var(--color-ink-muted)]">
                       {s?.topDriver?.title ??
                         s?.representativePost?.title ??
-                        (s ? `新帖 ${s.postCount} · 评论 ${s.commentCount}` : "公开收录标的")}
+                        (s ? `主帖 ${s.postCount} · 评论 ${s.commentCount}` : "公开收录社区")}
                     </p>
                   </div>
 
@@ -184,9 +184,9 @@ export function MarketDiscoverHero({
                     />
                   ) : null}
 
-                  <div className="w-16 shrink-0 text-right tabular-nums">
-                    <div className="text-[12.5px] font-semibold text-[var(--color-ink)]">
-                      {s ? s.postCount.toLocaleString("zh-CN") : "—"}
+                  <div className="w-20 shrink-0 text-right tabular-nums">
+                    <div className="text-[12.5px] font-semibold text-[var(--color-ink)]" title={s ? `主帖 ${s.postCount} + 评论 ${s.commentCount}` : undefined}>
+                      {s ? (s.postCount + s.commentCount).toLocaleString("zh-CN") : "—"}
                     </div>
                     {dPct !== null ? (
                       <div
