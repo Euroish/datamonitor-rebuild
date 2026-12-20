@@ -106,7 +106,8 @@ export async function computeExactTrendsSql(
     const prevFromMs = from - (to - from);
     const prevScope = await compileAnalyticsScope(db, actor, { ...scope.scope, window: { from: new Date(prevFromMs).toISOString(), to: new Date(from).toISOString() } }, resolveAnalyticsScopeAccess, new Date(scope.snapshotAt), { coverageAll: scope.coverageAll });
     const prevRes = await db.query<{ bucket: Date; count: number }>(`${prevScope.cteSql} SELECT to_timestamp(floor(extract(epoch FROM ts)/${stepSec})*${stepSec}) AS bucket,COUNT(*)::int count FROM scoped_content WHERE ts IS NOT NULL GROUP BY 1`, prevScope.compiled.values);
-    previous = (await db.query<{ count: number }>(`${prevScope.cteSql} SELECT COUNT(*)::int count FROM scoped_content`, prevScope.compiled.values)).rows[0]?.count ?? 0;
+    // Window predicates exclude null timestamps; each record belongs to one bucket.
+    previous = prevRes.rows.reduce((sum, row) => sum + row.count, 0);
     const alignedStart = Math.floor(prevFromMs / stepMs) * stepMs;
     for (const r of prevRes.rows) prevByOffset.set(Math.round((r.bucket.getTime() - alignedStart) / stepMs), r.count);
   }

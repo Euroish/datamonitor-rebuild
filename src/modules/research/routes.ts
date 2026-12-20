@@ -79,17 +79,52 @@ export async function researchRoutes(
     done();
   };
 
-  for (const entry of [
-    { prefix: "/v1/projects/:id/research/tasks", params: ResearchTaskParams, source: (_actor: Actor, id?: string): ResearchSampleSource => id! },
-    { prefix: "/v1/intelligence/monitors/:id/research/tasks", params: ResearchTaskParams, source: (_actor: Actor, id?: string): ResearchSampleSource => ({ monitorId: id! }) },
-    { prefix: "/v1/research/tasks", params: ResearchTaskIdParams, source: (actor: Actor): ResearchSampleSource => ({ adhocOwnerId: actor.userId }) },
-  ]) {
+  const taskRoutes = [
+    { prefix: "/v1/projects/:id/research/tasks", parent: ParamsId, params: ResearchTaskParams, body: CreateResearchTaskInput,
+      source: (_actor: Actor, id?: string): ResearchSampleSource => id! },
+    { prefix: "/v1/intelligence/monitors/:id/research/tasks", parent: ParamsId, params: ResearchTaskParams, body: CreateMonitorResearchTaskInput,
+      source: (_actor: Actor, id?: string): ResearchSampleSource => ({ monitorId: id! }) },
+    { prefix: "/v1/research/tasks", parent: undefined, params: ResearchTaskIdParams, body: CreateAdhocResearchTaskInput,
+      source: (actor: Actor): ResearchSampleSource => ({ adhocOwnerId: actor.userId }) },
+  ];
+  for (const entry of taskRoutes) {
+    const source = (request: FastifyRequest) => entry.source(request.actor!, (request.params as { id?: string }).id);
+    api.get(entry.prefix, {
+      onRequest: startDeadline, config: readAuth, schema: entry.parent ? { params: entry.parent } : {},
+    }, request => listResearchTasks(pool, request.actor!, source(request), signals.get(request)));
+
+    api.post(entry.prefix, {
+      config: browserAuth, schema: { ...(entry.parent && { params: entry.parent }), headers: IdempotencyHeaders, body: entry.body },
+    }, async (request, reply) => reply.code(202).send({
+      task: await createResearchTask(pool, request.actor!, source(request), request.body, request.headers["idempotency-key"], runtime),
+    }));
+
+    const taskPath = `${entry.prefix}/:taskId`;
+    const read = { onRequest: startDeadline, config: readAuth, schema: { params: entry.params } };
+    const write = { config: browserAuth, schema: { params: entry.params } };
+    api.get(taskPath, read, async request => ({
+      task: await getResearchTask(pool, request.actor!, source(request), request.params.taskId, signals.get(request)),
+    }));
+    api.get(`${taskPath}/result`, read, async request => ({
+      result: await getResearchTaskResult(pool, request.actor!, source(request), request.params.taskId, signals.get(request)),
+    }));
+    api.get(`${taskPath}/evidence`, {
+      ...read, schema: { params: entry.params, querystring: ResearchTaskEvidenceQuery },
+    }, request => getResearchTaskEvidence(pool, request.actor!, source(request), request.params.taskId, request.query, signals.get(request)));
+    api.post(`${taskPath}/cancel`, write, async request => ({
+      task: await cancelResearchTask(pool, request.actor!, source(request), request.params.taskId, runtime),
+    }));
+    api.post(`${taskPath}/retry`, write, async request => ({
+      task: await retryResearchTask(pool, request.actor!, source(request), request.params.taskId, runtime),
+    }));
+    api.delete(taskPath, write, request => deleteResearchTask(pool, request.actor!, source(request), request.params.taskId, runtime));
+
     api.get(`${entry.prefix}/:taskId/export`, {
       onRequest: startDeadline,
       config: { auth: { access: "authenticated", machineScope: "export" } },
       schema: { params: entry.params, querystring: ResearchEvidenceExportQuery },
     }, async (request, reply) => {
-      await exportResearchEvidence(pool, request.actor!, entry.source(request.actor!, "id" in request.params ? request.params.id : undefined),
+      await exportResearchEvidence(pool, request.actor!, source(request),
         request.params.taskId, request.query, async (chunks, signal) => {
           const markdown = request.query.format === "markdown";
           const stream = Readable.from(chunks);
@@ -110,9 +145,7 @@ export async function researchRoutes(
     id: Type.Optional(ParamsId.properties.id),
   });
   for (const entry of [
-    { prefix: "/v1/projects/:id/research/tasks", source: (_actor: Actor, id?: string): ResearchSampleSource => id! },
-    { prefix: "/v1/intelligence/monitors/:id/research/tasks", source: (_actor: Actor, id?: string): ResearchSampleSource => ({ monitorId: id! }) },
-    { prefix: "/v1/research/tasks", source: (actor: Actor): ResearchSampleSource => ({ adhocOwnerId: actor.userId }) },
+    ...taskRoutes.map(entry => ({ ...entry, result: false })),
     { prefix: "/v1/projects/:id/research/results", source: (_actor: Actor, id?: string): ResearchSampleSource => id!, result: true },
     { prefix: "/v1/intelligence/monitors/:id/research/results", source: (_actor: Actor, id?: string): ResearchSampleSource => ({ monitorId: id! }), result: true },
   ]) {
@@ -153,76 +186,6 @@ export async function researchRoutes(
     { onRequest: startDeadline, config: browserAuth, schema: { params: ParamsId, body: MonitorMentionMatrixInput, response: { 200: MonitorMentionMatrixResponse } } },
     (request) => runMonitorMentionMatrix(pool, request.actor!, request.params.id, request.body, cpuExecutor, signals.get(request)));
 
-  api.get("/v1/projects/:id/research/tasks",
-    { onRequest: startDeadline, config: readAuth, schema: { params: ParamsId } },
-    (request) => listResearchTasks(pool, request.actor!, request.params.id, signals.get(request)));
-
-  api.post("/v1/projects/:id/research/tasks",
-    { config: browserAuth, schema: { params: ParamsId, headers: IdempotencyHeaders, body: CreateResearchTaskInput } },
-    async (request, reply) => reply.code(202).send({
-      task: await createResearchTask(pool, request.actor!, request.params.id, request.body, request.headers["idempotency-key"], runtime),
-    }));
-
-  api.get("/v1/projects/:id/research/tasks/:taskId",
-    { onRequest: startDeadline, config: readAuth, schema: { params: ResearchTaskParams } },
-    async (request) => ({ task: await getResearchTask(pool, request.actor!, request.params.id, request.params.taskId, signals.get(request)) }));
-
-  api.get("/v1/projects/:id/research/tasks/:taskId/result",
-    { onRequest: startDeadline, config: readAuth, schema: { params: ResearchTaskParams } },
-    async (request) => ({ result: await getResearchTaskResult(pool, request.actor!, request.params.id, request.params.taskId, signals.get(request)) }));
-
-  api.post("/v1/projects/:id/research/tasks/:taskId/cancel",
-    { config: browserAuth, schema: { params: ResearchTaskParams } },
-    async (request) => ({ task: await cancelResearchTask(pool, request.actor!, request.params.id, request.params.taskId, runtime) }));
-
-  api.post("/v1/projects/:id/research/tasks/:taskId/retry",
-    { config: browserAuth, schema: { params: ResearchTaskParams } },
-    async (request) => ({
-      task: await retryResearchTask(pool, request.actor!, request.params.id, request.params.taskId, runtime),
-    }));
-
-  api.delete("/v1/projects/:id/research/tasks/:taskId",
-    { config: browserAuth, schema: { params: ResearchTaskParams } },
-    (request) => deleteResearchTask(pool, request.actor!, request.params.id, request.params.taskId, runtime));
-
-  api.get("/v1/projects/:id/research/tasks/:taskId/evidence",
-    { onRequest: startDeadline, config: readAuth, schema: { params: ResearchTaskParams, querystring: ResearchTaskEvidenceQuery } },
-    (request) => getResearchTaskEvidence(pool, request.actor!, request.params.id, request.params.taskId, request.query, signals.get(request)));
-
-  api.get("/v1/intelligence/monitors/:id/research/tasks",
-    { onRequest: startDeadline, config: readAuth, schema: { params: ParamsId } },
-    (request) => listResearchTasks(pool, request.actor!, { monitorId: request.params.id }, signals.get(request)));
-
-  api.post("/v1/intelligence/monitors/:id/research/tasks",
-    { config: browserAuth, schema: { params: ParamsId, headers: IdempotencyHeaders, body: CreateMonitorResearchTaskInput } },
-    async (request, reply) => reply.code(202).send({
-      task: await createResearchTask(pool, request.actor!, { monitorId: request.params.id }, request.body, request.headers["idempotency-key"], runtime),
-    }));
-
-  api.get("/v1/intelligence/monitors/:id/research/tasks/:taskId",
-    { onRequest: startDeadline, config: readAuth, schema: { params: ResearchTaskParams } },
-    async (request) => ({ task: await getResearchTask(pool, request.actor!, { monitorId: request.params.id }, request.params.taskId, signals.get(request)) }));
-
-  api.get("/v1/intelligence/monitors/:id/research/tasks/:taskId/result",
-    { onRequest: startDeadline, config: readAuth, schema: { params: ResearchTaskParams } },
-    async (request) => ({ result: await getResearchTaskResult(pool, request.actor!, { monitorId: request.params.id }, request.params.taskId, signals.get(request)) }));
-
-  api.post("/v1/intelligence/monitors/:id/research/tasks/:taskId/cancel",
-    { config: browserAuth, schema: { params: ResearchTaskParams } },
-    async (request) => ({ task: await cancelResearchTask(pool, request.actor!, { monitorId: request.params.id }, request.params.taskId, runtime) }));
-
-  api.post("/v1/intelligence/monitors/:id/research/tasks/:taskId/retry",
-    { config: browserAuth, schema: { params: ResearchTaskParams } },
-    async (request) => ({ task: await retryResearchTask(pool, request.actor!, { monitorId: request.params.id }, request.params.taskId, runtime) }));
-
-  api.delete("/v1/intelligence/monitors/:id/research/tasks/:taskId",
-    { config: browserAuth, schema: { params: ResearchTaskParams } },
-    (request) => deleteResearchTask(pool, request.actor!, { monitorId: request.params.id }, request.params.taskId, runtime));
-
-  api.get("/v1/intelligence/monitors/:id/research/tasks/:taskId/evidence",
-    { onRequest: startDeadline, config: readAuth, schema: { params: ResearchTaskParams, querystring: ResearchTaskEvidenceQuery } },
-    (request) => getResearchTaskEvidence(pool, request.actor!, { monitorId: request.params.id }, request.params.taskId, request.query, signals.get(request)));
-
   api.post("/v1/research/discovery/preview",
     { onRequest: startDeadline, config: browserAuth, schema: { body: AdhocDiscoveryPreviewInput } },
     request => previewDeepDiscovery(pool, request.actor!, { adhocOwnerId: request.actor!.userId }, request.body.scope, signals.get(request)));
@@ -232,30 +195,4 @@ export async function researchRoutes(
   api.post("/v1/projects/:id/research/discovery/preview",
     { onRequest: startDeadline, config: browserAuth, schema: { params: ParamsId, body: ProjectDiscoveryPreviewInput } },
     request => previewDeepDiscovery(pool, request.actor!, request.params.id, request.body.scope, signals.get(request)));
-
-  api.get("/v1/research/tasks",
-    { onRequest: startDeadline, config: readAuth },
-    request => listResearchTasks(pool, request.actor!, { adhocOwnerId: request.actor!.userId }, signals.get(request)));
-  api.post("/v1/research/tasks",
-    { config: browserAuth, schema: { headers: IdempotencyHeaders, body: CreateAdhocResearchTaskInput } },
-    async (request, reply) => reply.code(202).send({ task: await createResearchTask(pool, request.actor!,
-      { adhocOwnerId: request.actor!.userId }, request.body, request.headers["idempotency-key"], runtime) }));
-  api.get("/v1/research/tasks/:taskId",
-    { onRequest: startDeadline, config: readAuth, schema: { params: ResearchTaskIdParams } },
-    async request => ({ task: await getResearchTask(pool, request.actor!, { adhocOwnerId: request.actor!.userId }, request.params.taskId, signals.get(request)) }));
-  api.get("/v1/research/tasks/:taskId/result",
-    { onRequest: startDeadline, config: readAuth, schema: { params: ResearchTaskIdParams } },
-    async request => ({ result: await getResearchTaskResult(pool, request.actor!, { adhocOwnerId: request.actor!.userId }, request.params.taskId, signals.get(request)) }));
-  api.get("/v1/research/tasks/:taskId/evidence",
-    { onRequest: startDeadline, config: readAuth, schema: { params: ResearchTaskIdParams, querystring: ResearchTaskEvidenceQuery } },
-    request => getResearchTaskEvidence(pool, request.actor!, { adhocOwnerId: request.actor!.userId }, request.params.taskId, request.query, signals.get(request)));
-  api.post("/v1/research/tasks/:taskId/cancel",
-    { config: browserAuth, schema: { params: ResearchTaskIdParams } },
-    async request => ({ task: await cancelResearchTask(pool, request.actor!, { adhocOwnerId: request.actor!.userId }, request.params.taskId, runtime) }));
-  api.post("/v1/research/tasks/:taskId/retry",
-    { config: browserAuth, schema: { params: ResearchTaskIdParams } },
-    async request => ({ task: await retryResearchTask(pool, request.actor!, { adhocOwnerId: request.actor!.userId }, request.params.taskId, runtime) }));
-  api.delete("/v1/research/tasks/:taskId",
-    { config: browserAuth, schema: { params: ResearchTaskIdParams } },
-    request => deleteResearchTask(pool, request.actor!, { adhocOwnerId: request.actor!.userId }, request.params.taskId, runtime));
 }

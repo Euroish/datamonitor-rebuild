@@ -34,18 +34,28 @@ export async function analyticsRoutes(app: FastifyInstance, pool: Pool) {
       const actor = request.actor!;
       const scope = await compileAnalyticsScope(db, actor, request.body.scope, resolveAnalyticsScopeAccess);
       const { cteSql, compiled } = scope;
-      const { rows: [totals] } = await db.query<{ total: number; posts: number; comments: number; articles: number; authors: number }>(
+      // Each facet reads the same authorized materialization, not another content scan.
+      const requested = request.body.dimensions ?? [];
+      const facets = requested.map(dimension => {
+        const column = dimensions[dimension];
+        return `(SELECT jsonb_agg(f ORDER BY f.count DESC, f.value ASC NULLS LAST) FROM (
+          SELECT ${column} AS value, COUNT(*)::int AS count FROM scoped_content
+          GROUP BY ${column} ORDER BY count DESC, ${column} ASC NULLS LAST LIMIT ${request.body.limit ?? 20}
+        ) f) AS "${dimension}"`;
+      });
+      type Totals = { total: number; posts: number; comments: number; articles: number; authors: number };
+      type Facets = Partial<Record<keyof typeof dimensions, { value: string | null; count: number }[] | null>>;
+      const { rows: [totals] } = await db.query<Totals & Facets>(
         `${cteSql} SELECT COUNT(*)::int AS total, COUNT(*) FILTER(WHERE kind='post')::int AS posts,
          COUNT(*) FILTER(WHERE kind='comment')::int AS comments, COUNT(*) FILTER(WHERE kind='article')::int AS articles,
-         COUNT(DISTINCT (platform, author_handle)) FILTER(WHERE author_handle IS NOT NULL)::int AS authors FROM scoped_content`,
+         COUNT(DISTINCT (platform, author_handle)) FILTER(WHERE author_handle IS NOT NULL)::int AS authors
+         ${facets.length ? ", " + facets.join(", ") : ""} FROM scoped_content`,
         compiled.values,
       );
       const data: Record<string, unknown> = {};
-      for (const dimension of request.body.dimensions ?? []) {
-        const column = dimensions[dimension];
-        const { rows } = await db.query(`${cteSql} SELECT ${column} AS value, COUNT(*)::int AS count FROM scoped_content
-          GROUP BY ${column} ORDER BY count DESC, ${column} ASC NULLS LAST LIMIT ${request.body.limit ?? 20}`, compiled.values);
-        data[dimension] = { items: rows, otherCount: totals.total - rows.reduce((sum, r) => sum + r.count, 0) };
+      for (const dimension of requested) {
+        const items = totals[dimension] ?? [];
+        data[dimension] = { items, otherCount: totals.total - items.reduce((sum, r) => sum + r.count, 0) };
       }
 
       let timeline: Record<string, unknown> | undefined;
