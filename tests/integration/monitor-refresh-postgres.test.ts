@@ -14,7 +14,7 @@ import { getMonitorOverview, listMonitorPosts } from "../../src/modules/intellig
 import { crossWindow } from "../../packages/contracts/src/community.examples";
 import { communityReport } from "../../src/modules/intelligence/community-report";
 import { refreshMonitorRollups } from "../../src/modules/intelligence/rollups";
-import { deleteMonitor } from "../../src/modules/intelligence/sql";
+import { deleteMonitor, listMonitors, markMonitorRead } from "../../src/modules/intelligence/sql";
 import { forkProject } from "../../src/modules/projects/sql";
 import { transaction } from "../../src/storage/db";
 import { batchItem } from "../helpers/content-batch-fixtures";
@@ -58,6 +58,32 @@ async function fixture(t: TestContext, withComments = false) {
     sessionId: randomUUID(), scopes: [], allowedSourceIds: null };
   return { db, actor, monitorId, source, posts };
 }
+
+test("watchlist reads current rollups and batches only misses after withdrawal", async t => {
+  const { db, actor, monitorId, source } = await fixture(t);
+  const [before] = await listMonitors(db.pool, actor);
+  assert.equal(before.unreadDelta?.insertedPosts, 4);
+  await refreshMonitorRollups(db.pool, monitorId);
+  let scans = 0;
+  const observed = new Proxy(db.pool, { get(target, key) {
+    if (key === "query") return (...args: unknown[]) => {
+      if (typeof args[0] === "string" && args[0].includes("JOIN content_discovery")) scans++;
+      return Reflect.apply(target.query, target, args);
+    };
+    return Reflect.get(target, key, target);
+  } });
+  assert.deepEqual((await listMonitors(observed, actor))[0].unreadDelta, before.unreadDelta);
+  assert.equal(scans, 0);
+  assert.deepEqual(await listMonitors(observed, { ...actor, clientKind: "machine", allowedSourceIds: [] }), []);
+  await db.pool.query("DELETE FROM content_discovery WHERE collection_source_id=$1", [source.id]);
+  const [first, second] = await Promise.all([listMonitors(observed, actor), listMonitors(observed, actor)]);
+  assert.equal(first[0].unreadDelta?.insertedPosts, 0);
+  assert.deepEqual(first, second);
+  assert.equal(scans, 1);
+  await markMonitorRead(db.pool, actor, monitorId);
+  assert.ok((await listMonitors(observed, actor))[0].lastReadAt);
+  assert.equal(scans, 2);
+});
 
 test("monitor overview uses exact windows and does not invent prior coverage", async t => {
   const { db, actor, monitorId } = await fixture(t);
@@ -467,7 +493,7 @@ test("automatic hydration defers rather than deadlocking lifecycle and scheduled
 });
 
 test("automatic fallback hydration reserves the same resources as dispatch", async t => {
-  const { db, monitorId, source } = await fixture(t, true);
+  const { db, actor, monitorId, source } = await fixture(t, true);
   const reservation = providerResourceReservation({ provider: "red_crawler", targetType: "post", pageSize: 15,
     hydration: true, includeComments: true, maxCommentsPerPost: 15 });
   await db.pool.query("UPDATE intel_monitor SET kind='community_bundle',daily_item_budget=$2 WHERE id=$1",
@@ -488,6 +514,8 @@ test("automatic fallback hydration reserves the same resources as dispatch", asy
   assert.equal(Number((await db.pool.query("SELECT count(*) FROM source_collection_job WHERE collection_source_id=$1", [source.id])).rows[0].count), 0);
   await db.pool.query("DELETE FROM source_collection_job WHERE collection_source_id=$1", [otherSource]);
   await db.pool.query("UPDATE source_global_budget SET daily_social_item_ceiling=20000 WHERE id='default'");
+  // Only viewers are subject to the per-monitor budget. The global ceiling above applies to owners too.
+  await db.pool.query("UPDATE app_user SET role='viewer' WHERE id=$1", [actor.userId]);
   await db.pool.query("UPDATE intel_monitor SET daily_item_budget=$2 WHERE id=$1", [monitorId, Math.max(20, reservation - 1)]);
   if (reservation > 20) {
     assert.equal(await hydrateHotCommunityPost(db.pool, [provider], source.id), true);

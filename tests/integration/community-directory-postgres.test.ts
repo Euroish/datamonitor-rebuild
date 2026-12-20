@@ -85,15 +85,21 @@ test('a 40-community summary aggregates its sample once per branch and hydrates 
   await db.pool.query('ANALYZE content; ANALYZE content_discovery; ANALYZE collection_source');
   await db.pool.query("SET work_mem='64kB'");
   let statement:{sql:string;values:unknown[]}|undefined;
+  let summaries=0;
   const observed=new Proxy(db.pool,{get(target,key){
     if(key==='query')return (...args:unknown[])=>{
-      if(typeof args[0]==='string'&&args[0].includes('WITH sample AS MATERIALIZED'))
+      if(typeof args[0]==='string'&&args[0].includes('WITH sample AS MATERIALIZED')){
+        summaries++;
         statement={sql:args[0],values:args[1] as unknown[]};
+      }
       return Reflect.apply(target.query,target,args);
     };
     const value:unknown=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
   }}) as Pool;
   const page=await readCommunityDirectory(observed,actor,{summary:true,...range,limit:40});
+  const hit=await readCommunityDirectory(observed,actor,{summary:true,...range,limit:40});
+  assert.equal(summaries,1);
+  assert.deepEqual(hit.items[0].summary,page.items[0].summary);
   assert.equal(page.items.length,40);assert.equal(page.nextCursor,null);
   assert.equal(page.items[0].summary.postCount,74);assert.equal(page.items[0].summary.commentCount,1);
   assert.equal(page.items[0].summary.representativePost!.title!.length>1000,true);

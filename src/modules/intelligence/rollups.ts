@@ -3,6 +3,8 @@ import type { Actor } from "../../../packages/contracts/src/access";
 import type { ContentPlatform } from "../../../packages/contracts/src/common";
 import { getUserRoleStatus } from "../access/index";
 import { contentVisibility } from "../collection/index";
+import { readContentRevision } from "../content/index";
+import { watchlistCounts } from "./watchlist";
 import { queryScopedBucketStats, type RawBucketStats } from "./queries";
 import { extractCooccurringTerms } from "./metrics";
 
@@ -108,7 +110,7 @@ const rollupInputSql = `jsonb_build_object(
     WHERE ms.monitor_id=m.id), '[]'::jsonb))`;
 
 async function readRollupInput(client: PoolClient, monitorId: string) {
-  const { rows: [row] } = await client.query<{ owner_user_id: string; input: unknown }>(
+  const { rows: [row] } = await client.query<{ owner_user_id: string; input: object }>(
     `SELECT m.owner_user_id, ${rollupInputSql} AS input FROM intel_monitor m WHERE m.id=$1`,
     [monitorId],
   );
@@ -151,6 +153,22 @@ export async function refreshMonitorRollups(pool: Pool, monitorId: string, lookb
     h6From.setUTCHours(0, 0, 0, 0);
     const dailyBuckets = await queryScopedBucketStats(client, { sourceIds, from, to, bucketSize: "1d", visibility });
     const h6Buckets = await queryScopedBucketStats(client, { sourceIds, from: h6From, to, bucketSize: "6h", visibility });
+    // Daily buckets end at the snapshot. Include future-dated posts separately
+    // for the watchlist, without changing the analytics bucket contract.
+    let watch;
+    if (lookbackDays >= 13) {
+      const params: unknown[] = [sourceIds, to];
+      const allowed = visibility.contains(value => `$${params.push(value)}`, "d.content_id");
+      const { rows: [tail] } = await client.query<{ today: number; total: number }>(
+        `SELECT count(*)::int total,
+           count(*) FILTER (WHERE (COALESCE(c.created_at_source,c.first_seen_at) AT TIME ZONE 'UTC')::date
+             = ($2::timestamptz AT TIME ZONE 'UTC')::date)::int today
+         FROM content c WHERE c.kind <> 'comment' AND c.availability='available'
+           AND COALESCE(c.created_at_source,c.first_seen_at)>=$2
+           AND EXISTS (SELECT 1 FROM content_discovery d WHERE d.content_id=c.id
+             AND d.collection_source_id=ANY($1::uuid[]) AND ${allowed})`, params);
+      watch = watchlistCounts(dailyBuckets, to, await readContentRevision(client), tail.today, tail.total - tail.today);
+    }
     // Rank narrow ids once per resolution. Fetch body text only for the bounded sample.
     const values: unknown[] = [sourceIds, from, to, h6From];
     const visible = visibility.contains(value => `$${values.push(value)}`, "d.content_id");
@@ -209,7 +227,7 @@ export async function refreshMonitorRollups(pool: Pool, monitorId: string, lookb
     await upsertRollupBuckets(client, rows);
     await client.query(`UPDATE intel_monitor SET rollup_input=$2::jsonb, rollup_owner_role=$3,
       rollup_snapshot_at=$4, rollup_start_at=$5, rollup_6h_start_at=$6, rollup_refreshed_at=now() WHERE id=$1`,
-    [monitorId, JSON.stringify(input.input), ownerRole, to, from, h6From]);
+    [monitorId, JSON.stringify({ ...input.input, watch }), ownerRole, to, from, h6From]);
     await client.query("COMMIT");
     inTransaction = false;
     return rows.length;
@@ -237,7 +255,7 @@ export async function completedRollupBuckets(
   }>(
     `SELECT m.rollup_snapshot_at, m.rollup_start_at, m.rollup_6h_start_at FROM intel_monitor m
      WHERE m.id=$1 AND m.owner_user_id=$2 AND m.rollup_owner_role=$3
-       AND m.rollup_input=${rollupInputSql} AND m.rollup_snapshot_at >= $4::timestamptz-interval '10 minutes'`,
+       AND (m.rollup_input - 'watch')=${rollupInputSql} AND m.rollup_snapshot_at >= $4::timestamptz-interval '10 minutes'`,
     [monitorId, actor.userId, actor.role, to],
   );
   const start = bucketSize === "6h" ? state?.rollup_6h_start_at : state?.rollup_start_at;
@@ -285,7 +303,7 @@ export async function pendingRollupMonitors(pool: Pool, limit: number, excluded:
   const { rows } = await pool.query<{ id: string }>(
     `SELECT m.id FROM intel_monitor m
      WHERE NOT (m.id=ANY($2::uuid[])) AND
-       (m.rollup_input IS DISTINCT FROM ${rollupInputSql}
+       ((m.rollup_input - 'watch') IS DISTINCT FROM ${rollupInputSql}
          OR m.rollup_refreshed_at < now()-interval '10 minutes')
      ORDER BY m.rollup_refreshed_at ASC NULLS FIRST, m.id LIMIT $1`, [limit, excluded],
   );
