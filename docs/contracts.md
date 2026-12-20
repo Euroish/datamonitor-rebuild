@@ -213,7 +213,7 @@ Kaix 分阶段采购在评论页派发前取消时，原采购 Machine Key 或�
 
 - 三主体 `GET …/research/tasks/:taskId/export?format=json|markdown`，默认 JSON。成功且有效 discovery 任务导出全部样本需求记录、桶命中、duplicateOf、同作者和获准上下文。
 - schemaVersion=pain-evidence-v1；只输出白名单原文/分析字段，保留缺测 null。原文证据与摘要完整保留，范围仍为原有有界样本。
-- 同一只读快照重验一次，窄 ID keyset 后每批水合 50，按背压流式输出。SQL 闸门当前并发1、等待3、总22s；请求总25s。断连取消本次读取并释放连接，持久任务独立运行。
+- 同一只读快照重验一次，窄 ID keyset 后每批水合 50，按背压流式输出。SQL 闸门每进程最多并发 2、等待 8，含排队总时限 65 秒；导出请求总时限 25 秒。队满或超时返回 503；断连时内部以 499 取消本次读取并释放连接，持久任务独立运行。
 - 机器 export scope 足够，仍检查对象/来源。JSON 末尾 `complete=true`、Markdown 末尾 `<!-- siftline-evidence-export:complete -->` 标识完成。
 
 ## 6. 持久翻译

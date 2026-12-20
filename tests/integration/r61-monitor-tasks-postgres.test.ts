@@ -17,7 +17,7 @@ import { createContentTranslationRuntime, startContentTranslationWorker } from "
 import { exportResearchEvidence } from "../../src/modules/research/evidence-export";
 import type { ResearchEvidencePack } from "../../packages/contracts/src/research";
 
-async function fixture(t: TestContext, cpuExecutor?: CpuExecutor) {
+async function fixture(t: TestContext, cpuExecutor?: CpuExecutor, pollIntervalMs = 25) {
   const db = await testDatabase();
   const origin = "http://r61-tasks.test", secret = "r61-monitor-task-fixture-secret".repeat(2);
   const translations = createContentTranslationRuntime({ provider: "fixture", enabled: true,
@@ -62,12 +62,12 @@ async function fixture(t: TestContext, cpuExecutor?: CpuExecutor) {
   const url = `/v1/intelligence/monitors/${monitorId}/research/tasks`;
   const ownHeaders = headers(session.token);
   const poll = async (taskId: string, base = url) => {
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 5_000 / pollIntervalMs; i++) {
       const response = await app.inject({ url: `${base}/${taskId}`, headers: ownHeaders });
       assert.equal(response.statusCode, 200, response.body);
       const task = response.json().task;
       if (["succeeded", "failed", "cancelled"].includes(task.status)) return task;
-      await new Promise(resolve => setTimeout(resolve, 25));
+      await new Promise(resolve => setTimeout(resolve, pollIntervalMs));
     }
     assert.fail("Monitor task did not reach a terminal state");
   };
@@ -85,7 +85,8 @@ async function fixture(t: TestContext, cpuExecutor?: CpuExecutor) {
 }
 
 test("monitor sentiment and NMF tasks reuse the durable lifecycle without projects, private evidence or collection", async t => {
-  const f = await fixture(t);
+  // Three task polls share the HTTP rate limit with the lifecycle assertions.
+  const f = await fixture(t, undefined, 200);
   const { app, db, url, ownHeaders } = f;
   const input = { taskType: "sentiment", scope: {} };
   const key = randomUUID();
@@ -413,6 +414,29 @@ test("confirmed collection analysis waits for committed batches and wakes withou
   assert.equal((await f.db.pool.query("SELECT page_request_attempts FROM source_collection_job WHERE id=$1", [jobId])).rows[0].page_request_attempts, 0);
 });
 
+function holdAllButOneResearchRead() {
+  let release!: () => void, started = 0;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  // Two active reads and seven waiters leave the eighth queue slot for the operation under test.
+  const holders = Array.from({ length: 2 + 7 }, () => withResearchRead(() => {
+    started++;
+    return held;
+  }));
+  return {
+    async assertFull() {
+      assert.equal(started, 2);
+      const overflow = new AbortController();
+      const full = withResearchRead(async () => {}, overflow.signal);
+      overflow.abort(); // An unexpectedly admitted waiter would return 499 instead of 503.
+      await assert.rejects(full, { statusCode: 503 });
+    },
+    async release() {
+      release();
+      await Promise.all(holders);
+    },
+  };
+}
+
 test("task input reads share SQL admission and queued cancellation", async t => {
   const f = await fixture(t), source = { monitorId: f.monitorId }, id = randomUUID();
   const actions = {
@@ -423,23 +447,17 @@ test("task input reads share SQL admission and queued cancellation", async t => 
     export: (signal: AbortSignal) => exportResearchEvidence(f.db.pool, f.actor, source, id, {}, async () => {}, signal),
   };
   for (const [name, action] of Object.entries(actions)) await t.test(name, async () => {
-    let release!: () => void;
-    const held = new Promise<void>(resolve => { release = resolve; });
-    const holders = Array.from({ length: 3 }, () => withResearchRead(() => held));
-    const controller = new AbortController(), overflow = new AbortController();
+    const gate = holdAllButOneResearchRead();
+    const controller = new AbortController();
     const reading = action(controller.signal);
     void reading.catch(() => {});
-    const probes = Array.from({ length: 2 }, () => withResearchRead(async () => {}));
-    const full = withResearchRead(async () => {}, overflow.signal);
-    overflow.abort();
     try {
-      await assert.rejects(full, { statusCode: 503 });
+      await gate.assertFull();
       controller.abort();
       await assert.rejects(reading, { statusCode: 499 });
     } finally {
       controller.abort();
-      release();
-      await Promise.allSettled([...holders, ...probes, reading]);
+      await gate.release();
     }
   });
 });
@@ -463,20 +481,13 @@ test("publication revalidation shares SQL admission with interactive reads", asy
     payload: { taskType: "sentiment", scope: {} } });
   assert.equal(submitted.statusCode, 202, submitted.body);
   await running;
-  let release!: () => void;
-  const held = new Promise<void>(resolve => { release = resolve; });
-  const holders = Array.from({ length: 3 }, () => withResearchRead(() => held));
-  finish();
-  await new Promise<void>(resolve => setImmediate(resolve));
-  const probes = Array.from({ length: 2 }, () => withResearchRead(async () => {}));
-  const overflow = new AbortController();
-  const full = withResearchRead(async () => {}, overflow.signal);
-  overflow.abort();
+  const gate = holdAllButOneResearchRead();
   try {
-    await assert.rejects(full, { statusCode: 503 });
+    finish();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await gate.assertFull();
   } finally {
-    release();
-    await Promise.allSettled([...holders, ...probes]);
+    await gate.release();
   }
   assert.equal((await f.poll(submitted.json().task.id)).status, "succeeded");
 });
