@@ -3,7 +3,7 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { parseRetryAfterSeconds, buildXTimeSlices, twitterApis, validateXCompiledQuery, X_MAX_QUERY_BYTES } from "../../src/connectors/x/twitterapis";
 import { ContentProviderError } from "../../src/connectors/shared/content-provider.interface";
-import { assertProviderReadyForJob, classifyJobFailure, retryDelaySeconds } from "../../src/modules/collection/runner";
+import { assertProviderReadyForJob, classifyJobFailure, retryDelaySeconds, readFeedWithDeadline } from "../../src/modules/collection/runner";
 import { computePlanCoverageGuidance } from "../../src/modules/collection/config";
 import { delayedScanEnd } from "../../src/modules/collection/schedule";
 import { uncappedMonitor } from "../../src/modules/collection/purchase-budget";
@@ -389,6 +389,14 @@ test("Kaix maps the requested window to Reddit buckets unless time or sort is ex
     assert.equal(supplemental.sort, sort);
     assert.equal(supplemental.time, "timeRange" in hints ? time : "year");
   }
+});
+
+test("feed cancellation ends an unresponsive transport without affecting completed reads", async () => {
+  const shutdown = new AbortController();
+  const stuck = readFeedWithDeadline(() => new Promise<never>(()=>{}), shutdown.signal);
+  shutdown.abort();
+  await assert.rejects(stuck, { name: "AbortError" });
+  assert.equal(await readFeedWithDeadline(async () => 42), 42);
 });
 
 test("scheduled spend overrides match only the operator-selected monitor revision", () => {

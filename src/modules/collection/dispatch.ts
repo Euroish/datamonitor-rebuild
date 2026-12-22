@@ -28,7 +28,7 @@ import { alignMonitorDue } from "./managed";
 import { lockSource } from "./sql";
 
 import { prepareAndCommitPage } from "./commit";
-import { assertProviderReadyForJob, fetchProviderPage, handleJobError, jobLeaseSeconds } from "./runner";
+import { assertProviderReadyForJob, fetchProviderPage, handleJobError, jobLeaseSeconds, readFeedWithDeadline } from "./runner";
 
 const workerActor = { allowedSourceIds: null } as Actor;
 const hostCooldownMs = 1500;
@@ -571,7 +571,8 @@ export async function workOnce(
     let page: CollectedPage;
     const dispatchId = phase !== "running" && phase !== "reading" ? job.provider_state.dispatchId : undefined;
     try {
-      page = await fetchProviderPage(pool, job, source, provider, saveState, providers, execution);
+      const fetchPage = (signal: AbortSignal) => fetchProviderPage(pool, job, source, provider, saveState, providers, signal);
+      page = job.provider === "feed" ? await readFeedWithDeadline(fetchPage, execution) : await fetchPage(execution);
     } finally {
       if (dispatchId) {
         await pool.query(

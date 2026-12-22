@@ -192,6 +192,24 @@ export async function handleJobError(
   );
 }
 
+// A stalled HTTP stream may never settle even after the connector's own
+// timeout. Only read-only feed requests may relinquish their lease this way.
+export async function readFeedWithDeadline<T>(read: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal) {
+  const deadline = AbortSignal.timeout(45_000);
+  const signal = parent ? AbortSignal.any([parent, deadline]) : deadline;
+  signal.throwIfAborted();
+  let cancel: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    cancel = () => reject(parent?.aborted ? parent.reason : new ContentProviderError("Feed read timed out", true));
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+  try {
+    return await Promise.race([aborted, read(signal)]);
+  } finally {
+    signal.removeEventListener("abort", cancel!);
+  }
+}
+
 export async function fetchProviderPage(
   pool: Pool,
   job: QueryResultRow,
