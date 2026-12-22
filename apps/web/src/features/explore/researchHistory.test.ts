@@ -1,8 +1,23 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { batchExploreLink, publicationWindow } from "./collectionModel";
-import { batchPage, jobPage, nextHistoryPage, resolveBatchHistory } from "./researchHistory";
+import { allResearchJobs, batchPage, jobPage, nextHistoryPage, resolveBatchHistory } from "./researchHistory";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("loads all personal research groups past 12 and 100, deduplicating overlapping pages", async () => {
+  vi.stubGlobal("fetch", async (url: string) => {
+    const params = new URL(url, "https://fixture.test").searchParams;
+    expect(Object.fromEntries(params)).toMatchObject({ mine: "true", groupResearch: "true", purpose: "research" });
+    const offset = Number(params.get("offset"));
+    const jobs = Array.from({ length: offset ? 2 : 100 }, (_, i) => ({
+      id: `${offset}-${i}`, researchId: String(offset ? 99 + i : i),
+    }));
+    return Response.json({ jobs, nextOffset: offset ? null : 100 });
+  });
+  const jobs = await allResearchJobs(0, new AbortController().signal);
+  expect(jobs).toHaveLength(101);
+  expect(jobs.at(-1)?.researchId).toBe("100");
+});
 
 it("follows nextOffset for all research runs and batches, independently of the 50-run preview", async () => {
   const researchId = "a".repeat(64);

@@ -30,13 +30,15 @@ export const STARTER_CASES = [
 ] as const;
 
 export function DiscoveryLeftRail({
-  recentGroups,
+  researchGroups,
+  history,
   activeJobId,
   activeResearchId,
   isAuthenticated,
   onSignIn,
 }: {
-  recentGroups: readonly Job[][];
+  researchGroups: readonly Job[][];
+  history: { isPending: boolean; isError: boolean; refetch: () => Promise<unknown> };
   activeJobId: string | null;
   activeResearchId: string | null;
   isAuthenticated: boolean;
@@ -55,7 +57,7 @@ export function DiscoveryLeftRail({
           onChange={setTab}
           className="grid w-full grid-cols-3"
           options={[
-            { value: "recent", label: "近期研究" },
+            { value: "recent", label: "所有研究" },
             { value: "templates", label: "快捷范例" },
             { value: "reports", label: "历史报告" },
           ]}
@@ -75,12 +77,15 @@ export function DiscoveryLeftRail({
         ) : tab === "recent" ? (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between px-1 text-[11px] text-[var(--color-ink-muted)]">
-              <span className="inline-flex items-center gap-1"><History className="size-3" />最近研究</span>
-              <Link to="/collect?tab=jobs" className="text-[var(--color-primary)] hover:underline">全部 ↗</Link>
+              <span className="inline-flex items-center gap-1"><History className="size-3" />所有研究{isAuthenticated && !history.isPending && !history.isError ? ` · ${researchGroups.length}` : ""}</span>
+              <Link to="/collect?tab=jobs" className="text-[var(--color-primary)] hover:underline">采集任务 ↗</Link>
             </div>
-            {recentGroups.length > 0 ? (
+            {isAuthenticated && history.isError && (
+              <button type="button" className="p-2 text-[var(--color-primary)] hover:underline" onClick={() => void history.refetch()}>研究历史加载失败，点击重试</button>
+            )}
+            {researchGroups.length > 0 ? (
               <div className="space-y-1">
-                {recentGroups.slice(0, 12).map((g) => {
+                {researchGroups.map((g) => {
                   const j = g[0];
                   if (!j) return null;
                   const active =
@@ -141,11 +146,11 @@ export function DiscoveryLeftRail({
               </div>
             ) : !isAuthenticated ? (
               <div className="surface-card space-y-2.5 p-3.5">
-                <p className="text-[12px] font-semibold text-[var(--color-ink)]">登录同步近期研究</p>
+                <p className="text-[12px] font-semibold text-[var(--color-ink)]">登录同步所有研究</p>
                 <p className="text-[11.5px] leading-relaxed text-[var(--color-ink-muted)]">登录后自动展示个人历史研究与抓取结果。</p>
                 <Button size="sm" variant="primary" icon={<LogIn className="size-3.5" />} className="w-full" onClick={onSignIn}>立即登录</Button>
               </div>
-            ) : <p className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-paper)] p-3 text-[11.5px] text-[var(--color-ink-muted)]">暂无近期研究记录，可在上方输入关键词或点击“联网补采”。</p>}
+            ) : history.isError ? null : <p role="status" className="rounded-[12px] border border-[var(--color-border)] bg-[var(--color-paper)] p-3 text-[11.5px] text-[var(--color-ink-muted)]">{history.isPending ? "正在加载所有研究…" : "暂无研究记录，可在上方输入关键词或点击“联网补采”。"}</p>}
           </div>
         ) : isAuthenticated ? <ReportHistory /> : (
           <div className="surface-card space-y-2.5 p-3.5">

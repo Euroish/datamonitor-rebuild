@@ -22,6 +22,22 @@ export async function jobPage(
   })).data;
 }
 
+export async function allResearchJobs(authGeneration: number, signal: AbortSignal) {
+  const groups = new Map<string, Job>();
+  let offset: number | undefined = 0;
+  while (offset !== undefined) {
+    const page = await jobPage(authGeneration, signal, {
+      mine: true, groupResearch: true, purpose: "research",
+    }, offset);
+    for (const job of page.jobs) {
+      const key = job.researchId ?? job.id;
+      if (!groups.has(key)) groups.set(key, job);
+    }
+    offset = nextHistoryPage(page);
+  }
+  return [...groups.values()];
+}
+
 export async function batchPage(
   authGeneration: number,
   signal: AbortSignal,

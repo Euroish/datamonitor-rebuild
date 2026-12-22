@@ -128,11 +128,12 @@ export default function DiscoveryWorkspace() {
       storageId="tv-explore-workbench-v3"
       leftRail={
         <DiscoveryLeftRail
-          recentGroups={liveTracker.recentGroups}
+          researchGroups={liveTracker.researchGroups}
+          history={liveTracker.history}
           activeJobId={liveJobId}
           activeResearchId={liveTracker.activeResearchId}
           isAuthenticated={isAuthenticated}
-          onSignIn={() => openAuthPrompt("登录后可查看近期研究与历史分析报告")}
+          onSignIn={() => openAuthPrompt("登录后可查看所有研究与历史分析报告")}
         />
       }
       leftRailTitle="研究记录与范例"

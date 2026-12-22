@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { pending, type Job } from "./collectionModel";
 import { groupResearch } from "./discoveryScope";
-import { jobPage, nextHistoryPage } from "./researchHistory";
+import { allResearchJobs, jobPage, nextHistoryPage } from "./researchHistory";
 
 export function isJobActive(j: Job) {
   return (j.researchActiveCount ?? 0) > 0 || (pending(j.status) && !j.paused && j.phase !== "unknown");
@@ -29,10 +29,8 @@ export function useLiveResearchJobs(jobId: string | null, researchIdParam: strin
     enabled: isAuthenticated,
     staleTime: 60_000,
     retry: false,
-    queryFn: async ({ signal }) => (await jobPage(authGeneration, signal, {
-      mine: true, groupResearch: true, purpose: "research",
-    }, 0, 12)).jobs,
-    refetchInterval: (q) => q.state.data?.some(isJobActive) ? 3500 : 60_000,
+    queryFn: ({ signal }) => allResearchJobs(authGeneration, signal),
+    refetchInterval: (q) => q.state.data?.some(isJobActive) ? 30_000 : 60_000,
   });
 
   const detail = useQuery({
@@ -89,7 +87,8 @@ export function useLiveResearchJobs(jobId: string | null, researchIdParam: strin
   }, [authGeneration, client, revision]);
 
   return {
-    recentGroups: groupResearch(rows),
+    researchGroups: groupResearch(rows),
+    history,
     aggregate,
     related,
     activeJob,

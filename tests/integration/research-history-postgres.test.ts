@@ -68,6 +68,18 @@ test("research history keeps full authorized evidence past both page limits and 
   assert.equal((await db.pool.query(migration)).rowCount, 104);
   assert.equal((await db.pool.query(migration)).rowCount, 0);
   await db.pool.query("UPDATE collection_source SET revision=revision+1 WHERE id=ANY($1)", [[a,b]]);
+  // Two old batches predate snapshots. Only a matching label saved at collection
+  // time can reconnect a changed source; a mismatched label must stay separate.
+  await db.pool.query(`UPDATE source_collection_job SET request_json=request_json-'researchKeyword'
+    WHERE request_json->>'n' IN ('0','1')`);
+  await db.pool.query(`UPDATE collection_batch SET label=CASE label WHEN '0' THEN 'REDDIT: Old Topic'
+    ELSE 'KW Reddit: Old   Topic' END || ' · 2026-12-18 03:55 UTC' WHERE label IN ('0','1')`);
+  await db.pool.query(`INSERT INTO collection_batch(id,job_id,collection_source_id,created_by_user_id,visibility,label,item_count,created_at)
+    SELECT gen_random_uuid(),id,collection_source_id,$1,'private','KW Reddit: Different · 2026-12-18 03:55 UTC',0,created_at
+    FROM source_collection_job WHERE collection_source_id=$2 AND request_json='{}'::jsonb`, [user,b]);
+  const recover = await readFile("src/storage/schema/116_recover_research_history.sql", "utf8");
+  assert.equal((await db.pool.query(recover)).rowCount, 2);
+  assert.equal((await db.pool.query(recover)).rowCount, 0);
   const history = await get("source-jobs/recent?mine=true&groupResearch=true&purpose=research");
   assert.equal(history.jobs.filter((row: { researchId: string | null }) => !row.researchId).length, 2);
   assert.ok(history.jobs.some((row: { researchKeyword: string }) => row.researchKeyword === "Other"));
