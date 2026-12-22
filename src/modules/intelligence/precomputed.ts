@@ -176,15 +176,23 @@ export async function nextPrecomputedScope(pool:Pool,turn:'light'|'analysis'|'ta
 }
 
 export function startPrecomputedWorker(pool:Pool,buildAnalysis:PrecomputedAnalysisBuilder,onError:(e:unknown)=>void){
-  let stopped=false,pending:Promise<void>|undefined,lastSeed=0,turn=0;
+  let stopped=false,pending:Promise<void>|undefined,lastSeed=0,nextCleanup=0,turn=0;
   const controller=new AbortController();
   const wake=()=>{if(stopped||pending)return;let more=false;pending=(async()=>{
     if(Date.now()-lastSeed>10*60000){await seedPrecomputedScopes(pool);lastSeed=Date.now();}
     const slot=turn++%6;
     const row=await nextPrecomputedScope(pool,slot===4?'analysis':slot===5?'tail':'light');
     if(row)try{await refreshPrecomputedScope(pool,row.key,row.run_analysis?buildAnalysis:undefined,controller.signal);}catch(error){if(stopped)return;await pool.query("UPDATE intel_precompute_scope SET retry_at=now()+interval '1 minute',error_code=$2 WHERE key=$1",[row.key,(error as {code?:string}).code??'refresh_failed']);onError(error);}
-    await pool.query(`DELETE FROM intel_rollup_bucket WHERE (bucket_at,bucket_size,scope_kind,scope_id,platform) IN (
-      SELECT bucket_at,bucket_size,scope_kind,scope_id,platform FROM intel_rollup_bucket WHERE bucket_at<now()-CASE WHEN bucket_size='6h' THEN interval '14 days' ELSE interval '180 days' END LIMIT 1000)`);
+    // Retention is independent of snapshot invalidation. Use the leading
+    // bucket_at index column and drain a backlog in bounded batches.
+    if(Date.now()>=nextCleanup){
+      nextCleanup=Date.now()+600_000;
+      const removed=await pool.query(`DELETE FROM intel_rollup_bucket WHERE (bucket_at,bucket_size,scope_kind,scope_id,platform) IN (
+        SELECT bucket_at,bucket_size,scope_kind,scope_id,platform FROM intel_rollup_bucket
+        WHERE bucket_at<now()-interval '14 days' AND (bucket_size='6h' OR bucket_at<now()-interval '180 days')
+        ORDER BY bucket_at LIMIT 1000)`);
+      if(removed.rowCount===1000)nextCleanup=Date.now()+5000;
+    }
     more=Boolean(row);
   })().catch(onError).finally(()=>{pending=undefined;if(more&&!stopped)setImmediate(wake);});};
   const timer=setInterval(wake,1000);timer.unref();wake();return {wake,async stop(){stopped=true;clearInterval(timer);controller.abort();await pending;}};

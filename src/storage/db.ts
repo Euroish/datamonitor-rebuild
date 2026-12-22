@@ -5,7 +5,9 @@ export function createPool(connectionString = process.env.DATABASE_URL, max = 10
   if (!connectionString) throw new Error("DATABASE_URL is required");
   return new Pool({
     connectionString,
-    options: "-c timezone=UTC",
+    // Background analyses already run concurrently with ingestion. Avoid
+    // multiplying each scan into parallel workers sharing the DB's small /dev/shm.
+    options: profile === "data" ? "-c timezone=UTC -c max_parallel_workers_per_gather=0" : "-c timezone=UTC",
     max,
     connectionTimeoutMillis: profile === "data" ? 15000 : 3000,
     statement_timeout: profile === "control" ? 1000 : profile === "data" ? 45000 : 8000,

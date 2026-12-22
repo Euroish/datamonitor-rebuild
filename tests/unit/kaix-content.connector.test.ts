@@ -906,6 +906,16 @@ test("unconfirmed paid 402s are unknown, including interrupted and oversized str
   assert.equal(plan.unknown, true);
 });
 
+test("PostgreSQL statement timeout resumes a known dataset but cannot replay a paid start", () => {
+  const f = fixture([]);
+  const error = Object.assign(new Error("canceling statement due to statement timeout"), { code:"57014" });
+  const job = { page_request_attempts: 1, provider: "kaix" };
+  const read = classifyJobFailure([], job, {}, f.connector, "reading", true, error);
+  assert.ok(read.retryRead && !read.retryStart);
+  const start = classifyJobFailure([], job, {}, f.connector, "starting", false, error);
+  assert.ok(start.unknown && !start.retryRead && !start.retryStart);
+});
+
 test("a GET 402 with the capacity code does not replay either the read or paid start", async () => {
   const f = fixture([new Response(capacityBody, { status: 402 })]);
   const execution = { ...f.execution(), state: { phase: "reading", runId: "fixtureRun" } };

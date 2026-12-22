@@ -69,7 +69,10 @@ export function classifyJobFailure(
 ) {
   const providerError = error instanceof ContentProviderError ? error : undefined;
   const httpStatus = providerError?.httpStatus;
-  const transient = isTransientCollectionError(error);
+  // PostgreSQL aborted the local transaction. Only an already identified
+  // dataset may resume at its last committed offset after a statement timeout.
+  const transient = isTransientCollectionError(error) || (hasRunId && phase === "reading" &&
+    error instanceof Error && "code" in error && error.code === "57014" && /statement timeout/i.test(error.message));
   const confirmedCapacity = providerError?.startOutcome?.confirmedPreStartRejection === true &&
     (httpStatus === 402 || (!isApifyProvider(job.provider, providers) && (httpStatus === 429 || httpStatus === 502 || httpStatus === 503)));
   const rejected = httpStatus === 402
