@@ -94,11 +94,15 @@ function useSync(id:string,selected:boolean) {
 
 function status(d:MonitorSyncDto) {
   if (!d.enabled) return "已暂停";
-  if (active(d)) return "正在更新";
   const has = (code:string)=>d.blockers.some(b=>b.code===code);
   if (has("schedule_confirmation_required")) return "待确认计划";
   if (has("purchase_authorization_required") || has("purchase_budget_exhausted")) return "待批准费用";
   if (has("unresolved_purchase")) return "待对账";
+  if (has("worker_offline") || has("automatic_disabled")) return "更新受阻";
+  if (d.activeJobs.running) return "正在更新";
+  if (d.activeJobs.retrying) return "等待重试";
+  if (has("job_deferred")) return "派发延迟";
+  if (d.activeJobs.queued && !d.blockers.length) return "排队中";
   if (d.blockers.length) return "更新受阻";
   return d.nextDueAt ? "按计划更新" : "等待排期";
 }
@@ -152,7 +156,7 @@ export function MonitorRow({monitor,selected,onSelect}:{monitor:IntelMonitorDto;
       </div>
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[11px] text-[var(--color-ink-muted)]">
-          {monitor.enabled ? `运行中 · ${monitor.sourceCount} 源 / ${monitor.scheduleIntervalHours}h` : `已暂停 · ${monitor.sourceCount} 源`}
+          {monitor.enabled ? `已启用 · ${monitor.sourceCount} 源 / ${monitor.scheduleIntervalHours}h` : `已暂停 · ${monitor.sourceCount} 源`}
         </span>
         {spark.length > 1 && (
           <MicroSparkline
@@ -201,10 +205,11 @@ export function SyncStrip({monitor,kaix,onData,selected=false}:{monitor:IntelMon
           {query.isError ? "同步异常" : state}
         </span>
         <span className="text-[var(--color-ink-secondary)]">
-          {last
+          {busy ? `执行 ${d.activeJobs.running} · 排队 ${d.activeJobs.queued} · 重试 ${d.activeJobs.retrying}` : last?.status==="succeeded"
             ? `最近更新：新增 ${last.inserted.toLocaleString("zh-CN")} 条${last.revised > 0 ? ` · 刷新 ${last.revised} 条` : ""}`
-            : "等待首次自动更新"}
+            : last ? "最近一次未完成" : "等待首次自动更新"}
         </span>
+        {d.uncappedSchedule && <span className="text-[11px] text-[var(--color-ink-muted)]">本版计划无费用上限</span>}
         {d.lastScheduledSuccessAt && (
           <span className="text-[11px] text-[var(--color-ink-muted)]">
             · 上次同步 {time(d.lastScheduledSuccessAt)} UTC
@@ -221,7 +226,12 @@ export function SyncStrip({monitor,kaix,onData,selected=false}:{monitor:IntelMon
         分析状态：{({ready:"已就绪",pending:"计算中",failed:"需重试",not_requested:"待生成"})[d.analysis.state]}
       </span>
     </div>
-    {d.enabled && !confirm && !!issues.length && <p className="sync-block">{[...new Set(issues.map(b=>reasons[b.code] ?? monitorBlocker(b.message)))].join(" · ")}</p>}
+    {d.enabled && !confirm && !!issues.length && <p className="sync-block">{[...new Set(issues.map(b=>{
+      const http = b.message.match(/HTTP (\d{3})/);
+      if (b.code==="job_deferred" && http) return `渠道返回 HTTP ${http[1]}，等待重试`;
+      if (b.message.startsWith("Scheduled collection is overdue")) return "已超过派发时间 5 分钟";
+      return reasons[b.code] ?? monitorBlocker(b.message);
+    }))].join(" · ")}</p>}
     {confirm ? <ConfirmSchedule key={monitor.revision} monitor={monitor}/> :
       kaix && d.enabled && (!d.scheduleAuthorization || state==="待批准费用") ? <Authorization key={monitor.revision} monitor={monitor}/> : null}
   </div>;
