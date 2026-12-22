@@ -1,9 +1,98 @@
-import { kaixCollectionBudget, KAIX_COMMENT_POST_CAP } from "@contracts/collection-budget";
+import { collectionBatchLimit, kaixCollectionBudget, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE, KAIX_MAX_POSTS } from "@contracts/collection-budget";
 import type { CollectionSource, CollectionReceipt, CollectionQuote } from "@contracts/collection";
 import type {
   ResearchPlanPreviewRequest as Plan,
   ResearchPlanPreviewResponse as Preview,
 } from "@/api/contracts";
+
+export type Allowance = {
+  bypassPlanLimits: boolean;
+  effectivePolicy: {
+    maxLookbackDays: number | null;
+    maxBatchLimit: number;
+    maxCommentsPerPost: number;
+    dailyResources: number | null;
+    dailyRequests: number | null;
+  };
+  resetsAtUtc: string;
+  myUsage: { resourcesReserved: number; requestsReserved: number };
+};
+
+export type PlanWindow = { from: string; to: string; comments: boolean; target: "community" | "search" };
+
+type PlanSource = Pick<CollectionSource, "id" | "platform" | "target" | "primaryProvider" | "fetchPolicy">;
+type Site = "reddit" | "x" | "web";
+
+export function planLimits(allowance: Allowance, source: PlanSource | undefined, site: Site, type: string) {
+  const targetType = source?.target.type ?? type;
+  const social = source?.platform ?? site;
+  const canFilter =
+    (social === "x" || social === "reddit") &&
+    (targetType === "search" || targetType === "community");
+  const canSample = social === "reddit" && canFilter && (!source || source.primaryProvider === "kaix");
+  const isWeb = social === "web";
+  const addingFeed = !source && isWeb;
+  const quick = source ? source.primaryProvider === "feed" : addingFeed;
+  const policy = allowance.bypassPlanLimits ? null : allowance.effectivePolicy;
+  const remaining = policy?.dailyResources == null ? null : Math.max(0, policy.dailyResources - allowance.myUsage.resourcesReserved);
+  const provider = source?.primaryProvider ?? (social === "x" ? "twitterapis" : undefined);
+  let providerCap = collectionBatchLimit(provider, targetType);
+  if (isWeb) providerCap = Math.min(source?.fetchPolicy.maxItems ?? 100, 100);
+  else if (provider === "red_crawler") providerCap = targetType === "post" ? 50 : 100;
+  else if (canSample) providerCap = KAIX_MAX_POSTS;
+  const cap = Math.min(policy?.maxBatchLimit ?? KAIX_MAX_POSTS, providerCap);
+  const large = canSample && allowance.bypassPlanLimits;
+  const defaultPosts = large ? KAIX_LARGE_SAMPLE.posts : allowance.bypassPlanLimits ? cap : 100;
+  const maxDays = policy?.maxLookbackDays;
+  const maxComments = policy?.maxCommentsPerPost ?? 500;
+  return { targetType, canFilter, canSample, addingFeed, quick, policy, remaining, cap, large, defaultPosts, maxDays, maxComments };
+}
+
+export function planFromForm(form: FormData, options: {
+  source?: Pick<PlanSource, "id" | "platform" | "target">;
+  fixed?: PlanWindow;
+  term: string;
+  site: Site;
+  customRange: boolean;
+  posts: number;
+  comments: boolean;
+  canSample: boolean;
+}) {
+  const { source, fixed, term, site, customRange, posts, comments, canSample } = options;
+  const to = fixed ? Date.parse(fixed.to) : customRange ? Date.parse(String(form.get("to"))) : Date.now();
+  const from = fixed ? Date.parse(fixed.from) : customRange
+    ? Date.parse(String(form.get("from")))
+    : to - Number(form.get("days")) * 86400000;
+  const target = fixed ? term : String(form.get("target") ?? "").trim();
+  const keys = ["minLikes", "minComments"];
+  if (comments) keys.push("minCommentScore");
+  const queryHints = Object.fromEntries(keys.filter(k => form.get(k)).map(k => [k, Number(form.get(k))]));
+  const body: Plan = {
+    ...(source?.platform === "reddit" && source.target.type === "community"
+      ? { queryHints: { ...queryHints, replaceEngagementFilters: true } }
+      : Object.keys(queryHints).length ? { queryHints } : {}),
+    ...(source
+      ? { sourceId: source.id }
+      : site === "web"
+        ? {}
+        : {
+            platform: site,
+            targetType: fixed?.target ?? form.get("type") as Plan["targetType"],
+            targetValue: target,
+          }),
+    from: new Date(from).toISOString(),
+    to: new Date(to).toISOString(),
+    limit: posts,
+    ...(comments
+      ? {
+          includeComments: true,
+          ...(canSample ? { maxCommentPosts: Number(form.get("threads")) } : {}),
+          maxCommentsPerPost: Number(form.get("comments")),
+        }
+      : {}),
+  };
+  return { body, target };
+}
 
 // Keep the requested depth and as many sampled threads as possible before widening the post pool.
 export function fitSample(target: string, remaining: number, posts: number, threads: number, depth: number) {
