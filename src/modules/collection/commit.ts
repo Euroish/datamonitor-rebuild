@@ -458,7 +458,9 @@ async function commitCollectedPage(
     !runFailure && finishingSource.state === "active" &&
     job.provider !== "feed" &&
     effectiveCheckpoint !== null &&
-    job.pages_committed + 1 < job.max_pages &&
+    (job.pages_committed + 1 < job.max_pages ||
+      (scheduled && job.provider === "kaix" && job.request_json.threadPlan && job.request_json.allThreads === true &&
+        typeof effectiveCheckpoint === "object" && !Array.isArray(effectiveCheckpoint) && effectiveCheckpoint.phase === "hydrate_comments")) &&
     (scheduled
       ? Boolean(finishingSource.schedule.enabled)
       : job.purpose === "collect" && (effectiveContinueAfterLimit || !reachedTargetLimit));

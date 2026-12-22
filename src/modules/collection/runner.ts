@@ -259,6 +259,7 @@ export async function fetchProviderPage(
         to: job.to_at.toISOString(),
         limit: job.page_size,
         maxPages: job.max_pages,
+        allThreads: job.purpose === "scheduled" && !!job.request_json.threadPlan && job.request_json.allThreads === true,
         checkpoint,
         deferDataset: providerUsesDeferredDataset(job.provider, providers),
         singleRun: job.provider === "kaix" && (job.max_pages === 1 || (job.purpose !== "collect" && !job.request_json.threadPlan)),

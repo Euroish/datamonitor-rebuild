@@ -122,8 +122,9 @@ export class KaixContentConnector implements ContentProvider {
     request.signal?.throwIfAborted();
     const meta = kaixTargetMeta(target);
     const pinnedSort = meta.pinnedSort || request.pinnedSort;
-    const { stage, priorAccepted, passes, activePass, batchIds, maxItems, comments, commentLimit, maxRows, fanoutPages, hydratePosts } =
+    const { stage, priorAccepted, passes, activePass, batchIds, maxItems, comments, commentLimit, maxRows: reservedRows, fanoutPages, hydratePosts, allThreads } =
       kaixPageScope(target.type, request.limit, { ...request, ...meta, pinnedSort }, request.checkpoint);
+    const maxRows = allThreads ? Number.MAX_SAFE_INTEGER : reservedRows;
     const threadIds = new Set(target.type === "post" ? [`t3_${target.postId}`] : batchIds);
     const fanoutSub = stage?.phase === "fanout" ? stage.subreddits[stage.subIndex] : undefined;
     const community = fanoutSub ?? (target.type === "community" ? target.community : undefined);
@@ -139,10 +140,10 @@ export class KaixContentConnector implements ContentProvider {
       depth: "detailed",
       includeNsfw: true,
       includeComments: comments,
-      maxCommentsPerPost: commentLimit,
+      maxCommentsPerPost: allThreads ? 0 : commentLimit,
       ...(threadIds.size
         ? { mode: "post", postUrls: [...threadIds], commentSort: request.commentSort ?? "top" }
-        : { sort: effectiveSort, time: effectiveTime, maxItems }),
+        : { sort: effectiveSort, time: effectiveTime, maxItems: allThreads ? 0 : maxItems }),
     };
     if (!threadIds.size && target.type === "search")
       Object.assign(input, { mode: "search", keyword: target.query, ...(fanoutSub ? { subreddit: fanoutSub } : {}) });
@@ -260,7 +261,7 @@ export class KaixContentConnector implements ContentProvider {
         if (seen.has(item.externalId)) { duplicatesSkipped++; continue; }
         seen.add(item.externalId);
         const accepted = acceptedByThread.get(root) ?? 0;
-        if (accepted >= commentLimit) { overflowCount++; continue; }
+        if (!allThreads && accepted >= commentLimit) { overflowCount++; continue; }
         acceptedByThread.set(root, accepted + 1);
         if (item.availability === "available" && item.text?.trim()) coveredThreads.add(root);
         items.push(item);
@@ -281,7 +282,7 @@ export class KaixContentConnector implements ContentProvider {
           duplicatesSkipped++;
           continue;
         }
-        if (acceptedCount >= request.limit) {
+        if (!allThreads && acceptedCount >= request.limit) {
           overflowCount++;
           continue;
         }
@@ -342,7 +343,7 @@ export class KaixContentConnector implements ContentProvider {
     };
     const diagnostics: CollectedPageDiagnostics = {
       rawScanned: data.length,
-      runTarget: batchIds.length ? batchIds.length * commentLimit : maxItems,
+      runTarget: allThreads ? 0 : batchIds.length ? batchIds.length * commentLimit : maxItems,
       parsedValid,
       inWindowMatched: items.length,
       ...(batchIds.length ? { commentSample: {

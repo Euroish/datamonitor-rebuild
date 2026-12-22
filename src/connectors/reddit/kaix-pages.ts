@@ -152,11 +152,13 @@ function parseCheckpoint(
 
 /** Resolve the same bounded paid input for both dispatch reservation and dataset reading. */
 export function kaixPageScope(targetType: string, limit: number, request: CollectionOptions & {
+  allThreads?: boolean;
   singleRun?: boolean;
   maxPages?: number;
 }, checkpoint: unknown) {
   const budget = kaixCollectionBudget(targetType, limit, request);
-  const hydratePosts = request.singleRun ? 0 : budget.hydratePosts;
+  const allThreads = targetType === "community" && request.allThreads === true && request.includeComments && !request.singleRun;
+  const hydratePosts = allThreads ? Number.MAX_SAFE_INTEGER : request.singleRun ? 0 : budget.hydratePosts;
   // Older admissions reserved one listing and at most five search supplements. Never
   // spend their comment runs on new rankings or change the size of a paid listing.
   const legacyFanout = targetType === "search" && limit > KAIX_FANOUT_PAGE_SIZE ? 5 : 0;
@@ -164,7 +166,7 @@ export function kaixPageScope(targetType: string, limit: number, request: Collec
     request.maxPages === 1 + legacyFanout + Math.ceil(hydratePosts / KAIX_COMMENT_BATCH_SIZE);
   const fanoutPages = request.singleRun ? 0 : legacyFlat ? legacyFanout : budget.fanoutPages;
   const passes = buildKaixSweepPasses(targetType, limit,
-    request.singleRun || legacyFlat ? { ...request, pinnedSort: true } : request);
+    request.singleRun || legacyFlat || allThreads ? { ...request, pinnedSort: true } : request);
   const stage = parseCheckpoint(checkpoint, passes.length, fanoutPages, hydratePosts, limit, legacyFlat);
   const thread = targetType === "post";
   const batchIds = stage?.phase === "hydrate_comments" ? stage.postIds.slice(0, KAIX_COMMENT_BATCH_SIZE) : [];
@@ -178,5 +180,5 @@ export function kaixPageScope(targetType: string, limit: number, request: Collec
     throw new ContentProviderError("Kaix comments per post must be 1–500", false);
   }
   const maxRows = (thread ? 1 : batchIds.length || maxItems) * (comments ? 1 + commentLimit : 1);
-  return { stage, priorAccepted, passes, activePass, batchIds, maxItems, comments, commentLimit, maxRows, fanoutPages, hydratePosts };
+  return { stage, priorAccepted, passes, activePass, batchIds, maxItems, comments, commentLimit, maxRows, fanoutPages, hydratePosts, allThreads };
 }

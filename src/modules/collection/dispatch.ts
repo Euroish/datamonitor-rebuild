@@ -248,6 +248,7 @@ async function admitJobDispatch(
   const stagedKaix = job.provider === "kaix" && !refresh && !hydrate && (job.purpose === "collect" || threadPlan) && job.max_pages > 1;
   const stage = stagedKaix ? kaixPageScope(source.target.type, job.page_size, {
     ...job.request_json,
+    allThreads: !!threadPlan && job.request_json.allThreads === true,
     from: job.from_at.toISOString(),
     to: job.to_at.toISOString(),
     ...kaixTargetMeta(source.target),
@@ -377,7 +378,8 @@ async function admitJobDispatch(
             WHERE m.id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'`,
             [autoMonitorId])).rows[0]
         : undefined;
-    if (threadPlan && (!monitorPurchase || !threadMonitorKeys.includes(threadPlan) ||
+    if (threadPlan && (!monitorPurchase || !threadMonitorKeys.includes(threadPlan) || !uncappedMonitorKeys.includes(threadPlan) ||
+        currentSource.fetch_policy?.maxItems != null ||
         !(await client.query("SELECT FROM source_global_budget WHERE id='default' AND auto_hydration_enabled")).rowCount)) {
       await client.query(`UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,
         lease_until=NULL,error='Community thread plan changed or disabled' WHERE id=$1 AND lease_token=$2`, [job.id,token]);

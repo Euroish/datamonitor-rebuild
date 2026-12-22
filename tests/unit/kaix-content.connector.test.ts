@@ -95,6 +95,26 @@ const post = (id: string, overrides: Partial<typeof root> & { score?: number; nu
   ({ ...root, id, fullName: `t3_${id}`, score: 10, numComments: 0, ...overrides });
 const bounds = { from: "2026-08-18T12:00:00.000Z", to: now };
 
+test("unlimited community scans resume the same dataset beyond 500 and retain every matching thread", async () => {
+  const request = { ...bounds, source: sourceFixture({ target: { type: "community", community: "fixture" } }),
+    limit: 50, maxPages: 2, includeComments: true, allThreads: true };
+  const posts = Array.from({ length: 501 }, (_, i) => post("root" + i, { numComments: 120 }));
+  const f = fixture([receipt("SUCCEEDED"), posts.slice(0, 500), posts.slice(500)]);
+  const first = await f.connector.collectPage({ ...request, checkpoint: null, execution: f.execution() });
+  assert.equal(f.requests[0].input?.maxItems, 0);
+  assert.equal(first.items.length, 500);
+  const last = await f.connector.collectPage({ ...request, checkpoint: null,
+    execution: { ...f.execution(), state: first.runChunk!.state } });
+  assert.equal(f.requests[2].url.searchParams.get("offset"), "500");
+  assert.equal((last.nextCheckpoint as {postIds:string[]}).postIds.length, 501);
+  const replies = Array.from({length: 120}, (_,i) => ({...comment, id:"reply"+i, fullName:"t1_reply"+i}));
+  const h = fixture([receipt("SUCCEEDED"), [root, ...replies]]);
+  const hydrated = await h.connector.collectPage({ ...request, execution: h.execution(),
+    checkpoint: { phase:"hydrate_comments", postIds:["t3_root123"], missingComments:false } });
+  assert.equal(h.requests[0].input?.maxCommentsPerPost, 0);
+  assert.equal(hydrated.items.length, 120);
+});
+
 test("Kaix forwards the reserved USD charge on start only", async () => {
   const f = fixture([receipt("SUCCEEDED"), [root]]);
   await f.connector.collectPage({ ...bounds, source: sourceFixture(), limit: 5, checkpoint: null,

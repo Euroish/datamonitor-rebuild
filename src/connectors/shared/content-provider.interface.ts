@@ -114,6 +114,8 @@ export interface CollectContentPageRequest {
   deferDataset?: boolean;
   /** Preserve the input of jobs admitted as single runs, including already-paid runs. */
   singleRun?: boolean;
+  /** Operator-approved scheduled community scan, drained until the dataset ends. */
+  allThreads?: boolean;
   /** A per-job sort override, including explicit new, pins the Reddit ranking. */
   pinnedSort?: boolean;
   includeComments?: boolean;

@@ -3,7 +3,6 @@ import type { Pool } from "pg";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { notifyChannel } from "../../platform/pg-notify";
 import { uncappedMonitorKeys } from "./purchase-budget";
-import { KAIX_COMMENT_BATCH_SIZE } from "../../../packages/contracts/src/collection-budget";
 
 // A budget override alone never opts a monitor into collecting threads.
 export const threadMonitorKeys = (process.env.SOURCE_REDDIT_THREAD_MONITORS ?? "").split(",").filter(Boolean);
@@ -74,7 +73,7 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
       FROM provider_costs
     ), due AS MATERIALIZED (
       SELECT cs.id,cs.primary_provider,cs.schedule,cs.next_due_at,cs.target,threads.plan,
-        CASE WHEN threads.plan IS NULL THEN page.size ELSE LEAST(500,(cs.fetch_policy->>'maxItems')::int) END AS page_size,
+        page.size AS page_size,
         CASE WHEN threads.plan IS NOT NULL THEN
           CASE WHEN EXISTS (SELECT 1 FROM source_collection_job prior WHERE prior.collection_source_id=cs.id
             AND prior.status='succeeded' AND prior.request_json->>'threadPlan'=threads.plan)
@@ -99,7 +98,8 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
         WHERE ms.collection_source_id=cs.id AND cs.primary_provider='kaix' AND cs.target->>'type'='community'
           AND cs.content_kind='post' AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL
           AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
-          AND concat(m.id,'@',m.revision)=ANY($5::text[])
+          AND concat(m.id,'@',m.revision)=ANY($5::text[]) AND concat(m.id,'@',m.revision)=ANY($4::text[])
+          AND NOT cs.fetch_policy ? 'maxItems'
           AND COALESCE(CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END,now())<=now()
           AND EXISTS (SELECT FROM source_global_budget WHERE id='default' AND auto_hydration_enabled)
         ORDER BY m.id LIMIT 1
@@ -123,12 +123,11 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
         page_size,max_pages,next_run_at,created_at,request_json)
       SELECT gen_random_uuid(),id,'queued','scheduled','radar',primary_provider,
         LEAST(from_at,to_at - interval '1 second'),to_at,page_size,
-        CASE WHEN plan IS NULL THEN COALESCE((schedule->>'maxPages')::int,5)
-          ELSE 2+(page_size-1)/${KAIX_COMMENT_BATCH_SIZE} END,
+        CASE WHEN plan IS NULL THEN COALESCE((schedule->>'maxPages')::int,5) ELSE 2 END,
         now()+CASE WHEN primary_provider='twitterapis' THEN random()*interval '5 seconds' ELSE interval '0' END,now(),
         jsonb_build_object('scheduledFor',next_due_at) ||
           CASE WHEN plan IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('threadPlan',plan,
-            'includeComments',true,'maxCommentPosts',page_size,'maxCommentsPerPost',100) END ||
+            'includeComments',true,'allThreads',true) END ||
           CASE WHEN target->>'type'='search' AND NULLIF(btrim(target->>'query'), '') IS NOT NULL
             THEN jsonb_build_object('researchKeyword', btrim(target->>'query'))
             WHEN target->>'type'='community' AND NOT target ? 'query' AND NULLIF(btrim(target->>'community'), '') IS NOT NULL

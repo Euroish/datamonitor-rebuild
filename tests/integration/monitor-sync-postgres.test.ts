@@ -173,7 +173,8 @@ test('thread plan collects posts and replies on one clock, with a receipt for ea
   const initial=await db.create(source.id);
   const monitor=await authorizeMonitorSchedule(db.pool,db.actor,db.providers,initial.id,{revision:initial.revision,maximumUsd:'5'});
   threadMonitorKeys.push(`${monitor.id}@${monitor.revision}`);
-  t.after(()=>{threadMonitorKeys.pop();});
+  uncappedMonitorKeys.push(`${monitor.id}@${monitor.revision}`);
+  t.after(()=>{threadMonitorKeys.pop();uncappedMonitorKeys.pop();});
   await db.due(monitor.id);
   assert.equal((await scheduleDueSourcesOnce(db.pool,db.providers,[])).enqueuedCount,1);
   await db.drain();
