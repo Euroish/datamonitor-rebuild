@@ -81,7 +81,7 @@ async function main() {
         const remote = await fetchApifyRunViaRelay(relayOrigin, runId);
         if (!remote || !TERMINAL_APIFY_STATUSES.has(remote.status) || remote.usageTotalUsd === undefined) continue;
         const reservedUsd = Number(row.reserved);
-        const actualUsd = Math.min(reservedUsd, Math.max(0, Number(remote.usageTotalUsd.toFixed(6))));
+        const actualUsd = Number(remote.usageTotalUsd.toFixed(6));
         apifySettlements.push({ dispatchId: row.dispatch_id, runId, actualUsd, reservedUsd });
       }
     }
@@ -128,7 +128,8 @@ async function main() {
       );
 
       const xZeroIds = xUnsettled.filter((r) => r.is_gateway_err && r.is_failed_dispatch).map((r) => r.dispatch_id);
-      const xChargedIds = xUnsettled.filter((r) => !(r.is_gateway_err && r.is_failed_dispatch)).map((r) => r.dispatch_id);
+      // A timeout without an HTTP receipt is neither a confirmed rejection nor a successful page.
+      const xChargedIds = xUnsettled.filter((r) => r.status === "succeeded" && r.request_count === 1 && r.pages_committed === 1).map((r) => r.dispatch_id);
 
       if (apply && xZeroIds.length) {
         await client.query(

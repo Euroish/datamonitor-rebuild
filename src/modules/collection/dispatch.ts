@@ -1,4 +1,5 @@
 import { automaticProviders } from "./worker-capabilities";
+import { createApifyRelayProbe } from "../../connectors/apify/apify-fetch";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
@@ -20,8 +21,8 @@ import {
   listApifyProviderNames,
   listBudgetedSocialProviders,
 } from "./provider-registry";
-import { purchaseAdmission, recordPurchase } from "./purchase-budget";
-import { scheduleDueSourcesOnce } from "./schedule";
+import { purchaseAdmission, recordPurchase, uncappedMonitor, uncappedMonitorKeys } from "./purchase-budget";
+import { delayedScanEnd, scheduleDueSourcesOnce } from "./schedule";
 import { type BatchCommittedHook } from "./batches";
 import { alignMonitorDue } from "./managed";
 import { lockSource } from "./sql";
@@ -227,7 +228,7 @@ async function claimNextJob(
 
 async function admitJobDispatch(
   pool: Pool,
-  job: QueryResultRow & {
+  job: QueryResultRow & Parameters<typeof delayedScanEnd>[0] & {
     requested_by_user_id: string | null;
     requested_by_client_kind: string | null;
     purchase_batch_id: string | null;
@@ -356,19 +357,20 @@ async function admitJobDispatch(
     const autoMonitorId = hydrate && typeof job.request_json?.autoMonitorId === "string" ? job.request_json.autoMonitorId : undefined;
     const continuation = job.provider_state?.monitorIds as string[] | undefined;
     const monitorPurchase = job.purpose === 'scheduled' && apifyJob
-      ? (await client.query<{ id: string; schedule_purchase_batch_id: string }>(`SELECT m.id,m.schedule_purchase_batch_id
+      ? (await client.query<{ id: string; revision: number; schedule_purchase_batch_id: string }>(`SELECT m.id,m.revision,m.schedule_purchase_batch_id
           FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id JOIN app_user u ON u.id=m.owner_user_id
           WHERE ms.collection_source_id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'
             AND ms.authorization_scope=jsonb_build_object('target',$3::jsonb,'provider',$4::text)
             AND (($2::uuid IS NOT NULL AND $5::boolean) OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END IS NULL
               OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END<=now())
             AND ($2::uuid IS NULL OR m.schedule_purchase_batch_id=$2)
-          ORDER BY EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
+          ORDER BY concat(m.id,'@',m.revision)=ANY($7::text[]) DESC,
+            EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
             WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=$4 AND pb.limit_usd>=bp.fixed_upper+bp.resource_upper*$6::int+
               COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id),0)) DESC,
-            m.last_dispatched_at NULLS FIRST,m.id LIMIT 1`, [source.id, batchId, currentSource.target, currentSource.primary_provider, Boolean(job.provider_state.monitorAuthorized || continuation),resources])).rows[0]
+            m.last_dispatched_at NULLS FIRST,m.id LIMIT 1`, [source.id, batchId, currentSource.target, currentSource.primary_provider, Boolean(job.provider_state.monitorAuthorized || continuation),resources,uncappedMonitorKeys])).rows[0]
       : autoMonitorId && apifyJob
-        ? (await client.query<{ id: string; schedule_purchase_batch_id: string }>(`SELECT m.id,m.schedule_purchase_batch_id
+        ? (await client.query<{ id: string; revision: number; schedule_purchase_batch_id: string }>(`SELECT m.id,m.revision,m.schedule_purchase_batch_id
             FROM intel_monitor m JOIN app_user u ON u.id=m.owner_user_id
             WHERE m.id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'`,
             [autoMonitorId])).rows[0]
@@ -386,7 +388,14 @@ async function admitJobDispatch(
       }
       batchId = buyer.sessionId;
     }
-    const {quote,blocker}=await purchaseAdmission(client,job.provider,resources,{lock:true,sourceId:source.id,jobId:job.id,batchId,providers});
+    const uncappedSchedule = monitorPurchase ? uncappedMonitor(monitorPurchase.id, monitorPurchase.revision)
+      : job.purpose === "scheduled" && job.provider === "twitterapis" && uncappedMonitorKeys.length > 0 &&
+        (await client.query(`SELECT bool_and(concat(m.id,'@',m.revision)=ANY($2::text[])) AS allowed
+          FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id
+          WHERE ms.collection_source_id=$1 AND m.enabled AND m.automatic_authorized
+            AND ms.authorization_scope=jsonb_build_object('target',$3::jsonb,'provider','twitterapis')`,
+        [source.id,uncappedMonitorKeys,currentSource.target])).rows[0].allowed === true;
+    const {quote,blocker}=await purchaseAdmission(client,job.provider,resources,{lock:true,sourceId:source.id,jobId:job.id,batchId,providers,uncappedSchedule});
     if(blocker){
       await client.query("UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,lease_until=NULL,error=$3 WHERE id=$1 AND lease_token=$2",[job.id,token,blocker]);
       return false;
@@ -432,15 +441,18 @@ async function admitJobDispatch(
     const completedRuns = Array.isArray(job.provider_state?.completedRuns) ? job.provider_state.completedRuns : [];
     const dispatchId=quote?randomUUID():undefined;
     if(quote&&dispatchId)await recordPurchase(client,dispatchId,job.id,job.provider,quote);
+    const scanEnd = delayedScanEnd(job, currentSource.schedule.maxCatchupHours, Date.now());
     const startingState = { phase: "starting", ...(dispatchId ? { dispatchId } : {}),
-      ...(apifyJob && quote?.unit === "USD" ? { maxTotalChargeUsd: quote.actorChargeMaximum ?? quote.maximum } : {}),
+      ...(uncappedSchedule ? { uncappedSchedule: true } : {}),
+      ...(apifyJob && !uncappedSchedule && quote?.unit === "USD" ? { maxTotalChargeUsd: quote.actorChargeMaximum ?? quote.maximum } : {}),
       ...(monitorIds?.length && !apifyJob && job.max_pages > 1 ? { monitorIds } : {}),
       ...(monitorAuthorized ? { monitorAuthorized } : {}), ...(completedRuns.length ? { completedRuns } : {}) };
     const updated = await client.query(
       `UPDATE source_collection_job SET provider_state=$4,error=NULL,failure_kind=NULL,purchase_batch_id=$5,
+        to_at=COALESCE($6::timestamptz,to_at),
         request_count=request_count+1,page_request_attempts=page_request_attempts+1,lease_until=NOW()+make_interval(secs=>$3)
        WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp() RETURNING id`,
-      [job.id, token, jobLeaseSeconds, startingState, batchId],
+      [job.id, token, jobLeaseSeconds, startingState, batchId, scanEnd],
     );
     if (!updated.rowCount) fail(409, "Collection lease lost");
     await client.query(
@@ -452,11 +464,12 @@ async function admitJobDispatch(
     );
     await client.query("UPDATE source_provider_budget SET last_request_at=clock_timestamp() WHERE provider=$1", [job.provider]);
     await recordUserExecutedRequest(client, job.id, job.provider);
-    return startingState;
+    return { startingState, scanEnd };
   });
 }
 
 export type WorkerHooks = {
+  probeApify?: () => Promise<string | null>;
   automaticCollectionEnabled?: boolean;
   automaticSourceIds?: readonly string[];
   scheduledKaixKey?: string;
@@ -530,10 +543,26 @@ export async function workOnce(
     assertProviderReadyForJob(job, provider, providers);
     const phase = job.provider_state.phase;
     if (!job.provider_state.runId && (!phase || (phase === "starting" && provider.capability.automaticRequestReplay !== false))) {
-      const startingState = await retryLockConflict(() => admitJobDispatch(pool,
+      // Probe outside the admission transaction, before reserving budget or
+      // advancing the monitor clock. Known runs always resume without a probe.
+      if (!phase && hooks.probeApify && isApifyProvider(job.provider, providers) &&
+          (job.purpose === "scheduled" || job.request_json.autoMonitorId)) {
+        const error = await hooks.probeApify();
+        if (error) {
+          await pool.query(`UPDATE source_collection_job SET status='queued',error=$3,
+            next_run_at=clock_timestamp()+interval '1 minute',lease_token=NULL,lease_until=NULL,
+            attempts=GREATEST(0,attempts-1)
+            WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp()`,
+          [job.id,token,error]);
+          return true;
+        }
+        execution.throwIfAborted();
+      }
+      const admission = await retryLockConflict(() => admitJobDispatch(pool,
         job as Parameters<typeof admitJobDispatch>[1], source, provider, token, hooks, providers));
-      if (!startingState) return true;
-      job.provider_state = startingState;
+      if (!admission) return true;
+      job.provider_state = admission.startingState;
+      if (admission.scanEnd) job.to_at = admission.scanEnd;
       job.page_request_attempts++;
     }
     execution.throwIfAborted();
@@ -602,7 +631,7 @@ async function computeIdleWaitMs(pool: Pool): Promise<number> {
 export function startWorker(pool: Pool, providers: ContentProvider[], onError?: (error: unknown) => void, hooks: WorkerHooks = {}) {
   const controller = new AbortController();
   const executor = hooks.cpuExecutor ?? createCpuExecutor();
-  const workerHooks = { automaticCollectionEnabled:false, ...hooks, onLeaseError: onError, cpuExecutor: executor };
+  const workerHooks = { automaticCollectionEnabled:false, probeApify:createApifyRelayProbe(process.env), ...hooks, onLeaseError: onError, cpuExecutor: executor };
   const startedAt = new Date();
   const hostCooldown = new Map<string, number>();
   const concurrency = Math.min(12, Math.max(1, Number(process.env.WORKER_CONCURRENCY ?? 3) || 3));

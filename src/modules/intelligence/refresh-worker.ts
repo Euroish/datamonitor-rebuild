@@ -1,4 +1,5 @@
 import { withHeavyRead } from '../../platform/heavy-sql';
+import { uncappedMonitorKeys } from '../collection/index';
 import type { Pool } from "pg";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { createPgNotifier } from "../../platform/pg-notify";
@@ -19,10 +20,10 @@ async function pendingHydrationSources(pool: Pool, excluded: readonly string[]):
          OR (m.automatic_authorized AND EXISTS (
            SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
            WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=cs.primary_provider
-             AND COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id), 0) + bp.fixed_upper <= pb.limit_usd
+             AND (concat(m.id,'@',m.revision)=ANY($3::text[]) OR COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id), 0) + bp.fixed_upper <= pb.limit_usd)
          )))
        AND NOT (cs.id=ANY($2::uuid[]))
-     ORDER BY cs.id LIMIT $1`, [batchSize, excluded],
+     ORDER BY cs.id LIMIT $1`, [batchSize, excluded, uncappedMonitorKeys],
   );
   return rows.map((row) => row.id);
 }

@@ -23,6 +23,7 @@ import { SwrCache } from "../../shared/swr-cache";
 import type { WatchlistCounts } from "./watchlist";
 import {
   automaticRestriction,
+  uncappedMonitor,
   readAutomaticCollectionPolicy,
   contentVisibility,
   cancelUnstartedMonitorHydrations,
@@ -424,7 +425,7 @@ export async function previewMonitorPlan(
   const config = newMonitorConfig(input);
   const dailyItemBudget = isStaffBrowser(actor) ? null : input.dailyItemBudget ?? null;
   const enabled = input.enabled ?? true;
-  const existingMonitor=config.sourceId?(await pool.query<{id:string;schedule_purchase_batch_id:string|null}>(`SELECT id,schedule_purchase_batch_id FROM intel_monitor
+  const existingMonitor=config.sourceId?(await pool.query<{id:string;revision:number;schedule_purchase_batch_id:string|null}>(`SELECT id,revision,schedule_purchase_batch_id FROM intel_monitor
     WHERE owner_user_id=$1 AND config->>'sourceId'=$2`,[actor.userId,config.sourceId])).rows[0]:undefined;
   const scheduleIntervalHours = await assertMonitorSchedulePolicy(pool, actor, {
     platforms: config.platforms, intervalHours: input.scheduleIntervalHours, enabled, enabling: enabled, preview: true, sourceId:config.sourceId, excludeMonitorId:existingMonitor?.id,
@@ -489,7 +490,8 @@ export async function previewMonitorPlan(
   }
   for (const name of new Set(sources.map(s => s.provider))) {
     const group = sources.filter(s => s.provider === name);
-    const purchase = await purchaseAdmission(pool, name, group.reduce((n,s) => n+s.scheduled.systemResources,0), { starts: group.length, providers, batchId:name==='kaix'?existingMonitor?.schedule_purchase_batch_id:null });
+    const purchase = await purchaseAdmission(pool, name, group.reduce((n,s) => n+s.scheduled.systemResources,0), { starts: group.length, providers,
+      uncappedSchedule:existingMonitor && uncappedMonitor(existingMonitor.id,existingMonitor.revision), batchId:name==='kaix'?existingMonitor?.schedule_purchase_batch_id:null });
     if (purchase.blocker) {
       blockers.push(purchase.blocker);
       for (const source of group) source.scheduled.providerReady = false;
@@ -742,6 +744,7 @@ export async function estimateMonitorRun(
     readMonitorResourcesUsedToday(pool, id),
   ]);
   return estimateMonitorCollection(pool, {
+    monitorId: id,
     sources: await listSourcesByIds(pool, sourceIds),
     providers,
     dailyItemBudget: monitor.dailyItemBudget,

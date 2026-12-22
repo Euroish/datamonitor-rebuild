@@ -2,6 +2,21 @@ import { automaticProviders } from "./worker-capabilities";
 import type { Pool } from "pg";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { notifyChannel } from "../../platform/pg-notify";
+import { uncappedMonitorKeys } from "./purchase-budget";
+
+// A scheduled radar scan may spend hours in the queue. Extend only an
+// unstarted scan, retaining its lower bound and the configured catch-up cap.
+// Never change a query associated with an upstream request or cursor.
+export function delayedScanEnd(job: {
+  purpose: string; operation: string; provider: string; request_count: number; pages_committed: number;
+  checkpoint: unknown; from_at: Date; to_at: Date;
+}, maxCatchupHours: number | undefined, now: number) {
+  if (job.purpose !== "scheduled" || job.operation !== "radar" ||
+      !["kaix", "twitterapis"].includes(job.provider) || job.request_count !== 0 ||
+      job.pages_committed !== 0 || job.checkpoint != null || now - job.to_at.getTime() < 300_000) return null;
+  const end = Math.min(now, job.from_at.getTime() + (maxCatchupHours ?? 48) * 3_600_000);
+  return end > job.to_at.getTime() ? new Date(end) : null;
+}
 
 // An allowlisted source may have a separate purchase authority, but that
 // never makes a bound monitor due ahead of its own clock.
@@ -16,9 +31,9 @@ const scheduleGate = `AND ((($2::uuid[] IS NULL OR (cs.id=ANY($2) AND cs.primary
                 OR NOT COALESCE((SELECT bp.batch_only FROM source_billing_price bp WHERE bp.provider=cs.primary_provider),false)
                 OR EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
                   WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=cs.primary_provider
-                    AND COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id),0)+bp.fixed_upper+
+                    AND (concat(m.id,'@',m.revision)=ANY($4::text[]) OR COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id),0)+bp.fixed_upper+
                       bp.resource_upper*(1+LEAST(COALESCE((cs.schedule->>'pageSize')::int,25),
-                        COALESCE((cs.fetch_policy->>'maxItems')::int,100),pc.cap))<=pb.limit_usd)
+                        COALESCE((cs.fetch_policy->>'maxItems')::int,100),pc.cap))<=pb.limit_usd))
                 OR NOT EXISTS (SELECT 1 FROM source_collection_job prev
                   WHERE prev.collection_source_id=cs.id AND prev.purpose='scheduled' AND prev.status='cancelled'
                     AND prev.created_at>=m.updated_at))))`;
@@ -99,7 +114,7 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
     UPDATE collection_source cs SET next_due_at=now() + make_interval(secs =>
       COALESCE((schedule->>'intervalSeconds')::int,(schedule->>'cadenceSeconds')::int,3600))
     FROM enqueued WHERE cs.id=enqueued.collection_source_id`,
-    [limits, sourceIds ?? null, automaticProviders],
+    [limits, sourceIds ?? null, automaticProviders, uncappedMonitorKeys],
   );
   const enqueuedCount = result.rowCount ?? 0;
   if (enqueuedCount > 0) await notifyChannel(pool, "collection_jobs_ready");

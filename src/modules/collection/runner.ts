@@ -150,10 +150,13 @@ export async function handleJobError(
           ...(state.monitorAuthorized === true ? { monitorAuthorized: true } : {}),
           ...(state.monitorIds ? {monitorIds:state.monitorIds} : {}),
           ...(job.provider === "twitterapis" && plan.retryRejectedCapacity ? {providerCooldown:true} : {}) };
+    const retryReason = error instanceof ContentProviderError && error.httpStatus
+      ? `${job.provider} HTTP ${error.httpStatus}, retry after ${retryAfter}s`
+      : plan.retryRead ? "Retrying existing provider run" : "Waiting to retry provider request";
     await client.query(
-      `UPDATE source_collection_job SET status='retrying',failure_kind='transient',provider_state=$4,next_run_at=clock_timestamp()+make_interval(secs => $3),
+      `UPDATE source_collection_job SET status='retrying',failure_kind='transient',provider_state=$4,error=$6,next_run_at=clock_timestamp()+make_interval(secs => $3),
         lease_token=NULL,lease_until=NULL,request_duration_ms=request_duration_ms+$5 WHERE id=$1 AND lease_token=$2`,
-      [job.id, token, retryAfter, retryState, elapsedMs],
+      [job.id, token, retryAfter, retryState, elapsedMs, retryReason],
     );
     return;
   }

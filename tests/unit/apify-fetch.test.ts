@@ -2,7 +2,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { createApifyFetch } from "../../src/connectors/apify/apify-fetch";
+import { createApifyFetch, createApifyRelayProbe } from "../../src/connectors/apify/apify-fetch";
+
+test("automated Apify checks share a read-only relay probe and fail closed", async () => {
+  assert.equal(createApifyRelayProbe({}), undefined);
+  for (const status of [200, 401, 502, 0]) {
+    const calls: string[] = [];
+    const probe = createApifyRelayProbe({ APIFY_RELAY_ORIGIN: "http://relay:8080" }, async (url, init) => {
+      calls.push(`${init?.method} ${url}`);
+      if (!status) throw new Error("network error with sensitive details");
+      return new Response("{}", { status });
+    })!;
+    const expected = status === 200 ? null : status ? `Apify relay preflight HTTP ${status}` : "Apify relay preflight unreachable";
+    assert.deepEqual(await Promise.all([probe(), probe()]), [expected, expected]);
+    assert.equal(await probe(), expected);
+    assert.deepEqual(calls, ["GET http://relay:8080/v2/users/me"]);
+  }
+});
 
 test("Apify relay drops caller credentials and preserves the operation", async () => {
   const fetchPage: typeof fetch = async (target, options) => {

@@ -5,6 +5,8 @@ import { parseRetryAfterSeconds, buildXTimeSlices, twitterApis, validateXCompile
 import { ContentProviderError } from "../../src/connectors/shared/content-provider.interface";
 import { assertProviderReadyForJob, classifyJobFailure, retryDelaySeconds } from "../../src/modules/collection/runner";
 import { computePlanCoverageGuidance } from "../../src/modules/collection/config";
+import { delayedScanEnd } from "../../src/modules/collection/schedule";
+import { uncappedMonitor } from "../../src/modules/collection/purchase-budget";
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import type { CollectionSource, JsonValue } from "../../packages/contracts/src/source-content";
 
@@ -386,6 +388,27 @@ test("Kaix maps the requested window to Reddit buckets unless time or sort is ex
     assert.equal(supplemental.subreddit, "videos");
     assert.equal(supplemental.sort, sort);
     assert.equal(supplemental.time, "timeRange" in hints ? time : "year");
+  }
+});
+
+test("scheduled spend overrides match only the operator-selected monitor revision", () => {
+  const id = randomUUID(), keys = [`${id}@3`];
+  assert.ok(uncappedMonitor(id, 3, keys));
+  assert.equal(uncappedMonitor(id, 4, keys), false);
+  assert.equal(uncappedMonitor(randomUUID(), 3, keys), false);
+  assert.equal(uncappedMonitor(id, 3, []), false);
+});
+
+test("delayed radar scans extend the original window only before the first request", () => {
+  const job = { purpose:"scheduled", operation:"radar", provider:"kaix", request_count:0,
+    pages_committed:0, checkpoint:null, from_at:new Date(0), to_at:new Date(3_600_000) };
+  const at = 12 * 3_600_000;
+  assert.equal(delayedScanEnd(job, undefined, at)?.getTime(), at);
+  assert.equal(delayedScanEnd(job, 6, at)?.getTime(), 6 * 3_600_000);
+  assert.equal(delayedScanEnd(job, undefined, 5 * 86_400_000)?.getTime(), 48 * 3_600_000);
+  for (const patch of [{purpose:"collect"}, {request_count:1}, {operation:"hydrate"},
+    {provider:"feed"}, {provider:"twitterapis",checkpoint:{cursor:"next"}}, {pages_committed:1}]) {
+    assert.equal(delayedScanEnd({...job,...patch}, undefined, at), null);
   }
 });
 

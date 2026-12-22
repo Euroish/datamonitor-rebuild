@@ -5,10 +5,18 @@ import type { Actor } from '../../../packages/contracts/src/access';
 import { fail } from '../../shared/errors';
 import { audit } from './sql';
 
+// An operator override belongs to an exact, already authorized plan. Editing
+// the plan or issuing a new approval restores normal monetary ceilings.
+export const uncappedMonitorKeys = (process.env.SOURCE_UNCAPPED_MONITORS ?? "").split(",").filter(Boolean);
+export function uncappedMonitor(id: string, revision: number, keys = uncappedMonitorKeys) {
+  return keys.includes(`${id}@${revision}`);
+}
+
 export type SpendWindow = { accountRemaining: string; pendingReserved: string; unit: string; fixed: string; resource: string };
 type Quote = { account: string; unit: string; maximum: string; batchId?: string; actorChargeMaximum?: string };
 export async function purchaseAdmission(db: Pool | PoolClient, provider: string, resources: number, options: {
   starts?: number; quoteNewBatch?: boolean; lock?: boolean; sourceId?: string; jobId?: string; batchId?: string | null; providers?: readonly ContentProvider[];
+  uncappedSchedule?: boolean;
 } = {}): Promise<{ quote: Quote | null; blocker: string | null; spend?: SpendWindow }> {
   const account = providerCredentialVendor(provider, options.providers);
   if (!account) return { quote: null, blocker: options.batchId ? 'Purchase batch requires a billable provider' : null };
@@ -32,7 +40,7 @@ export async function purchaseAdmission(db: Pool | PoolClient, provider: string,
       COALESCE(sum(reserved) FILTER (WHERE actual IS NULL),0)::text AS pending
     FROM source_purchase_receipt WHERE account=$1 AND (actual IS NULL OR day=(now() AT TIME ZONE 'UTC')::date)`, [account, price.maximum, price.daily_limit]);
   const spend = { accountRemaining: budget.remaining, pendingReserved: budget.pending, unit: price.unit, fixed: price.fixed, resource: price.resource };
-  if (!budget.available) return { quote: null, spend, blocker: `Provider ${provider} account spend budget is exhausted (including unsettled reservations)` };
+  if (!budget.available && !options.uncappedSchedule) return { quote: null, spend, blocker: `Provider ${provider} account spend budget is exhausted (including unsettled reservations)` };
   const quote: Quote = { account, unit: price.unit, maximum: price.maximum };
   if (options.batchId || options.quoteNewBatch) {
     if (!isApifyProvider(provider, options.providers) || price.unit !== 'USD' || !price.actor_charge_maximum) {
@@ -46,7 +54,7 @@ export async function purchaseAdmission(db: Pool | PoolClient, provider: string,
     const { rows: [remaining] } = await db.query<{ available: boolean }>(`SELECT
       COALESCE(sum(COALESCE(actual,reserved)),0)+$2::numeric <= $3::numeric available
       FROM source_purchase_receipt WHERE purchase_batch_id=$1`, [options.batchId, price.maximum, batch.limit_usd]);
-    if (!remaining.available) return { quote: null, blocker: 'Purchase batch lifetime spend budget is exhausted (including unsettled reservations)' };
+    if (!remaining.available && !options.uncappedSchedule) return { quote: null, blocker: 'Purchase batch lifetime spend budget is exhausted (including unsettled reservations)' };
     quote.batchId = options.batchId;
     quote.actorChargeMaximum = price.actor_charge_maximum;
   }

@@ -9,6 +9,7 @@ import type { ContentProvider } from "../../connectors/shared/content-provider.i
 import { fail } from "../../shared/errors";
 import { collectionDemand, collectionRequestRestriction, ensureManagedSource, findManagedSource, bindSourceForMonitor, listSourcesByIds, getGlobalSocialBudget, getProviderDailyUsage, purchaseAdmission, automaticRestriction, readAutomaticCollectionPolicy, syncManagedMonitorSchedules, validateSource } from "../collection/index";
 import { packXAccountBatches } from "./metrics";
+import { uncappedMonitor } from "../collection/index";
 
 
 
@@ -282,6 +283,7 @@ export async function reconcileMonitorSources(client: PoolClient, affectedSource
 export async function estimateMonitorCollection(
   pool: Pool,
   input: {
+    monitorId?: string;
     sources: Array<{ id: string; primaryProvider: string; target: Static<typeof SourceInput>["target"]; platform: string;
       state: string; automaticCollectionBlocked?: boolean }>;
     providers: ContentProvider[];
@@ -293,10 +295,12 @@ export async function estimateMonitorCollection(
     maxCommentsPerPost: number;
   },
 ) {
-  const [usage, globalBudget, worker] = await Promise.all([
+  const [usage, globalBudget, worker, schedule] = await Promise.all([
     getProviderDailyUsage(pool, [...new Set(input.sources.map(s=>s.primaryProvider))]),
     getGlobalSocialBudget(pool),
     readAutomaticCollectionPolicy(pool),
+    input.monitorId ? pool.query(`SELECT id,revision,schedule_purchase_batch_id FROM intel_monitor
+      WHERE id=$1 AND enabled AND automatic_authorized`, [input.monitorId]).then(result => result.rows[0]) : undefined,
   ]);
   const resourcesToday = usage.reduce((sum, u) => sum + u.resourcesToday, 0);
   const monitorResourcesToday = Math.max(0, input.monitorUsedToday ?? 0);
@@ -314,9 +318,14 @@ export async function estimateMonitorCollection(
     if (!budget?.enabled || !budget.dailyRequests) blockers.push("Provider budget is unavailable");
     const group = input.sources.filter(s=>s.primaryProvider===source.primaryProvider).map(s=>collectionDemand(s.primaryProvider,provider,s.target.type,options));
     const purchase = await purchaseAdmission(pool, source.primaryProvider, group.reduce((n,d)=>n+d.systemResources,0), { starts: group.reduce((n,d)=>n+d.requests,0), sourceId: source.id, providers: input.providers });
-    if (purchase.blocker) blockers.push(purchase.blocker);
     if (worker && !worker.enabled_providers.includes(source.primaryProvider)) blockers.push('Collection worker has disabled this provider');
     const automaticBlockers = [...blockers];
+    if (purchase.blocker) blockers.push(purchase.blocker);
+    const automatic = schedule ? await purchaseAdmission(pool, source.primaryProvider, demand.systemResources, {
+      sourceId: source.id, providers: input.providers, uncappedSchedule: uncappedMonitor(schedule.id, schedule.revision),
+      batchId: source.primaryProvider === "kaix" ? schedule.schedule_purchase_batch_id : null,
+    }) : purchase;
+    if (automatic.blocker) automaticBlockers.push(automatic.blocker);
     const automaticIssue = automaticRestriction(worker, source.primaryProvider, source.id);
     if (automaticIssue && !automaticBlockers.includes(automaticIssue.reason)) automaticBlockers.push(automaticIssue.reason);
     return { sourceId: source.id, platform: source.platform, provider: source.primaryProvider, target: source.target,

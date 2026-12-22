@@ -91,6 +91,7 @@ export const MonitorSync = Type.Object({
   // Changes when evidence or its readable scope changes; job/analysis progress only changes cursor.
   dataVersion: Type.String(),
   enabled: Type.Boolean(),
+  uncappedSchedule: Type.Optional(Type.Boolean()),
   scheduleAuthorization: Type.Union([Type.Object({
     maximumUsd: Type.String(), remainingUsd: Type.String(), expiresAt: Type.Union([DateTime, Type.Null()]),
   }), Type.Null()]),

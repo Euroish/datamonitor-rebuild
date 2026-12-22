@@ -5,7 +5,7 @@ import type { MonitorSyncDto } from '../../../packages/contracts/src/intelligenc
 import { providerResourceReservation } from '../../../packages/contracts/src/collection-budget';
 import type { ContentProvider } from '../../connectors/shared/content-provider.interface';
 import { getUserRoleStatus } from '../access/index';
-import { getGlobalSocialBudget, socialResourcesReservedToday, loadEffectivePolicyForUser, purchaseAdmission, readAutomaticCollectionPolicy } from '../collection/index';
+import { getGlobalSocialBudget, socialResourcesReservedToday, loadEffectivePolicyForUser, purchaseAdmission, readAutomaticCollectionPolicy, uncappedMonitor } from '../collection/index';
 import { authorizedMonitorOwner } from './sql';
 
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -71,6 +71,7 @@ export async function readMonitorSync(pool:Pool,actor:Actor,id:string,providers:
     readAutomaticCollectionPolicy(pool),ownerId?getUserRoleStatus(pool,ownerId):undefined,getGlobalSocialBudget(pool),socialResourcesReservedToday(pool),
   ]);
   const m=metadata.rows[0];
+  const uncappedSchedule = m.enabled && m.automatic_authorized && uncappedMonitor(id,m.revision);
   const policy=owner?.role==='viewer'&&ownerId?await loadEffectivePolicyForUser(pool,ownerId):null;
   const blockers:MonitorSyncDto['blockers']=[];
   const add=(code:string,message:string,sourceId?:string)=>blockers.push({code,message,...(sourceId?{sourceId}:{})});
@@ -103,9 +104,12 @@ export async function readMonitorSync(pool:Pool,actor:Actor,id:string,providers:
       add('personal_quota_exhausted','Owner daily collection quota cannot admit another run',source.id);
     const run=source.last_run;
     if(run?.error) add(run.status==='queued'||run.status==='retrying'?'job_deferred':'last_run_failed',run.error,source.id);
+    else if(run?.status==='retrying') add('job_deferred','Provider request is waiting for retry',source.id);
+    else if(run?.status==='queued' && Date.parse(run.nextRunAt)<Date.now()-300_000)
+      add('job_deferred','Scheduled collection is overdue by more than five minutes',source.id);
   }
   await Promise.all([...costs].map(async([provider,cost])=>{
-    const admission=await purchaseAdmission(pool,provider,cost,{providers,batchId:['kaix','red_crawler'].includes(provider)?m.schedule_purchase_batch_id:null});
+    const admission=await purchaseAdmission(pool,provider,cost,{providers,uncappedSchedule,batchId:['kaix','red_crawler'].includes(provider)?m.schedule_purchase_batch_id:null});
     if(admission.blocker) {
       const message=admission.blocker;
       const code=message.includes('approved purchase batch')?'purchase_authorization_required'
@@ -123,7 +127,7 @@ export async function readMonitorSync(pool:Pool,actor:Actor,id:string,providers:
   }).filter(Boolean);
   const activeJobs=states.rows.reduce((sum,s)=>({queued:sum.queued+s.active.queued,running:sum.running+s.active.running,retrying:sum.retrying+s.active.retrying}),{queued:0,running:0,retrying:0});
   const dataVersion=hash([actor.userId,actor.allowedSourceIds,m.revision,m.acl_revision,m.scope_revision,states.rows.map(s=>[s.id,s.evidence_revision,s.revision])]);
-  const state={monitorId:id,dataVersion,enabled:m.enabled,scheduleAuthorization:m.authorization,
+  const state={monitorId:id,dataVersion,enabled:m.enabled,scheduleAuthorization:m.authorization,uncappedSchedule,
     lastScheduledSuccessAt:latestAt('success_at'),lastNewContentAt:latestAt('inserted_at'),lastRevisionAt:latestAt('revised_at'),
     nextDueAt:m.enabled&&m.automatic_authorized&&due.length?new Date(Math.min(...due)).toISOString():null,activeJobs,
     latestScheduled:latest?{jobId:latest.jobId,status:latest.status,finishedAt:latest.finishedAt,inserted:latest.inserted,revised:latest.revised,error:latest.error}:null,

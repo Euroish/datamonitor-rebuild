@@ -260,7 +260,7 @@ async function commitCollectedPage(
     if (typeof usageUsd === "number" && Number.isFinite(usageUsd) && usageUsd >= 0 && typeof settledRunId === "string" && settledRunId) {
       await client.query(
         `UPDATE source_purchase_receipt
-         SET actual=LEAST(reserved, ROUND($2::numeric, 6)), settlement_reference=$3
+         SET actual=ROUND($2::numeric, 6), settlement_reference=$3
          WHERE dispatch_id=$1 AND unit='USD' AND actual IS NULL`,
         [current.provider_state.dispatchId, Math.max(0, usageUsd), `apify:run:${settledRunId}:usageTotalUsd`],
       );
