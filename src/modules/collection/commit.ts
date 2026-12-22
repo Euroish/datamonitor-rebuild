@@ -1,11 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { DatabaseError, type Pool, type PoolClient, type QueryResultRow } from "pg";
 import type { CollectionStage } from "../../../packages/contracts/src/collection";
-import { xReplyHydrationBudget } from "../../../packages/contracts/src/collection-budget";
+import { pageDisposition } from "./page-disposition";
 import type { Actor } from "../../../packages/contracts/src/access";
-import type { JsonValue } from "../../../packages/contracts/src/common";
 import type { CollectedPage, ContentProvider } from "../../connectors/shared/content-provider.interface";
-import { packXConversationBatches } from "../../connectors/x/twitterapis";
 import { createCpuExecutor, CpuExecutorBusyError, type CpuExecutor } from "../../platform/cpu-executor";
 import { AppError, fail } from "../../shared/errors";
 import { notifyChannel } from "../../platform/pg-notify";
@@ -139,25 +137,49 @@ type JobAccountingSummary = {
   timeSlices?: { total: number; earlierPagesUnknown: boolean; queried: JobSliceAccounting[] };
 };
 
-function mergeJobAccounting(
-  previous: unknown,
-  delta: {
-    commentSample?: JobAccountingSummary["commentSample"];
-    rawScanned: number;
-    parsedValid: number;
-    inWindowMatched: number;
-    filteredOutOfWindow: number;
-    acceptedPrimary: number;
-    acceptedSecondary: number;
-    duplicatesSkipped: number;
-    overflowCount: number;
-    canonicalInserted: number;
-    canonicalUpdated: number;
-    timeWindowMode: string;
-    rawChunkId?: string;
-    slice?: { index: number; total: number; from: string; to: string; earlierPages: number; warning?: string };
-  },
-): JobAccountingSummary {
+type PageCounters = {
+  rawScanned: number;
+  parsedValid: number;
+  inWindowMatched: number;
+  filteredOutOfWindow: number;
+  acceptedPrimary: number;
+  acceptedSecondary: number;
+  duplicatesSkipped: number;
+  overflowCount: number;
+  canonicalInserted: number;
+  canonicalUpdated: number;
+};
+
+type PageDelta = PageCounters & {
+  commentSample?: JobAccountingSummary["commentSample"];
+  timeWindowMode: string;
+  rawChunkId?: string;
+  slice?: { index: number; total: number; from: string; to: string; earlierPages: number; warning?: string };
+};
+
+function mergeSlices(previous: JobAccountingSummary["timeSlices"], delta: PageDelta) {
+  if (!delta.slice) return previous;
+  const { index, total, from, to, earlierPages, warning } = delta.slice;
+  const queried = previous?.queried.slice() ?? [];
+  const position = queried.findIndex(entry => entry.index === index);
+  const prior = queried[position] ?? { pages: 0, rawScanned: 0, inWindowMatched: 0, acceptedPrimary: 0, duplicatesSkipped: 0 };
+  const updated: JobSliceAccounting = {
+    ...prior, index, from, to, pages: prior.pages + 1,
+    rawScanned: prior.rawScanned + delta.rawScanned,
+    inWindowMatched: prior.inWindowMatched + delta.inWindowMatched,
+    acceptedPrimary: prior.acceptedPrimary + delta.acceptedPrimary,
+    duplicatesSkipped: prior.duplicatesSkipped + delta.duplicatesSkipped,
+    ...(warning ? { warning } : {}),
+  };
+  if (position >= 0) queried[position] = updated;
+  else {
+    queried.push(updated);
+    queried.sort((a, b) => a.index - b.index);
+  }
+  return { total, earlierPagesUnknown: previous?.earlierPagesUnknown ?? earlierPages > 0, queried };
+}
+
+function mergeJobAccounting(previous: unknown, delta: PageDelta): JobAccountingSummary {
   const prevObj = previous && typeof previous === "object" && !Array.isArray(previous)
     ? (previous as Record<string, unknown>)
     : {};
@@ -167,8 +189,10 @@ function mergeJobAccounting(
   const previousSample = prevAcc.commentSample as JobAccountingSummary["commentSample"];
   const sample = delta.commentSample;
   const legacyCounts = prevAcc.acceptedPrimary !== undefined && prevAcc.accountingVersion !== 2;
-  const primaryUnknown = legacyCounts || prevAcc.acceptedPrimary === null;
-  const secondaryUnknown = legacyCounts || prevAcc.acceptedSecondary === null;
+  // Legacy rows combined primary and secondary items. Preserve unknown counts across all subsequent pages.
+  const sum = (key: keyof PageCounters) => Number(prevAcc[key] ?? 0) + delta[key];
+  const classified = (key: "acceptedPrimary" | "acceptedSecondary" | "duplicatesSkipped" | "overflowCount") =>
+    legacyCounts || prevAcc[key] === null ? null : sum(key);
   const legacyUnclassifiedAccepted = legacyCounts ? Number(prevAcc.acceptedPrimary) : prevAcc.legacyUnclassifiedAccepted;
   const legacyWorkerDuplicatesSkipped = legacyCounts ? Number(prevAcc.duplicatesSkipped ?? 0) : prevAcc.legacyWorkerDuplicatesSkipped;
   const legacyWorkerOverflowCount = legacyCounts ? Number(prevAcc.overflowCount ?? 0) : prevAcc.legacyWorkerOverflowCount;
@@ -178,48 +202,181 @@ function mergeJobAccounting(
   const rawChunkIds = delta.rawChunkId && !prevIds.includes(delta.rawChunkId)
     ? [...prevIds, delta.rawChunkId]
     : prevIds;
-  const previousSlices = prevAcc.timeSlices as JobAccountingSummary["timeSlices"];
-  let timeSlices = previousSlices;
-  if (delta.slice) {
-    const { index, total, from, to, earlierPages } = delta.slice;
-    const queried = [...(previousSlices?.queried ?? [])];
-    const existing = queried.find((entry) => entry.index === index);
-    const updated: JobSliceAccounting = {
-      index, from, to, pages: (existing?.pages ?? 0) + 1,
-      rawScanned: (existing?.rawScanned ?? 0) + delta.rawScanned,
-      inWindowMatched: (existing?.inWindowMatched ?? 0) + delta.inWindowMatched,
-      acceptedPrimary: (existing?.acceptedPrimary ?? 0) + delta.acceptedPrimary,
-      duplicatesSkipped: (existing?.duplicatesSkipped ?? 0) + delta.duplicatesSkipped,
-      ...(delta.slice.warning || existing?.warning ? { warning: delta.slice.warning ?? existing?.warning } : {}),
-    };
-    if (existing) queried[queried.indexOf(existing)] = updated;
-    else queried.push(updated);
-    queried.sort((a, b) => a.index - b.index);
-    timeSlices = { total, earlierPagesUnknown: previousSlices?.earlierPagesUnknown ?? earlierPages > 0, queried };
-  }
+  const timeSlices = mergeSlices(prevAcc.timeSlices as JobAccountingSummary["timeSlices"], delta);
   return {
     accountingVersion: 2,
     ...(previousSample || sample?.requested ? { commentSample: {
       requested: (previousSample?.requested ?? 0) + (sample?.requested ?? 0),
       covered: (previousSample?.covered ?? 0) + (sample?.covered ?? 0),
     } } : {}),
-    rawScanned: Number(prevAcc.rawScanned ?? 0) + delta.rawScanned,
-    parsedValid: Number(prevAcc.parsedValid ?? 0) + delta.parsedValid,
-    inWindowMatched: Number(prevAcc.inWindowMatched ?? 0) + delta.inWindowMatched,
-    filteredOutOfWindow: Number(prevAcc.filteredOutOfWindow ?? 0) + delta.filteredOutOfWindow,
-    acceptedPrimary: primaryUnknown ? null : Number(prevAcc.acceptedPrimary ?? 0) + delta.acceptedPrimary,
-    acceptedSecondary: secondaryUnknown ? null : Number(prevAcc.acceptedSecondary ?? 0) + delta.acceptedSecondary,
+    rawScanned: sum("rawScanned"),
+    parsedValid: sum("parsedValid"),
+    inWindowMatched: sum("inWindowMatched"),
+    filteredOutOfWindow: sum("filteredOutOfWindow"),
+    acceptedPrimary: classified("acceptedPrimary"),
+    acceptedSecondary: classified("acceptedSecondary"),
     ...(typeof legacyUnclassifiedAccepted === "number" ? { legacyUnclassifiedAccepted } : {}),
     ...(typeof legacyWorkerDuplicatesSkipped === "number" ? { legacyWorkerDuplicatesSkipped } : {}),
     ...(typeof legacyWorkerOverflowCount === "number" ? { legacyWorkerOverflowCount } : {}),
-    duplicatesSkipped: legacyCounts || prevAcc.duplicatesSkipped === null ? null : Number(prevAcc.duplicatesSkipped ?? 0) + delta.duplicatesSkipped,
-    overflowCount: legacyCounts || prevAcc.overflowCount === null ? null : Number(prevAcc.overflowCount ?? 0) + delta.overflowCount,
-    canonicalInserted: Number(prevAcc.canonicalInserted ?? 0) + delta.canonicalInserted,
-    canonicalUpdated: Number(prevAcc.canonicalUpdated ?? 0) + delta.canonicalUpdated,
+    duplicatesSkipped: classified("duplicatesSkipped"),
+    overflowCount: classified("overflowCount"),
+    canonicalInserted: sum("canonicalInserted"),
+    canonicalUpdated: sum("canonicalUpdated"),
     timeWindowMode: delta.timeWindowMode,
     rawChunkIds,
     ...(timeSlices ? { timeSlices } : {}),
   };
+}
+
+async function settlePagePurchase(client: PoolClient, current: QueryResultRow, page: CollectedPage) {
+  if(current.provider_state.dispatchId && page.creditsUsed!==undefined){
+    await client.query("UPDATE source_purchase_receipt SET actual=$2,settlement_reference='provider-page-credits' WHERE dispatch_id=$1 AND unit='credits' AND actual IS NULL",[current.provider_state.dispatchId,page.creditsUsed]);
+  }
+  if (current.provider_state.dispatchId && !page.runChunk?.hasMore) {
+    const chunkObj = page.runChunk?.state && typeof page.runChunk.state === "object" && !Array.isArray(page.runChunk.state)
+      ? (page.runChunk.state as Record<string, unknown>) : null;
+    const usageUsd = chunkObj?.usageTotalUsd ?? current.provider_state?.usageTotalUsd;
+    const settledRunId = chunkObj?.runId ?? current.provider_state?.runId ?? current.provider_run_id;
+    if (typeof usageUsd === "number" && Number.isFinite(usageUsd) && usageUsd >= 0 && typeof settledRunId === "string" && settledRunId) {
+      await client.query(
+        `UPDATE source_purchase_receipt
+         SET actual=ROUND($2::numeric, 6), settlement_reference=$3
+         WHERE dispatch_id=$1 AND unit='USD' AND actual IS NULL`,
+        [current.provider_state.dispatchId, Math.max(0, usageUsd), `apify:run:${settledRunId}:usageTotalUsd`],
+      );
+    } else if (current.provider === "twitterapis") {
+      await client.query(
+        `UPDATE source_purchase_receipt
+         SET actual=reserved, settlement_reference='http-200-fixed-tariff'
+         WHERE dispatch_id=$1 AND provider='twitterapis' AND actual IS NULL`,
+        [current.provider_state.dispatchId],
+      );
+    }
+  }
+}
+
+type PageCounts = { added: number; updated: number; insertedEligibleText: number };
+
+async function persistPageItems(client: PoolClient, job: QueryResultRow, source: QueryResultRow,
+  provider: ContentProvider, batches: PreparedPage["batches"], committedAt: string, onBatchCommitted?: BatchCommittedHook) {
+  const sourceMeta = { id: source.id, platformId: source.platform_id, platform: source.platform, provider: job.provider, contentKinds: provider.capability.contentKinds };
+  let insertedEligibleText = 0;
+  let added = 0;
+  let updated = 0;
+  const contentIds: string[] = [];
+  for (const batch of batches) {
+    const part = await commitContentBatch(client, sourceMeta, batch, committedAt);
+    insertedEligibleText += part.insertedEligibleText;
+    added += part.added;
+    updated += part.updated;
+    contentIds.push(...part.contentIds);
+  }
+  const projectId = job.request_json?.projectId;
+  const committed = await recordCommittedBatch(client, {
+    jobId: job.id,
+    sourceId: source.id,
+    sourceLabel: source.label,
+    userId: job.requested_by_user_id ?? null,
+    contentIds,
+    visibility: resolveCommittedBatchVisibility(job.request_json?.projectVisibility, projectId),
+  });
+  if (typeof projectId === "string" && onBatchCommitted) {
+    await onBatchCommitted(client, {
+      batchId: committed.batchId, projectId, userId: job.requested_by_user_id ?? null,
+    });
+  }
+  return { added, updated, insertedEligibleText };
+}
+
+function pageAccounting(current: QueryResultRow, source: QueryResultRow, page: CollectedPage,
+  acceptedItems: CollectedPage["items"], counts: PageCounts, providers: readonly ContentProvider[],
+  duplicatesSkipped: number, overflowCount: number, rawChunkId?: string) {
+  const diag = page.diagnostics;
+  const isSecondaryHydration = current.checkpoint?.phase === "hydrate_comments" || current.checkpoint?.phase === "hydrate_replies";
+  const primaryAccepted = isSecondaryHydration ? 0 : acceptedItems.filter((item) => item.kind === source.content_kind).length;
+  return {
+    commentSample: diag?.commentSample,
+    rawScanned: diag?.rawScanned ?? page.items.length,
+    parsedValid: diag?.parsedValid ?? page.items.length,
+    inWindowMatched: diag?.inWindowMatched ?? page.items.length,
+    filteredOutOfWindow: diag?.filteredOutOfWindow ?? 0,
+    acceptedPrimary: primaryAccepted,
+    acceptedSecondary: acceptedItems.length - primaryAccepted,
+    duplicatesSkipped: duplicatesSkipped + (diag?.duplicatesSkipped ?? 0),
+    overflowCount: overflowCount + (diag?.overflowCount ?? 0),
+    canonicalInserted: counts.added,
+    canonicalUpdated: counts.updated,
+    timeWindowMode: diag?.timeWindowMode ?? providerTimeWindowFilterMode(current.provider, providers),
+    rawChunkId,
+    ...(diag?.activeSliceIndex !== undefined && diag.sliceCount !== undefined && diag.sliceFrom && diag.sliceTo ? {
+      slice: { index: diag.activeSliceIndex, total: diag.sliceCount, from: diag.sliceFrom, to: diag.sliceTo,
+        earlierPages: Number(current.pages_committed), ...(diag.sliceWarning ? { warning: diag.sliceWarning } : {}) },
+    } : {}),
+  } satisfies PageDelta;
+}
+
+function extendBounds(range: { observedFrom: string | null; observedTo: string | null }, date: string) {
+  if (!range.observedFrom || date < range.observedFrom) range.observedFrom = date;
+  if (!range.observedTo || date > range.observedTo) range.observedTo = date;
+}
+
+function pageProgress(current: QueryResultRow, source: QueryResultRow, page: CollectedPage,
+  acceptedItems: CollectedPage["items"], counts: PageCounts, targetLimit: number, committedAt: string, delta: PageDelta) {
+  const { added, updated, insertedEligibleText } = counts;
+  const diag = page.diagnostics;
+  // Older in-flight jobs have no per-run baseline. Never attribute previous rows to this chunk.
+  const prior = current.result_summary;
+  const stages: CollectionStage[] | null = current.provider === "kaix" && current.purpose === "collect" && source.content_kind === "post"
+    ? prior?.stages ?? (current.records_processed || prior?.accounting ? null : []) : null;
+  const run = current.pages_committed + 1;
+  const stage = stages && (stages[run - 1] ??= {
+    run, stage: current.checkpoint?.phase === "hydrate_comments" ? "comments" : current.checkpoint?.phase === "fanout" ? "fanout" : "posts",
+    target: diag?.runTarget ?? targetLimit, rawScanned: 0, filteredOutOfWindow: 0, filteredByCondition: 0,
+    repeatedRoots: 0, duplicatesSkipped: 0, overflowCount: 0, accepted: 0, inserted: 0, updated: 0,
+    unchanged: 0, insertedEligibleText: 0, observedFrom: null, observedTo: null, stopReason: "in_progress_chunk",
+  });
+  if (stage) {
+    stage.rawScanned += delta.rawScanned;
+    stage.filteredOutOfWindow += delta.filteredOutOfWindow;
+    stage.duplicatesSkipped += delta.duplicatesSkipped;
+    stage.overflowCount += delta.overflowCount;
+    stage.repeatedRoots += diag?.repeatedRoots ?? 0;
+    stage.accepted += acceptedItems.length;
+    stage.filteredByCondition = stage.rawScanned - stage.filteredOutOfWindow - stage.duplicatesSkipped - stage.overflowCount - stage.repeatedRoots - stage.accepted;
+    stage.inserted += added;
+    stage.updated += updated;
+    stage.unchanged += acceptedItems.length - added - updated;
+    stage.insertedEligibleText += insertedEligibleText;
+  }
+  const progress = {
+    committedAt, stages, ...(prior?.paused ? { paused: true } : {}),
+    insertedEligibleText: current.records_inserted && prior?.insertedEligibleText == null ? null
+      : (prior?.insertedEligibleText ?? 0) + insertedEligibleText,
+    lastInsertedAt: added ? committedAt : current.result_summary?.lastInsertedAt ?? null,
+    observedFrom: current.result_summary?.observedFrom ?? null,
+    observedTo: current.result_summary?.observedTo ?? null,
+  };
+  for (const { publishedAt } of acceptedItems) {
+    if (!publishedAt) continue;
+    if (stage) extendBounds(stage, publishedAt);
+    extendBounds(progress, publishedAt);
+  }
+  return { stage, progress };
+}
+
+function committedChunk(page: CollectedPage, current: QueryResultRow, accepted: number, added: number) {
+  const chunkState = page.runChunk?.state;
+  if (page.runChunk && (!chunkState || typeof chunkState !== "object" || Array.isArray(chunkState)))
+    fail(422, "Invalid collection chunk state");
+  const runProcessed = Number(current.provider_state.runRecordsProcessed ?? 0) + accepted;
+  const runInserted = Number(current.provider_state.runRecordsInserted ?? 0) + added;
+  const datasetChunksCommitted = Number(current.provider_state.datasetChunksCommitted ?? 0) +
+    (chunkState && typeof chunkState === "object" && !Array.isArray(chunkState) &&
+      Number(chunkState.datasetOffset) > Number(current.provider_state.datasetOffset ?? 0) ? 1 : 0);
+  const committedState = chunkState && typeof chunkState === "object" && !Array.isArray(chunkState)
+    ? { ...chunkState, runRecordsProcessed: runProcessed, runRecordsInserted: runInserted, datasetChunksCommitted }
+    : null;
+  return { committedState, runInserted, runProcessed };
 }
 
 async function commitCollectedPage(
@@ -249,30 +406,7 @@ async function commitCollectedPage(
   if (!current) fail(409, "Collection lease lost");
   times.locked=performance.now();commitLease.locked=true;
 
-  if(current.provider_state.dispatchId && page.creditsUsed!==undefined){
-    await client.query("UPDATE source_purchase_receipt SET actual=$2,settlement_reference='provider-page-credits' WHERE dispatch_id=$1 AND unit='credits' AND actual IS NULL",[current.provider_state.dispatchId,page.creditsUsed]);
-  }
-  if (current.provider_state.dispatchId && !page.runChunk?.hasMore) {
-    const chunkObj = page.runChunk?.state && typeof page.runChunk.state === "object" && !Array.isArray(page.runChunk.state)
-      ? (page.runChunk.state as Record<string, unknown>) : null;
-    const usageUsd = chunkObj?.usageTotalUsd ?? current.provider_state?.usageTotalUsd;
-    const settledRunId = chunkObj?.runId ?? current.provider_state?.runId ?? current.provider_run_id;
-    if (typeof usageUsd === "number" && Number.isFinite(usageUsd) && usageUsd >= 0 && typeof settledRunId === "string" && settledRunId) {
-      await client.query(
-        `UPDATE source_purchase_receipt
-         SET actual=ROUND($2::numeric, 6), settlement_reference=$3
-         WHERE dispatch_id=$1 AND unit='USD' AND actual IS NULL`,
-        [current.provider_state.dispatchId, Math.max(0, usageUsd), `apify:run:${settledRunId}:usageTotalUsd`],
-      );
-    } else if (job.provider === "twitterapis") {
-      await client.query(
-        `UPDATE source_purchase_receipt
-         SET actual=reserved, settlement_reference='http-200-fixed-tariff'
-         WHERE dispatch_id=$1 AND provider='twitterapis' AND actual IS NULL`,
-        [current.provider_state.dispatchId],
-      );
-    }
-  }
+  await settlePagePurchase(client, current, page);
 
   // Recheck the exact prepared membership after taking the source/job locks.
   const targetLimit = typeof job.request_json?.limit === "number" ? job.request_json.limit : job.page_size * job.max_pages;
@@ -297,106 +431,11 @@ async function commitCollectedPage(
   }
 
   const committedAt = new Date().toISOString();
-  const sourceMeta = { id: source.id, platformId: source.platform_id, platform: source.platform, provider: job.provider, contentKinds: provider.capability.contentKinds };
-  let insertedEligibleText = 0;
-  let added = 0;
-  let updated = 0;
-  const contentIds: string[] = [];
-  for (const batch of batches) {
-    const part = await commitContentBatch(client, sourceMeta, batch, committedAt);
-    insertedEligibleText += part.insertedEligibleText;
-    added += part.added;
-    updated += part.updated;
-    contentIds.push(...part.contentIds);
-  }
-  const counts = { added, updated, contentIds };
-  const projectId = job.request_json?.projectId;
-  const committed = await recordCommittedBatch(client, {
-    jobId: job.id,
-    sourceId: source.id,
-    sourceLabel: source.label,
-    userId: job.requested_by_user_id ?? null,
-    contentIds: counts.contentIds,
-    visibility: resolveCommittedBatchVisibility(job.request_json?.projectVisibility, projectId),
-  });
-  if (typeof projectId === "string" && onBatchCommitted) {
-    await onBatchCommitted(client, {
-      batchId: committed.batchId, projectId, userId: job.requested_by_user_id ?? null,
-    });
-  }
-  const diag = page.diagnostics;
-  const isSecondaryHydration = job.checkpoint?.phase === "hydrate_comments" || job.checkpoint?.phase === "hydrate_replies";
-  const primaryAccepted = isSecondaryHydration ? 0 : acceptedItems.filter((item) => item.kind === source.content_kind).length;
-  const accounting = mergeJobAccounting(current.result_summary, {
-    commentSample: diag?.commentSample,
-    rawScanned: diag?.rawScanned ?? page.items.length,
-    parsedValid: diag?.parsedValid ?? page.items.length,
-    inWindowMatched: diag?.inWindowMatched ?? page.items.length,
-    filteredOutOfWindow: diag?.filteredOutOfWindow ?? 0,
-    acceptedPrimary: primaryAccepted,
-    acceptedSecondary: acceptedItems.length - primaryAccepted,
-    duplicatesSkipped: duplicatesSkipped + (diag?.duplicatesSkipped ?? 0),
-    overflowCount: overflowCount + (diag?.overflowCount ?? 0),
-    canonicalInserted: counts.added,
-    canonicalUpdated: counts.updated,
-    timeWindowMode: diag?.timeWindowMode ?? providerTimeWindowFilterMode(job.provider, providers),
-    rawChunkId,
-    ...(diag?.activeSliceIndex !== undefined && diag.sliceCount !== undefined && diag.sliceFrom && diag.sliceTo ? {
-      slice: { index: diag.activeSliceIndex, total: diag.sliceCount, from: diag.sliceFrom, to: diag.sliceTo,
-        earlierPages: Number(current.pages_committed), ...(diag.sliceWarning ? { warning: diag.sliceWarning } : {}) },
-    } : {}),
-  });
-
-  // Older in-flight jobs have no per-run baseline. Never attribute previous rows to this chunk.
-  const prior = current.result_summary;
-  const stages: CollectionStage[] | null = job.provider === "kaix" && job.purpose === "collect" && source.content_kind === "post"
-    ? prior?.stages ?? (current.records_processed || prior?.accounting ? null : []) : null;
-  const run = current.pages_committed + 1;
-  const stage = stages && (stages[run - 1] ??= {
-    run, stage: job.checkpoint?.phase === "hydrate_comments" ? "comments" : job.checkpoint?.phase === "fanout" ? "fanout" : "posts",
-    target: diag?.runTarget ?? targetLimit, rawScanned: 0, filteredOutOfWindow: 0, filteredByCondition: 0,
-    repeatedRoots: 0, duplicatesSkipped: 0, overflowCount: 0, accepted: 0, inserted: 0, updated: 0,
-    unchanged: 0, insertedEligibleText: 0, observedFrom: null, observedTo: null, stopReason: "in_progress_chunk",
-  });
-  if (stage) {
-    stage.rawScanned += diag?.rawScanned ?? page.items.length;
-    stage.filteredOutOfWindow += diag?.filteredOutOfWindow ?? 0;
-    stage.duplicatesSkipped += duplicatesSkipped + (diag?.duplicatesSkipped ?? 0);
-    stage.overflowCount += overflowCount + (diag?.overflowCount ?? 0);
-    stage.repeatedRoots += diag?.repeatedRoots ?? 0;
-    stage.accepted += acceptedItems.length;
-    stage.filteredByCondition = stage.rawScanned - stage.filteredOutOfWindow - stage.duplicatesSkipped - stage.overflowCount - stage.repeatedRoots - stage.accepted;
-    stage.inserted += added;
-    stage.updated += updated;
-    stage.unchanged += acceptedItems.length - added - updated;
-    stage.insertedEligibleText += insertedEligibleText;
-  }
-  const progress = {
-    committedAt, stages, ...(prior?.paused ? { paused: true } : {}),
-    insertedEligibleText: current.records_inserted && prior?.insertedEligibleText == null ? null
-      : (prior?.insertedEligibleText ?? 0) + insertedEligibleText,
-    lastInsertedAt: added ? committedAt : current.result_summary?.lastInsertedAt ?? null,
-    observedFrom: current.result_summary?.observedFrom ?? null,
-    observedTo: current.result_summary?.observedTo ?? null,
-  };
-  for (const { publishedAt } of acceptedItems) {
-    if (!publishedAt) continue;
-    if (stage && (!stage.observedFrom || publishedAt < stage.observedFrom)) stage.observedFrom = publishedAt;
-    if (stage && (!stage.observedTo || publishedAt > stage.observedTo)) stage.observedTo = publishedAt;
-    if (!progress.observedFrom || publishedAt < progress.observedFrom) progress.observedFrom = publishedAt;
-    if (!progress.observedTo || publishedAt > progress.observedTo) progress.observedTo = publishedAt;
-  }
-  const chunkState = page.runChunk?.state;
-  if (page.runChunk && (!chunkState || typeof chunkState !== "object" || Array.isArray(chunkState)))
-    fail(422, "Invalid collection chunk state");
-  const runProcessed = Number(current.provider_state.runRecordsProcessed ?? 0) + acceptedItems.length;
-  const runInserted = Number(current.provider_state.runRecordsInserted ?? 0) + counts.added;
-  const datasetChunksCommitted = Number(current.provider_state.datasetChunksCommitted ?? 0) +
-    (chunkState && typeof chunkState === "object" && !Array.isArray(chunkState) &&
-      Number(chunkState.datasetOffset) > Number(current.provider_state.datasetOffset ?? 0) ? 1 : 0);
-  const committedState = chunkState && typeof chunkState === "object" && !Array.isArray(chunkState)
-    ? { ...chunkState, runRecordsProcessed: runProcessed, runRecordsInserted: runInserted, datasetChunksCommitted }
-    : null;
+  const counts = await persistPageItems(client, job, source, provider, batches, committedAt, onBatchCommitted);
+  const delta = pageAccounting(current, source, page, acceptedItems, counts, providers, duplicatesSkipped, overflowCount, rawChunkId);
+  const accounting = mergeJobAccounting(current.result_summary, delta);
+  const { stage, progress } = pageProgress(current, source, page, acceptedItems, counts, targetLimit, committedAt, delta);
+  const { committedState, runInserted, runProcessed } = committedChunk(page, current, acceptedItems.length, counts.added);
   if (page.runChunk?.hasMore) {
     const chunkSummary = {
       ...progress,
@@ -416,73 +455,15 @@ async function commitCollectedPage(
     );
     return counts.added + counts.updated > 0;
   }
-  const runFailure = page.runChunk?.failure ?? null;
   const scheduled = job.purpose === "scheduled";
   const acceptedForLimit = job.provider === "kaix" && source.content_kind === "post"
     ? accounting.acceptedPrimary
     : capsPrimary ? totalJobPrimaryAccepted : job.records_processed + acceptedItems.length;
-  const reachedTargetLimit = acceptedForLimit !== null && acceptedForLimit >= targetLimit;
-
-  let effectiveCheckpoint: JsonValue = page.nextCheckpoint;
-  let effectiveContinueAfterLimit = Boolean(page.continueAfterLimit);
-  if (effectiveCheckpoint && typeof effectiveCheckpoint === "object" && !Array.isArray(effectiveCheckpoint)) {
-    const cpObj = effectiveCheckpoint as Record<string, unknown>;
-    if ((cpObj.phase === "sweep_passes" || cpObj.phase === "fanout") && acceptedForLimit !== null && acceptedForLimit < targetLimit) {
-      effectiveCheckpoint = { ...(cpObj as Record<string, JsonValue>), acceptedCount: acceptedForLimit };
-    }
-    if (reachedTargetLimit && !effectiveContinueAfterLimit) {
-      if ((cpObj.phase === "sweep_passes" || cpObj.phase === "fanout") && Array.isArray(cpObj.candidates) && cpObj.candidates.length > 0) {
-        const postIds = cpObj.candidates
-          .map((c) => (c && typeof c === "object" ? (c as { id?: unknown }).id : null))
-          .filter((id): id is string => typeof id === "string");
-        effectiveCheckpoint = postIds.length ? { phase: "hydrate_comments", postIds, missingComments: false } : null;
-        effectiveContinueAfterLimit = postIds.length > 0;
-      } else if (job.provider === "twitterapis" && Array.isArray(cpObj.replyCandidates) && cpObj.replyCandidates.length > 0) {
-        const ids = cpObj.replyCandidates
-          .map((c) => (c && typeof c === "object" ? (c as { id?: unknown }).id : null))
-          .filter((id): id is string => typeof id === "string");
-        const batches = packXConversationBatches(ids);
-        const replyBudget = xReplyHydrationBudget(targetLimit, job.request_json ?? {});
-        effectiveCheckpoint = batches.length ? {
-          phase: "hydrate_replies", batches, batchIndex: 0, cursor: null,
-          batchPages: 0, maxPagesPerBatch: replyBudget.pagesPerBatch || 1,
-        } : null;
-        effectiveContinueAfterLimit = batches.length > 0;
-      } else {
-        effectiveCheckpoint = null;
-      }
-    }
-  }
-
-  const nextPage =
-    !runFailure && finishingSource.state === "active" &&
-    job.provider !== "feed" &&
-    effectiveCheckpoint !== null &&
-    (job.pages_committed + 1 < job.max_pages ||
-      (scheduled && job.provider === "kaix" && job.request_json.threadPlan && job.request_json.allThreads === true &&
-        typeof effectiveCheckpoint === "object" && !Array.isArray(effectiveCheckpoint) && effectiveCheckpoint.phase === "hydrate_comments")) &&
-    (scheduled
-      ? Boolean(finishingSource.schedule.enabled)
-      : job.purpose === "collect" && (effectiveContinueAfterLimit || !reachedTargetLimit));
-
-  const stopReason = runFailure
-    ? "failed"
-    : nextPage
-      ? "in_progress_page"
-      : (job.purpose === "collect" && reachedTargetLimit && !effectiveContinueAfterLimit)
-        ? "limit_reached"
-        : job.provider === "kaix" && effectiveCheckpoint === null ? "bounded_sample"
-        : page.exhausted
-          ? (accounting.inWindowMatched === 0 && accounting.filteredOutOfWindow > 0
-              ? "post_filter_zero"
-              : accounting.rawScanned === 0
-                ? "upstream_empty"
-                : "upstream_exhausted")
-          : job.pages_committed + 1 >= job.max_pages
-            ? "max_pages_reached"
-            : finishingSource.state !== "active"
-              ? "source_inactive"
-              : "partial_or_unknown";
+  const { checkpoint: effectiveCheckpoint, nextPage, stopReason, failure: runFailure } = pageDisposition(
+    { provider: job.provider, purpose: job.purpose, pages_committed: job.pages_committed,
+      max_pages: job.max_pages, request_json: job.request_json },
+    page, accounting, acceptedForLimit, targetLimit, finishingSource.state === "active", finishingSource.schedule.enabled,
+  );
 
   if (stage) stage.stopReason = nextPage ? "run_committed" : stopReason;
   const summary = {

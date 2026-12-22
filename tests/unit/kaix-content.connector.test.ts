@@ -670,32 +670,9 @@ test("kaix retains the root without exhausting a comment request that returned n
   assert.equal(f.requests.filter(request => request.input).length, 1);
 });
 
-test("ambiguous paid failures never retry and invalid bounds or missing durable state never start a run", async () => {
-  for (const response of [
-    new Error("interrupted"),
-    new Response("private upstream data", { status: 429 }),
-  ]) {
-    const f = fixture([response]),
-      request = {
-        source: sourceFixture(),
-        from: "2026-11-14T00:00:00Z",
-        to: now,
-        limit: 25,
-        checkpoint: null,
-      };
-    await assert.rejects(
-      f.connector.collectPage({ ...request, execution: f.execution() }),
-    );
-    assert.equal(f.requests.length, 1);
-  }
-  const f = fixture([]),
-    request = {
-      source: sourceFixture(),
-      from: "2026-11-14T00:00:00Z",
-      to: now,
-      limit: 25,
-      checkpoint: null,
-    };
+test("invalid bounds or missing durable state never start a run", async () => {
+  const f = fixture([]);
+  const request = { ...bounds, source: sourceFixture(), limit: 25, checkpoint: null };
   await assert.rejects(f.connector.collectPage(request), /durable/);
   await assert.rejects(
     f.connector.collectPage({
@@ -722,119 +699,45 @@ test("ambiguous paid failures never retry and invalid bounds or missing durable 
   );
 });
 
-test("kaix classifies 402 actor-memory-limit-exceeded as retryable capacity start rejection and preserves INV-003 for 502/other 402", async () => {
-  const mkResponse = (status: number, body: unknown) =>
-    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-  const capConnector = new KaixContentConnector(
-    { networkEnabled: true, apiToken: "fixture-token" },
-    async () =>
-      mkResponse(402, {
-        error: { type: "actor-memory-limit-exceeded", message: "Exceeds concurrent memory limit of 8192 MB." },
-      }),
-  );
-
-  let capError: unknown;
-  await assert.rejects(
-    capConnector.collectPage({
-      source: sourceFixture(),
-      from: "2026-11-14T00:00:00Z",
-      to: now,
-      limit: 25,
-      checkpoint: null,
-      execution: { state: { phase: "starting" }, saveState: async () => undefined },
-    }),
-    (err) => {
-      capError = err;
+for (const { name, response, status, unknown, retry } of [
+  { name: "interrupted", response: new Error("private details"), status: undefined, unknown: true, retry: false },
+  { name: "rate limit", response: new Response("private details", { status: 429 }), status: 429, unknown: false, retry: false },
+  { name: "gateway", response: new Response("private details", { status: 502 }), status: 502, unknown: true, retry: false },
+  ...["actor-memory-limit-exceeded", "monthly-usage-exceeded"].map(name => ({
+    name, response: Response.json({ error: { type: name, message: "private details" } }, { status: 402 }),
+    status: 402, unknown: false, retry: name === "actor-memory-limit-exceeded",
+  })),
+]) {
+  test(`Kaix paid start: ${name}`, async () => {
+    const f = fixture([response]);
+    const job = { provider: "kaix", purpose: "collect", pages_committed: 0 };
+    const source = { state: "active", primary_provider: "kaix", platform: "reddit", schedule: { enabled: false } };
+    await assert.rejects(f.connector.collectPage({
+      ...bounds, source: sourceFixture(), limit: 25, checkpoint: null, execution: f.execution(),
+    }), (error: unknown) => {
+      assert.ok(error instanceof ContentProviderError);
+      assert.equal(error.httpStatus, status);
+      assert.doesNotMatch(error.message, /private details/);
+      if (status === 402) {
+        assert.ok(error.message.includes(name));
+        assert.equal(error.retryable, retry);
+        if (retry) assert.equal(error.startOutcome?.confirmedPreStartRejection, true);
+        else assert.equal(error.startOutcome?.outcomeUnknown, false);
+      }
+      for (const attempt of [1, 5, 6]) {
+        const plan = classifyJobFailure([f.connector], { ...job, page_request_attempts: attempt },
+          source, f.connector, "starting", false, error);
+        assert.equal(plan.unknown, unknown);
+        assert.equal(plan.retryStart, retry && attempt < 6);
+        assert.equal(plan.retryRead, false);
+        assert.equal(plan.fallback, undefined);
+      }
       return true;
-    },
-  );
-  assert.ok(capError instanceof ContentProviderError);
-  assert.equal(capError.retryable, true);
-  assert.equal(capError.startOutcome?.confirmedPreStartRejection, true);
-  assert.doesNotMatch(capError.message, /8192/);
-  assert.equal(capError.httpStatus, 402);
-  assert.match(capError.message, /actor-memory-limit-exceeded/);
-
-  const mockSource = { state: "active", primary_provider: "kaix", platform: "reddit", schedule: { enabled: false } };
-  const capPlan = classifyJobFailure(
-    [capConnector],
-    { provider: "kaix", purpose: "collect", pages_committed: 0, page_request_attempts: 1 },
-    mockSource,
-    capConnector,
-    "starting",
-    false,
-    capError,
-  );
-  assert.equal(capPlan.retryStart, true);
-  assert.equal(capPlan.unknown, false);
-
-  const exhaustedPlan = classifyJobFailure(
-    [capConnector],
-    { provider: "kaix", purpose: "collect", pages_committed: 0, page_request_attempts: 6 },
-    mockSource,
-    capConnector,
-    "starting",
-    false,
-    capError,
-  );
-  assert.equal(exhaustedPlan.retryStart, false);
-  assert.equal(exhaustedPlan.unknown, false);
-
-  const billingConnector = new KaixContentConnector(
-    { networkEnabled: true, apiToken: "fixture-token" },
-    async () => mkResponse(402, { error: { type: "monthly-usage-exceeded", message: "Monthly spend limit reached" } }),
-  );
-  await assert.rejects(
-    billingConnector.collectPage({
-      source: sourceFixture(),
-      from: "2026-11-14T00:00:00Z",
-      to: now,
-      limit: 25,
-      checkpoint: null,
-      execution: { state: { phase: "starting" }, saveState: async () => undefined },
-    }),
-    (err: unknown) =>
-      err instanceof ContentProviderError &&
-      err.retryable === false &&
-      err.httpStatus === 402 &&
-      /monthly-usage-exceeded/.test(err.message) &&
-      err.startOutcome?.outcomeUnknown === false &&
-      !err.message.includes("Monthly spend limit reached") &&
-      !classifyJobFailure([], { page_request_attempts: 1 }, mockSource, billingConnector, "starting", false, err).unknown,
-  );
-
-  const gatewayConnector = new KaixContentConnector(
-    { networkEnabled: true, apiToken: "fixture-token" },
-    async () => new Response("bad gateway", { status: 502 }),
-  );
-  let gwError: unknown;
-  await assert.rejects(
-    gatewayConnector.collectPage({
-      source: sourceFixture(),
-      from: "2026-11-14T00:00:00Z",
-      to: now,
-      limit: 25,
-      checkpoint: null,
-      execution: { state: { phase: "starting" }, saveState: async () => undefined },
-    }),
-    (err) => {
-      gwError = err;
-      return true;
-    },
-  );
-  const gwPlan = classifyJobFailure(
-    [gatewayConnector],
-    { provider: "kaix", purpose: "collect", pages_committed: 0, page_request_attempts: 1 },
-    mockSource,
-    gatewayConnector,
-    "starting",
-    false,
-    gwError,
-  );
-  assert.equal(gwPlan.retryStart, false);
-  assert.equal(gwPlan.unknown, true);
-});
+    });
+    assert.equal(f.requests.length, 1);
+    assert.ok(f.requests[0].input);
+  });
+}
 
 test("Apify concurrency uses the same strictly parsed integer limit for both providers", () => {
   const previous = process.env.KAIX_MAX_CONCURRENT_JOBS;

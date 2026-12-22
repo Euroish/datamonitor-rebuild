@@ -226,22 +226,16 @@ async function claimNextJob(
   });
 }
 
-async function admitJobDispatch(
-  pool: Pool,
-  job: QueryResultRow & Parameters<typeof delayedScanEnd>[0] & {
-    requested_by_user_id: string | null;
-    requested_by_client_kind: string | null;
-    purchase_batch_id: string | null;
-    provider: string;
-    collection_source_id: string;
-    page_size: number;
-  },
-  source: QueryResultRow,
-  provider: ContentProvider,
-  token: string,
-  hooks: WorkerHooks = {},
-  providers: readonly ContentProvider[] = [],
-) {
+type DispatchJob = QueryResultRow & Parameters<typeof delayedScanEnd>[0] & {
+  requested_by_user_id: string | null;
+  requested_by_client_kind: string | null;
+  purchase_batch_id: string | null;
+  provider: string;
+  collection_source_id: string;
+  page_size: number;
+};
+
+function dispatchDemand(job: DispatchJob, source: QueryResultRow, provider: ContentProvider) {
   const refresh = Array.isArray(job.request_json.externalIds);
   const hydrate = job.operation === "hydrate";
   const threadPlan = job.purpose === "scheduled" ? job.request_json.threadPlan : undefined;
@@ -262,149 +256,191 @@ async function admitJobDispatch(
         includeComments: job.request_json.includeComments, maxCommentsPerPost: job.request_json.maxCommentsPerPost,
         requestResourceUpperBound: provider.capability.requestResourceUpperBound,
       });
-  return transaction(pool, async (client) => {
-    // Shared with other dispatchers, exclusive against monitor edits/deletes.
-    if (job.purpose === "scheduled") await client.query("SELECT pg_advisory_xact_lock_shared(728419,4)");
-    const currentSource = await lockSource(client, workerActor, source.id, false);
-    const fenced = await client.query(`SELECT id FROM source_collection_job WHERE id=$1 AND lease_token=$2
-      AND status='running' AND lease_until>clock_timestamp() FOR UPDATE`, [job.id, token]);
-    if (!fenced.rowCount) return false;
-    if (job.purpose === "scheduled" && (source.revision !== currentSource.revision ||
-        job.provider !== currentSource.primary_provider && job.provider !== currentSource.fallback_provider)) {
-      await client.query(`UPDATE source_collection_job SET status='cancelled',finished_at=now(),
-        lease_token=NULL,lease_until=NULL,error='Source changed before scheduled dispatch' WHERE id=$1 AND lease_token=$2`,
-        [job.id,token]);
-      return false;
-    }
-    // A pause may have landed between claim and purchase admission.
-    if (job.purchase_batch_id && (await client.query(
-      `UPDATE source_collection_job SET status='queued',lease_token=NULL,lease_until=NULL
-       WHERE id=$1 AND lease_token=$2 AND result_summary @> '{"paused":true}'`, [job.id, token],
-    )).rowCount) return false;
-    if (currentSource.state !== "active" || currentSource.automatic_collection_blocked ||
-        (job.purpose === "scheduled" && !currentSource.schedule.enabled)) {
+  return { threadPlan, resources, refresh, hydrate, postIds: stage?.batchIds ?? [] };
+}
+
+type DispatchDemand = ReturnType<typeof dispatchDemand>;
+
+// Acquire source and lease locks before any quota or billing decisions.
+async function lockDispatchSource(client: PoolClient, job: DispatchJob, source: QueryResultRow,
+  token: string, hooks: WorkerHooks, { refresh, hydrate }: DispatchDemand) {
+  // Shared with other dispatchers, exclusive against monitor edits/deletes.
+  if (job.purpose === "scheduled") await client.query("SELECT pg_advisory_xact_lock_shared(728419,4)");
+  const currentSource = await lockSource(client, workerActor, source.id, false);
+  const fenced = await client.query(`SELECT id FROM source_collection_job WHERE id=$1 AND lease_token=$2
+    AND status='running' AND lease_until>clock_timestamp() FOR UPDATE`, [job.id, token]);
+  if (!fenced.rowCount) return null;
+  if (job.purpose === "scheduled" && (source.revision !== currentSource.revision ||
+      job.provider !== currentSource.primary_provider && job.provider !== currentSource.fallback_provider)) {
+    await client.query(`UPDATE source_collection_job SET status='cancelled',finished_at=now(),
+      lease_token=NULL,lease_until=NULL,error='Source changed before scheduled dispatch' WHERE id=$1 AND lease_token=$2`,
+      [job.id,token]);
+    return null;
+  }
+  // A pause may have landed between claim and purchase admission.
+  if (job.purchase_batch_id && (await client.query(
+    `UPDATE source_collection_job SET status='queued',lease_token=NULL,lease_until=NULL
+     WHERE id=$1 AND lease_token=$2 AND result_summary @> '{"paused":true}'`, [job.id, token],
+  )).rowCount) return null;
+  if (currentSource.state !== "active" || currentSource.automatic_collection_blocked ||
+      (job.purpose === "scheduled" && !currentSource.schedule.enabled)) {
+    await client.query(
+      `UPDATE source_collection_job SET status='cancelled',finished_at=now(),
+        lease_token=NULL,lease_until=NULL,attempts=GREATEST(0, attempts-1),
+        error=CASE WHEN $3 THEN 'Source paused or blocked before dispatch' ELSE error END
+      WHERE id=$1 AND lease_token=$2`,
+      [job.id, token, currentSource.state !== "active" || Boolean(currentSource.automatic_collection_blocked)],
+    );
+    return null;
+  }
+  const commentLimit = refresh
+    ? undefined
+    : requestedCommentLimit(job.provider, hydrate ? "post" : currentSource.target.type, job.page_size, job.request_json);
+  if ((job.request_json.approval && job.request_json.approval.sourceRevision !== currentSource.revision) ||
+      ((job.purpose !== "scheduled" || !hooks.authorizeScheduledSourceDispatch) && !(await isViewerJobStillAuthorized(client, job, commentLimit)))) {
+    await client.query(
+      `UPDATE source_collection_job SET status='cancelled',finished_at=now(),
+        lease_token=NULL,lease_until=NULL,error='Collection policy revoked before dispatch'
+      WHERE id=$1 AND lease_token=$2`,
+      [job.id, token],
+    );
+    return null;
+  }
+  return currentSource;
+}
+
+async function reserveDispatchCapacity(client: PoolClient, job: DispatchJob, token: string,
+  providers: readonly ContentProvider[], { resources, postIds }: DispatchDemand) {
+  for (const postId of [...postIds].sort()) {
+    if (!(await tryReserveHydrationPost(client, postId, { jobId: job.id, stagedCreatedAt: job.created_at }))) {
       await client.query(
-        `UPDATE source_collection_job SET status='cancelled',finished_at=now(),
-          lease_token=NULL,lease_until=NULL,attempts=GREATEST(0, attempts-1),
-          error=CASE WHEN $3 THEN 'Source paused or blocked before dispatch' ELSE error END
-        WHERE id=$1 AND lease_token=$2`,
-        [job.id, token, currentSource.state !== "active" || Boolean(currentSource.automatic_collection_blocked)],
+        `UPDATE source_collection_job SET status='queued',next_run_at=NOW()+interval '5 seconds',
+           lease_token=NULL,lease_until=NULL,attempts=GREATEST(0, attempts-1),error='Waiting for comment hydration'
+         WHERE id=$1 AND lease_token=$2`, [job.id, token],
       );
       return false;
     }
-    const commentLimit = refresh
-      ? undefined
-      : requestedCommentLimit(job.provider, hydrate ? "post" : currentSource.target.type, job.page_size, job.request_json);
-    if ((job.request_json.approval && job.request_json.approval.sourceRevision !== currentSource.revision) ||
-        ((job.purpose !== "scheduled" || !hooks.authorizeScheduledSourceDispatch) && !(await isViewerJobStillAuthorized(client, job, commentLimit)))) {
+  }
+  // Account locks precede provider usage locks, including shared scheduled sources.
+  const principals = job.purpose === "scheduled"
+    ? (await client.query<{owner_user_id:string}>(`SELECT DISTINCT m.owner_user_id FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id WHERE ms.collection_source_id=$1 AND m.enabled ORDER BY m.owner_user_id`,[job.collection_source_id])).rows.map(r=>r.owner_user_id)
+    : job.requested_by_user_id ? [job.requested_by_user_id] : [];
+  for(const userId of principals)await getUserRoleStatus(client,userId,true);
+  const socialProvider = listBudgetedSocialProviders(providers).includes(job.provider);
+  if (socialProvider) await lockSocialDispatchBudget(client);
+  const maxConcurrent = providerMaxConcurrentRuns(job.provider, providers);
+  if (maxConcurrent === null) {
+    await client.query("SELECT 1 FROM source_provider_budget WHERE provider=$1 FOR UPDATE", [job.provider]);
+  } else {
+    const apifyProviderList = listApifyProviderNames(providers);
+    await lockApifySlots(client, apifyProviderList);
+    if (await apifyCapacityFull(client, job.id, maxConcurrent, false, apifyProviderList)) {
       await client.query(
-        `UPDATE source_collection_job SET status='cancelled',finished_at=now(),
-          lease_token=NULL,lease_until=NULL,error='Collection policy revoked before dispatch'
-        WHERE id=$1 AND lease_token=$2`,
+        `UPDATE source_collection_job
+         SET status='queued', next_run_at=NOW() + interval '15 seconds',
+             lease_token=NULL, lease_until=NULL,
+             attempts=GREATEST(0, attempts-1),
+             error='Waiting for provider concurrency slot'
+         WHERE id=$1 AND lease_token=$2`,
         [job.id, token],
       );
       return false;
     }
-    for (const postId of [...(stage?.batchIds ?? [])].sort()) {
-      if (!(await tryReserveHydrationPost(client, postId, { jobId: job.id, stagedCreatedAt: job.created_at }))) {
-        await client.query(
-          `UPDATE source_collection_job SET status='queued',next_run_at=NOW()+interval '5 seconds',
-             lease_token=NULL,lease_until=NULL,attempts=GREATEST(0, attempts-1),error='Waiting for comment hydration'
-           WHERE id=$1 AND lease_token=$2`, [job.id, token],
-        );
-        return false;
-      }
-    }
-    // Account locks precede provider usage locks, including shared scheduled sources.
-    const principals = job.purpose === "scheduled"
-      ? (await client.query<{owner_user_id:string}>(`SELECT DISTINCT m.owner_user_id FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id WHERE ms.collection_source_id=$1 AND m.enabled ORDER BY m.owner_user_id`,[source.id])).rows.map(r=>r.owner_user_id)
-      : job.requested_by_user_id ? [job.requested_by_user_id] : [];
-    for(const userId of principals)await getUserRoleStatus(client,userId,true);
-    const socialProvider = listBudgetedSocialProviders(providers).includes(job.provider);
-    if (socialProvider) await lockSocialDispatchBudget(client);
-    const maxConcurrent = providerMaxConcurrentRuns(job.provider, providers);
-    if (maxConcurrent === null) {
-      await client.query("SELECT 1 FROM source_provider_budget WHERE provider=$1 FOR UPDATE", [job.provider]);
-    } else {
-      const apifyProviderList = listApifyProviderNames(providers);
-      await lockApifySlots(client, apifyProviderList);
-      if (await apifyCapacityFull(client, job.id, maxConcurrent, false, apifyProviderList)) {
-        await client.query(
-          `UPDATE source_collection_job
-           SET status='queued', next_run_at=NOW() + interval '15 seconds',
-               lease_token=NULL, lease_until=NULL,
-               attempts=GREATEST(0, attempts-1),
-               error='Waiting for provider concurrency slot'
-           WHERE id=$1 AND lease_token=$2`,
-          [job.id, token],
-        );
-        return false;
-      }
-    }
-    if (job.request_json.autoMonitorId) {
-      if (await cancelHydrationOutsideBudget(client, job.id, token, resources)) return false;
-    } else if (socialProvider && await deferSocialCollectionOutsideBudget(client, job.id, token, resources)) {
-      return false;
-    }
-    const deferred = await client.query(
-      `UPDATE source_collection_job SET status='queued',next_run_at=ready.at,lease_token=NULL,lease_until=NULL,
-        attempts=attempts-1,error='Waiting for provider budget'
-       FROM (SELECT provider_ready_at($3,$4) AS at) ready
-       WHERE id=$1 AND lease_token=$2 AND ready.at>now()`,
-      [job.id, token, job.provider, resources],
-    );
-    if (deferred.rowCount) return false;
-    let batchId = job.purchase_batch_id;
-    const apifyJob = isApifyProvider(job.provider, providers);
-    const autoMonitorId = hydrate && typeof job.request_json?.autoMonitorId === "string" ? job.request_json.autoMonitorId : undefined;
-    const continuation = job.provider_state?.monitorIds as string[] | undefined;
-    const monitorPurchase = job.purpose === 'scheduled' && apifyJob
+  }
+  if (job.request_json.autoMonitorId) {
+    if (await cancelHydrationOutsideBudget(client, job.id, token, resources)) return false;
+  } else if (socialProvider && await deferSocialCollectionOutsideBudget(client, job.id, token, resources)) {
+    return false;
+  }
+  const deferred = await client.query(
+    `UPDATE source_collection_job SET status='queued',next_run_at=ready.at,lease_token=NULL,lease_until=NULL,
+      attempts=attempts-1,error='Waiting for provider budget'
+     FROM (SELECT provider_ready_at($3,$4) AS at) ready
+     WHERE id=$1 AND lease_token=$2 AND ready.at>now()`,
+    [job.id, token, job.provider, resources],
+  );
+  return !deferred.rowCount;
+}
+
+async function resolvePurchaseAuthority(client: PoolClient, job: DispatchJob, currentSource: QueryResultRow,
+  token: string, hooks: WorkerHooks, apifyJob: boolean, { hydrate, resources, threadPlan }: DispatchDemand) {
+  let batchId = job.purchase_batch_id;
+  const autoMonitorId = hydrate && typeof job.request_json?.autoMonitorId === "string" ? job.request_json.autoMonitorId : undefined;
+  const continuation = job.provider_state?.monitorIds as string[] | undefined;
+  const monitorPurchase = job.purpose === 'scheduled' && apifyJob
+    ? (await client.query<{ id: string; revision: number; schedule_purchase_batch_id: string }>(`SELECT m.id,m.revision,m.schedule_purchase_batch_id
+        FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id JOIN app_user u ON u.id=m.owner_user_id
+        WHERE ms.collection_source_id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'
+          AND ms.authorization_scope=jsonb_build_object('target',$3::jsonb,'provider',$4::text)
+          AND (($2::uuid IS NOT NULL AND $5::boolean) OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END IS NULL
+            OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END<=now())
+          AND ($2::uuid IS NULL OR m.schedule_purchase_batch_id=$2)
+          AND ($8::text IS NULL OR concat(m.id,'@',m.revision)=$8)
+        ORDER BY concat(m.id,'@',m.revision)=ANY($7::text[]) DESC,
+          EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
+          WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=$4 AND pb.limit_usd>=bp.fixed_upper+bp.resource_upper*$6::int+
+            COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id),0)) DESC,
+          m.last_dispatched_at NULLS FIRST,m.id LIMIT 1`, [job.collection_source_id, batchId, currentSource.target, currentSource.primary_provider, Boolean(job.provider_state.monitorAuthorized || continuation),resources,uncappedMonitorKeys,threadPlan ?? null])).rows[0]
+    : autoMonitorId && apifyJob
       ? (await client.query<{ id: string; revision: number; schedule_purchase_batch_id: string }>(`SELECT m.id,m.revision,m.schedule_purchase_batch_id
-          FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id JOIN app_user u ON u.id=m.owner_user_id
-          WHERE ms.collection_source_id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'
-            AND ms.authorization_scope=jsonb_build_object('target',$3::jsonb,'provider',$4::text)
-            AND (($2::uuid IS NOT NULL AND $5::boolean) OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END IS NULL
-              OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END<=now())
-            AND ($2::uuid IS NULL OR m.schedule_purchase_batch_id=$2)
-            AND ($8::text IS NULL OR concat(m.id,'@',m.revision)=$8)
-          ORDER BY concat(m.id,'@',m.revision)=ANY($7::text[]) DESC,
-            EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
-            WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=$4 AND pb.limit_usd>=bp.fixed_upper+bp.resource_upper*$6::int+
-              COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id),0)) DESC,
-            m.last_dispatched_at NULLS FIRST,m.id LIMIT 1`, [source.id, batchId, currentSource.target, currentSource.primary_provider, Boolean(job.provider_state.monitorAuthorized || continuation),resources,uncappedMonitorKeys,threadPlan ?? null])).rows[0]
-      : autoMonitorId && apifyJob
-        ? (await client.query<{ id: string; revision: number; schedule_purchase_batch_id: string }>(`SELECT m.id,m.revision,m.schedule_purchase_batch_id
-            FROM intel_monitor m JOIN app_user u ON u.id=m.owner_user_id
-            WHERE m.id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'`,
-            [autoMonitorId])).rows[0]
-        : undefined;
-    if (threadPlan && (!monitorPurchase || !threadMonitorKeys.includes(threadPlan) || !uncappedMonitorKeys.includes(threadPlan) ||
-        currentSource.fetch_policy?.maxItems != null ||
-        !(await client.query("SELECT FROM source_global_budget WHERE id='default' AND auto_hydration_enabled")).rowCount)) {
-      await client.query(`UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,
-        lease_until=NULL,error='Community thread plan changed or disabled' WHERE id=$1 AND lease_token=$2`, [job.id,token]);
-      return false;
+          FROM intel_monitor m JOIN app_user u ON u.id=m.owner_user_id
+          WHERE m.id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'`,
+          [autoMonitorId])).rows[0]
+      : undefined;
+  if (threadPlan && (!monitorPurchase || !threadMonitorKeys.includes(threadPlan) || !uncappedMonitorKeys.includes(threadPlan) ||
+      currentSource.fetch_policy?.maxItems != null ||
+      !(await client.query("SELECT FROM source_global_budget WHERE id='default' AND auto_hydration_enabled")).rowCount)) {
+    await client.query(`UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,
+      lease_until=NULL,error='Community thread plan changed or disabled' WHERE id=$1 AND lease_token=$2`, [job.id,token]);
+    return null;
+  }
+  if (monitorPurchase) batchId = monitorPurchase.schedule_purchase_batch_id;
+  if (job.purpose === "scheduled" && job.provider === "kaix" && hooks.automaticSourceIds && !monitorPurchase) {
+    const buyer = hooks.automaticSourceIds.includes(job.collection_source_id) && hooks.scheduledKaixKey && await findActor(client, hooks.scheduledKaixKey, "machine");
+    if (!buyer || buyer.role === "viewer" || !buyer.scopes.includes("collect") ||
+        !buyer.allowedSourceIds?.includes(job.collection_source_id) || !hooks.authorizeScheduledSourceDispatch ||
+        (batchId && batchId !== buyer.sessionId)) {
+      await client.query(`UPDATE source_collection_job SET status='cancelled',finished_at=now(),
+        lease_token=NULL,lease_until=NULL,error='Scheduled Kaix purchase authorization unavailable'
+        WHERE id=$1 AND lease_token=$2`, [job.id, token]);
+      return null;
     }
-    if (monitorPurchase) batchId = monitorPurchase.schedule_purchase_batch_id;
-    if (job.purpose === "scheduled" && job.provider === "kaix" && hooks.automaticSourceIds && !monitorPurchase) {
-      const buyer = hooks.automaticSourceIds.includes(source.id) && hooks.scheduledKaixKey && await findActor(client, hooks.scheduledKaixKey, "machine");
-      if (!buyer || buyer.role === "viewer" || !buyer.scopes.includes("collect") ||
-          !buyer.allowedSourceIds?.includes(source.id) || !hooks.authorizeScheduledSourceDispatch ||
-          (batchId && batchId !== buyer.sessionId)) {
-        await client.query(`UPDATE source_collection_job SET status='cancelled',finished_at=now(),
-          lease_token=NULL,lease_until=NULL,error='Scheduled Kaix purchase authorization unavailable'
-          WHERE id=$1 AND lease_token=$2`, [job.id, token]);
-        return false;
-      }
-      batchId = buyer.sessionId;
-    }
-    const uncappedSchedule = monitorPurchase ? uncappedMonitor(monitorPurchase.id, monitorPurchase.revision)
-      : job.purpose === "scheduled" && job.provider === "twitterapis" && uncappedMonitorKeys.length > 0 &&
-        (await client.query(`SELECT bool_and(concat(m.id,'@',m.revision)=ANY($2::text[])) AS allowed
-          FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id
-          WHERE ms.collection_source_id=$1 AND m.enabled AND m.automatic_authorized
-            AND ms.authorization_scope=jsonb_build_object('target',$3::jsonb,'provider','twitterapis')`,
-        [source.id,uncappedMonitorKeys,currentSource.target])).rows[0].allowed === true;
+    batchId = buyer.sessionId;
+  }
+  const uncappedSchedule = monitorPurchase ? uncappedMonitor(monitorPurchase.id, monitorPurchase.revision)
+    : job.purpose === "scheduled" && job.provider === "twitterapis" && uncappedMonitorKeys.length > 0 &&
+      (await client.query(`SELECT bool_and(concat(m.id,'@',m.revision)=ANY($2::text[])) AS allowed
+        FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id
+        WHERE ms.collection_source_id=$1 AND m.enabled AND m.automatic_authorized
+          AND ms.authorization_scope=jsonb_build_object('target',$3::jsonb,'provider','twitterapis')`,
+      [job.collection_source_id,uncappedMonitorKeys,currentSource.target])).rows[0].allowed === true;
+  return { batchId, monitorPurchase, continuation, uncappedSchedule };
+}
+
+function isEditorialFeed(job: DispatchJob, source: QueryResultRow, hooks: WorkerHooks) {
+  return hooks.automaticSourceIds?.includes(job.collection_source_id) && !source.user_managed &&
+    !source.monitor_managed && source.usage_domain === "feed" && source.feed_lane !== "monitor_only" &&
+    job.provider === "feed" && source.platform === "web" && source.target.type === "feed" && !source.target.list;
+}
+
+async function admitJobDispatch(
+  pool: Pool,
+  job: DispatchJob,
+  source: QueryResultRow,
+  provider: ContentProvider,
+  token: string,
+  hooks: WorkerHooks = {},
+  providers: readonly ContentProvider[] = [],
+) {
+  const demand = dispatchDemand(job, source, provider);
+  const { resources, threadPlan } = demand;
+  const apifyJob = isApifyProvider(job.provider, providers);
+  return transaction(pool, async (client) => {
+    const currentSource = await lockDispatchSource(client, job, source, token, hooks, demand);
+    if (!currentSource || !await reserveDispatchCapacity(client, job, token, providers, demand)) return false;
+    const authority = await resolvePurchaseAuthority(client, job, currentSource, token, hooks, apifyJob, demand);
+    if (!authority) return false;
+    const { batchId, monitorPurchase, continuation, uncappedSchedule } = authority;
     const {quote,blocker}=await purchaseAdmission(client,job.provider,resources,{lock:true,sourceId:source.id,jobId:job.id,batchId,providers,uncappedSchedule});
     if(blocker){
       await client.query("UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,lease_until=NULL,error=$3 WHERE id=$1 AND lease_token=$2",[job.id,token,blocker]);
@@ -417,8 +453,7 @@ async function admitJobDispatch(
     if (job.purpose === "scheduled" && hooks.authorizeScheduledSourceDispatch) {
       const auth = await hooks.authorizeScheduledSourceDispatch(client, {
         sourceId: source.id,
-        editorial: hooks.automaticSourceIds?.includes(source.id) && !currentSource.user_managed && !currentSource.monitor_managed && currentSource.usage_domain==='feed' && currentSource.feed_lane!=='monitor_only' &&
-          job.provider==='feed' && currentSource.platform==='web' && currentSource.target.type==='feed' && !currentSource.target.list,
+        editorial: isEditorialFeed(job, currentSource, hooks),
         jobId: job.id,
         monitorId: monitorPurchase?.id,
         continuation,

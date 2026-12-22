@@ -22,12 +22,26 @@ async function fixture(threads=false){
   await db.pool.query(`INSERT INTO app_user(id,email,role,status) VALUES($1,'tracking@test.local','owner','active'),($2,'other-tracking@test.local','viewer','active')`,[userId,otherId]);
   let starts=0,xCalls=0,title='Initial scheduled evidence';
   const published=Date.now()-120000;
+  const inputs: Array<{mode:string;postUrls?:string[];maxItems:number;maxCommentsPerPost:number}> = [];
   const kaix=new KaixContentConnector({networkEnabled:true,apiToken:'synthetic-fixture'},async(url,init)=>{
-    if(init?.method==='POST') { starts++;return Response.json({data:{id:'trackingRun'+starts,defaultDatasetId:'trackingData'+starts,status:'SUCCEEDED'}}); }
-    if(String(url).includes('/actor-runs/'))return Response.json({data:{id:'trackingRun'+starts,defaultDatasetId:'trackingData'+starts,status:'SUCCEEDED'}});
-    if(threads && starts===2)return Response.json([{type:'comment',id:'reply01',fullName:'t1_reply01',linkId:'t3_trackingpost',
-      parentId:'t3_trackingpost',subreddit:'parenting',body:'A reply to the scheduled discussion',createdUtc:published/1000,score:15}]);
-    return Response.json([{type:'post',id:'trackingpost',fullName:'t3_trackingpost',subreddit:'parenting',title,selftext:'A useful scheduled discussion',createdUtc:published/1000,score:10,numComments:threads?1:0}]);
+    if(init?.method==='POST') {
+      inputs.push(JSON.parse(String(init.body)));
+      starts++;
+    }
+    if(init?.method==='POST'||String(url).includes('/actor-runs/')) {
+      return Response.json({data:{id:'trackingRun'+starts,defaultDatasetId:'trackingData'+starts,status:'SUCCEEDED',
+        ...(threads ? {usageTotalUsd:0.001*starts} : {})}});
+    }
+    const input=inputs[Number(String(url).match(/trackingData(\d+)/)?.[1])-1];
+    const common={subreddit:'parenting',createdUtc:published/1000,score:10};
+    if(input.mode==='post')return Response.json(input.postUrls!.map(linkId=>{
+      const id='reply'+linkId.slice(3);
+      return {...common,type:'comment',id,fullName:'t1_'+id,linkId,parentId:linkId,body:'A reply to '+linkId};
+    }));
+    return Response.json(Array.from({length:threads?41:1},(_,index)=>{
+      const id=threads?'trackingpost'+index:'trackingpost';
+      return {...common,type:'post',id,fullName:'t3_'+id,title,selftext:'A useful scheduled discussion',numComments:threads?1:0};
+    }));
   });
   const x=twitterApis({SOURCE_NETWORK_ENABLED:'true',TWITTERAPIS_API_KEY:'synthetic-fixture'},async()=>{
     xCalls++;return Response.json({tweets:[],has_more:false});
@@ -48,14 +62,15 @@ async function fixture(threads=false){
     await db.pool.query('UPDATE intel_monitor_source SET next_due_at=now() WHERE monitor_id=$1',[id]);
     await db.pool.query('UPDATE intel_monitor SET next_due_at=now() WHERE id=$1',[id]);
   };
-  const drain=async()=>{
-    for(let n=0;n<6;n++){
+  const drain=async(stopAfterPages?:number)=>{
+    for(let n=0;n<10;n++){
+      if(stopAfterPages && (await db.pool.query('SELECT 1 FROM source_collection_job WHERE pages_committed=$1',[stopAfterPages])).rowCount)return;
       await db.pool.query("UPDATE source_collection_job SET next_run_at=now() WHERE status IN ('queued','retrying')");
       if(!await workOnce(db.pool,providers,undefined,undefined,hooks))return;
     }
     assert.fail('fixture collection did not finish');
   };
-  return {...db,actor,otherId,providers,source,create,hooks,sync,due,drain,starts:()=>starts,xCalls:()=>xCalls,setTitle:(value:string)=>{title=value;}};
+  return {...db,actor,otherId,providers,source,create,hooks,sync,due,drain,inputs,starts:()=>starts,xCalls:()=>xCalls,setTitle:(value:string)=>{title=value;}};
 }
 
 test('from-source HTTP preserves Reddit keywords, community and X targets, naturally reuses owner/source and protects scope',async t=>{
@@ -167,7 +182,7 @@ test('legacy enabled monitors and non-monitor sources stay outside allowlist; ex
   await assert.rejects(updateMonitor(db.pool,db.actor,db.providers,monitor.id,{revision:monitor.revision,enabled:true}),{statusCode:409});
 });
 
-test('thread plan collects posts and replies on one clock, with a receipt for each Run',async t=>{
+for(const revoke of [false,true])test(`thread plan ${revoke?'stops on revocation':'continues past page two'} without moving the clock twice`,async t=>{
   const db=await fixture(true);t.after(db.close);
   const source=await db.source('reddit','community','parenting');
   const initial=await db.create(source.id);
@@ -177,10 +192,27 @@ test('thread plan collects posts and replies on one clock, with a receipt for ea
   t.after(()=>{threadMonitorKeys.pop();uncappedMonitorKeys.pop();});
   await db.due(monitor.id);
   assert.equal((await scheduleDueSourcesOnce(db.pool,db.providers,[])).enqueuedCount,1);
+  await db.drain(2);
+  const nextDue=async()=> (await db.pool.query('SELECT next_due_at FROM intel_monitor_source WHERE monitor_id=$1',[monitor.id])).rows[0].next_due_at;
+  const due=await nextDue();
+  assert.ok(due instanceof Date);
+  assert.equal(db.starts(),2);
+  if(revoke)await db.pool.query("UPDATE source_global_budget SET auto_hydration_enabled=false WHERE id='default'");
   await db.drain();
-  const job=(await db.pool.query(`SELECT status,records_processed,pages_committed, to_at-from_at=interval '7 days' AS backfill,
-    (SELECT count(*)::int FROM source_purchase_receipt WHERE job_id=j.id) AS receipts FROM source_collection_job j`)).rows[0];
-  assert.deepEqual(job,{status:'succeeded',records_processed:2,pages_committed:2,backfill:true,receipts:2});
+  assert.deepEqual(await nextDue(),due);
+  assert.equal(db.inputs[0].maxItems,0);
+  const replies=db.inputs.slice(1);
+  assert.deepEqual(replies.map(r=>r.postUrls?.length),revoke?[40]:[40,1]);
+  assert.ok(replies.every(r=>r.mode==='post'&&r.maxCommentsPerPost===0));
+  const roots=replies.flatMap(r=>r.postUrls!);
+  assert.equal(new Set(roots).size,roots.length);
+  if(!revoke)assert.deepEqual(new Set(roots),new Set(Array.from({length:41},(_,i)=>'t3_trackingpost'+i)));
+  const job=(await db.pool.query(`SELECT status,records_processed,pages_committed,to_at-from_at=interval '7 days' AS backfill,
+    (SELECT count(*)::int FROM collection_batch WHERE job_id=j.id) AS batches,
+    (SELECT count(DISTINCT settlement_reference)::int FROM source_purchase_receipt WHERE job_id=j.id AND actual IS NOT NULL) AS receipts
+    FROM source_collection_job j`)).rows[0];
+  assert.deepEqual(job,{status:revoke?'cancelled':'succeeded',records_processed:41+roots.length,
+    pages_committed:db.starts(),backfill:true,batches:1,receipts:db.starts()});
   assert.equal((await scheduleDueSourcesOnce(db.pool,db.providers,[])).enqueuedCount,0);
 });
 

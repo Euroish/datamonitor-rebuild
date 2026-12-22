@@ -56,6 +56,183 @@ function httpUrl(v: unknown): string | null {
   }
 }
 
+function planKaixRequest(request: CollectContentPageRequest) {
+  if (
+    request.source.platform !== "reddit" ||
+    request.source.primaryProvider !== "kaix"
+  )
+    throw new ContentProviderError("Unsupported kaix source", false);
+  const maxBatch = collectionBatchLimit("kaix", request.source.target.type);
+  if (
+    !Number.isInteger(request.limit) ||
+    request.limit < 1 ||
+    request.limit > maxBatch
+  )
+    throw new ContentProviderError(`Kaix page size must be 1–${maxBatch}`, false);
+  const from = Date.parse(request.from),
+    to = Date.parse(request.to);
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to)
+    throw new ContentProviderError("Invalid kaix collection window", false);
+  const target = normalizeRedditTarget(
+    request.source.target,
+    request.source.contentKind,
+  );
+  request.signal?.throwIfAborted();
+  const meta = kaixTargetMeta(target);
+  const pinnedSort = meta.pinnedSort || request.pinnedSort;
+  const scope = kaixPageScope(target.type, request.limit, { ...request, ...meta, pinnedSort }, request.checkpoint);
+  const { stage, passes, activePass, batchIds, maxItems, comments, commentLimit, maxRows: reservedRows, allThreads } = scope;
+  const maxRows = allThreads ? Number.MAX_SAFE_INTEGER : reservedRows;
+  const threadIds = new Set(target.type === "post" ? [`t3_${target.postId}`] : batchIds);
+  const fanoutSub = stage?.phase === "fanout" ? stage.subreddits[stage.subIndex] : undefined;
+  const community = fanoutSub ?? (target.type === "community" ? target.community : undefined);
+  const sort = pinnedSort && "sort" in target ? target.sort : undefined;
+  const time = "timeRange" in target ? target.timeRange : undefined;
+  const passIndex = stage?.phase === "sweep_passes" ? stage.passIndex : 0;
+  const complementary = fanoutSub && to - from > 31 * 86_400_000 && !sort && !time;
+  const effectiveSort = stage?.phase === "fanout"
+    ? sort ?? (complementary ? "top" : "new")
+    : sort ?? activePass?.sort ?? "new";
+  const effectiveTime = time ?? activePass?.time ?? passes[0].time;
+  const input: Row = {
+    depth: "detailed",
+    includeNsfw: true,
+    includeComments: comments,
+    maxCommentsPerPost: allThreads ? 0 : commentLimit,
+    ...(threadIds.size
+      ? { mode: "post", postUrls: [...threadIds], commentSort: request.commentSort ?? "top" }
+      : { sort: effectiveSort, time: effectiveTime, maxItems: allThreads ? 0 : maxItems }),
+  };
+  if (!threadIds.size && target.type === "search")
+    Object.assign(input, { mode: "search", keyword: target.query, ...(fanoutSub ? { subreddit: fanoutSub } : {}) });
+  else if (!threadIds.size && target.type === "community") {
+    if (activePass?.kind === "shard" && activePass.keyword) {
+      Object.assign(input, { mode: "search", subreddit: target.community, keyword: `subreddit:${target.community} (${activePass.keyword})` });
+    } else if (activePass?.kind === "flair") {
+      const flairIdx = passes.slice(0, passIndex).filter((p) => p.kind === "flair").length;
+      const flair = stage?.phase === "sweep_passes" ? stage.flairs[flairIdx] : undefined;
+      const clause = flair ? `flair:"${flair}"` : "discussion OR question";
+      Object.assign(input, { mode: "search", subreddit: target.community, keyword: `subreddit:${target.community} (${clause})` });
+    } else {
+      Object.assign(
+        input,
+        target.query
+          ? { mode: "search", subreddit: target.community, keyword: target.query }
+          : { mode: "subreddit", subreddit: target.community },
+      );
+    }
+  }
+  else if (target.type === "account")
+    Object.assign(input, {
+      mode: "user",
+      username: target.account,
+      userContent:
+        request.source.contentKind === "comment" ? "comments" : "submitted",
+    });
+  const staged = passes.length > 1 || scope.fanoutPages > 0 || scope.hydratePosts > 0;
+  return { ...scope, maxRows, input, target, from, to, staged, threadIds, community, passIndex, fanoutSub, request };
+}
+
+type KaixPlan = ReturnType<typeof planKaixRequest>;
+
+function restoreProgress(plan: KaixPlan, previous: Row | null) {
+  const { stage, priorAccepted } = plan;
+  const priorSeen = stage && stage.phase !== "hydrate_comments" ? stage.seenPostIds ?? [] : [];
+  const seen = new Set<string>(previous ? previous.seen as string[] : priorSeen);
+  const acceptedCount = typeof previous?.acceptedCount === "number" ? previous.acceptedCount
+    : priorAccepted + seen.size - priorSeen.length;
+  const commentThreads = new Set<string>(previous ? previous.commentThreads as string[] : []);
+  const acceptedByThread = new Map<string, number>(previous?.acceptedByThread as [string, number][] | undefined);
+  const coveredThreads = new Set<string>(previous?.coveredThreads as string[] | undefined);
+  const candidates = previous ? [...previous.candidates as CommentCandidate[]]
+    : stage && stage.phase !== "hydrate_comments" ? [...stage.candidates] : [];
+  const density = new Map<string, number>(previous ? previous.density as [string, number][] : []);
+  const flairCounts = new Map<string, number>(previous?.flairCounts as [string, number][] | undefined);
+  return { seen, acceptedCount, commentThreads, acceptedByThread, coveredThreads, candidates, density, flairCounts,
+    reportedComments: Boolean(previous?.reportedComments), hasComments: Boolean(previous?.hasComments) };
+}
+
+type KaixProgress = ReturnType<typeof restoreProgress>;
+
+function collectCandidates(plan: KaixPlan, progress: KaixProgress, items: CollectedContent[], hasMore: boolean) {
+  const { hydratePosts, stage, fanoutPages, passes, activePass, allThreads } = plan;
+  const { candidates, density, flairCounts } = progress;
+  for (const item of items) {
+    const count = item.observation.metrics["reddit.num_comments"] ?? 0;
+    if (hydratePosts && count > 0) candidates.push({
+      id: item.externalId, count, score: item.observation.metrics["reddit.score"] ?? 0,
+      published: Date.parse(item.publishedAt!),
+    });
+    if (fanoutPages && (!stage || stage.phase === "sweep_passes") && item.platformDetails.platform === "reddit") {
+      const sub = item.platformDetails.community.toLowerCase();
+      if (kaixCommunityName.test(sub)) density.set(sub, (density.get(sub) ?? 0) + 1);
+    }
+    if (passes.length > 1 && activePass?.kind === "listing" && item.platformDetails.platform === "reddit") {
+      const rawFlair = item.platformDetails.flair?.trim().replace(/["\\]/g, "").slice(0, 48);
+      if (rawFlair && rawFlair.length >= 2 && !/[\u0000-\u001f\u007f]/.test(rawFlair)) {
+        flairCounts.set(rawFlair, (flairCounts.get(rawFlair) ?? 0) + 1);
+      }
+    }
+  }
+  // Unlimited schedules need the final ordering only once, after the last dataset chunk.
+  if (!allThreads || !hasMore) progress.candidates = selectCommentThreads(candidates, hydratePosts);
+}
+
+function rankedNames(existing: string[] | undefined, counts: Map<string, number>, limit: number) {
+  const names = existing?.slice() ?? [];
+  for (const [name] of [...counts].sort(([a, n], [b, m]) => m - n || a.localeCompare(b))) {
+    if (names.length >= limit) break;
+    if (!names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+function nextDiscovery(plan: KaixPlan, progress: KaixProgress, retainedIds: string[]): JsonValue {
+  const { stage, passIndex, passes, fanoutPages, priorAccepted, fanoutSub, request } = plan;
+  const { candidates, acceptedCount, flairCounts, density } = progress;
+  const sweep = stage?.phase === "sweep_passes" ? stage : null;
+  const flairs = rankedNames(sweep?.flairs, flairCounts, KAIX_DYNAMIC_FLAIR_SHARDS);
+  const subreddits = rankedNames(stage?.phase === "hydrate_comments" ? undefined : stage?.subreddits, density, fanoutPages);
+  let nextPass = passIndex + 1;
+  while (nextPass < passes.length && passes[nextPass].kind === "flair") {
+    const flairOrdinal = passes.slice(0, nextPass).filter((p) => p.kind === "flair").length;
+    if (flairs[flairOrdinal]) break;
+    nextPass++;
+  }
+  const remaining = request.limit - acceptedCount;
+  const subIndex = stage?.phase === "fanout" ? stage.subIndex + 1 : 0;
+  if (remaining > 0 && !fanoutSub && nextPass < passes.length) {
+    return {
+      phase: "sweep_passes", passIndex: nextPass, acceptedCount, flairs, candidates, seenPostIds: retainedIds,
+      ...(subreddits.length ? { subreddits } : {}),
+    };
+  } else if (remaining > 0 && subIndex < subreddits.length && (!fanoutSub || acceptedCount > priorAccepted)) {
+    return {
+      phase: "fanout", subreddits: subreddits.slice(0, subIndex + kaixFanoutPages(remaining)), subIndex,
+      seenPostIds: retainedIds, candidates,
+      ...(acceptedCount !== retainedIds.length ? { acceptedCount } : {}),
+    };
+  } else if (candidates.length) {
+    return { phase: "hydrate_comments", postIds: candidates.map(({ id }) => id), missingComments: false };
+  }
+  return null;
+}
+
+function finishRun(plan: KaixPlan, progress: KaixProgress, retainedIds: string[]) {
+  const { stage, batchIds, comments } = plan;
+  const { commentThreads, reportedComments, hasComments } = progress;
+  let missingComments = comments && reportedComments && !hasComments;
+  let nextCheckpoint: JsonValue = null;
+  if (stage?.phase === "hydrate_comments") {
+    missingComments = stage.missingComments || batchIds.some(id => !commentThreads.has(id));
+    const postIds = stage.postIds.slice(batchIds.length);
+    if (postIds.length) nextCheckpoint = { phase: "hydrate_comments", postIds, missingComments };
+  } else if (plan.staged) {
+    nextCheckpoint = nextDiscovery(plan, progress, retainedIds);
+  }
+  return { nextCheckpoint, missingComments };
+}
+
 /** One bounded Actor run per checkpoint. Never automatically resubmit an ambiguous paid POST. */
 export class KaixContentConnector implements ContentProvider {
   readonly capability: SourceCapability;
@@ -93,158 +270,46 @@ export class KaixContentConnector implements ContentProvider {
 
   normalizeTarget = normalizeRedditTarget;
 
-  async collectPage(request: CollectContentPageRequest) {
-    if (!this.capability.enabled)
-      throw new ContentProviderError(
-        "Kaix collection disabled; configure live networking and APIFY_API_TOKEN",
-        false,
-      );
+  private scopedItem(value: unknown, plan: KaixPlan, fetchedAt: string, runId: string) {
+    const { target, request, input, community, comments } = plan;
+    const row = object(value);
+    if (!row || !["post", "comment"].includes(String(row.type)))
+      throw new ContentProviderError("Invalid kaix dataset record", false);
     if (
-      request.source.platform !== "reddit" ||
-      request.source.primaryProvider !== "kaix"
+      row.type !== request.source.contentKind &&
+      !(target.type === "post" && row.type === "post") &&
+      !(comments && row.type === "comment")
     )
-      throw new ContentProviderError("Unsupported kaix source", false);
-    const maxBatch = collectionBatchLimit("kaix", request.source.target.type);
+      throw new ContentProviderError("Unexpected kaix content kind", false);
+    const item = this.normalizeRow(row, request.source.id, fetchedAt, runId);
     if (
-      !Number.isInteger(request.limit) ||
-      request.limit < 1 ||
-      request.limit > maxBatch
-    )
-      throw new ContentProviderError(`Kaix page size must be 1–${maxBatch}`, false);
-    const from = Date.parse(request.from),
-      to = Date.parse(request.to);
-    if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to)
-      throw new ContentProviderError("Invalid kaix collection window", false);
-    const target = this.normalizeTarget(
-      request.source.target,
-      request.source.contentKind,
-    );
-    request.signal?.throwIfAborted();
-    const meta = kaixTargetMeta(target);
-    const pinnedSort = meta.pinnedSort || request.pinnedSort;
-    const { stage, priorAccepted, passes, activePass, batchIds, maxItems, comments, commentLimit, maxRows: reservedRows, fanoutPages, hydratePosts, allThreads } =
-      kaixPageScope(target.type, request.limit, { ...request, ...meta, pinnedSort }, request.checkpoint);
-    const maxRows = allThreads ? Number.MAX_SAFE_INTEGER : reservedRows;
-    const threadIds = new Set(target.type === "post" ? [`t3_${target.postId}`] : batchIds);
-    const fanoutSub = stage?.phase === "fanout" ? stage.subreddits[stage.subIndex] : undefined;
-    const community = fanoutSub ?? (target.type === "community" ? target.community : undefined);
-    const sort = pinnedSort && "sort" in target ? target.sort : undefined;
-    const time = "timeRange" in target ? target.timeRange : undefined;
-    const passIndex = stage?.phase === "sweep_passes" ? stage.passIndex : 0;
-    const complementary = fanoutSub && to - from > 31 * 86_400_000 && !sort && !time;
-    const effectiveSort = stage?.phase === "fanout"
-      ? sort ?? (complementary ? "top" : "new")
-      : sort ?? activePass?.sort ?? "new";
-    const effectiveTime = time ?? activePass?.time ?? passes[0].time;
-    const input: Row = {
-      depth: "detailed",
-      includeNsfw: true,
-      includeComments: comments,
-      maxCommentsPerPost: allThreads ? 0 : commentLimit,
-      ...(threadIds.size
-        ? { mode: "post", postUrls: [...threadIds], commentSort: request.commentSort ?? "top" }
-        : { sort: effectiveSort, time: effectiveTime, maxItems: allThreads ? 0 : maxItems }),
-    };
-    if (!threadIds.size && target.type === "search")
-      Object.assign(input, { mode: "search", keyword: target.query, ...(fanoutSub ? { subreddit: fanoutSub } : {}) });
-    else if (!threadIds.size && target.type === "community") {
-      if (activePass?.kind === "shard" && activePass.keyword) {
-        Object.assign(input, { mode: "search", subreddit: target.community, keyword: `subreddit:${target.community} (${activePass.keyword})` });
-      } else if (activePass?.kind === "flair") {
-        const flairIdx = passes.slice(0, passIndex).filter((p) => p.kind === "flair").length;
-        const flair = stage?.phase === "sweep_passes" ? stage.flairs[flairIdx] : undefined;
-        const clause = flair ? `flair:"${flair}"` : "discussion OR question";
-        Object.assign(input, { mode: "search", subreddit: target.community, keyword: `subreddit:${target.community} (${clause})` });
-      } else {
-        Object.assign(
-          input,
-          target.query
-            ? { mode: "search", subreddit: target.community, keyword: target.query }
-            : { mode: "subreddit", subreddit: target.community },
-        );
-      }
+      community &&
+      item.platformDetails.platform === "reddit" &&
+      item.platformDetails.community.toLowerCase() !== community
+    ) {
+      if (input.mode === "search") return null;
+      throw new ContentProviderError("Kaix returned a different community", false);
     }
-    else if (target.type === "account")
-      Object.assign(input, {
-        mode: "user",
-        username: target.account,
-        userContent:
-          request.source.contentKind === "comment" ? "comments" : "submitted",
-      });
-    if (!request.execution)
-      throw new ContentProviderError("Kaix requires durable execution state before starting a paid run", false);
-    const saved = object(request.execution.state);
-    const run = await this.client.run({
-      actor: "kaix~reddit-scraper", build: "0.2.25", input, sourceRevision: request.source.revision ?? null,
-      execution: request.execution, signal: request.signal, deferDataset: request.deferDataset,
-    });
-    if (run.kind === "pending") return {
-      items: [], pending: true, nextCheckpoint: null, exhausted: false,
-      coverage: "partial" as const, warning: WARNING,
-    };
-    const { runId, datasetId, state: base } = run;
+    if (
+      item.kind === request.source.contentKind &&
+      target.type === "account" &&
+      item.author?.handle?.toLowerCase() !== target.account
+    )
+      return null;
+    return item;
+  }
 
-    const offset = saved?.phase === "reading" ? (saved.datasetOffset ?? 0) : 0;
-    if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > maxRows)
-      throw new ContentProviderError("Invalid kaix dataset offset", false);
-    const previous = offset > 0 ? object(saved?.kaixProgress) : null;
-    if (offset > 0 && !previous)
-      throw new ContentProviderError("Invalid kaix dataset progress", false);
-    const limit = Math.min(500, maxRows - offset + 1);
-    const pageData = await this.json(
-      new URL(`https://api.apify.com/v2/datasets/${datasetId}/items?format=json&offset=${offset}&limit=${limit}`),
-      {}, request.signal,
-    );
-    if (!Array.isArray(pageData) || pageData.length > limit || pageData.length > maxRows - offset)
-      throw new ContentProviderError(`Invalid kaix dataset for run ${runId}`, false);
-    const data: unknown[] = pageData;
-    const fetchedAt = this.now();
+  private readItems(data: unknown[], plan: KaixPlan, progress: KaixProgress, fetchedAt: string, runId: string) {
+    const { target, request, stage, staged, threadIds, allThreads, commentLimit, from, to } = plan;
+    const { seen, commentThreads, acceptedByThread, coveredThreads } = progress;
     const items: CollectedContent[] = [];
-    let parsedValid = 0;
     let filteredOutOfWindow = 0;
     let duplicatesSkipped = 0;
     let overflowCount = 0;
-    let hasComments = Boolean(previous?.hasComments);
-    const staged = passes.length > 1 || fanoutPages > 0 || hydratePosts > 0;
-    const priorSeen = stage && stage.phase !== "hydrate_comments" ? stage.seenPostIds ?? [] : [];
-    const seen = new Set<string>(previous ? previous.seen as string[] : priorSeen);
-    let acceptedCount = typeof previous?.acceptedCount === "number" ? previous.acceptedCount
-      : priorAccepted + seen.size - priorSeen.length;
-    const commentThreads = new Set<string>(previous ? previous.commentThreads as string[] : []);
-    const acceptedByThread = new Map<string, number>(previous?.acceptedByThread as [string, number][] | undefined);
-    const coveredThreads = new Set<string>(previous?.coveredThreads as string[] | undefined);
-    const alreadyCovered = coveredThreads.size;
     let repeatedRoots = 0;
-    let candidates = previous ? [...previous.candidates as CommentCandidate[]]
-      : stage && stage.phase !== "hydrate_comments" ? [...stage.candidates] : [];
-    const density = new Map<string, number>(previous ? previous.density as [string, number][] : []);
-    const flairCounts = new Map<string, number>(previous?.flairCounts as [string, number][] | undefined);
     for (const value of data) {
-      const row = object(value);
-      if (!row || !["post", "comment"].includes(String(row.type)))
-        throw new ContentProviderError("Invalid kaix dataset record", false);
-      if (
-        row.type !== request.source.contentKind &&
-        !(target.type === "post" && row.type === "post") &&
-        !(comments && row.type === "comment")
-      )
-        throw new ContentProviderError("Unexpected kaix content kind", false);
-      const item = this.normalizeRow(row, request.source.id, fetchedAt, runId);
-      parsedValid++;
-      if (
-        community &&
-        item.platformDetails.platform === "reddit" &&
-        item.platformDetails.community.toLowerCase() !== community
-      ) {
-        if (input.mode === "search") continue;
-        throw new ContentProviderError("Kaix returned a different community", false);
-      }
-      if (
-        item.kind === request.source.contentKind &&
-        target.type === "account" &&
-        item.author?.handle?.toLowerCase() !== target.account
-      )
-        continue;
+      const item = this.scopedItem(value, plan, fetchedAt, runId);
+      if (!item) continue;
       const root = item.kind === "post" ? item.externalId
         : item.references.find((ref) => ref.relation === "thread_root")?.externalId;
       if (threadIds.size) {
@@ -252,7 +317,7 @@ export class KaixContentConnector implements ContentProvider {
           throw new ContentProviderError("Kaix returned comments for a different post", false);
         if (item.kind === "comment") commentThreads.add(root);
       }
-      if (item.kind === "comment") hasComments = true;
+      if (item.kind === "comment") progress.hasComments = true;
       if (stage?.phase === "hydrate_comments" && item.kind === "post") { repeatedRoots++; continue; }
       if (!passesRedditEngagementFilters(item, target)) continue;
       // Roots already passed discovery and were committed in a prior page.
@@ -267,54 +332,81 @@ export class KaixContentConnector implements ContentProvider {
         items.push(item);
         continue;
       }
-      if (
-        item.kind === request.source.contentKind &&
-        target.type !== "post" &&
-        (!item.publishedAt ||
-          Date.parse(item.publishedAt) < from ||
-          Date.parse(item.publishedAt) >= to)
-      ) {
-        filteredOutOfWindow++;
-        continue;
+      if (item.kind === request.source.contentKind && target.type !== "post") {
+        const published = item.publishedAt ? Date.parse(item.publishedAt) : NaN;
+        if (!(published >= from && published < to)) {
+          filteredOutOfWindow++;
+          continue;
+        }
       }
       if (staged) {
         if (seen.has(item.externalId)) {
           duplicatesSkipped++;
           continue;
         }
-        if (!allThreads && acceptedCount >= request.limit) {
+        if (!allThreads && progress.acceptedCount >= request.limit) {
           overflowCount++;
           continue;
         }
-        acceptedCount++;
+        progress.acceptedCount++;
         seen.add(item.externalId);
       }
       items.push(item);
     }
-    const reportedComments = Boolean(previous?.reportedComments) || items.some(item =>
-      item.kind === "post" && (item.observation.metrics["reddit.num_comments"] ?? 0) > 0,
+    progress.reportedComments ||= items.some(item =>
+      item.kind === "post" && (item.observation.metrics["reddit.num_comments"] ?? 0) > 0);
+    return { items, filteredOutOfWindow, repeatedRoots, duplicatesSkipped, overflowCount };
+  }
+
+  private async readDataset(saved: Row | null, datasetId: string, runId: string, plan: KaixPlan) {
+    const { maxRows, request } = plan;
+    const offset = saved?.phase === "reading" ? (saved.datasetOffset ?? 0) : 0;
+    if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0 || offset > maxRows)
+      throw new ContentProviderError("Invalid kaix dataset offset", false);
+    const previous = offset > 0 ? object(saved?.kaixProgress) : null;
+    if (offset > 0 && !previous)
+      throw new ContentProviderError("Invalid kaix dataset progress", false);
+    const limit = Math.min(500, maxRows - offset + 1);
+    const pageData = await this.json(
+      new URL(`https://api.apify.com/v2/datasets/${datasetId}/items?format=json&offset=${offset}&limit=${limit}`),
+      {}, request.signal,
     );
-    if (staged && stage?.phase !== "hydrate_comments") {
-      for (const item of items) {
-        const count = item.observation.metrics["reddit.num_comments"] ?? 0;
-        if (hydratePosts && count > 0) candidates.push({
-          id: item.externalId, count, score: item.observation.metrics["reddit.score"] ?? 0,
-          published: Date.parse(item.publishedAt!),
-        });
-        if (fanoutPages && (!stage || stage.phase === "sweep_passes") && item.platformDetails.platform === "reddit") {
-          const sub = item.platformDetails.community.toLowerCase();
-          if (kaixCommunityName.test(sub)) density.set(sub, (density.get(sub) ?? 0) + 1);
-        }
-        if (passes.length > 1 && activePass?.kind === "listing" && item.platformDetails.platform === "reddit") {
-          const rawFlair = item.platformDetails.flair?.trim().replace(/["\\]/g, "").slice(0, 48);
-          if (rawFlair && rawFlair.length >= 2 && !/[\u0000-\u001f\u007f]/.test(rawFlair)) {
-            flairCounts.set(rawFlair, (flairCounts.get(rawFlair) ?? 0) + 1);
-          }
-        }
-      }
-      candidates = selectCommentThreads(candidates, hydratePosts);
-    }
-    const hasMore = data.length === limit;
+    if (!Array.isArray(pageData) || pageData.length > limit || pageData.length > maxRows - offset)
+      throw new ContentProviderError(`Invalid kaix dataset for run ${runId}`, false);
+    const data: unknown[] = pageData;
+    return { offset, previous, data, hasMore: data.length === limit };
+  }
+
+  async collectPage(request: CollectContentPageRequest) {
+    if (!this.capability.enabled)
+      throw new ContentProviderError(
+        "Kaix collection disabled; configure live networking and APIFY_API_TOKEN",
+        false,
+      );
+    const plan = planKaixRequest(request);
+    const { input, batchIds, commentLimit, maxItems, allThreads } = plan;
+    if (!request.execution)
+      throw new ContentProviderError("Kaix requires durable execution state before starting a paid run", false);
+    const saved = object(request.execution.state);
+    const run = await this.client.run({
+      actor: "kaix~reddit-scraper", build: "0.2.25", input, sourceRevision: request.source.revision ?? null,
+      execution: request.execution, signal: request.signal, deferDataset: request.deferDataset,
+    });
+    if (run.kind === "pending") return {
+      items: [], pending: true, nextCheckpoint: null, exhausted: false,
+      coverage: "partial" as const, warning: WARNING,
+    };
+    const { runId, datasetId, state: base } = run;
+
+    const { offset, previous, data, hasMore } = await this.readDataset(saved, datasetId, runId, plan);
+    const fetchedAt = this.now();
+    const progress = restoreProgress(plan, previous);
+    const alreadyCovered = progress.coveredThreads.size;
+    const { items, filteredOutOfWindow, repeatedRoots, duplicatesSkipped, overflowCount } =
+      this.readItems(data, plan, progress, fetchedAt, runId);
+    if (plan.staged && plan.stage?.phase !== "hydrate_comments") collectCandidates(plan, progress, items, hasMore);
+    const { seen, acceptedCount, commentThreads, candidates, acceptedByThread, coveredThreads,
+      density, flairCounts, reportedComments, hasComments } = progress;
     const datasetOffset = offset + data.length;
     // Keep the most recent IDs for cross-page overlap. The batch transaction remains authoritative.
     const retainedIds = [...seen].slice(-KAIX_SEEN_POST_LIMIT);
@@ -344,7 +436,7 @@ export class KaixContentConnector implements ContentProvider {
     const diagnostics: CollectedPageDiagnostics = {
       rawScanned: data.length,
       runTarget: allThreads ? 0 : batchIds.length ? batchIds.length * commentLimit : maxItems,
-      parsedValid,
+      parsedValid: data.length,
       inWindowMatched: items.length,
       ...(batchIds.length ? { commentSample: {
         requested: offset === 0 ? batchIds.length : 0,
@@ -360,47 +452,7 @@ export class KaixContentConnector implements ContentProvider {
       items, runChunk, rawCapture, diagnostics, nextCheckpoint: null, exhausted: false,
       coverage: "partial" as const, warning: WARNING,
     };
-    let missingComments = comments && reportedComments && !hasComments;
-    let nextCheckpoint: JsonValue = null;
-    if (stage?.phase === "hydrate_comments") {
-      missingComments = stage.missingComments || batchIds.some(id => !commentThreads.has(id));
-      const postIds = stage.postIds.slice(batchIds.length);
-      if (postIds.length) nextCheckpoint = { phase: "hydrate_comments", postIds, missingComments };
-    } else if (staged) {
-      const sweep = stage?.phase === "sweep_passes" ? stage : null;
-      const flairs = sweep?.flairs.slice() ?? [];
-      for (const [flair] of [...flairCounts.entries()].sort(([a, n], [b, m]) => m - n || a.localeCompare(b))) {
-        if (flairs.length >= KAIX_DYNAMIC_FLAIR_SHARDS) break;
-        if (!flairs.includes(flair)) flairs.push(flair);
-      }
-      const subreddits = stage?.subreddits?.slice() ?? [];
-      for (const [sub] of [...density.entries()].sort(([a, n], [b, m]) => m - n || a.localeCompare(b))) {
-        if (subreddits.length >= fanoutPages) break;
-        if (!subreddits.includes(sub)) subreddits.push(sub);
-      }
-      let nextPass = passIndex + 1;
-      while (nextPass < passes.length && passes[nextPass].kind === "flair") {
-        const flairOrdinal = passes.slice(0, nextPass).filter((p) => p.kind === "flair").length;
-        if (flairs[flairOrdinal]) break;
-        nextPass++;
-      }
-      const remaining = request.limit - acceptedCount;
-      const subIndex = stage?.phase === "fanout" ? stage.subIndex + 1 : 0;
-      if (remaining > 0 && !fanoutSub && nextPass < passes.length) {
-        nextCheckpoint = {
-          phase: "sweep_passes", passIndex: nextPass, acceptedCount, flairs, candidates, seenPostIds: retainedIds,
-          ...(subreddits.length ? { subreddits } : {}),
-        };
-      } else if (remaining > 0 && subIndex < subreddits.length && (!fanoutSub || acceptedCount > priorAccepted)) {
-        nextCheckpoint = {
-          phase: "fanout", subreddits: subreddits.slice(0, subIndex + kaixFanoutPages(remaining)), subIndex,
-          seenPostIds: retainedIds, candidates,
-          ...(acceptedCount !== retainedIds.length ? { acceptedCount } : {}),
-        };
-      } else if (candidates.length) {
-        nextCheckpoint = { phase: "hydrate_comments", postIds: candidates.map(({ id }) => id), missingComments: false };
-      }
-    }
+    const { missingComments, nextCheckpoint } = finishRun(plan, progress, retainedIds);
     const checkpointPhase = nextCheckpoint && typeof nextCheckpoint === "object" && !Array.isArray(nextCheckpoint)
       ? (nextCheckpoint as { phase?: string }).phase : undefined;
     return {
