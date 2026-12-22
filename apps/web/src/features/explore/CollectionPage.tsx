@@ -16,7 +16,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { parseBackfillTarget } from "@/features/monitors/parseMonitorPrompt";
 import type { CollectionSource, SourceCoverage } from "@contracts/collection";
-import { collectionBatchLimit, KAIX_COMMENT_BATCH_SIZE, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE, KAIX_MAX_POSTS } from "@contracts/collection-budget";
+import { KAIX_COMMENT_BATCH_SIZE, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE } from "@contracts/collection-budget";
 import { apiRequest, ApiError } from "@/api/client";
 import { pricePlan, startExploration, canExplore, QuoteChanged, QuoteActions } from "./CollectionQuote";
 import { Receipt } from "./CollectionReceipt";
@@ -47,6 +47,10 @@ import {
   collectionMessage as message,
   canStartFree,
   fitSample,
+  planFromForm,
+  planLimits,
+  type PlanWindow,
+  type Allowance,
   windowYield,
   analysisWindows,
   dateLabel,
@@ -111,19 +115,6 @@ function Trouble({ error }: { error: Error }) {
   );
 }
 
-type Allowance = {
-  bypassPlanLimits: boolean;
-  effectivePolicy: {
-    maxLookbackDays: number | null;
-    maxBatchLimit: number;
-    maxCommentsPerPost: number;
-    dailyResources: number | null;
-    dailyRequests: number | null;
-  };
-  resetsAtUtc: string;
-  myUsage: { resourcesReserved: number; requestsReserved: number };
-};
-
 function Coverage({ source }: { source: CollectionSource }) {
   const { authGeneration } = useAuthSession();
   const [days, setDays] = useState("7");
@@ -180,6 +171,72 @@ function Coverage({ source }: { source: CollectionSource }) {
   );
 }
 
+function EngagementFilters({ posts, comments, reddit }: { posts: boolean; comments: boolean; reddit: boolean }) {
+  if (!posts && !comments) return null;
+  return (
+    <details className="cl-full cl-more">
+      <summary>互动筛选</summary>
+      {posts && <>
+        <label>{reddit ? "帖子最低得分" : "至少点赞"}<input type="number" name="minLikes" min={0} max={1000000} /></label>
+        <label>至少评论<input type="number" name="minComments" min={0} max={100000} /></label>
+      </>}
+      {comments && <label>评论最低得分<input type="number" name="minCommentScore" min={0} max={1000000} /></label>}
+    </details>
+  );
+}
+
+function SourceSchedule({ source }: { source: CollectionSource }) {
+  const { automation } = source;
+  return (
+    <div className="cl-supply">
+      <h3>来源覆盖与调度</h3>
+      <Coverage source={source} />
+      {automation && <p>
+        {scheduleLabel[automation.status]}
+        {automation.status === "scheduled" && source.nextDueAt && " · 下次 " + dateLabel(source.nextDueAt)}
+        {automation.status === "manual_only" && " · 此渠道未开启周期采集"}
+        <br />
+        定时成功：{automation.lastSuccessAt ? dateLabel(automation.lastSuccessAt) : "暂无"}
+        {" · "}上次定时采到内容：{automation.lastNonemptyAt ? dateLabel(automation.lastNonemptyAt) : "暂无"}
+      </p>}
+    </div>
+  );
+}
+
+function QuoteSummary({ plan, showSource }: { plan: Awaited<ReturnType<typeof pricePlan>>; showSource: boolean }) {
+  const result = plan.data;
+  const available = canExplore(plan);
+  return (
+    <>
+      {result.matchedSource && showSource && (
+        <h3>{result.matchedSource.label}</h3>
+      )}
+      {result.blockers.some(b => b.includes("unresolved paid request")) &&
+        <Link className="cl-link" to={path("jobs")}>查看待对账任务 →</Link>}
+      {result.coverage.timeWindowFilterMode === "post_filter" &&
+      available ? (
+        <p>按发布时间筛选来源返回的内容。</p>
+      ) : result.coverage.warnings?.length &&
+        result.coverage.sliceCount ? (
+        <p>
+          预计覆盖 {result.coverage.coveredSliceCount} /{" "}
+          {result.coverage.sliceCount} 个时间段。
+        </p>
+      ) : null}
+      {[...new Set(result.blockers.map(message))].map((w) => (
+        <p role="alert" key={w}>
+          {w}
+        </p>
+      ))}
+      {available && (result.purchase?.approval || result.requiresPreparation) && (
+        <p>
+          本次授权一个私有批次，最多发起 {result.estimate.requests} 次付费请求。费用按供应商账单结算。
+        </p>
+      )}
+    </>
+  );
+}
+
 function PlanForm({
   fixed,
   source,
@@ -190,7 +247,7 @@ function PlanForm({
   onBack,
   onJob,
 }: {
-  fixed?: { from: string; to: string; comments: boolean; target: "community" | "search" };
+  fixed?: PlanWindow;
   source?: CollectionSource;
   allowance: Allowance;
   initialSite: keyof typeof targetTypes;
@@ -208,41 +265,10 @@ function PlanForm({
       ? "feed"
       : (parseBackfillTarget(term, s)?.targetType ?? targetTypes[s][0]);
   const [type, setType] = useState<string>(fixed?.target ?? targetDefault(initialSite));
-  const targetType = source?.target.type ?? type;
-  const social = source?.platform ?? site;
-  const canFilter =
-    (social === "x" || social === "reddit") &&
-    (targetType === "search" || targetType === "community");
-  const canSample = social === "reddit" && canFilter && (!source || source.primaryProvider === "kaix");
   const [customRange, setCustomRange] = useState(false);
   const [analysis, setAnalysis] = useState(false);
-  const isWeb = (source?.platform ?? site) === "web";
-  const addingFeed = !source && isWeb;
-  const quick = source
-    ? source.primaryProvider === "feed"
-    : addingFeed;
-  const policy = allowance.bypassPlanLimits ? null : allowance.effectivePolicy;
-  const remaining =
-    policy?.dailyResources == null
-      ? null
-      : Math.max(
-          0,
-          policy.dailyResources - allowance.myUsage.resourcesReserved,
-        );
-  const cap = Math.min(
-    policy?.maxBatchLimit ?? KAIX_MAX_POSTS,
-    isWeb
-      ? Math.min(source?.fetchPolicy.maxItems ?? 100, 100)
-      : source?.primaryProvider === "red_crawler"
-        ? source.target.type === "post"
-          ? 50
-          : 100
-        : canSample ? KAIX_MAX_POSTS : collectionBatchLimit(source?.primaryProvider ?? (social==="x" ? "twitterapis" : undefined),targetType),
-  );
-  const large = canSample && allowance.bypassPlanLimits;
-  const defaultPosts = large ? KAIX_LARGE_SAMPLE.posts : allowance.bypassPlanLimits ? cap : 100;
-  const maxDays = policy?.maxLookbackDays;
-  const maxComments = policy?.maxCommentsPerPost ?? 500;
+  const { targetType, canFilter, canSample, addingFeed, quick, policy, remaining, cap, large, defaultPosts,
+    maxDays, maxComments } = planLimits(allowance, source, site, type);
   const [posts, setPosts] = useState(Math.min(defaultPosts, cap));
   const formRef = useRef<HTMLFormElement>(null);
   const autoOpened = useRef(false);
@@ -306,40 +332,7 @@ function PlanForm({
     e.preventDefault();
     if (plan || busy) return;
     const form = new FormData(e.currentTarget);
-    const to = fixed ? Date.parse(fixed.to) : customRange ? Date.parse(String(form.get("to"))) : Date.now();
-    const from = fixed ? Date.parse(fixed.from) : customRange
-      ? Date.parse(String(form.get("from")))
-      : to - Number(form.get("days")) * 86400000;
-    const target = fixed ? term : String(form.get("target") ?? "").trim();
-    const queryHints = Object.fromEntries(
-      ["minLikes", "minComments", "minCommentScore"]
-        .filter((k) => form.get(k))
-        .map((k) => [k, Number(form.get(k))]),
-    );
-    const body: Plan = {
-      ...(source?.platform === "reddit" && source.target.type === "community"
-        ? { queryHints: { ...queryHints, replaceEngagementFilters: true } }
-        : Object.keys(queryHints).length ? { queryHints } : {}),
-      ...(source
-        ? { sourceId: source.id }
-        : site === "web"
-          ? {}
-          : {
-              platform: site,
-              targetType: fixed?.target ?? form.get("type") as Plan["targetType"],
-              targetValue: target,
-            }),
-      from: new Date(from).toISOString(),
-      to: new Date(to).toISOString(),
-      limit: posts,
-      ...(comments
-        ? {
-            includeComments: true,
-            ...(canSample ? { maxCommentPosts: Number(form.get("threads")) } : {}),
-            maxCommentsPerPost: Number(form.get("comments")),
-          }
-        : {}),
-    };
+    const { body, target } = planFromForm(form, { source, fixed, term, site, customRange, posts, comments, canSample });
     const start =
       quick &&
       (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") ===
@@ -542,44 +535,7 @@ function PlanForm({
                     }}>按余额调整：{fit.posts} 帖 · {fit.threads ? `抽 ${fit.threads} 帖` : "仅帖子"} · {fit.resources} 单位</Button>}
                 </div>
               )}
-              {(canFilter || comments) && (
-                <details className="cl-full cl-more">
-                  <summary>互动筛选</summary>
-                  {canFilter && (
-                    <>
-                      <label>
-                        至少点赞
-                        <input
-                          type="number"
-                          name="minLikes"
-                          min={0}
-                          max={1000000}
-                        />
-                      </label>
-                      <label>
-                        至少评论
-                        <input
-                          type="number"
-                          name="minComments"
-                          min={0}
-                          max={100000}
-                        />
-                      </label>
-                    </>
-                  )}
-                  {comments && (
-                    <label>
-                      评论最低得分
-                      <input
-                        type="number"
-                        name="minCommentScore"
-                        min={0}
-                        max={1000000}
-                      />
-                    </label>
-                  )}
-                </details>
-              )}
+              <EngagementFilters posts={canFilter} comments={comments} reddit={(source?.platform ?? site) === "reddit"} />
             </fieldset>
             {!plan && (
               <div className="cl-actions">
@@ -619,31 +575,7 @@ function PlanForm({
             result &&
             plan && (
               <div className="cl-estimate" aria-live="polite">
-                {result.matchedSource && !source && (
-                  <h3>{result.matchedSource.label}</h3>
-                )}
-                {result.blockers.some(b => b.includes("unresolved paid request")) &&
-                  <Link className="cl-link" to={path("jobs")}>查看待对账任务 →</Link>}
-                {result.coverage.timeWindowFilterMode === "post_filter" &&
-                canExplore(plan) ? (
-                  <p>按发布时间筛选来源返回的内容。</p>
-                ) : result.coverage.warnings?.length &&
-                  result.coverage.sliceCount ? (
-                  <p>
-                    预计覆盖 {result.coverage.coveredSliceCount} /{" "}
-                    {result.coverage.sliceCount} 个时间段。
-                  </p>
-                ) : null}
-                {[...new Set(result.blockers.map(message))].map((w) => (
-                  <p role="alert" key={w}>
-                    {w}
-                  </p>
-                ))}
-                {canExplore(plan) && (result.purchase?.approval || result.requiresPreparation) && (
-                  <p>
-                    本次授权一个私有批次，最多发起 {result.estimate.requests} 次付费请求。费用按供应商账单结算。
-                  </p>
-                )}
+                <QuoteSummary plan={plan} showSource={!source} />
                 {collect.error instanceof QuoteChanged || collect.error instanceof ApiError && collect.error.status === 409
                   ? <Button onClick={() => reprice(plan.body)}>条件已变化 · 重新报价</Button>
                   : <QuoteActions plan={plan} busy={busy || collect.isSuccess} failed={collect.isError}
@@ -683,28 +615,7 @@ function PlanForm({
           onClose={() => setAnalysis(false)}
         />
       )}
-      {source && <div className="cl-supply"><h3>来源覆盖与调度</h3>
-      <Coverage source={source} />
-      {source?.automation && (
-        <p>
-          {scheduleLabel[source.automation.status]}
-          {source.automation.status === "scheduled" && source.nextDueAt
-            ? " · 下次 " + dateLabel(source.nextDueAt)
-            : source.automation.status === "manual_only"
-              ? " · 此渠道未开启周期采集"
-              : ""}
-          <br />
-          定时成功：
-          {source.automation.lastSuccessAt
-            ? dateLabel(source.automation.lastSuccessAt)
-            : "暂无"}
-          {" · "}上次定时采到内容：
-          {source.automation.lastNonemptyAt
-            ? dateLabel(source.automation.lastNonemptyAt)
-            : "暂无"}
-        </p>
-      )}
-      </div>}
+      {source && <SourceSchedule source={source} />}
     </section>
   );
 }

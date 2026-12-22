@@ -1,5 +1,37 @@
 import { expect, it } from "vitest";
-import { batchAnalysis, canStartFree, fitSample, resizePlan, windowYield, type Batch } from "./collectionModel";
+import { batchAnalysis, canStartFree, fitSample, planFromForm, planLimits, resizePlan, windowYield, type Batch } from "./collectionModel";
+
+it("keeps explicit zero scores, drops inactive comment options and preserves community filter replacement", () => {
+  const form = new FormData();
+  form.set("minLikes", "0");
+  form.set("minCommentScore", "8");
+  form.set("threads", "5");
+  form.set("comments", "20");
+  const options = {
+    site: "reddit", term: "books", customRange: false, posts: 60, canSample: true,
+    fixed: { from: "2026-01-01T00:00:00Z", to: "2026-01-08T00:00:00Z", comments: true, target: "community" },
+    source: { id: "existing", platform: "reddit", target: { type: "community", community: "books" } },
+  } as const;
+  const post = planFromForm(form, { ...options, comments: false }).body;
+  expect(post).toEqual({ sourceId: "existing", limit: 60, from: "2026-01-01T00:00:00.000Z",
+    to: "2026-01-08T00:00:00.000Z", queryHints: { minLikes: 0, replaceEngagementFilters: true } });
+  expect(planFromForm(form, { ...options, comments: true }).body).toEqual({
+    ...post, includeComments: true, maxCommentPosts: 5, maxCommentsPerPost: 20,
+    queryHints: { ...post.queryHints, minCommentScore: 8 },
+  });
+});
+
+it("applies plan limits without overriding provider-specific bounds", () => {
+  const quota = { bypassPlanLimits: false, resetsAtUtc: "", myUsage: { resourcesReserved: 45, requestsReserved: 0 },
+    effectivePolicy: { dailyResources: 40, dailyRequests: null, maxBatchLimit: 150, maxCommentsPerPost: 0, maxLookbackDays: 7 } };
+  expect(planLimits(quota, undefined, "reddit", "community")).toMatchObject({
+    remaining: 0, cap: 150, maxComments: 0, canSample: true, quick: false,
+  });
+  expect(planLimits({ ...quota, bypassPlanLimits: true }, undefined, "web", "feed")).toMatchObject({
+    remaining: null, cap: 100, canSample: false, addingFeed: true, quick: true,
+  });
+});
+
 it("fits the post pool and sampled roots into remaining resources, including search fanout", () => {
   expect(fitSample("community", 1800, 10000, 1000, 500)).toEqual({ posts: 297, threads: 3, resources: 1800 });
   expect(fitSample("search", 500, 500, 0, 15)).toEqual({ posts: 250, threads: 0, resources: 250 });

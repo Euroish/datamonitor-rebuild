@@ -62,25 +62,39 @@ export function ReadingPage() {
   );
 }
 
-function ReaderWorkspace() {
-  const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
-  const queryClient = useQueryClient();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const { preferChinese, toggleMode } = useTranslationPreference();
-
-  const modeParam = searchParams.get("mode");
-  const deepLinkItemId = searchParams.get("item");
-  const navigate = useNavigate();
-  const origin = useLocation().state?.readingOrigin;
-  const fromLibrary = Boolean(deepLinkItemId && origin);
+function readingView(params: URLSearchParams) {
+  const modeParam = params.get("mode");
   const mode: FeedModeValue =
     modeParam === "following" || modeParam === "hot" || modeParam === "explore"
       ? modeParam
       : "foryou";
   const isSavedFilter = modeParam === "saved";
 
-  const laneParam = searchParams.get("lane");
+  const laneParam = params.get("lane");
   const lane: LaneFilter = laneParam === "info" || laneParam === "social" || laneParam === "media" || laneParam === "all" ? laneParam : isSavedFilter ? "all" : mode === 'hot' ? 'social' : "info";
+  const viewTitle = isSavedFilter
+    ? "稍后读"
+    : mode === "following"
+      ? "我的订阅"
+      : mode === "hot"
+        ? lane === "info" ? "热门文章" : lane === "social" ? "热门讨论" : "热门内容"
+        : mode === "explore"
+          ? "探索发现"
+          : "信息流";
+  return { mode, lane, isSavedFilter, viewTitle };
+}
+
+function ReaderWorkspace() {
+  const { authGeneration, isAuthenticated, openAuthPrompt } = useAuthSession();
+  const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { preferChinese, toggleMode } = useTranslationPreference();
+
+  const { mode, lane, isSavedFilter, viewTitle } = readingView(searchParams);
+  const deepLinkItemId = searchParams.get("item");
+  const navigate = useNavigate();
+  const origin = useLocation().state?.readingOrigin;
+  const fromLibrary = Boolean(deepLinkItemId && origin);
   const setLane = (value: LaneFilter) => {
     const next = new URLSearchParams(searchParams);
     next.set("lane", value);
@@ -119,8 +133,13 @@ function ReaderWorkspace() {
   const streamOptions = feedStreamQueryOptions(mode, authGeneration, channelScope);
   const streamQuery = useInfiniteQuery({ ...streamOptions, enabled: !isSavedFilter && (mode !== "following" || isAuthenticated) });
   const savedQuery = useQuery(savedAnnotationsOptions(authGeneration, isSavedFilter && isAuthenticated));
-  const liveCards = useMemo(() => [...new Map((streamQuery.data?.pages ?? [])
-    .flatMap(page => page.items).map(card => [card.id, card])).values()], [streamQuery.data]);
+  const liveCards = useMemo(() => {
+    const pages = streamQuery.data?.pages;
+    if (!pages?.length) return [];
+    const byId = new Map<string, (typeof pages)[number]["items"][number]>();
+    for (const page of pages) for (const card of page.items) byId.set(card.id, card);
+    return [...byId.values()];
+  }, [streamQuery.data]);
   const bookmarkedIds = useMemo(() => Object.fromEntries([
     ...liveCards.map(card => [card.id, card.viewerState.bookmarked] as const),
     ...(savedQuery.data ?? []).map(item => [item.content_id, item.favorite] as const),
@@ -143,14 +162,16 @@ function ReaderWorkspace() {
   }, [liveCards]);
 
   // Only hydrate pending stream translations (zero extra call on landing unless backend marked pending!)
-  const pendingStreamIds = useMemo(
-    () =>
-      liveCards
-        .filter(card => visibleIds.includes(card.id))
-        .filter((card) => card.translation?.status === "pending" || card.translation?.status === "deferred")
-        .map((card) => card.id),
-    [liveCards, visibleIds],
-  );
+  const pendingStreamIds = useMemo(() => {
+    const visible = new Set(visibleIds);
+    const pending: string[] = [];
+    for (const card of liveCards) {
+      if (!visible.has(card.id)) continue;
+      const status = card.translation?.status;
+      if (status === "pending" || status === "deferred") pending.push(card.id);
+    }
+    return pending;
+  }, [liveCards, visibleIds]);
   const streamTranslations = useContentTranslations({
     ids: pendingStreamIds,
     variant: "card",
@@ -391,16 +412,6 @@ function ReaderWorkspace() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [filteredArticles, activeArticle, toggleBookmark, handleSelectArticle]);
 
-  const viewTitle = isSavedFilter
-    ? "稍后读"
-    : mode === "following"
-      ? "我的订阅"
-      : mode === "hot"
-        ? lane === "info" ? "热门文章" : lane === "social" ? "热门讨论" : "热门内容"
-        : mode === "explore"
-          ? "探索发现"
-          : "信息流";
-
   const backLabel = fromLibrary ? `返回${origin}` : `返回「${viewTitle}」`;
   if (isStandaloneDeepLink && detailTargetId && !activeArticle) {
     return (
@@ -422,6 +433,50 @@ function ReaderWorkspace() {
         ? "暂时无法加载阅读列表"
         : null;
 
+  const showBack = desktopReader ? isStandaloneDeepLink : fromLibrary;
+  const emptyStream = liveCards.length === 0 && !streamQuery.isLoading && !streamQuery.isError;
+  const reader = activeArticle && (
+    <ReaderPane
+      article={activeArticle}
+      compact={!desktopReader}
+      detailError={detailQuery.isError ? detailQuery.error.message : null}
+      onRetryDetail={() => void detailQuery.refetch()}
+      isBookmarked={favorite.favorite}
+      savingBookmark={favorite.pending}
+      translationMessage={detailTranslations.errorMessage}
+      isSubmittingTranslation={detailTranslations.isSubmitting}
+      translationRetryable={detailTranslations.canRetry}
+      isUseful={Boolean(usefulIds[activeArticle.id])}
+      preferChinese={preferChinese}
+      onToggleLang={toggleMode}
+      onToggleBookmark={favorite.toggle}
+      onToggleUseful={() => toggleUseful(activeArticle.id)}
+      isDetailLoading={detailQuery.isFetching && detailTargetId === activeArticle.id}
+      isThreadLoading={threadQuery.isFetching && detailTargetId === activeArticle.id}
+      isTranslating={
+        detailTranslationQuery.isFetching && detailTargetId === activeArticle.id
+      }
+      onRequestTranslation={() => {
+        if (!isRealContentUuid(activeArticle.id)) return;
+        if (!isAuthenticated) { openAuthPrompt("登录后生成译文"); return; }
+        detailTranslations.retry();
+        setManualDetailTranslateId(activeArticle.id);
+        if (!preferChinese) toggleMode();
+      }}
+      backBannerLabel={showBack ? backLabel : null}
+      onBackFromItem={showBack ? handleBackFromStandalone : undefined}
+      commentTranslations={commentTranslations.map}
+      commentLimit={commentLimit}
+      onShowMoreComments={() => setCommentLimit(n => n + 20)}
+      showTranslatedComments={showTranslatedComments}
+      translatingComments={commentTranslations.isFetching}
+      onToggleTranslateComments={() => {
+        setTranslateCommentsForId((cur) =>
+          cur === activeArticle.id ? null : activeArticle.id,
+        );
+      }}
+    />
+  );
   return (
     <div
       data-slot="reading-workspace"
@@ -464,54 +519,14 @@ function ReaderWorkspace() {
         data-slot="reader-pane"
         className="hidden h-full min-h-0 min-w-0 flex-1 bg-[var(--color-paper)] lg:block"
       >
-        {activeArticle ? (
-          <ReaderPane
-            article={activeArticle}
-            detailError={detailQuery.isError ? detailQuery.error.message : null}
-            onRetryDetail={() => void detailQuery.refetch()}
-            isBookmarked={favorite.favorite}
-            savingBookmark={favorite.pending}
-            translationMessage={detailTranslations.errorMessage}
-            isSubmittingTranslation={detailTranslations.isSubmitting}
-            translationRetryable={detailTranslations.canRetry}
-            isUseful={Boolean(usefulIds[activeArticle.id])}
-            preferChinese={preferChinese}
-            onToggleLang={toggleMode}
-            onToggleBookmark={favorite.toggle}
-            onToggleUseful={() => toggleUseful(activeArticle.id)}
-            isDetailLoading={detailQuery.isFetching && detailTargetId === activeArticle.id}
-            isThreadLoading={threadQuery.isFetching && detailTargetId === activeArticle.id}
-            isTranslating={
-              detailTranslationQuery.isFetching && detailTargetId === activeArticle.id
-            }
-            onRequestTranslation={() => {
-              if (!isRealContentUuid(activeArticle.id)) return;
-              if (!isAuthenticated) { openAuthPrompt("登录后生成译文"); return; }
-              detailTranslations.retry();
-              setManualDetailTranslateId(activeArticle.id);
-              if (!preferChinese) toggleMode();
-            }}
-            backBannerLabel={isStandaloneDeepLink ? backLabel : null}
-            onBackFromItem={isStandaloneDeepLink ? handleBackFromStandalone : undefined}
-            commentTranslations={commentTranslations.map}
-            commentLimit={commentLimit}
-            onShowMoreComments={() => setCommentLimit(n => n + 20)}
-            showTranslatedComments={showTranslatedComments}
-            translatingComments={commentTranslations.isFetching}
-            onToggleTranslateComments={() => {
-              setTranslateCommentsForId((cur) =>
-                cur === activeArticle.id ? null : activeArticle.id,
-              );
-            }}
-          />
-        ) : (
+        {desktopReader && (reader ?? (
           <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-[13.5px] text-[var(--color-ink-muted)]">
             <p>
-              {liveCards.length === 0 && !streamQuery.isLoading && !streamQuery.isError
+              {emptyStream
                 ? "这里还没有可读的内容。"
                 : "从左侧列表选择任意文章或帖子开始阅读"}
             </p>
-            {liveCards.length === 0 && !streamQuery.isLoading && !streamQuery.isError ? (
+            {emptyStream ? (
               <button
                 type="button"
                 onClick={() => setShowSampleReading(true)}
@@ -521,7 +536,7 @@ function ReaderWorkspace() {
               </button>
             ) : null}
           </div>
-        )}
+        ))}
       </section>
 
       {/* Mobile Reader Drawer */}
@@ -536,48 +551,7 @@ function ReaderWorkspace() {
         title={activeArticle?.sourceLabel ?? "阅读详情"}
         description={activeArticle?.community ?? undefined}
       >
-        {activeArticle ? (
-          <ReaderPane
-            article={activeArticle}
-            compact
-            backBannerLabel={fromLibrary ? backLabel : null}
-            onBackFromItem={fromLibrary ? handleBackFromStandalone : undefined}
-            detailError={detailQuery.isError ? detailQuery.error.message : null}
-            onRetryDetail={() => void detailQuery.refetch()}
-            isBookmarked={favorite.favorite}
-            savingBookmark={favorite.pending}
-            translationMessage={detailTranslations.errorMessage}
-            isSubmittingTranslation={detailTranslations.isSubmitting}
-            translationRetryable={detailTranslations.canRetry}
-            isUseful={Boolean(usefulIds[activeArticle.id])}
-            preferChinese={preferChinese}
-            onToggleLang={toggleMode}
-            onToggleBookmark={favorite.toggle}
-            onToggleUseful={() => toggleUseful(activeArticle.id)}
-            isDetailLoading={detailQuery.isFetching && detailTargetId === activeArticle.id}
-            isThreadLoading={threadQuery.isFetching && detailTargetId === activeArticle.id}
-            isTranslating={
-              detailTranslationQuery.isFetching && detailTargetId === activeArticle.id
-            }
-            onRequestTranslation={() => {
-              if (!isRealContentUuid(activeArticle.id)) return;
-              if (!isAuthenticated) { openAuthPrompt("登录后生成译文"); return; }
-              detailTranslations.retry();
-              setManualDetailTranslateId(activeArticle.id);
-              if (!preferChinese) toggleMode();
-            }}
-            commentTranslations={commentTranslations.map}
-            commentLimit={commentLimit}
-            onShowMoreComments={() => setCommentLimit(n => n + 20)}
-            showTranslatedComments={showTranslatedComments}
-            translatingComments={commentTranslations.isFetching}
-            onToggleTranslateComments={() => {
-              setTranslateCommentsForId((cur) =>
-                cur === activeArticle.id ? null : activeArticle.id,
-              );
-            }}
-          />
-        ) : null}
+        {!desktopReader && reader}
       </Drawer>
     </div>
   );
