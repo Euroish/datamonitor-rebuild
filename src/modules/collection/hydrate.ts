@@ -36,7 +36,7 @@ export async function tryReserveHydrationPost(
     `SELECT 1 FROM source_collection_job WHERE ($2::uuid IS NULL OR id<>$2)
      AND (status IN ('queued','running','retrying') OR provider_state->>'phase' IN ('starting','unknown'))
      AND ((operation='hydrate' AND request_json->>'postId'=$1)
-       OR (provider='kaix' AND purpose='collect' AND checkpoint->>'phase'='hydrate_comments' AND checkpoint->'postIds' ? $1
+       OR (provider='kaix' AND purpose IN ('collect','scheduled') AND checkpoint->>'phase'='hydrate_comments' AND checkpoint->'postIds' ? $1
          AND ($3::timestamptz IS NULL OR provider_state->>'runId' IS NOT NULL
            OR provider_state->>'phase' IN ('starting','unknown','running','reading') OR (created_at,id)<($3::timestamptz,$2::uuid))))
      LIMIT 1`,

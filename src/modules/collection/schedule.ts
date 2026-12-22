@@ -3,6 +3,10 @@ import type { Pool } from "pg";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { notifyChannel } from "../../platform/pg-notify";
 import { uncappedMonitorKeys } from "./purchase-budget";
+import { KAIX_COMMENT_BATCH_SIZE } from "../../../packages/contracts/src/collection-budget";
+
+// A budget override alone never opts a monitor into collecting threads.
+export const threadMonitorKeys = (process.env.SOURCE_REDDIT_THREAD_MONITORS ?? "").split(",").filter(Boolean);
 
 // A scheduled radar scan may spend hours in the queue. Extend only an
 // unstarted scan, retaining its lower bound and the configured catch-up cap.
@@ -69,7 +73,14 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
       SELECT primary_provider, cost, provider_ready_at(primary_provider, cost) <= now() AS is_ready
       FROM provider_costs
     ), due AS MATERIALIZED (
-      SELECT cs.id,cs.primary_provider,cs.schedule,cs.next_due_at,cs.target,page.size AS page_size,
+      SELECT cs.id,cs.primary_provider,cs.schedule,cs.next_due_at,cs.target,threads.plan,
+        CASE WHEN threads.plan IS NULL THEN page.size ELSE LEAST(500,(cs.fetch_policy->>'maxItems')::int) END AS page_size,
+        CASE WHEN threads.plan IS NOT NULL THEN
+          CASE WHEN EXISTS (SELECT 1 FROM source_collection_job prior WHERE prior.collection_source_id=cs.id
+            AND prior.status='succeeded' AND prior.request_json->>'threadPlan'=threads.plan)
+            THEN GREATEST(now()-interval '7 days',LEAST(cs.incremental_to-interval '5 minutes',now()-interval '24 hours'))
+            ELSE now()-interval '7 days' END
+        ELSE
         GREATEST(COALESCE(cs.incremental_to - make_interval(secs =>
           COALESCE((cs.schedule->>'overlapSeconds')::int,300)),
           now() - make_interval(hours => COALESCE((cs.schedule->>'initialLookbackHours')::int,24))),
@@ -79,10 +90,20 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
             THEN GREATEST(interval '6 hours', make_interval(secs =>
               COALESCE((cs.schedule->>'intervalSeconds')::int,(cs.schedule->>'cadenceSeconds')::int,3600)
               + COALESCE((cs.schedule->>'overlapSeconds')::int,300) + 300))
-            ELSE make_interval(hours => COALESCE((cs.schedule->>'maxCatchupHours')::int,6)) END) AS from_at,
+            ELSE make_interval(hours => COALESCE((cs.schedule->>'maxCatchupHours')::int,6)) END) END AS from_at,
         now() AS to_at
       FROM collection_source cs
       JOIN provider_caps pc ON pc.primary_provider = cs.primary_provider
+      LEFT JOIN LATERAL (
+        SELECT concat(m.id,'@',m.revision) AS plan FROM intel_monitor_source ms JOIN intel_monitor m ON m.id=ms.monitor_id
+        WHERE ms.collection_source_id=cs.id AND cs.primary_provider='kaix' AND cs.target->>'type'='community'
+          AND cs.content_kind='post' AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL
+          AND ms.authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
+          AND concat(m.id,'@',m.revision)=ANY($5::text[])
+          AND COALESCE(CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END,now())<=now()
+          AND EXISTS (SELECT FROM source_global_budget WHERE id='default' AND auto_hydration_enabled)
+        ORDER BY m.id LIMIT 1
+      ) threads ON true
       CROSS JOIN LATERAL (SELECT LEAST(
         COALESCE((cs.schedule->>'pageSize')::int,25),
         COALESCE((cs.fetch_policy->>'maxItems')::int,100),
@@ -101,9 +122,13 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
       INSERT INTO source_collection_job(id,collection_source_id,status,purpose,operation,provider,from_at,to_at,
         page_size,max_pages,next_run_at,created_at,request_json)
       SELECT gen_random_uuid(),id,'queued','scheduled','radar',primary_provider,
-        LEAST(from_at,to_at - interval '1 second'),to_at,page_size,COALESCE((schedule->>'maxPages')::int,5),
+        LEAST(from_at,to_at - interval '1 second'),to_at,page_size,
+        CASE WHEN plan IS NULL THEN COALESCE((schedule->>'maxPages')::int,5)
+          ELSE 2+(page_size-1)/${KAIX_COMMENT_BATCH_SIZE} END,
         now()+CASE WHEN primary_provider='twitterapis' THEN random()*interval '5 seconds' ELSE interval '0' END,now(),
         jsonb_build_object('scheduledFor',next_due_at) ||
+          CASE WHEN plan IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('threadPlan',plan,
+            'includeComments',true,'maxCommentPosts',page_size,'maxCommentsPerPost',100) END ||
           CASE WHEN target->>'type'='search' AND NULLIF(btrim(target->>'query'), '') IS NOT NULL
             THEN jsonb_build_object('researchKeyword', btrim(target->>'query'))
             WHEN target->>'type'='community' AND NOT target ? 'query' AND NULLIF(btrim(target->>'community'), '') IS NOT NULL
@@ -114,7 +139,7 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
     UPDATE collection_source cs SET next_due_at=now() + make_interval(secs =>
       COALESCE((schedule->>'intervalSeconds')::int,(schedule->>'cadenceSeconds')::int,3600))
     FROM enqueued WHERE cs.id=enqueued.collection_source_id`,
-    [limits, sourceIds ?? null, automaticProviders, uncappedMonitorKeys],
+    [limits, sourceIds ?? null, automaticProviders, uncappedMonitorKeys, threadMonitorKeys],
   );
   const enqueuedCount = result.rowCount ?? 0;
   if (enqueuedCount > 0) await notifyChannel(pool, "collection_jobs_ready");

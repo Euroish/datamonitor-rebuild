@@ -7,7 +7,7 @@ import { KaixContentConnector } from '../../src/connectors/reddit/kaix-content.c
 import { twitterApis } from '../../src/connectors/x/twitterapis';
 import { createSession } from '../../src/modules/access/sql';
 import { enqueueCollectionForSource, prepareOnDemandSource } from '../../src/modules/collection/managed';
-import { scheduleDueSourcesOnce } from '../../src/modules/collection/schedule';
+import { scheduleDueSourcesOnce, threadMonitorKeys } from '../../src/modules/collection/schedule';
 import { uncappedMonitorKeys } from '../../src/modules/collection/purchase-budget';
 import { workOnce } from '../../src/modules/collection/dispatch';
 import { authorizeScheduledSourceDispatch, authorizeMonitorSchedule, createMonitorFromSource, estimateMonitorRun, triggerMonitorCollect, updateMonitor } from '../../src/modules/intelligence/sql';
@@ -16,7 +16,7 @@ import { nextPrecomputedScope } from '../../src/modules/intelligence/precomputed
 import { transaction } from '../../src/storage/db';
 import { testDatabase } from '../helpers/database';
 
-async function fixture(){
+async function fixture(threads=false){
   const db=await testDatabase();
   const userId=randomUUID(),otherId=randomUUID();
   await db.pool.query(`INSERT INTO app_user(id,email,role,status) VALUES($1,'tracking@test.local','owner','active'),($2,'other-tracking@test.local','viewer','active')`,[userId,otherId]);
@@ -25,7 +25,9 @@ async function fixture(){
   const kaix=new KaixContentConnector({networkEnabled:true,apiToken:'synthetic-fixture'},async(url,init)=>{
     if(init?.method==='POST') { starts++;return Response.json({data:{id:'trackingRun'+starts,defaultDatasetId:'trackingData'+starts,status:'SUCCEEDED'}}); }
     if(String(url).includes('/actor-runs/'))return Response.json({data:{id:'trackingRun'+starts,defaultDatasetId:'trackingData'+starts,status:'SUCCEEDED'}});
-    return Response.json([{type:'post',id:'trackingpost',fullName:'t3_trackingpost',subreddit:'parenting',title,selftext:'A useful scheduled discussion',createdUtc:published/1000,score:10,numComments:0}]);
+    if(threads && starts===2)return Response.json([{type:'comment',id:'reply01',fullName:'t1_reply01',linkId:'t3_trackingpost',
+      parentId:'t3_trackingpost',subreddit:'parenting',body:'A reply to the scheduled discussion',createdUtc:published/1000,score:15}]);
+    return Response.json([{type:'post',id:'trackingpost',fullName:'t3_trackingpost',subreddit:'parenting',title,selftext:'A useful scheduled discussion',createdUtc:published/1000,score:10,numComments:threads?1:0}]);
   });
   const x=twitterApis({SOURCE_NETWORK_ENABLED:'true',TWITTERAPIS_API_KEY:'synthetic-fixture'},async()=>{
     xCalls++;return Response.json({tweets:[],has_more:false});
@@ -163,6 +165,22 @@ test('legacy enabled monitors and non-monitor sources stay outside allowlist; ex
   assert.equal((await scheduleDueSourcesOnce(db.pool,db.providers,[])).enqueuedCount,0);
   assert.ok((await db.sync(monitor.id)).blockers.some(b=>b.code==='source_scope_changed'));
   await assert.rejects(updateMonitor(db.pool,db.actor,db.providers,monitor.id,{revision:monitor.revision,enabled:true}),{statusCode:409});
+});
+
+test('thread plan collects posts and replies on one clock, with a receipt for each Run',async t=>{
+  const db=await fixture(true);t.after(db.close);
+  const source=await db.source('reddit','community','parenting');
+  const initial=await db.create(source.id);
+  const monitor=await authorizeMonitorSchedule(db.pool,db.actor,db.providers,initial.id,{revision:initial.revision,maximumUsd:'5'});
+  threadMonitorKeys.push(`${monitor.id}@${monitor.revision}`);
+  t.after(()=>{threadMonitorKeys.pop();});
+  await db.due(monitor.id);
+  assert.equal((await scheduleDueSourcesOnce(db.pool,db.providers,[])).enqueuedCount,1);
+  await db.drain();
+  const job=(await db.pool.query(`SELECT status,records_processed,pages_committed, to_at-from_at=interval '7 days' AS backfill,
+    (SELECT count(*)::int FROM source_purchase_receipt WHERE job_id=j.id) AS receipts FROM source_collection_job j`)).rows[0];
+  assert.deepEqual(job,{status:'succeeded',records_processed:2,pages_committed:2,backfill:true,receipts:2});
+  assert.equal((await scheduleDueSourcesOnce(db.pool,db.providers,[])).enqueuedCount,0);
 });
 
 test('Kaix scheduling needs explicit capped approval; committed additions/revisions advance sync and pending analysis, with lifetime and unknown guards',async t=>{

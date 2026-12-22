@@ -22,7 +22,7 @@ import {
   listBudgetedSocialProviders,
 } from "./provider-registry";
 import { purchaseAdmission, recordPurchase, uncappedMonitor, uncappedMonitorKeys } from "./purchase-budget";
-import { delayedScanEnd, scheduleDueSourcesOnce } from "./schedule";
+import { delayedScanEnd, scheduleDueSourcesOnce, threadMonitorKeys } from "./schedule";
 import { type BatchCommittedHook } from "./batches";
 import { alignMonitorDue } from "./managed";
 import { lockSource } from "./sql";
@@ -244,7 +244,8 @@ async function admitJobDispatch(
 ) {
   const refresh = Array.isArray(job.request_json.externalIds);
   const hydrate = job.operation === "hydrate";
-  const stagedKaix = job.provider === "kaix" && !refresh && !hydrate && job.purpose === "collect" && job.max_pages > 1;
+  const threadPlan = job.purpose === "scheduled" ? job.request_json.threadPlan : undefined;
+  const stagedKaix = job.provider === "kaix" && !refresh && !hydrate && (job.purpose === "collect" || threadPlan) && job.max_pages > 1;
   const stage = stagedKaix ? kaixPageScope(source.target.type, job.page_size, {
     ...job.request_json,
     from: job.from_at.toISOString(),
@@ -364,17 +365,24 @@ async function admitJobDispatch(
             AND (($2::uuid IS NOT NULL AND $5::boolean) OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END IS NULL
               OR CASE WHEN m.config->>'scheduleMode'='per_source' THEN ms.next_due_at ELSE m.next_due_at END<=now())
             AND ($2::uuid IS NULL OR m.schedule_purchase_batch_id=$2)
+            AND ($8::text IS NULL OR concat(m.id,'@',m.revision)=$8)
           ORDER BY concat(m.id,'@',m.revision)=ANY($7::text[]) DESC,
             EXISTS (SELECT 1 FROM source_purchase_batch pb JOIN source_billing_price bp ON bp.provider=pb.provider
             WHERE pb.id=m.schedule_purchase_batch_id AND pb.provider=$4 AND pb.limit_usd>=bp.fixed_upper+bp.resource_upper*$6::int+
               COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id),0)) DESC,
-            m.last_dispatched_at NULLS FIRST,m.id LIMIT 1`, [source.id, batchId, currentSource.target, currentSource.primary_provider, Boolean(job.provider_state.monitorAuthorized || continuation),resources,uncappedMonitorKeys])).rows[0]
+            m.last_dispatched_at NULLS FIRST,m.id LIMIT 1`, [source.id, batchId, currentSource.target, currentSource.primary_provider, Boolean(job.provider_state.monitorAuthorized || continuation),resources,uncappedMonitorKeys,threadPlan ?? null])).rows[0]
       : autoMonitorId && apifyJob
         ? (await client.query<{ id: string; revision: number; schedule_purchase_batch_id: string }>(`SELECT m.id,m.revision,m.schedule_purchase_batch_id
             FROM intel_monitor m JOIN app_user u ON u.id=m.owner_user_id
             WHERE m.id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'`,
             [autoMonitorId])).rows[0]
         : undefined;
+    if (threadPlan && (!monitorPurchase || !threadMonitorKeys.includes(threadPlan) ||
+        !(await client.query("SELECT FROM source_global_budget WHERE id='default' AND auto_hydration_enabled")).rowCount)) {
+      await client.query(`UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,
+        lease_until=NULL,error='Community thread plan changed or disabled' WHERE id=$1 AND lease_token=$2`, [job.id,token]);
+      return false;
+    }
     if (monitorPurchase) batchId = monitorPurchase.schedule_purchase_batch_id;
     if (job.purpose === "scheduled" && job.provider === "kaix" && hooks.automaticSourceIds && !monitorPurchase) {
       const buyer = hooks.automaticSourceIds.includes(source.id) && hooks.scheduledKaixKey && await findActor(client, hooks.scheduledKaixKey, "machine");
@@ -445,7 +453,7 @@ async function admitJobDispatch(
     const startingState = { phase: "starting", ...(dispatchId ? { dispatchId } : {}),
       ...(uncappedSchedule ? { uncappedSchedule: true } : {}),
       ...(apifyJob && !uncappedSchedule && quote?.unit === "USD" ? { maxTotalChargeUsd: quote.actorChargeMaximum ?? quote.maximum } : {}),
-      ...(monitorIds?.length && !apifyJob && job.max_pages > 1 ? { monitorIds } : {}),
+      ...(monitorIds?.length && (!apifyJob || threadPlan) && job.max_pages > 1 ? { monitorIds } : {}),
       ...(monitorAuthorized ? { monitorAuthorized } : {}), ...(completedRuns.length ? { completedRuns } : {}) };
     const updated = await client.query(
       `UPDATE source_collection_job SET provider_state=$4,error=NULL,failure_kind=NULL,purchase_batch_id=$5,
@@ -599,7 +607,7 @@ export async function workOnce(
         changed: dirty,
         // Explicit staged hydration owns comment fetching for this job.
         hydration: job.operation === "hydrate" ||
-          (job.provider === "kaix" && job.purpose === "collect" && job.max_pages > 1 && job.request_json.includeComments === true),
+          (job.provider === "kaix" && job.max_pages > 1 && job.request_json.includeComments === true),
       })).catch(() => {});
     }
   } catch (error) {

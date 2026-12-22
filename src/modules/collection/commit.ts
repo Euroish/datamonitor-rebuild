@@ -493,7 +493,9 @@ async function commitCollectedPage(
   await client.query(
     `UPDATE source_collection_job SET status=CASE WHEN $12::text IS NOT NULL THEN 'failed' WHEN $9 THEN 'queued' ELSE 'succeeded' END,
       error=$12::text,failure_kind=CASE WHEN $12::text IS NOT NULL THEN 'permanent' END,
-      provider_state=CASE WHEN $9 AND $11::jsonb IS NOT NULL THEN jsonb_build_object(
+      provider_state=CASE WHEN $9 AND $11::jsonb IS NOT NULL THEN
+        (CASE WHEN provider_state ? 'monitorIds' THEN jsonb_build_object('monitorIds',provider_state->'monitorIds')
+          ELSE '{}'::jsonb END) || jsonb_build_object(
           'completedRuns',COALESCE(provider_state->'completedRuns','[]'::jsonb)||jsonb_build_array(
             (provider_state-'completedRuns'-'readRetries'-'kaixProgress')||$11::jsonb||'{"phase":"committed"}'::jsonb))
         WHEN $9 AND provider_state ? 'monitorIds' THEN jsonb_build_object('monitorIds',provider_state->'monitorIds')

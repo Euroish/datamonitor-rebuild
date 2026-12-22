@@ -9,6 +9,7 @@ import { contentVisibility } from "./batches";
 import { enqueueHydration, supportsHydration } from "./hydrate";
 import { listBudgetedSocialProviders } from "./provider-registry";
 import { audit, lockSource } from "./sql";
+import { threadMonitorKeys } from "./schedule";
 
 export const budgetedSocialProviders = listBudgetedSocialProviders();
 export const DAILY_SOCIAL_ITEM_CEILING = null;
@@ -121,6 +122,11 @@ export async function enqueueAutomaticCommunityHydration(
 ): Promise<{ status: "enqueued"; resources: number } | { status: "consumed" | "deferred" }> {
   const globalBudget = await getGlobalSocialBudget(client);
   if (!globalBudget.autoHydrationEnabled) return { status: "deferred" };
+  // The scheduled scan owns every matching thread, including during listing commits.
+  if (threadMonitorKeys.length && (await client.query(
+    "SELECT FROM intel_monitor WHERE id=$1 AND concat(id,'@',revision)=ANY($2::text[]) AND automatic_authorized",
+    [input.monitorId, threadMonitorKeys],
+  )).rowCount) return { status: "consumed" };
   const source = await lockSource(client, { allowedSourceIds: null } as Actor, input.sourceId, false);
   if (source.state !== "active" || source.platform !== "reddit" || source.target.type !== "community" ||
       source.delivery_mode !== "pull" || source.automatic_collection_blocked) return { status: "deferred" };

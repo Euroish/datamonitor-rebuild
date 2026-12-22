@@ -261,7 +261,7 @@ export async function fetchProviderPage(
         maxPages: job.max_pages,
         checkpoint,
         deferDataset: providerUsesDeferredDataset(job.provider, providers),
-        singleRun: job.provider === "kaix" && (job.purpose !== "collect" || job.max_pages === 1),
+        singleRun: job.provider === "kaix" && (job.max_pages === 1 || (job.purpose !== "collect" && !job.request_json.threadPlan)),
         pinnedSort: Boolean(hints?.sort),
         scheduledDiscovery: job.provider === "feed" && job.purpose === "scheduled",
         signal,
