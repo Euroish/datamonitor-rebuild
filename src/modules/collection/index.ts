@@ -57,6 +57,7 @@ export {
   type StoredRawChunkMeta,
 } from "./raw-archive";
 export { pruneCollectionJobs, readCollectionWorkerHealth, startWorker } from "./dispatch";
+export { refreshApifySettlements } from "./apify-settlement";
 
 export { batchMembership, contentVisibility, createSnapshotBatch, loadAuthorizedBatches, lockCollectionSources, tryLockCollectionSource } from "./batches";
 export { purchaseAdmission, authorizeMonitorPurchase, uncappedMonitorKeys, uncappedMonitor } from './purchase-budget';

@@ -5,7 +5,7 @@ import { createProviders } from "../../shared/providers";
 import { refreshBrowserActor, pruneAccessArtifacts } from "../../../src/modules/access/index";
 import { startFeedTranslationPrewarmer, pruneFeedArtifacts } from "../../../src/modules/feed/index";
 import { createContentTranslationRuntime, startContentTranslationWorker, pruneContentTranslations } from "../../../src/modules/content/index";
-import { contentVisibility, createCredentialVault, pruneCollectionJobs, purgeExpiredRawChunks, startWorker } from "../../../src/modules/collection/index";
+import { contentVisibility, createCredentialVault, pruneCollectionJobs, purgeExpiredRawChunks, refreshApifySettlements, startWorker } from "../../../src/modules/collection/index";
 import { startPrecomputedWorker, authorizeScheduledSourceDispatch, startMonitorRefreshWorker } from "../../../src/modules/intelligence/index";
 import { attachBatchToProjectInTx } from "../../../src/modules/projects/index";
 import { buildPrecomputedAnalysis, validateResearchTranslationReference, createAnalyticsRuntime, createResearchTaskRuntime, pruneResearchArtifacts } from "../../../src/modules/research/index";
@@ -74,6 +74,7 @@ export async function main() {
         await pruneAccessArtifacts(pool);
         await pruneFeedArtifacts(pool);
         await pruneContentTranslations(pool);
+        await refreshApifySettlements(pool);
       })().catch(onError).finally(() => { cleanup = undefined; });
     };
     const timer = setInterval(clean, 60_000);

@@ -7,6 +7,7 @@ import { pruneCollectionJobs, startWorker, workOnce } from "../../src/modules/co
 import { KaixContentConnector } from "../../src/connectors/reddit/kaix-content.connector";
 import { twitterApis } from "../../src/connectors/x/twitterapis";
 import { scheduleDueSourcesOnce } from "../../src/modules/collection/schedule";
+import { refreshApifySettlements } from "../../src/modules/collection/apify-settlement";
 import { authorizeScheduledSourceDispatch } from "../../src/modules/intelligence/index";
 import { webSource } from "../../src/connectors/web/sources";
 import { testDatabase } from "../helpers/database";
@@ -1502,6 +1503,18 @@ test("PG16 auto-settles Kaix usageTotalUsd and X fixed receipts, retries X 503 p
   assert.equal(await workOnce(db.pool, providers, undefined, undefined, { automaticCollectionEnabled: true, automaticSourceIds: [], authorizeScheduledSourceDispatch }), true);
   const kaixReceipt = (await db.pool.query("SELECT actual::text, settlement_reference FROM source_purchase_receipt WHERE provider='kaix'")).rows[0];
   assert.deepEqual(kaixReceipt, { actual: "0.072500", settlement_reference: "apify:run:autoRun1:usageTotalUsd" });
+  const relay = { SOURCE_NETWORK_ENABLED: "true", APIFY_RELAY_ORIGIN: "http://relay:8080" };
+  const readUsage = (id: string): typeof fetch => async (url, init) => {
+    assert.equal(init?.method, "GET");
+    assert.equal(String(url), "http://relay:8080/v2/actor-runs/autoRun1");
+    return Response.json({ data: { id, status: "SUCCEEDED", usageTotalUsd: 1.3000007 } });
+  };
+  assert.equal(await refreshApifySettlements(db.pool, relay, readUsage("autoRun1")), 0);
+  await db.pool.query("UPDATE source_collection_job SET finished_at=now()-interval '11 minutes' WHERE provider_run_id='autoRun1'");
+  assert.equal(await refreshApifySettlements(db.pool, relay, readUsage("wrongRun")), 0);
+  assert.equal(await refreshApifySettlements(db.pool, relay, readUsage("autoRun1")), 1);
+  assert.equal(await refreshApifySettlements(db.pool, relay, async () => assert.fail("already checked")), 0);
+  assert.equal((await db.pool.query("SELECT actual::text FROM source_purchase_receipt WHERE provider='kaix'")).rows[0].actual, "1.300001");
 
   // 2. X 503 pre-start gateway rejection settles 0, retries automatically, and HTTP 200 settles fixed tariff
   const xSrcRes = await app.inject({

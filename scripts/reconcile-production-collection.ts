@@ -79,7 +79,7 @@ async function main() {
         const runId = extractRunIdForDispatch(row);
         if (!runId) continue;
         const remote = await fetchApifyRunViaRelay(relayOrigin, runId);
-        if (!remote || !TERMINAL_APIFY_STATUSES.has(remote.status) || remote.usageTotalUsd === undefined) continue;
+        if (!remote || remote.id !== runId || !TERMINAL_APIFY_STATUSES.has(remote.status) || remote.usageTotalUsd === undefined) continue;
         const reservedUsd = Number(row.reserved);
         const actualUsd = Number(remote.usageTotalUsd.toFixed(6));
         apifySettlements.push({ dispatchId: row.dispatch_id, runId, actualUsd, reservedUsd });
@@ -94,7 +94,7 @@ async function main() {
         for (const item of apifySettlements) {
           const updated = await client.query(
             `UPDATE source_purchase_receipt
-             SET actual = LEAST(reserved, ROUND($2::numeric, 6)),
+             SET actual = ROUND($2::numeric, 6),
                  settlement_reference = $3
              WHERE dispatch_id = $1 AND unit = 'USD' AND actual IS NULL`,
             [item.dispatchId, item.actualUsd, `apify:run:${item.runId}:usageTotalUsd`],
