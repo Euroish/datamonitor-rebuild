@@ -2,11 +2,25 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { runCpuJob, type AnalyticsDocument } from "../../src/modules/research/analytics-engine";
 import type { TextReference } from "../../packages/contracts/src/research-findings";
+import { clauses, documentReference, sentences } from "../../src/modules/research/analytics-text";
 
 function document(id:string,body:string,extra:Partial<AnalyticsDocument>={}):AnalyticsDocument {
   return {id,body,title:null,platform:"reddit",kind:"post",community:"tools",author:id,language:"en",domain:null,
     ts:"2026-12-01T00:00:00Z",publishedAt:null,firstSeenAt:"2026-12-01T00:00:00Z",url:null,score:1,likes:null,comments:null,engagement:1,fingerprint:id,...extra};
 }
+
+test("sentence and clause references preserve full field hashes and UTF-16 offsets beyond the preview", () => {
+  const doc = document("long", "🔋".repeat(270) + " 很轻，但是续航不够。Price is fine, but delivery is slow.", { title: "🔎 Battery review. Worth it?" });
+  for (const split of [sentences, clauses]) {
+    const spans = split(doc);
+    assert.ok(spans.some(({ ref }) => ref.field === "title"));
+    assert.ok(spans.some(({ ref }) => ref.field === "body_text" && ref.start > 512));
+    for (const { text, ref } of spans) {
+      assert.equal(ref.text, text);
+      assert.deepEqual(ref, documentReference(doc, ref.field, ref.start, ref.end));
+    }
+  }
+});
 
 test("pain points separate issues within an intent, deduplicate, and retain explicit source fields",async()=>{
   const text="PDF export keeps crashing for large reports. I need offline PDF export. It must run without uploading files. I am switching to LocalPDF.";
@@ -71,6 +85,28 @@ test("zero-anaphora contrastive stance, auto-target discovery, per-polarity node
   const emotions=result.data.emotions as Array<{tone:string;count:number}>;
   assert.ok(emotions.some(e=>e.tone==="frustration" && e.count>=1));
   assert.ok(emotions.some(e=>e.tone==="praise" && e.count>=1));
+});
+
+test("comparison counts authors only for retained evidence, including overlapping groups", async () => {
+  const documents = [
+    document("switch", "I switched from HydroFlask to Owala because the lid leaks."),
+    document("review", "Owala never leaks. Owala never leaks.", { author: "Reviewer" }),
+    document("reply", "Owala never leaks.", { author: "reviewer" }),
+  ];
+  for (const unit of ["sentence", "document"] as const) {
+    const result = await runCpuJob({ documents, module: { id: "comparison", parameters: {
+      unit, polarityBreakdown: false,
+      groups: [{ id: "old", label: "Old", aliases: ["HydroFlask"] }, { id: "new", label: "New", aliases: ["Owala"] }],
+      attributes: [{ id: "seal", aliases: ["leaks"] }, { id: "lid", aliases: ["lid"] }],
+    } } });
+    const cells = result.data.cells as Array<{ count: number; uniqueAuthors: number; unknownCount: number }>;
+    const expected = unit === "sentence" ? 3 : 2;
+    assert.deepEqual(cells.map(c => [c.count, c.uniqueAuthors, c.unknownCount]),
+      [[1, 1, 1], [1, 1, 1], [expected, 1, expected], [0, 0, 0]]);
+    assert.deepEqual(result.nodes["cell:old:seal"].map(r => r.contentId), ["switch"]);
+    assert.deepEqual(result.nodes["cell:new:seal"].map(r => r.contentId),
+      unit === "sentence" ? ["review", "review", "reply"] : ["review", "reply"]);
+  }
 });
 
 test("water-bottle product selection roles, incidental quarantine, switchingGraph, and polarity comparison matrix",async()=>{

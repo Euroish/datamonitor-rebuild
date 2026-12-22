@@ -141,8 +141,24 @@ test("Chinese Intl.Segmenter + English inflection/Porter2 stemmer reduce bigram 
   assert.equal(canonMap.get("deploying"), "deploy");
   assert.equal(canonMap.get("deployment"), "deploy");
 
-  const tfidf = extractTfIdfKeywords(corpusDocs, 8);
-  assert.ok(tfidf.length > 0);
+});
+
+test("merged word forms contribute one document and one log-weight per document", () => {
+  const docs = [{ clauses: [["deploy", "deploying"], ["deployment"]] }, { clauses: [["deploy"]] }, { clauses: [] }];
+  const frequency = { term: "deploy", termCount: 4, docCount: 2, sharePct: 66.7 };
+  assert.deepEqual(extractNgrams(docs, 1), [frequency]);
+  const avgScore = Number((((2 + Math.log(3)) * (1 + Math.log(4 / 3))) / 3).toFixed(4));
+  assert.deepEqual(extractTfIdfKeywords(docs), [{ ...frequency, avgScore }]);
+});
+
+test("phrases stay within clauses and require independent documents at the ten-document cutoff", () => {
+  const docs = [{ clauses: [["电池", "life", "life"], ["电池", "life"]] },
+    ...Array.from({ length: 8 }, () => ({ clauses: [] }))];
+  const phrase = { term: "电池 / life", termCount: 2, docCount: 1, sharePct: 11.1 };
+  assert.deepEqual(extractNgrams(docs, 2), [phrase]);
+  assert.deepEqual(extractNgrams([...docs, { clauses: [] }], 2), []);
+  assert.deepEqual(extractNgrams([...docs, { clauses: [["电池", "life"]] }], 2),
+    [{ ...phrase, termCount: 3, docCount: 2, sharePct: 20 }]);
 });
 
 test("Story insights and feed selection reuse stem coalescing consistently", () => {

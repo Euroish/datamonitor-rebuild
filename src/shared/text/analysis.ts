@@ -449,137 +449,77 @@ export function buildStemCanonicalMap(dfMap: ReadonlyMap<string, number>): Map<s
   return canonical;
 }
 
+type TokenDocument = { tokens?: string[]; clauses: string[][] };
+type Frequency = { termCount: number; docCount: number; logTf: number };
+
+function canonicalTerms(docs: readonly TokenDocument[]) {
+  const df = new Map<string, number>();
+  for (const { clauses } of docs) {
+    const unique = new Set<string>();
+    for (const clause of clauses) for (const term of clause) unique.add(term);
+    for (const term of unique) df.set(term, (df.get(term) ?? 0) + 1);
+  }
+  return buildStemCanonicalMap(df);
+}
+
+function phraseAt(clause: string[], i: number, size: number) {
+  const first = clause[i], second = clause[i + 1];
+  if (first === second && (size === 2 || first === clause[i + 2])) return null;
+  const words = clause.slice(i, i + size);
+  return words.join(words.some(word => /[\u4e00-\u9fff]/.test(word)) ? " / " : " ");
+}
+
+// Fold variants before counting a document. Only the current document needs a local histogram.
+function frequencies(docs: readonly TokenDocument[], n: 1 | 2 | 3, weighted: boolean) {
+  const canonical = n === 1 ? canonicalTerms(docs) : undefined;
+  const totals = new Map<string, Frequency>();
+  for (const { clauses } of docs) {
+    const counts = new Map<string, number>();
+    for (const clause of clauses) {
+      for (let i = 0; i <= clause.length - n; i++) {
+        const term = canonical ? canonical.get(clause[i]) ?? clause[i] : phraseAt(clause, i, n);
+        if (term !== null) counts.set(term, (counts.get(term) ?? 0) + 1);
+      }
+    }
+    for (const [term, tf] of counts) {
+      const stats = totals.get(term) ?? { termCount: 0, docCount: 0, logTf: 0 };
+      stats.termCount += tf;
+      stats.docCount++;
+      if (weighted) stats.logTf += 1 + Math.log(tf);
+      totals.set(term, stats);
+    }
+  }
+  return totals;
+}
+
+function frequencyItem(term: string, { termCount, docCount }: Frequency, totalDocs: number) {
+  return { term, termCount, docCount, sharePct: Number(((docCount / totalDocs) * 100).toFixed(1)) };
+}
+
 export function extractNgrams(
-  docs: readonly { tokens?: string[]; clauses: string[][] }[],
+  docs: readonly TokenDocument[],
   n: 1 | 2 | 3,
   topN = 20,
 ): TermFrequencyItem[] {
-  const totalDocs = docs.length;
-  if (totalDocs === 0) return [];
-  const tfMap = new Map<string, number>();
-  const docSetsMap = new Map<string, Set<number>>();
-
-  for (let docIdx = 0; docIdx < docs.length; docIdx++) {
-    const doc = docs[docIdx];
-    for (const clause of doc.clauses) {
-      if (clause.length < n) continue;
-      for (let i = 0; i <= clause.length - n; i++) {
-        const slice = clause.slice(i, i + n);
-        if (n >= 2 && new Set(slice).size === 1) continue;
-        const gram = slice.some((s) => /[\u4e00-\u9fff]/.test(s)) ? slice.join(" / ") : slice.join(" ");
-        tfMap.set(gram, (tfMap.get(gram) ?? 0) + 1);
-        let set = docSetsMap.get(gram);
-        if (!set) {
-          set = new Set<number>();
-          docSetsMap.set(gram, set);
-        }
-        set.add(docIdx);
-      }
-    }
-  }
-
-  if (n === 1) {
-    const rawDf = new Map([...docSetsMap.entries()].map(([k, s]) => [k, s.size]));
-    const canonMap = buildStemCanonicalMap(rawDf);
-    if (canonMap.size > 0) {
-      const mergedTf = new Map<string, number>();
-      const mergedDocs = new Map<string, Set<number>>();
-      for (const [term, set] of docSetsMap.entries()) {
-        const target = canonMap.get(term) ?? term;
-        mergedTf.set(target, (mergedTf.get(target) ?? 0) + (tfMap.get(term) ?? set.size));
-        let dest = mergedDocs.get(target);
-        if (!dest) {
-          dest = new Set<number>();
-          mergedDocs.set(target, dest);
-        }
-        for (const idx of set) dest.add(idx);
-      }
-      return [...mergedDocs.entries()]
-        .map(([term, set]) => ({
-          term,
-          termCount: mergedTf.get(term) ?? set.size,
-          docCount: set.size,
-          sharePct: Number(((set.size / totalDocs) * 100).toFixed(1)),
-        }))
-        .filter((item) => item.docCount >= 1)
-        .sort((a, b) => b.docCount - a.docCount || b.termCount - a.termCount || a.term.localeCompare(b.term))
-        .slice(0, topN);
-    }
-  }
-
-  return [...docSetsMap.entries()]
-    .map(([term, set]) => ({
-      term,
-      termCount: tfMap.get(term) ?? set.size,
-      docCount: set.size,
-      sharePct: Number(((set.size / totalDocs) * 100).toFixed(1)),
-    }))
-    .filter((item) => (n === 1 ? item.docCount >= 1 : item.docCount >= (totalDocs >= 10 ? 2 : 1)))
+  const minDocuments = n > 1 && docs.length >= 10 ? 2 : 1;
+  return [...frequencies(docs, n, false)]
+    .filter(([, stats]) => stats.docCount >= minDocuments)
+    .map(([term, stats]) => frequencyItem(term, stats, docs.length))
     .sort((a, b) => b.docCount - a.docCount || b.termCount - a.termCount || a.term.localeCompare(b.term))
     .slice(0, topN);
 }
 
 export function extractTfIdfKeywords(
-  docs: readonly { clauses: string[][] }[],
+  docs: readonly TokenDocument[],
   topN = 20,
 ): TermFrequencyItem[] {
-  const totalDocs = docs.length;
-  if (totalDocs === 0) return [];
-  const rawDfMap = new Map<string, number>();
-  const docTokenCounts: Array<Map<string, number>> = [];
-
-  for (const doc of docs) {
-    const counts = new Map<string, number>();
-    for (const clause of doc.clauses) {
-      for (const tok of clause) counts.set(tok, (counts.get(tok) ?? 0) + 1);
-    }
-    for (const tok of counts.keys()) rawDfMap.set(tok, (rawDfMap.get(tok) ?? 0) + 1);
-    docTokenCounts.push(counts);
-  }
-
-  const canonMap = buildStemCanonicalMap(rawDfMap);
-  const dfSets = new Map<string, Set<number>>();
-  const tfTotal = new Map<string, number>();
-  const normalizedDocs: Array<Map<string, number>> = [];
-
-  for (let docIdx = 0; docIdx < docTokenCounts.length; docIdx++) {
-    const merged = new Map<string, number>();
-    for (const [tok, tf] of docTokenCounts[docIdx].entries()) {
-      const target = canonMap.get(tok) ?? tok;
-      merged.set(target, (merged.get(target) ?? 0) + tf);
-      tfTotal.set(target, (tfTotal.get(target) ?? 0) + tf);
-      let s = dfSets.get(target);
-      if (!s) {
-        s = new Set<number>();
-        dfSets.set(target, s);
-      }
-      s.add(docIdx);
-    }
-    normalizedDocs.push(merged);
-  }
-
-  const scoreSum = new Map<string, number>();
-  for (const counts of normalizedDocs) {
-    for (const [tok, tf] of counts.entries()) {
-      const df = dfSets.get(tok)?.size ?? 1;
-      const idf = Math.log((totalDocs + 1) / (df + 1)) + 1;
-      const tfidf = (1 + Math.log(tf)) * idf;
-      scoreSum.set(tok, (scoreSum.get(tok) ?? 0) + tfidf);
-    }
-  }
-
-  return [...scoreSum.entries()]
-    .map(([term, totalScore]) => {
-      const docCount = dfSets.get(term)?.size ?? 1;
-      return {
-        term,
-        termCount: tfTotal.get(term) ?? docCount,
-        docCount,
-        sharePct: Number(((docCount / totalDocs) * 100).toFixed(1)),
-        avgScore: Number((totalScore / totalDocs).toFixed(4)),
-      };
+  return [...frequencies(docs, 1, true)]
+    .map(([term, stats]) => {
+      const idf = Math.log((docs.length + 1) / (stats.docCount + 1)) + 1;
+      const avgScore = Number(((stats.logTf * idf) / docs.length).toFixed(4));
+      return { ...frequencyItem(term, stats, docs.length), avgScore };
     })
-    .sort((a, b) => (b.avgScore ?? 0) - (a.avgScore ?? 0) || b.docCount - a.docCount)
+    .sort((a, b) => b.avgScore - a.avgScore || b.docCount - a.docCount)
     .slice(0, topN);
 }
 

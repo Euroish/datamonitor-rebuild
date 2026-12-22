@@ -17,7 +17,7 @@ export const MODULE_METHODS: Record<ModuleId, string> = {
   topics: `${TOPIC_ALGO_VERSION}-fulltext-v4`,
   sentiment: `${SENTIMENT_ALGO_VERSION}-clause-stance-v3`,
   pain_points: PAIN_METHOD,
-  comparison: "polarity-matrix-v2",
+  comparison: "polarity-matrix-v3",
   evidence: "utf16-projection-v2",
 };
 
@@ -64,11 +64,11 @@ export async function runCpuJob(job: {
 
   const xProp = analyzeXPropagation(documents, job.propagationMode ?? "original_and_quotes");
   const propExtra = xProp.summary ? { xPropagation: xProp.summary } : {};
-  const l3Docs = xProp.units.map((u) => ({
+  const l3Docs = module.id === "topics" || module.id === "sentiment" ? xProp.units.map((u) => ({
     id: u.anchor.id, platform: u.anchor.platform, title: u.anchor.title, text: u.combinedText,
     bucket: u.anchor.ts?.slice(0, 10) ?? null, targetKeys: u.anchor.community ? [{ key: u.anchor.community, label: u.anchor.community }] : [],
     engagementScore: u.anchor.engagement, nativeScore: u.anchor.score ?? u.anchor.likes ?? null, author: u.anchor.author,
-  }));
+  })) : [];
   const preferZh = inferCorpusLang(l3Docs) === "zh";
 
   if (module.id === "topics") {

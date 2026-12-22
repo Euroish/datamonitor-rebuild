@@ -5,7 +5,6 @@ import {
   cleanTextForAnalysis,
   computeDistinctiveTermsForGroups,
   detectBucketAnomalies,
-  extractTfIdfKeywords,
   computeTermCooccurrence,
   extractNgrams,
   tokenizeClauses,
@@ -32,7 +31,7 @@ test("bilingual text cleaning & tokenization handles empty, URLs, short codes, a
   assert.ok(tokens.includes("accuracy"));
 });
 
-test("n-grams, TF-IDF, co-occurrence, distinctive terms, and anomaly Z-score detection", () => {
+test("n-grams, co-occurrence, distinctive terms, and anomaly Z-score detection", () => {
   const docs = [
     { clauses: tokenizeClauses("cursor agent mode fast autocomplete works well") },
     { clauses: tokenizeClauses("cursor agent mode coding workflow speeds up refactoring") },
@@ -48,9 +47,6 @@ test("n-grams, TF-IDF, co-occurrence, distinctive terms, and anomaly Z-score det
 
   const tri = extractNgrams(docs, 3, 10);
   assert.ok(tri.some((tr) => tr.term === "cursor agent mode" && tr.docCount === 2));
-
-  const tfidf = extractTfIdfKeywords(docs, 10);
-  assert.ok(tfidf.length > 0 && (tfidf[0].avgScore ?? 0) > 0);
 
   const cooc = computeTermCooccurrence(docs, 8);
   assert.ok(cooc.topPairs.some((p) => (p.termA === "cursor" && p.termB === "agent") || (p.termA === "agent" && p.termB === "cursor")));

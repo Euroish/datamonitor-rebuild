@@ -50,12 +50,16 @@ export function documentReference(
   };
 }
 
+const sentenceSegmenter = new Intl.Segmenter("und", { granularity: "sentence" });
+
 export function sentences(doc: AnalyticsDocument) {
   return (["title", "body_text"] as const).flatMap((field) => {
     const text = (field === "title" ? doc.title : doc.body) ?? "";
-    return [...new Intl.Segmenter("und", { granularity: "sentence" }).segment(text)].map((s) => ({
+    if (!text) return [];
+    const source = documentReference(doc, field);
+    return Array.from(sentenceSegmenter.segment(text), (s) => ({
       text: s.segment,
-      ref: documentReference(doc, field, s.index, s.index + s.segment.length),
+      ref: { ...source, start: s.index, end: s.index + s.segment.length, text: s.segment },
     }));
   });
 }
@@ -72,7 +76,7 @@ export function clauses(doc: AnalyticsDocument) {
         const offset = start + raw.indexOf(trimmed);
         parts.push({
           text: trimmed,
-          ref: documentReference(doc, sentence.ref.field, sentence.ref.start + offset, sentence.ref.start + offset + trimmed.length),
+          ref: { ...sentence.ref, start: sentence.ref.start + offset, end: sentence.ref.start + offset + trimmed.length, text: trimmed },
         });
       }
     };

@@ -6,83 +6,111 @@ import { extractSwitchingTransitions, scoreAttributeClausePolarity } from "../..
 import { computeDistinctiveTermsForGroups, extractTfIdfKeywords, tokenizeClauses } from "../../shared/text/analysis";
 import { documentReference, sentences, type AnalyticsDocument } from "./analytics-text";
 
-function literal(text: string, aliases: string[]) {
-  return new RegExp(literalPattern(aliases), "iu").test(text);
+type Parameters = Extract<AnalyticsModule, { id: "comparison" }>["parameters"];
+type Attribute = NonNullable<Parameters["attributes"]>[number];
+
+function matcher(aliases: string[]) {
+  return new RegExp(literalPattern(aliases), "iu");
+}
+
+function cellEvidence() {
+  return {
+    all: [] as TextReference[], support: [] as TextReference[], conflicts: [] as TextReference[],
+    authors: new Set<string>(), negated: 0,
+  };
+}
+
+function cellStatus(hard: boolean | undefined, positive: number, negative: number): CandidateMatrixCell["status"] {
+  if (hard && negative > 0 && negative >= positive) return "eliminated_hard_constraint";
+  if (negative) return positive ? "mixed" : "conflict";
+  return positive ? "satisfied" : "unverified";
+}
+
+function finishCell(groupId: string, attribute: Attribute, unit: "document" | "sentence",
+  evidence: ReturnType<typeof cellEvidence>, nodes: Record<string, TextReference[]>) {
+  const { all, support, conflicts, authors, negated } = evidence;
+  const key = `cell:${groupId}:${attribute.id}`;
+  nodes[key] = all;
+  if (support.length) nodes[`${key}:support`] = support;
+  if (conflicts.length) nodes[`${key}:conflict`] = conflicts;
+  return {
+    groupId, attributeId: attribute.id, unit,
+    count: unit === "document" ? new Set(all.map(ref => ref.contentId)).size : all.length,
+    satisfiedCount: support.length, conflictCount: conflicts.length - negated, negatedExclusionCount: negated,
+    unknownCount: all.length - support.length - conflicts.length, uniqueAuthors: authors.size,
+    status: cellStatus(attribute.hardConstraint, support.length, conflicts.length),
+    supportingRefsPrefix: `${key}:support`, conflictRefsPrefix: `${key}:conflict`,
+  };
+}
+
+function isDestination(text: string, group: RegExp) {
+  return extractSwitchingTransitions(text).some(tr => group.test(tr.to) && !group.test(tr.from));
+}
+
+function collectSpan(span: ReturnType<typeof sentences>[number], pattern: RegExp | undefined,
+  cells: { attribute: Attribute & { pattern: RegExp }; evidence: ReturnType<typeof cellEvidence> }[],
+  author: string | null, scorePolarity: boolean) {
+  let destination: boolean | undefined;
+  for (const { attribute, evidence } of cells) {
+    if (!attribute.pattern.test(span.text)) continue;
+    destination ??= !!pattern && isDestination(span.text, pattern);
+    if (destination && !attribute.pattern.test(span.text.replace(/\b(?:because|since|due\s+to)\b[\s\S]*$/i, ""))) continue;
+    evidence.all.push(span.ref);
+    if (author) evidence.authors.add(author);
+    if (!scorePolarity) continue;
+    const polarity = scoreAttributeClausePolarity(span.text, attribute.aliases);
+    if (polarity === "satisfied") evidence.support.push(span.ref);
+    if (polarity === "conflict" || polarity === "negated_exclusion") evidence.conflicts.push(span.ref);
+    if (polarity === "negated_exclusion") evidence.negated++;
+  }
 }
 
 export function runComparisonMatrixModule(
   activeDocs: AnalyticsDocument[],
-  parameters: Extract<AnalyticsModule, { id: "comparison" }>["parameters"],
+  parameters: Parameters,
   exact?: Record<string, unknown>,
 ) {
-  if (activeDocs.length * parameters.groups.length * Math.max(1, parameters.attributes?.length ?? 0) > 2_000_000) {
+  const attributes = (parameters.attributes ?? []).map(a => ({ ...a, pattern: matcher(a.aliases) }));
+  if (activeDocs.length * parameters.groups.length * Math.max(1, attributes.length) > 2_000_000) {
     fail(422, "Comparison exceeds 2 million document/group/attribute operations; reduce sampleLimit or groups");
   }
-  const groups = parameters.groups.map((g) => ({
-    ...g,
-    members: activeDocs.filter(
-      (d) => (!g.communities || g.communities.includes(d.community ?? "")) && (!g.aliases || literal(`${d.title ?? ""}\n${d.body ?? ""}`, g.aliases)),
-    ),
-  }));
-  const attributes = parameters.attributes ?? [];
+  const unit = parameters.unit ?? "sentence";
   const spanNodes: Record<string, TextReference[]> = {};
+  const groups = parameters.groups.map(g => ({ ...g, members: [] as AnalyticsDocument[] }));
+  const targets = groups.map(group => ({
+    group, pattern: group.aliases && matcher(group.aliases),
+    cells: attributes.map(attribute => ({ attribute, evidence: cellEvidence() })),
+    docIndices: [] as number[],
+  }));
 
-  const cells: Array<CandidateMatrixCell & { unit: string }> = groups.flatMap((g) =>
-    attributes.map((a) => {
-      const allMatches: TextReference[] = [], supportRefs: TextReference[] = [], conflictRefs: TextReference[] = [];
-      let satisfiedCount = 0, conflictCount = 0, negatedExclusionCount = 0, unknownCount = 0;
-      const authors = new Set<string>();
-
-      for (const d of g.members) {
-        const spans = parameters.unit === "document"
-          ? literal(`${d.title ?? ""}\n${d.body ?? ""}`, a.aliases) ? [{ text: `${d.title ?? ""}\n${d.body ?? ""}`, ref: documentReference(d) }] : []
-          : sentences(d).filter((s) => literal(s.text, a.aliases) && (!g.aliases || literal(s.text, g.aliases)));
-        if (!spans.length) continue;
-        if (d.author) authors.add(`${d.platform}:${d.author.toLowerCase()}`);
-        for (const sp of spans) {
-          const sw = g.aliases ? extractSwitchingTransitions(sp.text) : [];
-          if (sw.some((tr) => literal(tr.to, g.aliases!) && !literal(tr.from, g.aliases!)) && !literal(sp.text.replace(/\b(?:because|since|due\s+to)\b[\s\S]*$/i, ""), a.aliases)) {
-            continue;
-          }
-          allMatches.push(sp.ref);
-          const pol = parameters.polarityBreakdown === false ? "unknown" : scoreAttributeClausePolarity(sp.text, a.aliases);
-          if (pol === "satisfied") { satisfiedCount++; supportRefs.push(sp.ref); }
-          else if (pol === "conflict") { conflictCount++; conflictRefs.push(sp.ref); }
-          else if (pol === "negated_exclusion") { negatedExclusionCount++; conflictRefs.push(sp.ref); }
-          else unknownCount++;
-        }
+  for (const [index, doc] of activeDocs.entries()) {
+    const text = `${doc.title ?? ""}\n${doc.body ?? ""}`;
+    let spans: ReturnType<typeof sentences> | undefined;
+    const author = doc.author ? `${doc.platform}:${doc.author.toLowerCase()}` : null;
+    for (const { group, pattern, cells, docIndices } of targets) {
+      if (group.communities && !group.communities.includes(doc.community ?? "")) continue;
+      if (pattern && !pattern.test(text)) continue;
+      group.members.push(doc);
+      docIndices.push(index);
+      if (!cells.length) continue;
+      spans ??= unit === "document" ? [{ text, ref: documentReference(doc) }] : sentences(doc);
+      for (const span of spans) {
+        if (unit === "sentence" && pattern && !pattern.test(span.text)) continue;
+        collectSpan(span, pattern, cells, author, parameters.polarityBreakdown !== false);
       }
-      const baseKey = `cell:${g.id}:${a.id}`;
-      spanNodes[baseKey] = allMatches;
-      if (supportRefs.length) spanNodes[`${baseKey}:support`] = supportRefs;
-      if (conflictRefs.length) spanNodes[`${baseKey}:conflict`] = conflictRefs;
-
-      const count = parameters.unit === "document" ? new Set(allMatches.map((m) => m.contentId)).size : allMatches.length;
-      const negTotal = conflictCount + negatedExclusionCount;
-      const status: CandidateMatrixCell["status"] =
-        a.hardConstraint && negTotal >= 1 && negTotal >= satisfiedCount ? "eliminated_hard_constraint"
-          : satisfiedCount > 0 && negTotal > 0 ? "mixed"
-          : negTotal > 0 ? "conflict"
-          : satisfiedCount > 0 ? "satisfied" : "unverified";
-
-      return {
-        groupId: g.id, attributeId: a.id, count, unit: parameters.unit ?? "sentence",
-        satisfiedCount, conflictCount, negatedExclusionCount, unknownCount, uniqueAuthors: authors.size, status,
-        supportingRefsPrefix: `${baseKey}:support`, conflictRefsPrefix: `${baseKey}:conflict`,
-      };
-    }),
-  );
-
-  const tokenSets = activeDocs.map((d) => new Set(tokenizeClauses(`${d.title ?? ""} ${d.body ?? ""}`).flat()));
-  const indices = new Map(activeDocs.map((d, i) => [d.id, i]));
+    }
+  }
+  const cells = targets.flatMap(target => target.cells.map(({ attribute, evidence }) =>
+    finishCell(target.group.id, attribute, unit, evidence, spanNodes)));
+  const tokens = activeDocs.map(d => ({ clauses: tokenizeClauses(`${d.title ?? ""} ${d.body ?? ""}`) }));
   const distinctive = computeDistinctiveTermsForGroups(
-    groups.map((g) => ({ objectKey: g.id, label: g.label, docIndices: g.members.map((d) => indices.get(d.id)!) })),
-    tokenSets,
+    targets.map(({ group, docIndices }) => ({ objectKey: group.id, label: group.label, docIndices })),
+    tokens.map(d => new Set(d.clauses.flat())),
   );
-  const groupData = groups.map((g) => ({
-    id: g.id, label: g.label, selectedCount: g.members.length, selectedShare: g.members.length / Math.max(1, activeDocs.length),
-    distinctiveTerms: distinctive.find((d) => d.objectKey === g.id)?.distinctiveTerms,
-    terms: extractTfIdfKeywords(g.members.map((d) => ({ clauses: tokenizeClauses(`${d.title ?? ""} ${d.body ?? ""}`) })), 12),
+  const groupData = targets.map(({ group, docIndices }, i) => ({
+    id: group.id, label: group.label, selectedCount: docIndices.length, selectedShare: docIndices.length / Math.max(1, activeDocs.length),
+    distinctiveTerms: distinctive[i].distinctiveTerms,
+    terms: extractTfIdfKeywords(docIndices.map(index => tokens[index]), 12),
   }));
   const memberSets = groups.map((g) => new Set(g.members.map((d) => d.id)));
   const overlaps = groups.flatMap((a, ai) =>
