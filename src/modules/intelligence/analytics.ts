@@ -9,6 +9,7 @@ import type {
   MonitorOverviewQuery,
   MonitorPostsQuery,
 } from "../../../packages/contracts/src/intelligence";
+import { withHeavyRead } from "../../platform/heavy-sql";
 import { fail } from "../../shared/errors";
 import { computePeriodDelta } from "../../shared/metrics";
 import { transaction } from "../../storage/db";
@@ -194,10 +195,10 @@ export async function getMonitorOverview(
   monitorId: string,
   query: Static<typeof MonitorOverviewQuery>,
 ) {
-  return transaction(pool, async (client) => {
+  return withHeavyRead(signal => transaction(pool, async (client) => {
     await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     return getMonitorOverviewSnapshot(client, actor, monitorId, query);
-  });
+  }, signal));
 }
 
 async function getMonitorOverviewSnapshot(
@@ -213,9 +214,11 @@ async function getMonitorOverviewSnapshot(
   const prevFrom = new Date(from.getTime() - duration);
 
   const visibility = contentVisibility(actor);
-  const completed = await completedRollupBuckets(client, actor, monitorId, prevFrom, to, bucketSize);
+  // Source-wide rollups can include other communities from a shared source.
+  const community = monitor.config.bindingMode === "bind_existing" ? monitor.config.subreddits?.[0] : undefined;
+  const completed = community ? null : await completedRollupBuckets(client, actor, monitorId, prevFrom, to, bucketSize);
   const live = (from: Date, to: Date) => queryScopedBucketStats(client, {
-    sourceIds, allowedSourceIds: actor.allowedSourceIds, from, to, bucketSize, visibility,
+    sourceIds, allowedSourceIds: actor.allowedSourceIds, from, to, bucketSize, visibility, subredditFilter: community,
   });
   // The comparison boundary can split a UTC bucket. Reuse only whole buckets
   // inside each half-open window, even when the two windows share a day.
@@ -237,13 +240,13 @@ async function getMonitorOverviewSnapshot(
   };
   const curBuckets = await bucketsFor(from, to);
   const prevBuckets = await bucketsFor(prevFrom, from);
-  const sampleCandidates = await queryScopedTextSamples(client, sourceIds, from, to, 201, visibility);
+  const sampleCandidates = await queryScopedTextSamples(client, sourceIds, from, to, 201, visibility, community);
   const samples = sampleCandidates.slice(0, 200);
   const sov = monitor.kind === "keyword" ? await computeMonitorSoV(client, actor, sourceIds, targets, from, to,
     monitor.config.redditKeywordScope === "subreddits" ? monitorId : undefined) : [];
-  const topAuthors = await queryAuthorDirectory(client, actor, { sourceIds, from, to, sort: "engagement", limit: 10, visibility });
+  const topAuthors = await queryAuthorDirectory(client, actor, { sourceIds, from, to, community, sort: "engagement", limit: 10, visibility });
   const communityMatrix = monitor.kind === "community_bundle"
-    ? await queryCommunityMatrix(client, actor, { sourceIds, from, to, limit: 20, visibility }) : [];
+    ? await queryCommunityMatrix(client, actor, { sourceIds, from, to, community, limit: 20, visibility }) : [];
 
   const cur = summarizeBucketRows(curBuckets);
   const prev = summarizeBucketRows(prevBuckets);

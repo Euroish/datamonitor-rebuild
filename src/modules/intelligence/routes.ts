@@ -1,6 +1,6 @@
 import { readMonitorSync } from './sync';
 import { communityReport } from './community-report';
-import { readPrecomputedOverview, readCommunityDirectory, communityDirectoryWindow, communityCollectionStates, bindExistingCommunity } from './precomputed';
+import { readMonitorTrend, readPrecomputedOverview, readCommunityDirectory, communityDirectoryWindow, communityCollectionStates, bindExistingCommunity } from './precomputed';
 import { BASELINE30 } from '../../shared/analytics-scope';
 import { fail } from '../../shared/errors';
 import { Type } from "@sinclair/typebox";
@@ -112,7 +112,10 @@ export async function intelligenceRoutes(
     { config: readAuth, schema: { params: ParamsId, querystring: MonitorOverviewQuery } },
     (request) => {
       if(request.query.window){if(request.query.from||request.query.to||request.query.days||request.query.bucket)fail(422,'Choose one precomputed window');
-        return readPrecomputedOverview(pool,request.actor!,'monitor',request.params.id,Number(request.query.window.slice(0,-1)));}
+        const days=Number(request.query.window.slice(0,-1));
+        return request.query.view==='trend' ? readMonitorTrend(pool,request.actor!,request.params.id,days)
+          : readPrecomputedOverview(pool,request.actor!,'monitor',request.params.id,days);}
+      if(request.query.view)fail(422,'Trend view requires a fixed window');
       return getMonitorOverview(pool, request.actor!, request.params.id, request.query);
     });
   api.get("/v1/intelligence/monitors/:id/posts",

@@ -381,9 +381,10 @@ export async function queryScopedTextSamples(
   to: Date,
   limit = 250,
   visibility?: BatchMembership,
+  community?: string,
 ): Promise<Array<{ title: string | null; excerpt: string | null; hashtags: string[] }>> {
   if (!sourceIds.length) return [];
-  const values: unknown[] = [sourceIds, from.toISOString(), to.toISOString(), limit];
+  const values: unknown[] = [sourceIds, from.toISOString(), to.toISOString(), limit, community ?? null];
   const visSql = visibility
     ? ` AND ${visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
     : "";
@@ -392,6 +393,7 @@ export async function queryScopedTextSamples(
      FROM content c
      WHERE c.availability = 'available'
        AND c.kind <> 'comment'
+       AND ($5::text IS NULL OR c.community_name=$5)
        AND COALESCE(c.created_at_source, c.first_seen_at) >= $2
        AND COALESCE(c.created_at_source, c.first_seen_at) < $3
        AND EXISTS (SELECT 1 FROM content_discovery d WHERE d.content_id=c.id

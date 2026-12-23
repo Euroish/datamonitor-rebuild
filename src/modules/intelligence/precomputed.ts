@@ -4,7 +4,7 @@ import type { Pool, PoolClient } from 'pg';
 import type { Actor } from '../../../packages/contracts/src/access';
 import type { Scope } from '../../../packages/contracts/src/analytics-scope';
 import type { Static } from '@sinclair/typebox';
-import type { CommunityListQuery } from '../../../packages/contracts/src/intelligence';
+import type { CommunityListQuery, MonitorTrendDto } from '../../../packages/contracts/src/intelligence';
 import type { CommunityDirectory, CommunityDirectorySummary } from '../../../packages/contracts/src/community';
 import { getUserRoleStatus } from '../access/index';
 import { automaticRestriction, readAutomaticCollectionPolicy, contentVisibility } from '../collection/index';
@@ -93,6 +93,33 @@ async function refreshBuckets(pool:Pool,row:ScopeRow,actor:Actor,abort?:AbortSig
   }
 }
 
+// Preserve the all-kind evidence buckets for analytics while deriving the monitor's
+// daily, platform-specific post counts from the same scan (including 7d/6h).
+async function monitorBuckets(db: PoolClient, scope: Awaited<ReturnType<typeof compileAnalyticsScope>>, step: number) {
+  type Bucket = MonitorTrendDto['current'][number];
+  const { rows } = await db.query<{
+    bucket: Date; platform: Bucket['platform']; count: number; posts: number; comments: number | null;
+  }>(`${scope.cteSql} SELECT to_timestamp(floor(extract(epoch FROM ts)/${step})*${step}) bucket,
+      platform, COUNT(*)::int count, COUNT(*) FILTER (WHERE kind <> 'comment')::int posts,
+      SUM(metric_comments) FILTER (WHERE kind <> 'comment')::float8 comments
+    FROM scoped_content GROUP BY 1,2 ORDER BY 1,2`, scope.compiled.values);
+  const daily = new Map<string, Bucket>();
+  const timeline = new Map<number, { bucket: Date; count: number }>();
+  let total = 0;
+  for (const { bucket, platform, count, posts, comments } of rows) {
+    total += count;
+    const at = bucket.getTime();
+    timeline.set(at, { bucket, count: (timeline.get(at)?.count ?? 0) + count });
+    const bucketAt = new Date(Math.floor(at / 86400000) * 86400000).toISOString();
+    const key = `${bucketAt}:${platform}`;
+    const day = daily.get(key) ?? { bucketAt, platform, postCount: 0, sumComments: null };
+    day.postCount += posts;
+    if (comments !== null) day.sumComments = (day.sumComments ?? 0) + comments;
+    daily.set(key, day);
+  }
+  return { days: [...daily.values()], timeline: [...timeline.values()], total };
+}
+
 export async function refreshPrecomputedScope(pool:Pool,key:string,buildAnalysis?:PrecomputedAnalysisBuilder,abort?:AbortSignal){
   const {rows:[row]}=await pool.query<ScopeRow>('SELECT * FROM intel_precompute_scope WHERE key=$1',[key]);if(!row)return;
   const acl=await aclRevision(pool),actor=await actorFor(pool,row.audience_id);
@@ -118,14 +145,26 @@ export async function refreshPrecomputedScope(pool:Pool,key:string,buildAnalysis
         COUNT(DISTINCT (platform,author_handle)) FILTER(WHERE author_handle IS NOT NULL)::int authors,
         COUNT(*) FILTER(WHERE author_handle IS NULL)::int missingAuthors,percentile_cont(0.9) WITHIN GROUP(ORDER BY engagement_score) p90 FROM scoped_content`,compiled.compiled.values);
       const step=days===7?21600:86400;
-      const {rows:timeline}=await db.query(`${compiled.cteSql} SELECT to_timestamp(floor(extract(epoch FROM ts)/${step})*${step}) bucket,COUNT(*)::int count FROM scoped_content GROUP BY 1 ORDER BY 1`,compiled.compiled.values);
+      const currentBuckets = row.kind === 'monitor' ? await monitorBuckets(db, compiled, step) : undefined;
+      const timeline = currentBuckets?.timeline ?? (await db.query<{bucket:Date;count:number}>(`${compiled.cteSql} SELECT to_timestamp(floor(extract(epoch FROM ts)/${step})*${step}) bucket,COUNT(*)::int count FROM scoped_content GROUP BY 1 ORDER BY 1`,compiled.compiled.values)).rows;
       const snapshotId='overview:'+Buffer.from(JSON.stringify([row.key,days,String(row.revision),acl,now.getTime()])).toString('base64url');
       const ref=(moduleId:string,node:unknown)=>({snapshotId,resultId:'statistics',moduleId,nodeId:Buffer.from(JSON.stringify(node)).toString('base64url')});
-      const facets:Record<string,unknown>={};for(const [name,column] of [['platform','platform'],['kind','kind'],['language','language'],['community','community_name']] as const){const {rows}=await db.query(`${compiled.cteSql} SELECT ${column} value,COUNT(*)::int count FROM scoped_content GROUP BY 1 ORDER BY count DESC,value NULLS LAST`,compiled.compiled.values);facets[name]={items:rows.slice(0,30).map(item=>({...item,evidenceRef:ref('facets',{type:'facet',dimension:name,value:item.value})})),otherCount:rows.slice(30).reduce((n,r)=>n+r.count,0),missingCount:rows.find(r=>r.value===null)?.count??0};}
+      const facets:Record<string,unknown>={};
+      let communities: MonitorTrendDto['communities'] = [];
+      for(const [name,column] of [['platform','platform'],['kind','kind'],['language','language'],['community','community_name']] as const){
+        const rank = row.kind === 'monitor' && name === 'community';
+        const posts = rank ? ",COUNT(*) FILTER (WHERE platform='reddit' AND kind='post')::int posts" : '';
+        const {rows}=await db.query(`${compiled.cteSql} SELECT ${column} value,COUNT(*)::int count${posts} FROM scoped_content GROUP BY 1 ORDER BY count DESC,value NULLS LAST`,compiled.compiled.values);
+        if (rank) communities = rows.filter(r => r.value && r.posts > 0)
+          .map(r => ({ subreddit: r.value, postCount: r.posts })).sort((a,b) => b.postCount - a.postCount).slice(0,10);
+        facets[name]={items:rows.slice(0,30).map(({value,count})=>({value,count,evidenceRef:ref('facets',{type:'facet',dimension:name,value})})),otherCount:rows.slice(30).reduce((n,r)=>n+r.count,0),missingCount:rows.find(r=>r.value===null)?.count??0};
+      }
       const previous=await compileAnalyticsScope(db,actor,{...scope,window:{from:new Date(now.getTime()-days*2*86400000).toISOString(),to:new Date(now.getTime()-days*86400000).toISOString()}},resolve);
-      const previousCount=Number((await db.query(`${previous.cteSql} SELECT COUNT(*)::int count FROM scoped_content`,previous.compiled.values)).rows[0].count);
+      const previousBuckets = row.kind === 'monitor' ? await monitorBuckets(db, previous, 86400) : undefined;
+      const previousCount=previousBuckets?.total ?? Number((await db.query(`${previous.cteSql} SELECT COUNT(*)::int count FROM scoped_content`,previous.compiled.values)).rows[0].count);
       const {rows:[missing]}=await db.query<{count:number}>(`SELECT COUNT(*)::int count FROM intel_rollup_dirty WHERE scope_key=$1 AND bucket_size='1d' AND bucket_at>=$2`,[row.key,new Date(now.getTime()-days*86400000)]);
       return {schemaVersion:'analytics-v3',snapshotId,scopeKey:row.key,aclRevision:acl,dataRevision:String(row.revision),resolvedScope:scope,window:compiled.resolvedWindow,
+        ...(currentBuckets && previousBuckets ? {monitorTrend:{current:currentBuckets.days,previous:previousBuckets.days,communities}} : {}),
         execution:{layer:'precomputed'},scopeCoverage:{state:'ready',totalScopedCount:totals.total,storedPosts:totals.posts,storedComments:totals.comments,storedArticles:totals.articles,missingBuckets:missing.count},
         summary:{...totals,evidenceRef:ref('evidence',{type:'scope'})},trends:{currentEvidenceRef:ref('comparison',{type:'scope'}),previousEvidenceRef:ref('comparison',{type:'previous'}),current:totals.total,previous:previousCount,deltaRatio:previousCount?(totals.total-previousCount)/Math.abs(previousCount):null,baselineState:previousCount?'ready':totals.total?'new':'flat',comparisonBasis:'stored_cohort',points:timeline.map(point=>({...point,evidenceRef:ref('trends',{type:'time',at:point.bucket.toISOString(),step:step*1000})}))},facets,
         freshness:{state:'fresh',generatedAt:now.toISOString()},modules:[]};
@@ -205,11 +244,51 @@ export async function readPrecomputedOverview(pool:Pool,actor:Actor,kind:'commun
   // including authorized monitor-only and owned batches.
   if(kind==='community'&&actor.userId!==GUEST)return {schemaVersion:'analytics-v3',scopeCoverage:{state:'not_ready',counts:null,reasonCode:'public_snapshot_audience'},freshness:{state:'not_ready',generatedAt:null},modules:[]};
   const audience=kind==='monitor'?await authorizedMonitorOwner(pool,actor,subject):null,key=scopeKey(audience,kind,subject);
-  const {rows:[snapshot]}=await pool.query<{response_json:Record<string,unknown>;revision:string;current_revision:string;safe_revision:boolean;acl_revision:string;current_acl:string}>(`SELECT i.response_json,i.revision,s.revision current_revision,i.revision>=s.minimum_read_revision safe_revision,i.acl_revision,a.revision current_acl
+  return readSnapshot(pool, key, days);
+}
+
+async function readSnapshot(pool: Pool, key: string, days: number, trendOnly = false) {
+  const projection = trendOnly
+    ? "jsonb_build_object('monitorTrend', i.response_json->'monitorTrend', 'window', i.response_json->'window', 'freshness', i.response_json->'freshness')"
+    : 'i.response_json';
+  const {rows:[snapshot]}=await pool.query<{response_json:Record<string,unknown>;revision:string;current_revision:string;safe_revision:boolean;acl_revision:string;current_acl:string}>(`SELECT ${projection} AS response_json,i.revision,s.revision current_revision,i.revision>=s.minimum_read_revision safe_revision,i.acl_revision,a.revision current_acl
     FROM intel_insight_snapshot i JOIN intel_precompute_scope s ON s.key=i.scope_key CROSS JOIN intel_precompute_acl a WHERE i.scope_key=$1 AND i.window_days=$2`,[key,days]);
   if(!snapshot||String(snapshot.acl_revision)!==String(snapshot.current_acl)||!snapshot.safe_revision)return {schemaVersion:'analytics-v3',scopeKey:key,scopeCoverage:{state:'not_ready',counts:null,reasonCode:snapshot?'input_changed':'backfill_pending'},freshness:{state:'not_ready',generatedAt:null},modules:[]};
   if(String(snapshot.revision)!==String(snapshot.current_revision))return {...snapshot.response_json,freshness:{...(snapshot.response_json.freshness as object),state:'stale'}};
   return snapshot.response_json;
+}
+
+export async function readMonitorTrend(pool: Pool, actor: Actor, id: string, days: number): Promise<MonitorTrendDto> {
+  // A staff viewer's live posts may differ from the owner's snapshot. Never mix
+  // audiences, or reuse an unrestricted snapshot for a source-limited key.
+  if (actor.allowedSourceIds === null && await authorizedMonitorOwner(pool, actor, id) === actor.userId) {
+    const snapshot = await readSnapshot(pool, scopeKey(actor.userId, 'monitor', id), days, true) as {
+      monitorTrend?: Pick<MonitorTrendDto, 'current' | 'previous' | 'communities'>;
+      window: MonitorTrendDto['window']; freshness: { state: string; generatedAt: string };
+    };
+    const asOf = snapshot.freshness.generatedAt;
+    if (snapshot.monitorTrend && Date.parse(asOf) >= Date.now() - 10 * 60000) {
+      const { from, to } = snapshot.window;
+      return { ...snapshot.monitorTrend, window: { from, to },
+        freshness: { mode: 'precomputed', asOf, stale: snapshot.freshness.state === 'stale' } };
+    }
+  }
+  return withHeavyRead(signal => transaction(pool, async db => {
+    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const [{ monitor, sourceIds }] = await loadMonitor(db, actor, [id]);
+    const now = Date.now();
+    const at = (period: number) => new Date(now - period * days * 86400000).toISOString();
+    const period = async (offset: number) => {
+      const compiled = await compileAnalyticsScope(db, actor, {
+        universe: 'authorized', monitorIds: [id], sourceIds,
+        communities: monitor.config.bindingMode === 'bind_existing' ? monitor.config.subreddits : undefined,
+        timeBasis: 'published_at_or_first_seen', window: { from: at(offset+1), to: at(offset) },
+      }, resolve, new Date(now), { projection: 'p.code AS platform,c.kind,COALESCE(c.created_at_source,c.first_seen_at) AS ts,c.metric_comments' });
+      return (await monitorBuckets(db, compiled, 86400)).days;
+    };
+    return { window: { from: at(1), to: at(0) }, freshness: { mode: 'live_snapshot' as const, asOf: at(0), stale: false },
+      current: await period(0), previous: await period(1), communities: [] };
+  }, signal));
 }
 
 export async function precomputedEvidencePrincipal(db:PoolClient,actor:Actor,key:string){

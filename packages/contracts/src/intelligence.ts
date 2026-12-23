@@ -187,6 +187,7 @@ const MonitorWindowQuery = {
 
 export const MonitorOverviewQuery = Type.Object({
   ...MonitorWindowQuery,
+  view: Type.Optional(Type.Literal("trend")),
   window: Type.Optional(Type.Union([Type.Literal('7d'),Type.Literal('30d'),Type.Literal('90d')])),
   bucket: Type.Optional(Type.Union([Type.Literal("6h"), Type.Literal("1d")])),
 }, { additionalProperties: false });
@@ -194,6 +195,21 @@ export const MonitorOverviewQuery = Type.Object({
 const NullableNumber = Type.Union([Type.Number(), Type.Null()]);
 const NullableString = Type.Union([Type.String(), Type.Null()]);
 const SampleCount = Type.Integer({ minimum: 0 });
+const MonitorTrendBucket = Type.Object({
+  bucketAt: DateTime, platform: Platform, postCount: SampleCount, sumComments: NullableNumber,
+});
+export const MonitorTrend = Type.Object({
+  window: Type.Object({ from: DateTime, to: DateTime }),
+  freshness: Type.Object({
+    mode: Type.Union([Type.Literal("precomputed"), Type.Literal("live_snapshot")]),
+    asOf: DateTime, stale: Type.Boolean(),
+  }),
+  current: Type.Array(MonitorTrendBucket),
+  previous: Type.Array(MonitorTrendBucket),
+  communities: Type.Array(Type.Object({ subreddit: Type.String(), postCount: SampleCount })),
+});
+export type MonitorTrendDto = Static<typeof MonitorTrend>;
+
 const MonitorPeriodValue = Type.Object({
   current: NullableNumber,
   previous: NullableNumber,

@@ -6,7 +6,8 @@ import { createSession,refreshBrowserActor } from '../../src/modules/access/sql'
 import { contentVisibility,createSnapshotBatch } from '../../src/modules/collection/index';
 import { commitContentBatch,prepareContentBatch,createContentTranslationRuntime,startContentTranslationWorker,readTranslationTask,submitContentTranslations,contentTranslationFragments } from '../../src/modules/content/index';
 import { seedPrecomputedScopes,refreshPrecomputedScope,readPrecomputedOverview } from '../../src/modules/intelligence/index';
-import { bindExistingCommunity,readCommunityDirectory } from '../../src/modules/intelligence/precomputed';
+import { getMonitorOverview } from '../../src/modules/intelligence/analytics';
+import { bindExistingCommunity,readCommunityDirectory,readMonitorTrend } from '../../src/modules/intelligence/precomputed';
 import { readFeedStream,readFeedHotBoard } from '../../src/modules/feed/sql';
 import { buildPrecomputedAnalysis } from '../../src/modules/research/index';
 import { readPrecomputedEvidence } from '../../src/modules/research/precomputed';
@@ -68,6 +69,47 @@ test('S10A shared membership stales only the affected snapshot; privacy changes 
   assert.equal(await state('technology'),'stale');assert.equal(await state('movies'),'fresh');
   await db.pool.query("UPDATE collection_batch SET visibility='private' WHERE id=$1",[batch.id]);
   assert.equal(await state('technology'),'not_ready');assert.equal(await state('movies'),'fresh');
+});
+
+test('monitor trend keeps daily platform totals, prior periods and community scope across live and precomputed reads', async t => {
+  const db = await fixture('viewer', 'shared'); t.after(db.close);
+  const monitor = await bindExistingCommunity(db.pool, db.actor, 'technology');
+  const at = new Date().toISOString();
+  const items = Array.from({length: 503}, (_, i) => batchItem(db.sourceId, {
+    externalId: i === 502 ? 't1_reply' : `t3_trend${i}`, kind: i === 502 ? 'comment' : 'post',
+    publishedAt: i === 500 ? new Date(Date.now() - 8 * 86400000).toISOString() : db.items[0].publishedAt, fetchedAt: at,
+    platformDetails: {platform:'reddit',community:i === 501 ? 'other' : 'technology',flair:null,nsfw:false},
+    observation: {...db.items[0].observation, metrics:{'reddit.num_comments': 2}, evidenceKey:`trend-${i}`},
+  }));
+  await transaction(db.pool, async client => {
+    const batch = await commitContentBatch(client, {...db.metadata,contentKinds:['post','comment']}, prepareContentBatch(items), at);
+    await createSnapshotBatch(client, {sourceId:db.sourceId,userId:db.actor.userId,contentIds:batch.contentIds,label:'trend',visibility:'shared'});
+  });
+  const read = (actor = db.actor) => readMonitorTrend(db.pool, actor, monitor.monitorId, 7);
+  const live = await read();
+  assert.equal(live.freshness.mode, 'live_snapshot');
+  assert.deepEqual(live.current.map(b => [b.platform,b.postCount,b.sumComments]), [['reddit',524,1000]]);
+  assert.equal(live.previous[0].postCount, 1);
+  const full = await getMonitorOverview(db.pool, db.actor, monitor.monitorId, live.window);
+  assert.equal(full.kpis.posts.current, 524);
+  assert.deepEqual(full.communities.map(c => c.subreddit), ['technology']);
+  await db.pool.query('UPDATE intel_monitor SET enabled=true WHERE id=$1', [monitor.monitorId]);
+  await seedPrecomputedScopes(db.pool);
+  await refreshPrecomputedScope(db.pool, monitor.scopeKey);
+  const cached = await read();
+  assert.equal(cached.freshness.mode, 'precomputed');
+  assert.deepEqual(cached.current, live.current);
+  assert.deepEqual(cached.previous, live.previous);
+  assert.deepEqual(cached.communities, [{subreddit:'technology',postCount:524}]);
+  const analytics = await readPrecomputedOverview(db.pool, db.actor, 'monitor', monitor.monitorId, 7);
+  const trends = analytics.trends as {current:number;points:Array<{count:number}>};
+  assert.equal(trends.current, 525);
+  assert.equal(trends.points.reduce((n,b) => n+b.count,0), 525);
+  await assert.rejects(read({...db.actor,clientKind:'machine',allowedSourceIds:[]}), {statusCode:404});
+  await db.pool.query("UPDATE collection_batch SET visibility='private',created_by_user_id=NULL WHERE label='trend'");
+  const revoked = await read();
+  assert.equal(revoked.freshness.mode, 'live_snapshot');
+  assert.equal(revoked.current[0].postCount, 24);
 });
 
 test('S10B staff reads owner monitor counts and both evidence paths; restricted sources and revoked staff cannot drill down',async t=>{
