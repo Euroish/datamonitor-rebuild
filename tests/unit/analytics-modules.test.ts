@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { runCpuJob, type AnalyticsDocument } from "../../src/modules/research/analytics-engine";
 import type { TextReference } from "../../packages/contracts/src/research-findings";
 import { clauses, documentReference, sentences } from "../../src/modules/research/analytics-text";
+import { analyzePainPoints } from "../../src/modules/research/pain-analysis";
 
 function document(id:string,body:string,extra:Partial<AnalyticsDocument>={}):AnalyticsDocument {
   return {id,body,title:null,platform:"reddit",kind:"post",community:"tools",author:id,language:"en",domain:null,
@@ -20,6 +21,61 @@ test("sentence and clause references preserve full field hashes and UTF-16 offse
       assert.deepEqual(ref, documentReference(doc, ref.field, ref.start, ref.end));
     }
   }
+});
+
+test("outcome evidence separates requests, unresolved issues and successful switches", () => {
+  const analyze = (suffix: string) => analyzePainPoints([
+    document("a", "PDF export keeps crashing. " + suffix),
+    document("b", "PDF export is broken for invoices. " + suffix),
+  ], { intents: ["workflow_friction"], minClusterSize: 2 }).clusters[0];
+  for (const suffix of ["", "Any alternatives to Acme?", "I switched to Beta.", "I switched to Beta but it did not help."]) {
+    const cluster = analyze(suffix);
+    assert.equal(cluster.disposition, "unverified_need", suffix);
+    assert.equal(cluster.unmetRatio, suffix.includes("did not help") ? 1 : 0, suffix);
+  }
+  const successful = analyze("I switched to Beta. It fixed the issue.");
+  assert.equal(successful.disposition, "has_viable_alternative");
+  assert.equal(successful.unmetRatio, 0);
+  const failed = analyze("I switched to Beta. Still broken.");
+  assert.equal(failed.workaroundFailureCount, 2);
+  assert.equal(failed.disposition, "unverified_need");
+  assert.equal(failed.unmetRatio, 1);
+});
+
+test("identical complaints with different outcomes retain their evidence while reposts do not reweight the cluster", () => {
+  const base = "导出报表总是崩溃。";
+  const docs = [document("a", base), document("b", base + "改用新版。问题还是没解决。"),
+    document("c", base + "改用新版。问题终于解决了。")];
+  const analyze = (input: AnalyticsDocument[]) => analyzePainPoints(input, { intents: ["workflow_friction"] });
+  const result = analyze(docs);
+  const [cluster] = result.clusters;
+  assert.equal(result.clusters.length, 1);
+  assert.deepEqual([cluster.unknownOutcomeCount, cluster.workaroundFailureCount, cluster.successfulSwitchCount], [1, 1, 1]);
+  assert.equal(cluster.unmetRatio, 0.333);
+  assert.equal(cluster.disposition, "unverified_need");
+  assert.deepEqual(result.nodes[`pain:${cluster.id}:outcome`].map(r => r.text), ["问题还是没解决。", "问题终于解决了。"]);
+  const copies = Array.from({ length: 40 }, (_, i) => document("copy-" + i, docs[1].body!));
+  const [repeated] = analyze([...copies, ...docs].reverse()).clusters;
+  assert.equal(repeated.duplicateCount, copies.length);
+  assert.deepEqual({ ...repeated, duplicateCount: 0, rawContentCount: 3 }, cluster);
+});
+
+test("community-scoped pain clusters exclude positive evidence from unrelated communities", () => {
+  const docs = [document("a", "PDF export is broken."), document("b", "PDF export keeps crashing."),
+    document("c", "I love PDF export!", { community: "elsewhere" }),
+    document("d", "PDF export is amazing!", { community: "elsewhere" })];
+  const analyze = (groupByCommunity: boolean) => analyzePainPoints(docs, { groupByCommunity }).clusters[0];
+  assert.equal(analyze(false).disposition, "conflicting_experiences");
+  assert.deepEqual(analyze(true).counterExamples, []);
+});
+
+test("a second issue cannot supply the first issue's expectation or workaround", () => {
+  const docs = [document("mixed", "PDF export keeps crashing, but invoice sync is broken. I need offline sync. I switched to Beta.")];
+  const clusters = analyzePainPoints(docs, { intents: ["workflow_friction"] }).clusters;
+  const pdf = clusters.find(c => c.examples[0].text.startsWith("PDF"))!;
+  assert.equal(pdf.expectation, null);
+  assert.equal(pdf.alternative, null);
+  assert.equal(clusters.find(c => c !== pdf)?.expectation?.text.trim(), "I need offline sync.");
 });
 
 test("pain points separate issues within an intent, deduplicate, and retain explicit source fields",async()=>{
