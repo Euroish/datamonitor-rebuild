@@ -17,6 +17,7 @@ export {
 } from "./config";
 export { createCredentialVault, credentialRoutes, type CredentialLookupName, type CredentialVault } from "./credentials";
 export { collectionDemand } from "./demand";
+export { kaixCommunityScanSize } from "./schedule";
 export { enqueueHydrationForScope } from "./hydrate";
 export { jobRoutes } from "./jobs";
 export {

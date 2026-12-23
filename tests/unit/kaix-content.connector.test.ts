@@ -209,30 +209,31 @@ test("community keyword discovery preserves query, community and sorting in Acto
   }
 });
 
-test("large weekly search rotates default new, deduplicates rankings and stops fanout on no gain", async () => {
+test("large weekly search rotates default new, deduplicates rankings and continues past a duplicate-only community", async () => {
   const request = { from: "2026-11-09T12:00:00.000Z", to: now, limit: 50_000,
     source: sourceFixture({ target: { type: "search", query: "fixture", sort: "new" } }) };
-  const seed = Array.from({ length: 8 }, (_, n) => post(`seed${n}`, { subreddit: `sub${n}` }));
-  const f = fixture([seed, [seed[0], post("extra")], [seed[0]], [seed[1]], [seed[0]]]
+  const seed = Array.from({ length: 2 }, (_, n) => post(`seed${n}`, { subreddit: `sub${n}` }));
+  const f = fixture([seed, [seed[0], post("extra", { subreddit: "sub0" })], [seed[0]], [seed[1]], [seed[0]],
+    [post("unique", { subreddit: "sub1" })]]
     .flatMap(rows => [receipt("SUCCEEDED"), rows]));
   let checkpoint: JsonValue | null = null;
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     const page = await f.connector.collectPage({ ...request, checkpoint,
       execution: { ...f.execution(), state: { phase: "starting" } } });
     checkpoint = page.nextCheckpoint;
-    assert.equal(page.items.length, [8, 1, 0, 0, 0][i]);
+    assert.equal(page.items.length, [2, 1, 0, 0, 0, 1][i]);
     if (i === 3) {
       const fanout = checkpoint as { phase: string; subreddits: string[]; seenPostIds: string[] };
       assert.equal(fanout.phase, "fanout");
-      assert.equal(fanout.subreddits.length, 9);
-      assert.equal(fanout.seenPostIds.length, 9);
+      assert.equal(fanout.subreddits.length, 2);
+      assert.equal(fanout.seenPostIds.length, 3);
     }
   }
   assert.equal(checkpoint, null);
   const inputs = f.requests.flatMap(r => r.input ? [r.input] : []);
-  assert.deepEqual(inputs.map(input => input.sort), ["new", "relevance", "top", "hot", "new"]);
+  assert.deepEqual(inputs.map(input => input.sort), ["new", "relevance", "top", "hot", "new", "new"]);
   assert.ok(inputs.every(input => input.time === "week" && input.keyword === "fixture"));
-  assert.equal(inputs[4].subreddit, "sub0");
+  assert.deepEqual(inputs.slice(4).map(input => input.subreddit), ["sub0", "sub1"]);
 });
 
 test("Kaix preserves the original flat discovery budget for in-flight jobs", async () => {

@@ -36,6 +36,7 @@ import {
   providerFilterCapabilities,
   getProviderDailyUsage,
   getGlobalSocialBudget,
+  kaixCommunityScanSize,
   socialResourcesReservedToday,
   purchaseAdmission,
   authorizeMonitorPurchase,
@@ -465,13 +466,17 @@ export async function previewMonitorPlan(
   });
   const { rows: readiness } = await pool.query<{
     ordinal: number; id: string | null; state: string | null; delivery_mode: string | null; automatic_collection_blocked: boolean | null;
-    ready: boolean; ready_at: Date | null;
+    ready: boolean; ready_at: Date | null; fixed_price: boolean; monitor_managed: boolean | null;
+    schedule: { enabled?: boolean; pageSize?: number; maxPages?: number; overlapSeconds?: number } | null;
+    fetch_policy: { maxItems?: number } | null;
   }>(`SELECT input.ordinal, existing.id, existing.state, existing.delivery_mode, existing.automatic_collection_blocked,
+      existing.monitor_managed, existing.schedule, existing.fetch_policy, price.resource_upper=0 AS fixed_price,
       at.value <= NOW() AS ready, CASE WHEN isfinite(at.value) THEN at.value ELSE NULL END AS ready_at
     FROM jsonb_to_recordset($1::jsonb) AS input(ordinal int, platform text, provider text, target jsonb, resources int)
     CROSS JOIN LATERAL (SELECT provider_ready_at(input.provider, input.resources) AS value) at
+    LEFT JOIN source_billing_price price ON price.provider=input.provider
     LEFT JOIN LATERAL (
-      SELECT cs.id, cs.state, cs.delivery_mode, cs.automatic_collection_blocked
+      SELECT cs.id, cs.state, cs.delivery_mode, cs.automatic_collection_blocked, cs.monitor_managed, cs.schedule, cs.fetch_policy
       FROM collection_source cs JOIN source s ON s.id=cs.platform_id
       WHERE ($2::uuid IS NULL OR cs.id=$2) AND s.code=input.platform AND cs.primary_provider=input.provider AND cs.content_kind='post' AND cs.target=input.target
       ORDER BY cs.created_at,cs.id LIMIT 1
@@ -479,6 +484,17 @@ export async function previewMonitorPlan(
       target: s.target, resources: s.scheduled.systemResources }))),config.sourceId??null]);
   for (const row of readiness) {
     const source = sources[row.ordinal];
+    if (source.provider === "kaix" && source.target.type === "community" && !source.target.query) {
+      const adopt = !row.monitor_managed && !row.schedule?.enabled;
+      const size = kaixCommunityScanSize({
+        schedule: adopt ? { pageSize: 100, maxPages: 1, overlapSeconds: 3600 } : row.schedule ?? {},
+        managed: adopt || Boolean(row.monitor_managed), maxItems: row.fetch_policy?.maxItems,
+        providerCap: providers.find(p => p.capability.provider === "kaix")?.capability.requestResourceUpperBound ?? 100,
+        fixedPriceStaff: isStaffBrowser(actor) && row.fixed_price && globalBudget.dailySocialItemCeiling === null,
+      });
+      source.scheduled.pageSize = size;
+      source.scheduled.systemResources = size + 1;
+    }
     const issue = automaticRestriction(worker, source.provider, row.id, true);
     if (issue) blockers.push(issue.reason);
     source.scheduled.providerReady = !issue && row.ready && !row.automatic_collection_blocked &&

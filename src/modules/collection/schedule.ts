@@ -1,11 +1,26 @@
 import { automaticProviders } from "./worker-capabilities";
 import type { Pool } from "pg";
+import { KAIX_RANK_PASS_SIZE } from "../../../packages/contracts/src/collection-budget";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { notifyChannel } from "../../platform/pg-notify";
 import { uncappedMonitorKeys } from "./purchase-budget";
 
 // A budget override alone never opts a monitor into collecting threads.
 export const threadMonitorKeys = (process.env.SOURCE_REDDIT_THREAD_MONITORS ?? "").split(",").filter(Boolean);
+
+// Both versions of the managed community preset buy a single listing. A
+// fixed-price staff purchase can read a deeper listing for the same USD cap.
+export function kaixCommunityScanSize(input: {
+  schedule: { pageSize?: number; maxPages?: number; overlapSeconds?: number };
+  maxItems?: number; managed: boolean; fixedPriceStaff: boolean; providerCap: number;
+}) {
+  const { schedule, maxItems, managed, fixedPriceStaff, providerCap } = input;
+  const preset = schedule.maxPages === 1 && (
+    (schedule.pageSize === 50 && schedule.overlapSeconds === undefined) ||
+    (schedule.pageSize === 100 && schedule.overlapSeconds === 3600));
+  if (managed && fixedPriceStaff && preset && maxItems === undefined && providerCap >= KAIX_RANK_PASS_SIZE + 1) return KAIX_RANK_PASS_SIZE;
+  return Math.min(schedule.pageSize ?? 25, maxItems ?? 100, providerCap);
+}
 
 // A scheduled radar scan may spend hours in the queue. Extend only an
 // unstarted scan, retaining its lower bound and the configured catch-up cap.
@@ -86,7 +101,8 @@ export async function scheduleDueSourcesOnce(pool: Pool, providers: ContentProvi
           now() - CASE WHEN cs.incremental_to IS NULL
             THEN make_interval(hours => COALESCE((cs.schedule->>'initialLookbackHours')::int,24))
             WHEN cs.primary_provider IN ('feed','kaix','twitterapis') AND cs.schedule->>'maxCatchupHours' IS NULL
-            THEN GREATEST(interval '6 hours', make_interval(secs =>
+            THEN GREATEST(CASE WHEN cs.primary_provider='kaix' AND cs.target->>'type'='community'
+              THEN interval '48 hours' ELSE interval '6 hours' END, make_interval(secs =>
               COALESCE((cs.schedule->>'intervalSeconds')::int,(cs.schedule->>'cadenceSeconds')::int,3600)
               + COALESCE((cs.schedule->>'overlapSeconds')::int,300) + 300))
             ELSE make_interval(hours => COALESCE((cs.schedule->>'maxCatchupHours')::int,6)) END) END AS from_at,

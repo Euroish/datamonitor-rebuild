@@ -3,7 +3,7 @@ import type { ContentReference } from "../../../packages/contracts/src/content";
 import type { JsonValue } from "../../../packages/contracts/src/common";
 import type { SourceCapability } from "../../../packages/contracts/src/collection";
 import {
-  collectionBatchLimit, KAIX_DYNAMIC_FLAIR_SHARDS, KAIX_SEEN_POST_LIMIT, kaixFanoutPages, kaixTargetMeta,
+  collectionBatchLimit, KAIX_DYNAMIC_FLAIR_SHARDS, KAIX_RANK_PASS_SIZE, KAIX_SEEN_POST_LIMIT, kaixTargetMeta,
 } from "../../../packages/contracts/src/collection-budget";
 import { type CommentCandidate, kaixCommunityName, kaixPageScope, selectCommentThreads } from "./kaix-pages";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
@@ -188,7 +188,7 @@ function rankedNames(existing: string[] | undefined, counts: Map<string, number>
 }
 
 function nextDiscovery(plan: KaixPlan, progress: KaixProgress, retainedIds: string[]): JsonValue {
-  const { stage, passIndex, passes, fanoutPages, priorAccepted, fanoutSub, request } = plan;
+  const { stage, passIndex, passes, fanoutPages, fanoutSub, request } = plan;
   const { candidates, acceptedCount, flairCounts, density } = progress;
   const sweep = stage?.phase === "sweep_passes" ? stage : null;
   const flairs = rankedNames(sweep?.flairs, flairCounts, KAIX_DYNAMIC_FLAIR_SHARDS);
@@ -206,9 +206,9 @@ function nextDiscovery(plan: KaixPlan, progress: KaixProgress, retainedIds: stri
       phase: "sweep_passes", passIndex: nextPass, acceptedCount, flairs, candidates, seenPostIds: retainedIds,
       ...(subreddits.length ? { subreddits } : {}),
     };
-  } else if (remaining > 0 && subIndex < subreddits.length && (!fanoutSub || acceptedCount > priorAccepted)) {
+  } else if (remaining > 0 && subIndex < subreddits.length) {
     return {
-      phase: "fanout", subreddits: subreddits.slice(0, subIndex + kaixFanoutPages(remaining)), subIndex,
+      phase: "fanout", subreddits, subIndex,
       seenPostIds: retainedIds, candidates,
       ...(acceptedCount !== retainedIds.length ? { acceptedCount } : {}),
     };
@@ -255,7 +255,7 @@ export class KaixContentConnector implements ContentProvider {
       keywordSearch: "global",
       observationModel: "snapshot",
       metrics: redditSnapshotMetrics,
-      requestResourceUpperBound: 101,
+      requestResourceUpperBound: KAIX_RANK_PASS_SIZE + 1,
       automaticRequestReplay: false,
       limitations: [
         WARNING,

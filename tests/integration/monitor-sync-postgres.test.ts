@@ -16,13 +16,13 @@ import { nextPrecomputedScope } from '../../src/modules/intelligence/precomputed
 import { transaction } from '../../src/storage/db';
 import { testDatabase } from '../helpers/database';
 
-async function fixture(threads=false){
+async function fixture(threads=false, listingSize=1){
   const db=await testDatabase();
   const userId=randomUUID(),otherId=randomUUID();
   await db.pool.query(`INSERT INTO app_user(id,email,role,status) VALUES($1,'tracking@test.local','owner','active'),($2,'other-tracking@test.local','viewer','active')`,[userId,otherId]);
   let starts=0,xCalls=0,title='Initial scheduled evidence';
   const published=Date.now()-120000;
-  const inputs: Array<{mode:string;postUrls?:string[];maxItems:number;maxCommentsPerPost:number}> = [];
+  const inputs: Array<{mode:string;sort:string;postUrls?:string[];maxItems:number;maxCommentsPerPost:number}> = [];
   const kaix=new KaixContentConnector({networkEnabled:true,apiToken:'synthetic-fixture'},async(url,init)=>{
     if(init?.method==='POST') {
       inputs.push(JSON.parse(String(init.body)));
@@ -38,8 +38,11 @@ async function fixture(threads=false){
       const id='reply'+linkId.slice(3);
       return {...common,type:'comment',id,fullName:'t1_'+id,linkId,parentId:linkId,body:'A reply to '+linkId};
     }));
-    return Response.json(Array.from({length:threads?41:1},(_,index)=>{
-      const id=threads?'trackingpost'+index:'trackingpost';
+    const params = new URL(String(url)).searchParams;
+    const offset = Number(params.get('offset'));
+    const count = threads ? 41 : Math.min(input.maxItems, listingSize);
+    return Response.json(Array.from({length:Math.min(count-offset, Number(params.get('limit')))},(_,index)=>{
+      const id='trackingpost'+(offset+index);
       return {...common,type:'post',id,fullName:'t3_'+id,title,selftext:'A useful scheduled discussion',numComments:threads?1:0};
     }));
   });
@@ -85,6 +88,7 @@ test('from-source HTTP preserves Reddit keywords, community and X targets, natur
     const preview=await app.inject({method:'POST',url:'/v1/intelligence/monitors/from-source/preview',headers,payload:body});
     assert.equal(preview.statusCode,200,preview.body);assert.deepEqual(preview.json().sources[0].target,source.target);
     assert.equal(preview.json().dailyItemBudget,null);
+    if(type==='community')assert.equal(preview.json().sources[0].scheduled.systemResources,1001);
     const create=()=>app.inject({method:'POST',url:'/v1/intelligence/monitors/from-source',headers,payload:body});
     const [a,b]=await Promise.all([create(),create()]);assert.equal(a.statusCode,200,a.body);assert.equal(b.statusCode,200,b.body);
     assert.equal(a.json().monitor.id,b.json().monitor.id);assert.equal(a.json().monitor.config.sourceId,source.id);
@@ -180,6 +184,40 @@ test('legacy enabled monitors and non-monitor sources stay outside allowlist; ex
   assert.equal((await scheduleDueSourcesOnce(db.pool,db.providers,[])).enqueuedCount,0);
   assert.ok((await db.sync(monitor.id)).blockers.some(b=>b.code==='source_scope_changed'));
   await assert.rejects(updateMonitor(db.pool,db.actor,db.providers,monitor.id,{revision:monitor.revision,enabled:true}),{statusCode:409});
+});
+
+test('one fixed-price legacy community start drains multiple dataset pages and preserves explicit limits',async t=>{
+  const db=await fixture(false,501);t.after(db.close);
+  const source=await db.source('reddit','community','parenting');
+  const initial=await db.create(source.id);
+  const monitor=await authorizeMonitorSchedule(db.pool,db.actor,db.providers,initial.id,{revision:initial.revision,maximumUsd:'5'});
+  await db.pool.query(`UPDATE collection_source SET schedule='{"enabled":true,"pageSize":50,"maxPages":1,"cadenceSeconds":21600}',
+    incremental_to=now()-interval '19 hours',target=target||'{"sort":"hot","timeRange":"week"}' WHERE id=$1`,[source.id]);
+  await db.pool.query(`UPDATE intel_monitor SET config=config-'sort'-'sourceId' WHERE id=$1`,[monitor.id]);
+  await db.pool.query(`UPDATE intel_monitor_source ms SET authorization_scope=jsonb_build_object('target',cs.target,'provider',cs.primary_provider)
+    FROM collection_source cs WHERE ms.collection_source_id=cs.id AND ms.monitor_id=$1`,[monitor.id]);
+  const schedule=async()=>{
+    await db.due(monitor.id);
+    assert.equal((await scheduleDueSourcesOnce(db.pool,db.providers,[])).enqueuedCount,1);
+    await db.drain();
+  };
+  await schedule();
+  assert.deepEqual(db.inputs.map(i=>[i.sort,i.maxItems]),[['new',1000]]);
+  const result=(await db.pool.query(`SELECT j.status,j.records_processed,j.page_size,j.pages_committed,j.request_count,
+      j.to_at-j.from_at BETWEEN interval '19 hours' AND interval '20 hours' AS caught_up,
+      date_trunc('milliseconds',cs.incremental_to)=date_trunc('milliseconds',j.to_at) AS advanced, cs.target->>'sort' AS sort, r.reserved, u.resources_reserved
+    FROM source_collection_job j JOIN collection_source cs ON cs.id=j.collection_source_id
+    JOIN source_purchase_receipt r ON r.job_id=j.id JOIN intel_monitor_usage u ON u.monitor_id=r.purchase_batch_id`)).rows;
+  assert.deepEqual(result,[{status:'succeeded',records_processed:501,page_size:1000,pages_committed:1,request_count:1,
+    caught_up:true,advanced:true,sort:'hot',reserved:'1.250000',resources_reserved:1001}]);
+  await db.pool.query(`UPDATE intel_monitor SET config=config||'{"sort":"hot"}' WHERE id=$1`,[monitor.id]);
+  await db.pool.query(`UPDATE source_billing_price SET resource_upper=0.001 WHERE provider='kaix'`);
+  await schedule();
+  assert.deepEqual([db.inputs[1].sort,db.inputs[1].maxItems],['hot',50]);
+  await db.pool.query(`UPDATE source_billing_price SET resource_upper=0 WHERE provider='kaix'`);
+  await db.pool.query(`UPDATE collection_source SET fetch_policy='{"maxItems":12}' WHERE id=$1`,[source.id]);
+  await schedule();
+  assert.equal(db.inputs[2].maxItems,12);
 });
 
 for(const revoke of [false,true])test(`thread plan ${revoke?'stops on revocation':'continues past page two'} without moving the clock twice`,async t=>{

@@ -22,7 +22,7 @@ import {
   listBudgetedSocialProviders,
 } from "./provider-registry";
 import { purchaseAdmission, recordPurchase, uncappedMonitor, uncappedMonitorKeys } from "./purchase-budget";
-import { delayedScanEnd, scheduleDueSourcesOnce, threadMonitorKeys } from "./schedule";
+import { delayedScanEnd, kaixCommunityScanSize, scheduleDueSourcesOnce, threadMonitorKeys } from "./schedule";
 import { type BatchCommittedHook } from "./batches";
 import { alignMonitorDue } from "./managed";
 import { lockSource } from "./sql";
@@ -362,13 +362,21 @@ async function reserveDispatchCapacity(client: PoolClient, job: DispatchJob, tok
   return !deferred.rowCount;
 }
 
+type MonitorPurchase = {
+  id: string; revision: number; schedule_purchase_batch_id: string;
+  staffWithoutResourceCap?: boolean; implicitCommunitySort?: boolean;
+};
+
 async function resolvePurchaseAuthority(client: PoolClient, job: DispatchJob, currentSource: QueryResultRow,
   token: string, hooks: WorkerHooks, apifyJob: boolean, { hydrate, resources, threadPlan }: DispatchDemand) {
   let batchId = job.purchase_batch_id;
   const autoMonitorId = hydrate && typeof job.request_json?.autoMonitorId === "string" ? job.request_json.autoMonitorId : undefined;
   const continuation = job.provider_state?.monitorIds as string[] | undefined;
   const monitorPurchase = job.purpose === 'scheduled' && apifyJob
-    ? (await client.query<{ id: string; revision: number; schedule_purchase_batch_id: string }>(`SELECT m.id,m.revision,m.schedule_purchase_batch_id
+    ? (await client.query<MonitorPurchase>(`SELECT m.id,m.revision,m.schedule_purchase_batch_id,
+          u.role IN ('admin','owner') AND EXISTS (SELECT FROM source_global_budget WHERE id='default'
+            AND daily_social_item_ceiling IS NULL) AS "staffWithoutResourceCap",
+          m.kind='community_bundle' AND NOT m.config ?| ARRAY['sort','sourceId'] AS "implicitCommunitySort"
         FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id JOIN app_user u ON u.id=m.owner_user_id
         WHERE ms.collection_source_id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'
           AND ms.authorization_scope=jsonb_build_object('target',$3::jsonb,'provider',$4::text)
@@ -382,7 +390,7 @@ async function resolvePurchaseAuthority(client: PoolClient, job: DispatchJob, cu
             COALESCE((SELECT sum(COALESCE(r.actual,r.reserved)) FROM source_purchase_receipt r WHERE r.purchase_batch_id=pb.id),0)) DESC,
           m.last_dispatched_at NULLS FIRST,m.id LIMIT 1`, [job.collection_source_id, batchId, currentSource.target, currentSource.primary_provider, Boolean(job.provider_state.monitorAuthorized || continuation),resources,uncappedMonitorKeys,threadPlan ?? null])).rows[0]
     : autoMonitorId && apifyJob
-      ? (await client.query<{ id: string; revision: number; schedule_purchase_batch_id: string }>(`SELECT m.id,m.revision,m.schedule_purchase_batch_id
+      ? (await client.query<MonitorPurchase>(`SELECT m.id,m.revision,m.schedule_purchase_batch_id
           FROM intel_monitor m JOIN app_user u ON u.id=m.owner_user_id
           WHERE m.id=$1 AND m.enabled AND m.automatic_authorized AND m.schedule_purchase_batch_id IS NOT NULL AND u.status='active'`,
           [autoMonitorId])).rows[0]
@@ -433,7 +441,7 @@ async function admitJobDispatch(
   providers: readonly ContentProvider[] = [],
 ) {
   const demand = dispatchDemand(job, source, provider);
-  const { resources, threadPlan } = demand;
+  const { threadPlan } = demand;
   const apifyJob = isApifyProvider(job.provider, providers);
   return transaction(pool, async (client) => {
     const currentSource = await lockDispatchSource(client, job, source, token, hooks, demand);
@@ -441,10 +449,33 @@ async function admitJobDispatch(
     const authority = await resolvePurchaseAuthority(client, job, currentSource, token, hooks, apifyJob, demand);
     if (!authority) return false;
     const { batchId, monitorPurchase, continuation, uncappedSchedule } = authority;
-    const {quote,blocker}=await purchaseAdmission(client,job.provider,resources,{lock:true,sourceId:source.id,jobId:job.id,batchId,providers,uncappedSchedule});
+    const {quote,blocker,spend}=await purchaseAdmission(client,job.provider,demand.resources,{lock:true,sourceId:source.id,jobId:job.id,batchId,providers,uncappedSchedule});
     if(blocker){
       await client.query("UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,lease_until=NULL,error=$3 WHERE id=$1 AND lease_token=$2",[job.id,token,blocker]);
       return false;
+    }
+    let resources = demand.resources;
+    let pageSize = job.page_size;
+    let queryHints: { sort: "new" } | undefined;
+    if (job.purpose === "scheduled" && job.provider === "kaix" && job.operation === "radar" &&
+        currentSource.target.type === "community" && !currentSource.target.query && !threadPlan &&
+        !job.request_json.includeComments && !job.checkpoint && job.pages_committed === 0) {
+      // Principal, account, tariff and social budget are locked. Only a flat
+      // tariff leaves the approved USD maximum unchanged at a greater depth.
+      const size = kaixCommunityScanSize({ schedule: currentSource.schedule, maxItems: currentSource.fetch_policy?.maxItems,
+        managed: currentSource.monitor_managed, providerCap: provider.capability.requestResourceUpperBound ?? 100,
+        fixedPriceStaff: Boolean(monitorPurchase?.staffWithoutResourceCap && hooks.authorizeScheduledSourceDispatch &&
+          quote?.unit === "USD" && Number(spend?.resource) === 0) });
+      if (job.request_count === 0) {
+        pageSize = job.page_size === currentSource.schedule.pageSize ? size : Math.min(size, job.page_size);
+        if (currentSource.monitor_managed && monitorPurchase?.implicitCommunitySort && currentSource.target.sort === "hot" &&
+            !job.request_json.queryHints) queryHints = { sort: "new" };
+      } else if (pageSize > size) {
+        await client.query(`UPDATE source_collection_job SET status='cancelled',finished_at=now(),lease_token=NULL,
+          lease_until=NULL,error='Community listing authorization changed' WHERE id=$1 AND lease_token=$2`, [job.id,token]);
+        return false;
+      }
+      resources = pageSize + 1;
     }
     // This hook debits monitor/viewer usage and advances due times. Run it only
     // after system/provider budgets admit dispatch, in the same transaction.
@@ -494,10 +525,11 @@ async function admitJobDispatch(
       ...(monitorAuthorized ? { monitorAuthorized } : {}), ...(completedRuns.length ? { completedRuns } : {}) };
     const updated = await client.query(
       `UPDATE source_collection_job SET provider_state=$4,error=NULL,failure_kind=NULL,purchase_batch_id=$5,
-        to_at=COALESCE($6::timestamptz,to_at),
+        to_at=COALESCE($6::timestamptz,to_at),page_size=$7,
+        request_json=CASE WHEN $8::jsonb IS NULL THEN request_json ELSE jsonb_set(request_json,'{queryHints}',$8::jsonb) END,
         request_count=request_count+1,page_request_attempts=page_request_attempts+1,lease_until=NOW()+make_interval(secs=>$3)
        WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp() RETURNING id`,
-      [job.id, token, jobLeaseSeconds, startingState, batchId, scanEnd],
+      [job.id, token, jobLeaseSeconds, startingState, batchId, scanEnd, pageSize, queryHints ?? null],
     );
     if (!updated.rowCount) fail(409, "Collection lease lost");
     await client.query(
@@ -509,7 +541,7 @@ async function admitJobDispatch(
     );
     await client.query("UPDATE source_provider_budget SET last_request_at=clock_timestamp() WHERE provider=$1", [job.provider]);
     await recordUserExecutedRequest(client, job.id, job.provider);
-    return { startingState, scanEnd };
+    return { startingState, scanEnd, pageSize, queryHints };
   });
 }
 
@@ -608,6 +640,8 @@ export async function workOnce(
       if (!admission) return true;
       job.provider_state = admission.startingState;
       if (admission.scanEnd) job.to_at = admission.scanEnd;
+      job.page_size = admission.pageSize;
+      if (admission.queryHints) job.request_json.queryHints = admission.queryHints;
       job.page_request_attempts++;
     }
     execution.throwIfAborted();
