@@ -209,6 +209,10 @@ export function SyncStrip({monitor,kaix,onData,selected=false}:{monitor:IntelMon
             ? `最近更新：新增 ${last.inserted.toLocaleString("zh-CN")} 条${last.revised > 0 ? ` · 刷新 ${last.revised} 条` : ""}`
             : last ? "最近一次未完成" : "等待首次自动更新"}
         </span>
+        {!busy && last?.listing && <span className="text-[11px] text-[var(--color-ink-secondary)]">
+          本轮扫描 {last.listing.scanned} / {last.listing.limit} 帖
+          {last.listing.scanned >= last.listing.limit && " · 已达上限，可能漏帖，建议缩短采集间隔"}
+        </span>}
         {d.uncappedSchedule && <span className="text-[11px] text-[var(--color-ink-muted)]">本版计划无费用上限</span>}
         {d.lastScheduledSuccessAt && (
           <span className="text-[11px] text-[var(--color-ink-muted)]">
