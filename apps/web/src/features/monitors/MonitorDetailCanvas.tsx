@@ -1,11 +1,10 @@
-import type { MonitorEstimate } from "@contracts/intelligence";
+import type { MonitorEstimate, MonitorTrendDto } from "@contracts/intelligence";
 import type { Static } from "@sinclair/typebox";
-import { useQuery } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { ArrowUpRight, CheckCheck, Pause, Play } from "lucide-react";
 import { Link } from "react-router";
-import { apiRequest } from "@/api/client";
-import type { IntelMonitorDto, MonitorOverviewDto } from "@/api/contracts";
-import { useAuthSession } from "@/app/AuthSessionProvider";
+import { ApiError } from "@/api/client";
+import type { IntelMonitorDto } from "@/api/contracts";
 import { AnalysisStream } from "@/features/explore/AnalysisStream";
 import { Button } from "@/ui/Button";
 import type { AnalyticsEvidenceRef, EvidenceRailItem } from "@/ui/EvidenceRail";
@@ -25,6 +24,7 @@ export interface MonitorDrillFilter {
 
 export function MonitorDetailCanvas({
   monitor,
+  overviewQuery,
   days,
   sources,
   drill,
@@ -36,6 +36,7 @@ export function MonitorDetailCanvas({
   onSelectAnalyticsEvidence,
 }: {
   monitor: IntelMonitorDto;
+  overviewQuery: UseQueryResult<MonitorTrendDto>;
   days: number;
   sources: Static<typeof MonitorEstimate>["sources"];
   drill: MonitorDrillFilter;
@@ -51,25 +52,8 @@ export function MonitorDetailCanvas({
     subtitle?: string;
   }) => void;
 }) {
-  const { authGeneration } = useAuthSession();
-
-  const overviewQuery = useQuery({
-    queryKey: ["monitor", "trend-sheet", monitor.id, days, authGeneration],
-    staleTime: 120_000,
-    refetchOnWindowFocus: false,
-    retry: false,
-    queryFn: async ({ signal }) =>
-      (
-        await apiRequest<MonitorOverviewDto>(`/intelligence/monitors/${monitor.id}/overview`, {
-          query: { days, bucket: "1d" },
-          authGeneration,
-          heavy: true,
-          signal,
-        })
-      ).data,
-  });
-
-  const ov = overviewQuery.data;
+  const error = overviewQuery.error;
+  const ov = error instanceof ApiError && (error.isAuthError || error.isForbidden) ? undefined : overviewQuery.data;
   const unread = monitor.unreadDelta?.insertedPosts ?? 0;
   const revised = monitor.unreadDelta?.revisedItems ?? 0;
 
@@ -138,7 +122,7 @@ export function MonitorDetailCanvas({
       {overviewQuery.isPending ? (
         <div className="space-y-3 rounded-[var(--radius-panel)] border border-[var(--color-border)] bg-[var(--color-paper)] p-5 shadow-[var(--shadow-xs)]" role="status">
           <div className="flex items-center justify-between text-[13px]">
-            <span className="font-medium text-[var(--color-ink)]">正在汇总「{monitor.name}」近 {days} 天趋势与讨论结构…</span>
+            <span className="font-medium text-[var(--color-ink)]">正在汇总「{monitor.name}」近 {days} 天收录趋势…</span>
             <span className="text-[11.5px] text-[var(--color-ink-muted)]">{sources.length} 个来源</span>
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
@@ -148,15 +132,18 @@ export function MonitorDetailCanvas({
           </div>
           <div className="h-44 animate-pulse rounded-[var(--radius-tile)] bg-[var(--color-inset)]" />
         </div>
-      ) : overviewQuery.isError ? (
+      ) : overviewQuery.isError && !ov ? (
         <div className="flex items-center justify-between rounded-xl border border-[var(--color-danger)]/30 bg-[var(--color-surface-elevated)] p-4 text-sm">
           <span>监测概览读取失败。</span>
           <Button size="sm" onClick={() => void overviewQuery.refetch()}>重试</Button>
         </div>
       ) : ov ? (
         <>
+          {overviewQuery.isError && (
+            <p role="status" className="text-xs">刷新失败，保留上次汇总。<button className="underline" onClick={() => void overviewQuery.refetch()}>重试</button></p>
+          )}
           <MonitorTrend monitor={monitor} overview={ov} drill={drill} onChangeDrill={onChangeDrill} />
-          <MonitorPulse overview={ov} drill={drill} onChangeDrill={onChangeDrill} />
+          <MonitorPulse monitor={monitor} trend={ov} drill={drill} onChangeDrill={onChangeDrill} />
         </>
       ) : null}
 

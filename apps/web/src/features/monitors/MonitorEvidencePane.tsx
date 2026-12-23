@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/api/client";
 import type { IntelMonitorDto } from "@/api/contracts";
 import { useAuthSession } from "@/app/AuthSessionProvider";
+import { withinDay, type Range } from "@/features/reading/community";
 import {
   EvidenceRail,
   type AnalyticsEvidenceRef,
@@ -14,19 +15,21 @@ interface MonitorPostsResponse {
   items: Array<{
     id: string;
     platform?: string;
-    community?: string | null;
+    communityName?: string | null;
     authorHandle?: string | null;
     publishedAt?: string | null;
     title: string | null;
     cleanExcerpt: string | null;
-    score?: number | null;
-    comments?: number | null;
+    metricScore?: number | null;
+    metricComments?: number | null;
   }>;
 }
 
 export function MonitorEvidencePane({
   monitor,
   days,
+  range,
+  pending,
   drill,
   analyticsSel,
   onClearAnalyticsSel,
@@ -34,6 +37,8 @@ export function MonitorEvidencePane({
 }: {
   monitor: IntelMonitorDto;
   days: number;
+  range?: Range;
+  pending: boolean;
   drill: MonitorDrillFilter;
   analyticsSel: {
     ref?: AnalyticsEvidenceRef;
@@ -46,20 +51,18 @@ export function MonitorEvidencePane({
 }) {
   const { authGeneration } = useAuthSession();
 
-  const from = drill.day ? `${drill.day}T00:00:00.000Z` : undefined;
-  const to = drill.day
-    ? new Date(Date.parse(`${drill.day}T00:00:00.000Z`) + 86_400_000).toISOString()
-    : undefined;
+  const selection = range && drill.day ? withinDay(range, drill.day) : range;
+  const outsideWindow = selection && selection.from >= selection.to;
 
   const postsQuery = useQuery({
-    queryKey: ["monitor-rail-posts", monitor.id, days, drill, authGeneration],
-    enabled: !analyticsSel?.ref && !analyticsSel?.directItems,
+    queryKey: ["monitor-rail-posts", monitor.id, days, selection, drill, authGeneration],
+    enabled: !pending && !outsideWindow && !analyticsSel?.ref && !analyticsSel?.directItems,
     retry: false,
     queryFn: async ({ signal }) =>
       (
         await apiRequest<MonitorPostsResponse>(`/intelligence/monitors/${monitor.id}/posts`, {
           query: {
-            ...(from && to ? { from, to } : { days }),
+            ...(selection ?? { days }),
             ...(drill.platform ? { platform: drill.platform } : {}),
             ...(drill.intent ? { intent: drill.intent } : {}),
             ...(drill.community ? { community: drill.community } : {}),
@@ -107,13 +110,13 @@ export function MonitorEvidencePane({
   const items: EvidenceRailItem[] = (postsQuery.data?.items ?? []).map((p) => ({
     id: p.id,
     platform: p.platform ?? "reddit",
-    community: p.community ? `r/${p.community.replace(/^r\//i, "")}` : null,
+    community: p.communityName ? `r/${p.communityName.replace(/^r\//i, "")}` : null,
     authorHandle: p.authorHandle ?? null,
     publishedAt: p.publishedAt ?? null,
     title: p.title,
     snippet: p.cleanExcerpt ?? p.title,
-    score: p.score ?? null,
-    comments: p.comments ?? null,
+    score: p.metricScore ?? null,
+    comments: p.metricComments ?? null,
   }));
 
   const filterDesc = [
@@ -133,9 +136,9 @@ export function MonitorEvidencePane({
       subtitle={filterDesc || `近 ${days} 天高热收录内容`}
       items={items}
       totalCount={postsQuery.data?.totalCount ?? items.length}
-      isLoading={postsQuery.isPending}
-      errorMessage={postsQuery.isError ? "读取监测原帖失败" : null}
-      onRetry={() => void postsQuery.refetch()}
+      isLoading={!outsideWindow && postsQuery.isPending}
+      errorMessage={outsideWindow ? "所选日期已不在当前窗口，请重新选择。" : postsQuery.isError ? "读取监测原帖失败" : null}
+      onRetry={outsideWindow ? undefined : () => void postsQuery.refetch()}
       onClose={onClose}
     />
   );

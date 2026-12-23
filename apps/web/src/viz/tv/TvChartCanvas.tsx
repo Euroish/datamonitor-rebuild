@@ -16,7 +16,7 @@ import {
   type UTCTimestamp,
   type WhitespaceData,
 } from "lightweight-charts";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { VIZ_THEME, hexToRgba } from "../theme";
 
 export interface TvSeriesBucket {
@@ -79,7 +79,7 @@ export function TvChartCanvas({
   clickRef.current = onClickBucket;
 
   // Deduplicate and strictly sort ascending by timestamp as required by lightweight-charts v5
-  const ordered = (() => {
+  const ordered = useMemo(() => {
     const byTime = new Map<number, { idx: number; pt: TvSeriesBucket }>();
     points.forEach((pt, idx) => {
       byTime.set(Math.floor(pt.timeSec), { idx, pt });
@@ -87,7 +87,7 @@ export function TvChartCanvas({
     return [...byTime.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([sec, v]) => ({ sec, ...v }));
-  })();
+  }, [points]);
 
   useEffect(() => {
     const el = containerRef.current;

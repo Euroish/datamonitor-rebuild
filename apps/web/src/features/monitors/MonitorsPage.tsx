@@ -1,4 +1,4 @@
-import type { MonitorEstimate } from "@contracts/intelligence";
+import type { MonitorEstimate, MonitorTrendDto } from "@contracts/intelligence";
 import type { Static } from "@sinclair/typebox";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, CalendarRange, LayoutGrid, Plus, Radar, RefreshCw } from "lucide-react";
@@ -59,12 +59,32 @@ export default function MonitorsPage() {
   const days = rawWindow === "7d" ? 7 : rawWindow === "90d" ? 90 : 30;
   const compareOpen = params.get("view") === "compare";
 
+  const overviewQuery = useQuery<MonitorTrendDto>({
+    queryKey: ["monitor", "trend-sheet", monitor?.id, days, monitor?.revision, authGeneration],
+    enabled: Boolean(monitor) && isAuthenticated,
+    staleTime: 120_000,
+    refetchInterval: ({ state }) => state.data?.freshness.stale && !state.error ? 60_000 : false,
+    refetchOnWindowFocus: false,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      (
+        await apiRequest<MonitorTrendDto>(`/intelligence/monitors/${monitor!.id}/overview`, {
+          query: { window: `${days}d`, view: "trend" },
+          authGeneration,
+          heavy: true,
+          signal,
+        })
+      ).data,
+  });
+
   const patchParams = (values: Record<string, string | null>) => {
     const next = new URLSearchParams(params);
     if ("m" in values) {
       next.delete("id");
       next.delete("community");
       next.delete("view");
+    }
+    if ("m" in values || "window" in values) {
       setDrill({});
       setAnalyticsSel(null);
     }
@@ -179,6 +199,8 @@ export default function MonitorsPage() {
         evidenceRail={
           monitor ? (
             <MonitorEvidencePane
+              pending={overviewQuery.isPending}
+              range={overviewQuery.data?.window}
               monitor={monitor}
               days={days}
               drill={drill}
@@ -235,6 +257,7 @@ export default function MonitorsPage() {
           />
         ) : (
           <MonitorDetailCanvas
+            overviewQuery={overviewQuery}
             monitor={monitor}
             days={days}
             sources={estimate.data?.sources ?? []}

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { IntelMonitorDto, MonitorOverviewDto } from "@/api/contracts";
+import type { IntelMonitorDto, MonitorTrendDto } from "@contracts/intelligence";
 import { buildMonitorTvSeries } from "@/viz/models/chartModels";
 import { TvMultiPaneChart } from "@/viz/tv/TvMultiPaneChart";
 import type { MonitorDrillFilter } from "./MonitorDetailCanvas";
@@ -11,13 +11,13 @@ export function MonitorTrend({
   onChangeDrill,
 }: {
   monitor: IntelMonitorDto;
-  overview: MonitorOverviewDto;
+  overview: MonitorTrendDto;
   drill: MonitorDrillFilter;
   onChangeDrill: (patch: Partial<MonitorDrillFilter>, openEvidence?: boolean) => void;
 }) {
   const platforms = useMemo(
-    () => [...new Set(overview.timeline.map((r) => r.platform))],
-    [overview.timeline],
+    () => [...new Set([...overview.current, ...overview.previous].map((r) => r.platform))],
+    [overview],
   );
 
   const tvPoints = useMemo(
@@ -58,15 +58,19 @@ export function MonitorTrend({
         </div>
       )}
 
+      <p className="text-[12px] text-[var(--color-ink-secondary)]">
+        {overview.freshness.mode === "precomputed" ? "后台快照" : "实时汇总"} · {overview.freshness.asOf.slice(0, 16).replace("T", " ")} UTC
+        {overview.freshness.stale && " · 新数据待更新"} · 按发布时间统计，缺失时用首次收录时间
+      </p>
       <TvMultiPaneChart
         title={`${monitor.name} · 每日收录与前窗基线`}
         subtitle={
           drill.day
             ? `已锁定 ${drill.day} UTC`
-            : "蓝绿色竖标指示上次已读时间点，点击任意日期柱核对当日原帖"
+            : "点击日期核对当日原帖，首尾日仅统计窗口内时段"
         }
         seriesList={[
-          { id: "posts", label: "新收录篇数", unit: "篇", volumeLabel: "累计评论", points: tvPoints },
+          { id: "posts", label: "收录主帖", unit: "篇", volumeLabel: "平台累计评论", points: tvPoints },
         ]}
         selectedBucket={drill.day ?? null}
         lastReadAt={monitor.lastReadAt}

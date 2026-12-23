@@ -7,6 +7,7 @@ import {
   buildCommunityQuantileBuckets,
   buildCommunityTvSeries,
   buildDivergingStanceRows,
+  buildMonitorTvSeries,
   parseBucketTimeSec,
 } from "./chartModels";
 
@@ -121,6 +122,24 @@ describe("chartModels", () => {
     expect(tv.posts[1]?.isAnomaly).toBe(true);
     expect(tv.posts[1]?.markerText).toContain("93%");
     expect(tv.posts[2]?.value).toBeNull();
+  });
+
+  it("aligns both monitor windows across platforms without inventing samples or native comments", () => {
+    const point = (day: number, platform: "reddit" | "x", postCount: number, sumComments: number | null) => ({
+      bucketAt: `2026-12-${day}T00:00:00Z`, platform, postCount, sumComments,
+    });
+    const trend = {
+      window: { from: "2026-12-17T08:00:00Z", to: "2026-12-20T08:00:00Z" },
+      freshness: { mode: "live_snapshot" as const, asOf: "2026-12-20T08:00:00Z", stale: false },
+      current: [point(17, "reddit", 0, null), point(18, "reddit", 7, 0), point(18, "x", 3, null), point(20, "x", 1, 4)],
+      previous: [point(15, "reddit", 3, 9), point(15, "x", 2, 1), point(16, "reddit", 1, null)],
+      communities: [],
+    };
+    const points = buildMonitorTvSeries(trend);
+    expect(points.map((p) => [p.value, p.previousValue, p.volumeValue, p.isPartial])).toEqual([
+      [0, null, null, true], [10, 5, 0, false], [null, 1, null, false], [1, null, 4, true],
+    ]);
+    expect(buildMonitorTvSeries(trend, "x")[1]).toMatchObject({value: 3, previousValue: 2, volumeValue: null});
   });
 
   it("decomposes single-day viral outlier vs remainder for recomputation", () => {

@@ -1,7 +1,7 @@
+import type { MonitorTrendDto } from "@contracts/intelligence";
 import type {
   AnalyticsTrendPoint,
   CommunityStoredReport,
-  MonitorOverviewDto,
 } from "@/api/contracts";
 import type { ContributionSlice } from "../charts/ContributionWaterfallChart";
 import type { DivergingStanceRow } from "../charts/DivergingStanceChart";
@@ -207,38 +207,36 @@ export function buildPostingRhythmHeatmap(report: CommunityStoredReport): {
 }
 
 export function buildMonitorTvSeries(
-  overview: MonitorOverviewDto,
+  trend: MonitorTrendDto,
   platform?: string,
 ): TvSeriesBucket[] {
-  const days = buildCalendarDays(overview.window.from, overview.window.to);
-  const filtered = platform
-    ? overview.timeline.filter((r) => r.platform === platform)
-    : overview.timeline;
-  const byDay = new Map<string, (typeof filtered)[number]>();
-  filtered.forEach((r) => {
-    const d = r.bucketAt.slice(0, 10);
-    const prev = byDay.get(d);
-    if (!prev) byDay.set(d, { ...r });
-    else {
-      byDay.set(d, {
-        ...prev,
-        postCount: prev.postCount + r.postCount,
-        commentCount: prev.commentCount + r.commentCount,
-        sumScore: (prev.sumScore ?? 0) + (r.sumScore ?? 0),
-        sumLikes: (prev.sumLikes ?? 0) + (r.sumLikes ?? 0),
-        sumComments: (prev.sumComments ?? 0) + (r.sumComments ?? 0),
-      });
+  const { from, to } = trend.window;
+  const start = Date.parse(from);
+  const end = Date.parse(to);
+  const aggregate = (rows: MonitorTrendDto["current"]) => {
+    const byDay = new Map<number, { posts: number; comments: number | null }>();
+    for (const row of rows) {
+      if (platform && row.platform !== platform) continue;
+      const at = Date.parse(row.bucketAt);
+      const day = byDay.get(at) ?? { posts: 0, comments: null };
+      day.posts += row.postCount;
+      if (row.sumComments !== null) day.comments = (day.comments ?? 0) + row.sumComments;
+      byDay.set(at, day);
     }
-  });
-
-  return days.map((day) => {
-    const row = byDay.get(day);
+    return byDay;
+  };
+  const current = aggregate(trend.current);
+  const previous = aggregate(trend.previous);
+  return buildCalendarDays(from, to).map((day) => {
+    const at = Date.parse(day);
+    const row = current.get(at);
     return {
       bucket: day,
-      timeSec: parseBucketTimeSec(day),
-      value: row ? row.postCount : 0,
-      previousValue: row?.previousPostCount ?? null,
-      volumeValue: row ? (row.sumComments ?? row.commentCount) : 0,
+      timeSec: at / 1000,
+      value: row?.posts ?? null,
+      previousValue: previous.get(at - (end - start))?.posts ?? null,
+      volumeValue: row?.comments ?? null,
+      isPartial: at < start || at + DAY_MS > end,
     };
   });
 }
