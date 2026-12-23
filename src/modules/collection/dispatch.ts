@@ -6,7 +6,7 @@ import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { JsonValue } from "../../../packages/contracts/src/common";
 import { kaixPageScope } from "../../connectors/reddit/kaix-pages";
-import { kaixTargetMeta, providerResourceReservation } from "../../../packages/contracts/src/collection-budget";
+import { KAIX_SCHEDULED_COMMUNITY_POSTS, kaixTargetMeta, providerResourceReservation } from "../../../packages/contracts/src/collection-budget";
 import { type CollectedPage, type ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { createCpuExecutor, type CpuExecutor } from "../../platform/cpu-executor";
 import { createPgNotifier } from "../../platform/pg-notify";
@@ -440,6 +440,12 @@ async function admitJobDispatch(
   hooks: WorkerHooks = {},
   providers: readonly ContentProvider[] = [],
 ) {
+  // Include queued listings, but never resize an already purchased run or a comment continuation.
+  if (job.provider === "kaix" && job.purpose === "scheduled" && job.operation === "radar" &&
+      job.request_json.threadPlan && job.request_json.allThreads === true && source.target.type === "community" &&
+      !job.checkpoint && job.pages_committed === 0 && job.request_count === 0) {
+    job.page_size = KAIX_SCHEDULED_COMMUNITY_POSTS;
+  }
   const demand = dispatchDemand(job, source, provider);
   const { threadPlan } = demand;
   const apifyJob = isApifyProvider(job.provider, providers);

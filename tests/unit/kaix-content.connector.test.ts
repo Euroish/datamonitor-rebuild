@@ -95,13 +95,13 @@ const post = (id: string, overrides: Partial<typeof root> & { score?: number; nu
   ({ ...root, id, fullName: `t3_${id}`, score: 10, numComments: 0, ...overrides });
 const bounds = { from: "2026-08-18T12:00:00.000Z", to: now };
 
-test("unlimited community scans resume the same dataset beyond 500 and retain every matching thread", async () => {
+test("20k community scans resume the same dataset beyond 500 and retain every matching thread", async () => {
   const request = { ...bounds, source: sourceFixture({ target: { type: "community", community: "fixture" } }),
-    limit: 50, maxPages: 2, includeComments: true, allThreads: true };
+    limit: 20_000, maxPages: 2, includeComments: true, allThreads: true };
   const posts = Array.from({ length: 501 }, (_, i) => post("root" + i, { numComments: 120 }));
   const f = fixture([receipt("SUCCEEDED"), posts.slice(0, 500), posts.slice(500)]);
   const first = await f.connector.collectPage({ ...request, checkpoint: null, execution: f.execution() });
-  assert.equal(f.requests[0].input?.maxItems, 0);
+  assert.equal(f.requests[0].input?.maxItems, 20_000);
   assert.equal(first.items.length, 500);
   const last = await f.connector.collectPage({ ...request, checkpoint: null,
     execution: { ...f.execution(), state: first.runChunk!.state } });

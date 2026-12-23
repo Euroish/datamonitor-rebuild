@@ -1,6 +1,6 @@
 import { automaticProviders } from "./worker-capabilities";
 import type { Pool } from "pg";
-import { KAIX_RANK_PASS_SIZE } from "../../../packages/contracts/src/collection-budget";
+import { KAIX_SCHEDULED_COMMUNITY_POSTS } from "../../../packages/contracts/src/collection-budget";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { notifyChannel } from "../../platform/pg-notify";
 import { uncappedMonitorKeys } from "./purchase-budget";
@@ -18,7 +18,7 @@ export function kaixCommunityScanSize(input: {
   const preset = schedule.maxPages === 1 && (
     (schedule.pageSize === 50 && schedule.overlapSeconds === undefined) ||
     (schedule.pageSize === 100 && schedule.overlapSeconds === 3600));
-  if (managed && fixedPriceStaff && preset && maxItems === undefined && providerCap >= KAIX_RANK_PASS_SIZE + 1) return KAIX_RANK_PASS_SIZE;
+  if (managed && fixedPriceStaff && preset && maxItems === undefined && providerCap >= KAIX_SCHEDULED_COMMUNITY_POSTS + 1) return KAIX_SCHEDULED_COMMUNITY_POSTS;
   return Math.min(schedule.pageSize ?? 25, maxItems ?? 100, providerCap);
 }
 

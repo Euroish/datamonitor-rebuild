@@ -88,7 +88,7 @@ test('from-source HTTP preserves Reddit keywords, community and X targets, natur
     const preview=await app.inject({method:'POST',url:'/v1/intelligence/monitors/from-source/preview',headers,payload:body});
     assert.equal(preview.statusCode,200,preview.body);assert.deepEqual(preview.json().sources[0].target,source.target);
     assert.equal(preview.json().dailyItemBudget,null);
-    if(type==='community')assert.equal(preview.json().sources[0].scheduled.systemResources,1001);
+    if(type==='community')assert.equal(preview.json().sources[0].scheduled.systemResources,20001);
     const create=()=>app.inject({method:'POST',url:'/v1/intelligence/monitors/from-source',headers,payload:body});
     const [a,b]=await Promise.all([create(),create()]);assert.equal(a.statusCode,200,a.body);assert.equal(b.statusCode,200,b.body);
     assert.equal(a.json().monitor.id,b.json().monitor.id);assert.equal(a.json().monitor.config.sourceId,source.id);
@@ -202,15 +202,15 @@ test('one fixed-price legacy community start drains multiple dataset pages and p
     await db.drain();
   };
   await schedule();
-  assert.deepEqual(db.inputs.map(i=>[i.sort,i.maxItems]),[['new',1000]]);
-  assert.deepEqual((await db.sync(monitor.id)).latestScheduled?.listing,{scanned:501,limit:1000});
+  assert.deepEqual(db.inputs.map(i=>[i.sort,i.maxItems]),[['new',20000]]);
+  assert.deepEqual((await db.sync(monitor.id)).latestScheduled?.listing,{scanned:501,limit:20000});
   const result=(await db.pool.query(`SELECT j.status,j.records_processed,j.page_size,j.pages_committed,j.request_count,
       j.to_at-j.from_at BETWEEN interval '19 hours' AND interval '20 hours' AS caught_up,
       date_trunc('milliseconds',cs.incremental_to)=date_trunc('milliseconds',j.to_at) AS advanced, cs.target->>'sort' AS sort, r.reserved, u.resources_reserved
     FROM source_collection_job j JOIN collection_source cs ON cs.id=j.collection_source_id
     JOIN source_purchase_receipt r ON r.job_id=j.id JOIN intel_monitor_usage u ON u.monitor_id=r.purchase_batch_id`)).rows;
-  assert.deepEqual(result,[{status:'succeeded',records_processed:501,page_size:1000,pages_committed:1,request_count:1,
-    caught_up:true,advanced:true,sort:'hot',reserved:'1.250000',resources_reserved:1001}]);
+  assert.deepEqual(result,[{status:'succeeded',records_processed:501,page_size:20000,pages_committed:1,request_count:1,
+    caught_up:true,advanced:true,sort:'hot',reserved:'1.250000',resources_reserved:20001}]);
   await db.pool.query(`UPDATE intel_monitor SET config=config||'{"sort":"hot"}' WHERE id=$1`,[monitor.id]);
   await db.pool.query(`UPDATE source_billing_price SET resource_upper=0.001 WHERE provider='kaix'`);
   await schedule();
@@ -239,7 +239,7 @@ for(const revoke of [false,true])test(`thread plan ${revoke?'stops on revocation
   if(revoke)await db.pool.query("UPDATE source_global_budget SET auto_hydration_enabled=false WHERE id='default'");
   await db.drain();
   assert.deepEqual(await nextDue(),due);
-  assert.equal(db.inputs[0].maxItems,0);
+  assert.equal(db.inputs[0].maxItems,20000);
   const replies=db.inputs.slice(1);
   assert.deepEqual(replies.map(r=>r.postUrls?.length),revoke?[40]:[40,1]);
   assert.ok(replies.every(r=>r.mode==='post'&&r.maxCommentsPerPost===0));

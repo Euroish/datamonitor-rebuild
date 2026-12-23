@@ -3,7 +3,7 @@ import type { ContentReference } from "../../../packages/contracts/src/content";
 import type { JsonValue } from "../../../packages/contracts/src/common";
 import type { SourceCapability } from "../../../packages/contracts/src/collection";
 import {
-  collectionBatchLimit, KAIX_DYNAMIC_FLAIR_SHARDS, KAIX_RANK_PASS_SIZE, KAIX_SEEN_POST_LIMIT, kaixTargetMeta,
+  collectionBatchLimit, KAIX_DYNAMIC_FLAIR_SHARDS, KAIX_SCHEDULED_COMMUNITY_POSTS, KAIX_SEEN_POST_LIMIT, kaixTargetMeta,
 } from "../../../packages/contracts/src/collection-budget";
 import { type CommentCandidate, kaixCommunityName, kaixPageScope, selectCommentThreads } from "./kaix-pages";
 import { stableUuidFromString } from "../../shared/ids/stable-id";
@@ -82,7 +82,10 @@ function planKaixRequest(request: CollectContentPageRequest) {
   const pinnedSort = meta.pinnedSort || request.pinnedSort;
   const scope = kaixPageScope(target.type, request.limit, { ...request, ...meta, pinnedSort }, request.checkpoint);
   const { stage, passes, activePass, batchIds, maxItems, comments, commentLimit, maxRows: reservedRows, allThreads } = scope;
-  const maxRows = allThreads ? Number.MAX_SAFE_INTEGER : reservedRows;
+  // Older thread plans used an unbounded listing with a nominal 50/100-row page.
+  // Finish those datasets without changing the paid run or truncating comments.
+  const maxRows = allThreads && (batchIds.length || request.limit < KAIX_SCHEDULED_COMMUNITY_POSTS)
+    ? Number.MAX_SAFE_INTEGER : reservedRows;
   const threadIds = new Set(target.type === "post" ? [`t3_${target.postId}`] : batchIds);
   const fanoutSub = stage?.phase === "fanout" ? stage.subreddits[stage.subIndex] : undefined;
   const community = fanoutSub ?? (target.type === "community" ? target.community : undefined);
@@ -101,7 +104,7 @@ function planKaixRequest(request: CollectContentPageRequest) {
     maxCommentsPerPost: allThreads ? 0 : commentLimit,
     ...(threadIds.size
       ? { mode: "post", postUrls: [...threadIds], commentSort: request.commentSort ?? "top" }
-      : { sort: effectiveSort, time: effectiveTime, maxItems: allThreads ? 0 : maxItems }),
+      : { sort: effectiveSort, time: effectiveTime, maxItems }),
   };
   if (!threadIds.size && target.type === "search")
     Object.assign(input, { mode: "search", keyword: target.query, ...(fanoutSub ? { subreddit: fanoutSub } : {}) });
@@ -255,7 +258,7 @@ export class KaixContentConnector implements ContentProvider {
       keywordSearch: "global",
       observationModel: "snapshot",
       metrics: redditSnapshotMetrics,
-      requestResourceUpperBound: KAIX_RANK_PASS_SIZE + 1,
+      requestResourceUpperBound: KAIX_SCHEDULED_COMMUNITY_POSTS + 1,
       automaticRequestReplay: false,
       limitations: [
         WARNING,
@@ -436,7 +439,7 @@ export class KaixContentConnector implements ContentProvider {
     };
     const diagnostics: CollectedPageDiagnostics = {
       rawScanned: data.length,
-      runTarget: allThreads ? 0 : batchIds.length ? batchIds.length * commentLimit : maxItems,
+      runTarget: batchIds.length ? (allThreads ? 0 : batchIds.length * commentLimit) : maxItems,
       parsedValid: data.length,
       inWindowMatched: items.length,
       ...(batchIds.length ? { commentSample: {

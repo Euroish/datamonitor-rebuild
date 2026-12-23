@@ -79,6 +79,7 @@ export const KAIX_LARGE_SAMPLE = { posts: 10000, threads: 500, perThread: 50 } a
 export const KAIX_COMMENT_BATCH_SIZE = 40;
 export const KAIX_SWEEP_PASS_CAP = 2500;
 export const KAIX_RANK_PASS_SIZE = 1000;
+export const KAIX_SCHEDULED_COMMUNITY_POSTS = 20_000;
 export const KAIX_DYNAMIC_FLAIR_SHARDS = 2;
 export const KAIX_SUBREDDIT_SEARCH_SHARDS = [
   "what OR how",
