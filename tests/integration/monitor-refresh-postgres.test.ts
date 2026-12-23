@@ -321,6 +321,18 @@ test("community highlights span threads and only visible replies satisfy the aut
   assert.equal((await daily(actor)).reduce((n, d) => n + d.comments, 0), 16);
 });
 
+test("automatic sampling retains one active thread for tied maxima and single-post communities", async t => {
+  const { db, actor, source } = await fixture(t, true);
+  const candidates = () => transaction(db.pool, client =>
+    findCommunityHydrationCandidates(client, source.id, "fixture", contentVisibility(actor)));
+  await db.pool.query("UPDATE content SET metric_comments=2 WHERE kind='post'");
+  assert.equal((await candidates()).length, 1);
+  await db.pool.query("UPDATE content SET metric_comments=NULL WHERE external_id <> 't3_refresh1'");
+  assert.deepEqual(await candidates(), ["t3_refresh1"]);
+  await db.pool.query("UPDATE content SET metric_comments=0 WHERE external_id='t3_refresh1'");
+  assert.deepEqual(await candidates(), []);
+});
+
 test("manual hydration cannot duplicate an active automatic hydration", async t => {
   const { db, actor, monitorId, source } = await fixture(t, true);
   await db.pool.query("UPDATE intel_monitor SET kind='community_bundle' WHERE id=$1", [monitorId]);

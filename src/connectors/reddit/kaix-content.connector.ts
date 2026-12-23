@@ -10,7 +10,7 @@ import { stableUuidFromString } from "../../shared/ids/stable-id";
 import type { KaixConfig } from "./kaix.config";
 import { buildRedditDetails, extractRedditMedia } from "./reddit-fields";
 import { ApifyClient } from "../apify/apify-client";
-import { normalizeRedditTarget, passesRedditEngagementFilters, redditSnapshotMetrics } from "./reddit-target";
+import { normalizeRedditTarget, passesRedditEngagementFilters, redditReplyCounts, redditSnapshotMetrics } from "./reddit-target";
 import {
   ContentProviderError,
   type CollectedContent,
@@ -307,8 +307,9 @@ export class KaixContentConnector implements ContentProvider {
     let duplicatesSkipped = 0;
     let overflowCount = 0;
     let repeatedRoots = 0;
-    for (const value of data) {
-      const item = this.scopedItem(value, plan, fetchedAt, runId);
+    const scoped = data.map(value => this.scopedItem(value, plan, fetchedAt, runId));
+    const replies = redditReplyCounts(target, scoped, data);
+    for (const item of scoped) {
       if (!item) continue;
       const root = item.kind === "post" ? item.externalId
         : item.references.find((ref) => ref.relation === "thread_root")?.externalId;
@@ -319,7 +320,7 @@ export class KaixContentConnector implements ContentProvider {
       }
       if (item.kind === "comment") progress.hasComments = true;
       if (stage?.phase === "hydrate_comments" && item.kind === "post") { repeatedRoots++; continue; }
-      if (!passesRedditEngagementFilters(item, target)) continue;
+      if (!passesRedditEngagementFilters(item, target, replies.get(item.externalId))) continue;
       // Roots already passed discovery and were committed in a prior page.
       if (stage?.phase === "hydrate_comments") {
         if (item.kind !== "comment" || !root) continue;

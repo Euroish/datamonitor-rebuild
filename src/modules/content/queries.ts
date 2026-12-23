@@ -171,11 +171,13 @@ export async function findCommunityHydrationCandidates(
          AND c.external_id ~ '^t3_[a-z0-9]{2,32}$'
          AND COALESCE(c.created_at_source,c.first_seen_at) >= now()-interval '7 days'
          AND c.metric_comments IS NOT NULL AND ${visible}
-     ), threshold AS (
-       SELECT percentile_cont(0.8) WITHIN GROUP (ORDER BY metric_comments) AS p80
-       FROM recent_posts
+     ), hot_posts AS MATERIALIZED (
+       -- A strict > P80 drops every thread in small communities or tied maxima.
+       SELECT * FROM recent_posts WHERE metric_comments > 0
+       ORDER BY metric_comments DESC, engagement_score DESC NULLS LAST, external_id
+       LIMIT (SELECT (count(*) + 4) / 5 FROM recent_posts)
      )
-     SELECT p.external_id FROM recent_posts p CROSS JOIN threshold
+     SELECT p.external_id FROM hot_posts p
      CROSS JOIN LATERAL (
        SELECT count(*) AS sampled FROM (
          SELECT 1 FROM content r JOIN content_discovery d ON d.content_id=r.id
@@ -186,7 +188,7 @@ export async function findCommunityHydrationCandidates(
          LIMIT $3
        ) replies
      ) coverage
-     WHERE p.metric_comments > p80 AND sampled < least(p.metric_comments,$3::int)
+     WHERE sampled < least(p.metric_comments,$3::int)
      ORDER BY sampled, p.metric_comments DESC, p.engagement_score DESC, p.external_id`,
     values,
   );

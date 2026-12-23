@@ -22,10 +22,11 @@ test("comment filters reach monitor sources and automatic hydration without a da
   const kaix = new KaixContentConnector({ networkEnabled: true, apiToken: "fixture" });
   const providers = [kaix, redCrawler({ SOURCE_NETWORK_ENABLED: "true", APIFY_API_TOKEN: "fixture" })];
   const plan = compileMonitorPlan(providers, "community_bundle", {
-    platforms: ["reddit"], subreddits: ["science"], minLikes: 100, minCommentScore: 10,
+    platforms: ["reddit"], subreddits: ["science"], minLikes: 100, minCommentScore: 10, minCommentReplies: 2,
   });
   const target = plan.specs[0].sourceInput.target;
   assert.equal("minCommentScore" in target && target.minCommentScore, 10);
+  assert.equal("minCommentReplies" in target && target.minCommentReplies, 2);
   assert.throws(() => compileMonitorPlan(providers, "keyword", {
     platforms: ["x"], keywords: ["science"], minCommentScore: 10,
   }), /requires Reddit/);
@@ -43,7 +44,7 @@ test("comment filters reach monitor sources and automatic hydration without a da
     }, { id: "fixture", target, content_kind: "post", created_at: date, updated_at: date }, {
       ...kaix, capability: kaix.capability, normalizeTarget: kaix.normalizeTarget.bind(kaix),
       collectPage: async request => {
-        assert.deepEqual(request.source.target, { type: "post", postId: "root1", minCommentScore: queryHints?.minCommentScore ?? 10 });
+        assert.deepEqual(request.source.target, { type: "post", postId: "root1", minCommentScore: queryHints?.minCommentScore ?? 10, minCommentReplies: 2 });
         assert.equal(request.commentSort, "top");
         return { items: [], nextCheckpoint: null, exhausted: false, coverage: "partial", warning: null };
       },
@@ -54,7 +55,7 @@ test("comment filters reach monitor sources and automatic hydration without a da
 test("manual Reddit discovery replaces monitor thresholds without changing the source", async () => {
   const kaix = new KaixContentConnector({ networkEnabled: true, apiToken: "fixture" });
   const target = { type: "community", community: "books", sort: "new", timeRange: "week",
-    minLikes: 100, minComments: 5, minCommentScore: 10 };
+    minLikes: 100, minComments: 5, minCommentScore: 10, minCommentReplies: 3 };
   const date = new Date("2026-12-17T00:00:00Z");
   await fetchProviderPage({} as Pool, {
     provider: "kaix", purpose: "collect", operation: "radar",

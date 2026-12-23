@@ -8,7 +8,7 @@ import { ContentProviderError, type CollectedContent, type ContentProvider } fro
 import { resolveKaixConfig } from "./kaix.config";
 import { buildRedditDetails, extractRedditMedia, safeHttpUrl } from "./reddit-fields";
 import { ApifyClient } from "../apify/apify-client";
-import { normalizeRedditTarget, passesRedditEngagementFilters, redditSnapshotMetrics } from "./reddit-target";
+import { normalizeRedditTarget, passesRedditEngagementFilters, redditReplyCounts, redditSnapshotMetrics } from "./reddit-target";
 
 const text = (value: unknown) => typeof value === "string" ? value : null;
 const object = (value: unknown): Record<string, unknown> | null =>
@@ -237,9 +237,11 @@ export function redCrawler(
       const kind = post || (target.type === "search" && request.source.contentKind === "comment") ? "comment" : "post";
       // The provider includes an explicit non-content placeholder in community feeds.
       const records = rows.filter(row => !(row.endpoint === "community_feed" && row.id === "" && Object.keys(row).length === 2));
-      const items = records.map((row) => normalize(row, request.source.id, fetchedAt, runId, kind, post ? target.postId : undefined, target.type === "community" ? target.community : undefined))
+      const normalized = records.map((row) => normalize(row, request.source.id, fetchedAt, runId, kind, post ? target.postId : undefined, target.type === "community" ? target.community : undefined));
+      const replies = redditReplyCounts(target, normalized, records);
+      const items = normalized
         .filter((item) => post || (item.publishedAt! >= request.from && item.publishedAt! < request.to))
-        .filter((item) => passesRedditEngagementFilters(item, target));
+        .filter((item) => passesRedditEngagementFilters(item, target, replies.get(item.externalId)));
       const hasMore = rows.length === chunkSize;
       const failure = runState.remoteStatus !== "SUCCEEDED"
         ? `Apify run ${runId} ended ${runState.remoteStatus}; partial dataset recovered` : undefined;

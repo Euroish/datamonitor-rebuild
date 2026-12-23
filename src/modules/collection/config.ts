@@ -72,6 +72,8 @@ export function queryHintsRestriction(provider: string, targetType: string, hint
   if (hints.timeRange && !cap.supportsTimeRange) return `Provider ${provider} does not support timeRange for ${targetType}`;
   if (hints.minLikes !== undefined && !cap.supportsMinLikes) return `Provider ${provider} does not support minLikes`;
   if (hints.minComments !== undefined && !cap.supportsMinComments) return `Provider ${provider} does not support minComments`;
+  if (hints.minCommentReplies !== undefined && provider !== "kaix" && provider !== "red_crawler")
+    return `Provider ${provider} does not support minCommentReplies`;
   if (hints.minCommentScore !== undefined && provider !== "kaix" && provider !== "red_crawler")
     return `Provider ${provider} does not support minCommentScore`;
   if (hints.excludeReposts !== undefined && !cap.supportsExcludeReposts) return `Provider ${provider} does not support excludeReposts`;

@@ -235,13 +235,16 @@ export async function fetchProviderPage(
       delete target.minLikes;
       delete target.minComments;
       delete target.minCommentScore;
+      delete target.minCommentReplies;
     }
     collectionSource.target = { ...target, ...overrides };
   }
   const externalIds = job.request_json.externalIds;
   if (job.operation === "hydrate" && !externalIds) {
-    const minCommentScore = "minCommentScore" in collectionSource.target ? collectionSource.target.minCommentScore : undefined;
-    collectionSource.target = { type: "post", postId: job.request_json.postId, ...(minCommentScore !== undefined ? { minCommentScore } : {}) };
+    const target = collectionSource.target;
+    collectionSource.target = { type: "post", postId: job.request_json.postId,
+      ...("minCommentScore" in target ? { minCommentScore: target.minCommentScore } : {}),
+      ...("minCommentReplies" in target ? { minCommentReplies: target.minCommentReplies } : {}) };
     collectionSource.contentKind = "comment";
   }
   if (externalIds && !provider.refreshIds) fail(422, "Provider does not support ID refresh");

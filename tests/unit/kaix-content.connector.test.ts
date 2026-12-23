@@ -148,6 +148,21 @@ test("comment score filtering is independent of post thresholds, including stage
   assert.doesNotMatch(hydrated.warning ?? "", /no comment records/);
 });
 
+test("reply thresholds use distinct direct children before score filtering and never drop the post", async () => {
+  const child = { ...comment, id: "child", fullName: "t1_child", parentId: comment.fullName, score: 0 };
+  const rows = [root, { ...comment, score: 5 }, child, child,
+    { ...comment, id: "native", fullName: "t1_native", score: 5, replyCount: 2 },
+    { ...comment, id: "leaf", fullName: "t1_leaf", score: 100 }];
+  for (const minCommentReplies of [1, 2]) {
+    const f = fixture([receipt("SUCCEEDED"), rows]);
+    const page = await f.connector.collectPage({ ...bounds,
+      source: sourceFixture({ contentKind: "comment", target: { type: "post", postId: "root123", minCommentScore: 5, minCommentReplies } }),
+      limit: 50, checkpoint: null, execution: f.execution(),
+    });
+    assert.deepEqual(page.items.map(i => i.externalId), [root.fullName, ...(minCommentReplies === 1 ? [comment.fullName] : []), "t1_native"]);
+  }
+});
+
 test("direct thread filtering preserves the comment threshold through target normalization", async () => {
   const f = fixture([receipt("SUCCEEDED"), [root, { ...comment, score: 0 }, { ...comment, id: "unknown", fullName: "t1_unknown" }]]);
   const page = await f.connector.collectPage({ ...bounds,

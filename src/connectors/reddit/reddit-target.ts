@@ -18,11 +18,35 @@ export const redditSnapshotMetrics: SourceCapability["metrics"] = [
   },
 ];
 
-export function passesRedditEngagementFilters(item: CollectedContent, target: SourceTarget): boolean {
+// Count distinct direct children before filtering them by score. A bounded page
+// only proves a lower bound when the provider omits the native reply count.
+export function redditReplyCounts(target: SourceTarget, items: (CollectedContent | null)[], rows: unknown[]) {
+  const counts = new Map<string, number>();
+  if (!("minCommentReplies" in target && target.minCommentReplies)) return counts;
+  const children = new Set<string>();
+  items.forEach(item => {
+    if (item?.kind !== "comment") return;
+    const parent = item.references.find(ref => ref.relation === "reply_to" && ref.kind === "comment");
+    if (!parent || children.has(item.externalId)) return;
+    children.add(item.externalId);
+    counts.set(parent.externalId, (counts.get(parent.externalId) ?? 0) + 1);
+  });
+  items.forEach((item, index) => {
+    if (item?.kind !== "comment") return;
+    const row = rows[index] as Record<string, unknown>;
+    const count = row.replyCount ?? row.numReplies ?? row.reply_count;
+    if (typeof count === "number" && Number.isSafeInteger(count) && count > (counts.get(item.externalId) ?? 0))
+      counts.set(item.externalId, count);
+  });
+  return counts;
+}
+
+export function passesRedditEngagementFilters(item: CollectedContent, target: SourceTarget, replies = 0): boolean {
   const score = item.observation.metrics["reddit.score"];
   if (item.kind === "comment") {
     const minimum = "minCommentScore" in target ? target.minCommentScore : undefined;
-    return minimum === undefined || (score != null && score >= minimum);
+    const required = "minCommentReplies" in target ? target.minCommentReplies ?? 0 : 0;
+    return replies >= required && (minimum === undefined || (score != null && score >= minimum));
   }
   const minimum = "minLikes" in target ? target.minLikes : undefined;
   const minComments = "minComments" in target ? target.minComments : undefined;
@@ -53,8 +77,10 @@ export function normalizeRedditTarget(target: SourceTarget, kind: PublicContentK
       "Kaix query must contain 1–200 characters without controls",
       false,
     );
-  const commentFilter = "minCommentScore" in target && target.minCommentScore !== undefined
-    ? { minCommentScore: target.minCommentScore } : {};
+  const commentFilter = {
+    ...("minCommentScore" in target && target.minCommentScore !== undefined ? { minCommentScore: target.minCommentScore } : {}),
+    ...("minCommentReplies" in target && target.minCommentReplies !== undefined ? { minCommentReplies: target.minCommentReplies } : {}),
+  };
   const hints = {
     ...commentFilter,
     ...("sort" in target && target.sort ? { sort: target.sort } : {}),
