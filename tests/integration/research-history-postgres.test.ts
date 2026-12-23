@@ -80,15 +80,33 @@ test("research history keeps full authorized evidence past both page limits and 
   const recover = await readFile("src/storage/schema/116_recover_research_history.sql", "utf8");
   assert.equal((await db.pool.query(recover)).rowCount, 2);
   assert.equal((await db.pool.query(recover)).rowCount, 0);
-  const history = await get("source-jobs/recent?mine=true&groupResearch=true&purpose=research");
-  assert.equal(history.jobs.filter((row: { researchId: string | null }) => !row.researchId).length, 2);
-  assert.ok(history.jobs.some((row: { researchKeyword: string }) => row.researchKeyword === "Other"));
+  // The same content belongs to two groups, but only one saw it on source a.
+  await db.pool.query(`WITH other AS (
+    INSERT INTO collection_batch(id,job_id,collection_source_id,created_by_user_id,visibility,label,item_count,created_at)
+    SELECT gen_random_uuid(),id,collection_source_id,$1,'private','Other',1,created_at
+    FROM source_collection_job WHERE request_json->>'researchKeyword'='Other' RETURNING id
+  ) INSERT INTO collection_batch_item(batch_id,content_id)
+    SELECT other.id,c.id FROM other JOIN content c ON c.external_id='t3_history0'`, [user]);
+  const grouped = "source-jobs/recent?mine=true&groupResearch=true&purpose=research";
+  const history = await get(grouped);
+  const empty = history.jobs.filter((row: { researchId: string | null }) => !row.researchId);
+  assert.equal(empty.length, 2);
+  for (const row of empty) assert.deepEqual([row.researchTotalItems,row.publishedFrom,row.publishedTo], [0,null,null]);
+  const other = history.jobs.find((row: { researchKeyword: string }) => row.researchKeyword === "Other");
+  assert.deepEqual([other.researchTotalItems,other.publishedFrom,other.publishedTo], [1,day(2),day(2)]);
   const head = history.jobs.find((row: { researchJobCount: number }) => row.researchJobCount === 104);
   assert.equal(head.researchRuns.length, 50);
   assert.equal(head.researchBatchIds.length, 103);
   assert.equal(head.researchTotalItems, 3);
   assert.deepEqual([head.publishedFrom,head.publishedTo], [day(5),day(3)]);
   const researchId = head.researchId;
+  const firstGroups = await get(grouped + "&limit=3");
+  assert.equal(firstGroups.nextOffset, 3);
+  const lastGroups = await get(grouped + "&limit=3&offset=" + firstGroups.nextOffset);
+  assert.equal(lastGroups.nextOffset, null);
+  assert.equal(lastGroups.jobs.length, 1);
+  assert.equal(lastGroups.jobs[0].researchId, researchId);
+  assert.equal(lastGroups.jobs[0].researchTotalItems, 3);
   for (const [path, key, size] of [["source-jobs/recent","jobs",104],["batches","batches",103]] as const) {
     const url = `${path}?mine=true&researchId=${researchId}&limit=100`;
     const first = await get(url);

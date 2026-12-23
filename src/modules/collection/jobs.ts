@@ -111,7 +111,8 @@ export async function jobRoutes(
        )
        SELECT j.id, j.collection_source_id AS "sourceId", cs.label AS "sourceLabel",
          page.keyword AS "researchKeyword", page.research_id AS "researchId",
-         ${grouped ? 'page."researchJobCount", page."researchPlatforms", page."researchBatchIds", page."researchSourceIds", page."researchActiveCount", totals.*, runs."researchRuns",' : ""}
+         ${grouped ? `page."researchJobCount", page."researchPlatforms", page."researchBatchIds", page."researchSourceIds", page."researchActiveCount",
+           COALESCE(totals.item_count, 0) AS "researchTotalItems", totals."publishedFrom", totals."publishedTo", runs."researchRuns",` : ""}
          p.code AS platform, j.status, j.purpose, j.operation, j.provider,
          j.provider_state->>'phase' AS phase, j.page_size AS "pageSize",
          j.records_processed AS "recordsProcessed", j.records_inserted AS "recordsInserted",
@@ -173,17 +174,25 @@ export async function jobRoutes(
        JOIN collection_source cs ON cs.id=j.collection_source_id
        JOIN source p ON p.id=cs.platform_id
        ${batchJoin}
-       ${grouped ? `CROSS JOIN LATERAL (
-         SELECT count(*)::int AS "researchTotalItems", min(published) AS "publishedFrom", max(published) AS "publishedTo"
+       ${grouped ? `LEFT JOIN (
+         SELECT head_id, count(*)::int AS item_count, min(published) AS "publishedFrom", max(published) AS "publishedTo"
          FROM (
-           SELECT COALESCE(c.created_at_source,min(d.first_fetched_at)) AS published
-           FROM collection_batch b JOIN collection_batch_item i ON i.batch_id=b.id
-           JOIN content c ON c.id=i.content_id
-           JOIN content_discovery d ON d.content_id=c.id AND d.collection_source_id=b.collection_source_id
-           WHERE b.id=ANY(page."researchBatchIds") AND c.availability='available'
-           GROUP BY c.id
+           SELECT members.head_id, COALESCE(c.created_at_source, min(d.first_fetched_at)) AS published
+           FROM (
+             -- Aggregate the page together, excluding the lookahead. Repeated runs
+             -- of the same source only need one discovery lookup per content item.
+             SELECT DISTINCT heads.id AS head_id, b.collection_source_id, i.content_id
+             FROM (SELECT id, "researchBatchIds" FROM page ORDER BY created_at DESC, id DESC LIMIT ($6::int - 1)) heads
+             CROSS JOIN LATERAL unnest(heads."researchBatchIds") AS batches(batch_id)
+             JOIN collection_batch b ON b.id=batches.batch_id
+             JOIN collection_batch_item i ON i.batch_id=b.id
+           ) members
+           JOIN content c ON c.id=members.content_id AND c.availability='available'
+           JOIN content_discovery d ON d.content_id=c.id AND d.collection_source_id=members.collection_source_id
+           GROUP BY members.head_id, c.id
          ) items
-       ) totals
+         GROUP BY head_id
+       ) totals ON totals.head_id=page.id
        CROSS JOIN LATERAL (
          SELECT jsonb_agg(jsonb_build_object(
              'id', j.id,
