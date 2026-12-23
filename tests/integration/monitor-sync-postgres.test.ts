@@ -203,6 +203,7 @@ test('one fixed-price legacy community start drains multiple dataset pages and p
   };
   await schedule();
   assert.deepEqual(db.inputs.map(i=>[i.sort,i.maxItems]),[['new',1000]]);
+  assert.deepEqual((await db.sync(monitor.id)).latestScheduled?.listing,{scanned:501,limit:1000});
   const result=(await db.pool.query(`SELECT j.status,j.records_processed,j.page_size,j.pages_committed,j.request_count,
       j.to_at-j.from_at BETWEEN interval '19 hours' AND interval '20 hours' AS caught_up,
       date_trunc('milliseconds',cs.incremental_to)=date_trunc('milliseconds',j.to_at) AS advanced, cs.target->>'sort' AS sort, r.reserved, u.resources_reserved

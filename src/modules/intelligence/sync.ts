@@ -9,7 +9,7 @@ import { getGlobalSocialBudget, socialResourcesReservedToday, loadEffectivePolic
 import { authorizedMonitorOwner } from './sql';
 
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
-type Run={jobId:string;status:string;finishedAt:string|null;inserted:number;revised:number;error:string|null;createdAt:string;nextRunAt:string};
+type Run=NonNullable<MonitorSyncDto['latestScheduled']> & {createdAt:string;nextRunAt:string};
 type SourceState={id:string;platform:string;primary_provider:string;target:{type:string};state:string;delivery_mode:string;
   automatic_collection_blocked:boolean;schedule:{enabled?:boolean;pageSize?:number};fetch_policy:{maxItems?:number};
   evidence_revision:string;revision:number;next_due_at:Date|null;monitor_due:Date|null;last_run:Run|null;
@@ -51,7 +51,11 @@ export async function readMonitorSync(pool:Pool,actor:Actor,id:string,providers:
       FROM intel_monitor m JOIN intel_monitor_source ms ON ms.monitor_id=m.id
       JOIN collection_source cs ON cs.id=ms.collection_source_id JOIN source p ON p.id=cs.platform_id
       LEFT JOIN LATERAL(SELECT jsonb_build_object('jobId',j.id,'status',j.status,'finishedAt',j.finished_at,
-        'inserted',j.records_inserted,'revised',j.records_updated,'error',j.error,'createdAt',j.created_at,'nextRunAt',j.next_run_at) AS run
+        'inserted',j.records_inserted,'revised',j.records_updated,'error',j.error,'createdAt',j.created_at,'nextRunAt',j.next_run_at,
+        'listing',CASE WHEN j.provider='kaix' AND j.status='succeeded' AND cs.target->>'type'='community'
+          AND NOT j.request_json ? 'threadPlan' AND j.page_size IS NOT NULL
+          AND jsonb_typeof(j.result_summary#>'{accounting,rawScanned}')='number'
+          THEN jsonb_build_object('scanned',j.result_summary#>'{accounting,rawScanned}','limit',j.page_size) END) AS run
         FROM source_collection_job j WHERE j.collection_source_id=cs.id AND j.purpose='scheduled' AND j.operation='radar' AND ${visible}
         ORDER BY j.created_at DESC,j.id DESC LIMIT 1) latest ON TRUE
       LEFT JOIN LATERAL(SELECT j.finished_at FROM source_collection_job j WHERE j.collection_source_id=cs.id
@@ -130,7 +134,7 @@ export async function readMonitorSync(pool:Pool,actor:Actor,id:string,providers:
   const state={monitorId:id,dataVersion,enabled:m.enabled,scheduleAuthorization:m.authorization,uncappedSchedule,
     lastScheduledSuccessAt:latestAt('success_at'),lastNewContentAt:latestAt('inserted_at'),lastRevisionAt:latestAt('revised_at'),
     nextDueAt:m.enabled&&m.automatic_authorized&&due.length?new Date(Math.min(...due)).toISOString():null,activeJobs,
-    latestScheduled:latest?{jobId:latest.jobId,status:latest.status,finishedAt:latest.finishedAt,inserted:latest.inserted,revised:latest.revised,error:latest.error}:null,
+    latestScheduled:latest?{jobId:latest.jobId,status:latest.status,finishedAt:latest.finishedAt,inserted:latest.inserted,revised:latest.revised,error:latest.error,...(latest.listing ? {listing:latest.listing} : {})}:null,
     blockers,analysis:{state:m.analysis_state,updatedAt:m.analysis_refreshed_at?.toISOString()??null,revision:m.analysis_revision??null}};
   const nextCursor=hash(state);
   return {...state,cursor:nextCursor,changed:cursor!==nextCursor};

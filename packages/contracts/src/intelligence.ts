@@ -104,6 +104,7 @@ export const MonitorSync = Type.Object({
   latestScheduled: Type.Union([Type.Object({
     jobId: Id, status: Type.String(), finishedAt: Type.Union([DateTime, Type.Null()]),
     inserted: Type.Integer(), revised: Type.Integer(), error: Type.Union([Type.String(), Type.Null()]),
+    listing: Type.Optional(Type.Object({ scanned: Type.Integer(), limit: Type.Integer() })),
   }), Type.Null()]),
   blockers: Type.Array(Type.Object({ code: Type.String(), message: Type.String(), sourceId: Type.Optional(Id) })),
   analysis: Type.Object({
