@@ -60,6 +60,18 @@ test("identical complaints with different outcomes retain their evidence while r
   assert.deepEqual({ ...repeated, duplicateCount: 0, rawContentCount: 3 }, cluster);
 });
 
+test("unique ticket numbers cannot drown out a shared issue or join unrelated issues", () => {
+  const docs = Array.from({ length: 150 }, (_, i) => {
+    const feature = ["PDF export", "Calendar sync", "Invoice processing"][i % 3];
+    return document(String(i), `${feature} ticket${i} keeps crashing.`);
+  });
+  const { clusters } = analyzePainPoints(docs, { minClusterSize: 2 });
+  assert.deepEqual(clusters.map(c => c.contentCount), [50, 50, 50]);
+  for (const cluster of clusters) {
+    assert.equal(new Set(cluster.examples.map(ref => Number(ref.contentId) % 3)).size, 1);
+  }
+});
+
 test("community-scoped pain clusters exclude positive evidence from unrelated communities", () => {
   const docs = [document("a", "PDF export is broken."), document("b", "PDF export keeps crashing."),
     document("c", "I love PDF export!", { community: "elsewhere" }),

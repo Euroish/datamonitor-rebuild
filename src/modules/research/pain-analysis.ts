@@ -139,13 +139,29 @@ function weightCandidates(unique: Candidate[]) {
   return weights;
 }
 
-function closestGroup(candidate: Candidate, nearby: Map<Group, number>) {
+// A rare identifier can dominate squared TF-IDF weights. Compare the seed's weighted
+// intersection and union as a second signal, without allocating a union per match.
+function weightedJaccard(a: Set<string>, b: Set<string>, weights: Map<string, number>) {
+  let overlap = 0, union = 0;
+  for (const term of a) {
+    const weight = weights.get(term)!;
+    union += weight;
+    if (b.has(term)) overlap += weight;
+  }
+  for (const term of b) if (!a.has(term)) union += weights.get(term)!;
+  return union ? overlap / union : 0;
+}
+
+function closestGroup(candidate: Candidate, nearby: Map<Group, number>, weights: Map<string, number>) {
   let best: Group | undefined, bestScore = 0;
   for (const [group] of [...nearby].sort((a, b) => b[1] - a[1]).slice(0, 64)) {
     const { cosine: dot, shared } = cosineSparse(candidate.vec, group.centroid);
-    const score = dot / group.norm;
     const minimum = candidate.terms.size === 1 && group.seed.terms.size === 1 ? 1 : 2;
-    if (shared >= minimum && score >= 0.34 && score > bestScore) {
+    if (shared < minimum) continue;
+    const cosine = dot / group.norm;
+    const overlap = weightedJaccard(candidate.terms, group.seed.terms, weights);
+    const score = Math.max(0.85 * cosine, overlap);
+    if ((cosine >= 0.34 || overlap >= 0.22) && score > bestScore) {
       best = group;
       bestScore = score;
     }
@@ -180,7 +196,7 @@ function clusterCandidates(candidates: Candidate[], byCommunity: boolean) {
         nearby.set(group, (nearby.get(group) ?? 0) + weights.get(term)!);
       }
     }
-    let group = closestGroup(c, nearby);
+    let group = closestGroup(c, nearby, weights);
     if (!group) {
       group = { key, seed: c, centroid: new Map(), norm: 0, members: [] };
       groups.push(group);
