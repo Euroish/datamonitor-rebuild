@@ -6,7 +6,7 @@ import { SlidingPillTabs } from "@/ui/MotionPrimitives";
 import { dateLabel, type Job } from "./collectionModel";
 import { cleanResearchLabel, kinds, platforms } from "./discoveryScope";
 import { ReportHistory } from "./ReportComposer";
-import { jobStatusText } from "./useLiveResearchJobs";
+import { jobStatusText, type useLiveResearchJobs } from "./useLiveResearchJobs";
 
 export const STARTER_CASES = [
   {
@@ -38,7 +38,7 @@ export function DiscoveryLeftRail({
   onSignIn,
 }: {
   researchGroups: readonly Job[][];
-  history: { isPending: boolean; isError: boolean; refetch: () => Promise<unknown> };
+  history: ReturnType<typeof useLiveResearchJobs>["history"];
   activeJobId: string | null;
   activeResearchId: string | null;
   isAuthenticated: boolean;
@@ -77,11 +77,13 @@ export function DiscoveryLeftRail({
         ) : tab === "recent" ? (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between px-1 text-[11px] text-[var(--color-ink-muted)]">
-              <span className="inline-flex items-center gap-1"><History className="size-3" />所有研究{isAuthenticated && !history.isPending && !history.isError ? ` · ${researchGroups.length}` : ""}</span>
+              <span className="inline-flex items-center gap-1"><History className="size-3" />所有研究{isAuthenticated && !history.isPending && !history.isError ? ` · ${researchGroups.length}${history.hasNextPage ? "+" : ""}` : ""}</span>
               <Link to="/collect?tab=jobs" className="text-[var(--color-primary)] hover:underline">采集任务 ↗</Link>
             </div>
-            {isAuthenticated && history.isError && (
-              <button type="button" className="p-2 text-[var(--color-primary)] hover:underline" onClick={() => void history.refetch()}>研究历史加载失败，点击重试</button>
+            {isAuthenticated && history.isError && !history.isFetchNextPageError && (
+              <button type="button" disabled={history.isFetching} className="p-2 text-[var(--color-primary)] hover:underline" onClick={() => void history.refetch()}>
+                {history.accessDenied ? "研究访问权限已变更，点击重新验证" : researchGroups.length ? "研究历史刷新失败，点击重试" : "研究历史加载失败，点击重试"}
+              </button>
             )}
             {researchGroups.length > 0 ? (
               <div className="space-y-1">
@@ -143,6 +145,11 @@ export function DiscoveryLeftRail({
                     </Link>
                   );
                 })}
+                {history.hasNextPage && (
+                  <button type="button" disabled={history.isFetching} className="w-full p-2 text-[var(--color-primary)] hover:underline" onClick={() => void history.fetchNextPage()}>
+                    {history.isFetchingNextPage ? "正在加载…" : history.isFetchNextPageError ? "更多研究加载失败，点击重试" : "加载更多研究"}
+                  </button>
+                )}
               </div>
             ) : !isAuthenticated ? (
               <div className="surface-card space-y-2.5 p-3.5">

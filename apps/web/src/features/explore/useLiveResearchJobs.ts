@@ -3,7 +3,10 @@ import { useEffect } from "react";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { pending, type Job } from "./collectionModel";
 import { groupResearch } from "./discoveryScope";
-import { allResearchJobs, jobPage, nextHistoryPage } from "./researchHistory";
+import {
+  historyAccessDenied, historyAccessKey, jobPage, nextHistoryPage,
+  researchHistoryOptions, researchHistoryRows, retryHistoryRead,
+} from "./researchHistory";
 
 export function isJobActive(j: Job) {
   return (j.researchActiveCount ?? 0) > 0 || (pending(j.status) && !j.paused && j.phase !== "unknown");
@@ -22,59 +25,56 @@ export function jobStatusText(j: Job) {
 }
 
 export function useLiveResearchJobs(jobId: string | null, researchIdParam: string | null) {
-  const { authGeneration, isAuthenticated } = useAuthSession();
+  const { authGeneration, user, status } = useAuthSession();
   const client = useQueryClient();
-  const history = useQuery({
-    queryKey: ["live-jobs", authGeneration, "grouped-research"],
-    enabled: isAuthenticated,
-    staleTime: 60_000,
-    retry: false,
-    queryFn: ({ signal }) => allResearchJobs(authGeneration, signal),
-    refetchInterval: (q) => q.state.data?.some(isJobActive) ? 30_000 : 60_000,
+  const actor = status === "ready" ? user : null;
+  const key = ["live-jobs", authGeneration, historyAccessKey(actor)];
+  const history = useInfiniteQuery({
+    ...researchHistoryOptions(authGeneration, actor),
+    refetchInterval: (q) => q.state.data?.pages.some((page) => page.jobs.some(isJobActive)) ? 30_000 : 60_000,
   });
 
   const detail = useQuery({
-    queryKey: ["live-jobs", authGeneration, "job", jobId],
-    enabled: Boolean(jobId) && isAuthenticated,
-    retry: false,
+    queryKey: [...key, "job", jobId],
+    retry: retryHistoryRead,
     queryFn: async ({ signal }) => (await jobPage(authGeneration, signal, {
       jobId: jobId!, mine: true, groupResearch: true,
     }, 0, 1)).jobs,
+    enabled: (q) => Boolean(jobId && actor) && !historyAccessDenied(q.state.error),
     refetchInterval: (q) => q.state.data?.some(isJobActive) ? 3500 : false,
   });
   const selected = detail.data?.[0];
   const researchId = researchIdParam || selected?.researchId || null;
   const summary = useQuery({
-    queryKey: ["live-jobs", authGeneration, "summary", researchId],
-    enabled: Boolean(researchId) && isAuthenticated,
-    retry: false,
+    queryKey: [...key, "summary", researchId],
+    retry: retryHistoryRead,
     queryFn: async ({ signal }) => (await jobPage(authGeneration, signal, {
       researchId: researchId!, mine: true, groupResearch: true,
     }, 0, 1)).jobs,
+    enabled: (q) => Boolean(researchId && actor) && !historyAccessDenied(q.state.error),
     refetchInterval: (q) => q.state.data?.some(isJobActive) ? 3500 : 60_000,
   });
   const aggregate = researchId ? summary.data?.[0] : selected;
-  const activeJob = selected ?? aggregate;
   const running = Boolean((aggregate && isJobActive(aggregate)) || (selected && isJobActive(selected)));
   const related = useInfiniteQuery({
-    queryKey: ["live-jobs", authGeneration, "research", researchId],
-    enabled: Boolean(researchId) && isAuthenticated && (aggregate?.researchJobCount ?? 0) > 1,
-    retry: false,
+    queryKey: [...key, "research", researchId],
+    retry: retryHistoryRead,
     initialPageParam: 0,
-    getNextPageParam: nextHistoryPage,
     queryFn: ({ signal, pageParam }) => jobPage(authGeneration, signal, {
       researchId: researchId!, mine: true,
     }, pageParam),
+    getNextPageParam: (page) => nextHistoryPage(page),
+    enabled: (q) => Boolean(researchId && actor) && (aggregate?.researchJobCount ?? 0) > 1 && !historyAccessDenied(q.state.error),
     refetchInterval: running ? 3500 : 60_000,
   });
-  const rows = [...(history.data ?? [])];
-  if (aggregate) {
-    const index = rows.findIndex((row) => researchId ? row.researchId === researchId : row.id === aggregate.id);
-    if (index < 0) rows.unshift(aggregate);
-    else rows[index] = aggregate;
-  }
+  // Infinite queries retain their previous pages on error. Never render those
+  // pages, the pinned deep link or its receipts after access is denied.
+  const denied = [history.error, detail.error, summary.error, related.error].find(historyAccessDenied);
+  const readable = actor && !denied;
+  const rows = readable ? researchHistoryRows(history.data?.pages ?? [], aggregate) : [];
+  const resetHistory = () => client.resetQueries({ queryKey: key });
 
-  const revision = aggregate && [aggregate.id, aggregate.status, aggregate.researchActiveCount,
+  const revision = readable && aggregate && [aggregate.id, aggregate.status, aggregate.researchActiveCount,
     aggregate.researchTotalItems, aggregate.pagesCommitted].join(":");
   useEffect(() => {
     if (!revision) return;
@@ -88,13 +88,24 @@ export function useLiveResearchJobs(jobId: string | null, researchIdParam: strin
 
   return {
     researchGroups: groupResearch(rows),
-    history,
-    aggregate,
+    history: {
+      isPending: history.isPending,
+      isFetching: history.isFetching,
+      isError: Boolean(denied) || history.isError,
+      accessDenied: Boolean(denied),
+      refetch: denied ? resetHistory : history.refetch,
+      hasNextPage: readable && history.hasNextPage,
+      isFetchingNextPage: history.isFetchingNextPage,
+      isFetchNextPageError: !denied && history.isFetchNextPageError,
+      fetchNextPage: history.fetchNextPage,
+    },
+    aggregate: readable ? aggregate : undefined,
     related,
-    activeJob,
+    activeJob: readable ? selected ?? aggregate : undefined,
     activeResearchId: researchId,
-    running,
-    loading: Boolean(jobId && detail.isPending) || Boolean(researchId && summary.isPending),
-    error: detail.error ?? summary.error,
+    running: Boolean(readable && running),
+    loading: Boolean(readable && ((jobId && detail.isPending) || (researchId && summary.isPending))),
+    error: denied ?? detail.error ?? summary.error,
+    retrySelection: denied ? resetHistory : detail.error ? detail.refetch : summary.refetch,
   };
 }

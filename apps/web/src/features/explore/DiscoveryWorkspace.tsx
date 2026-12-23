@@ -13,13 +13,14 @@ import {
   type ActiveEvidenceSelection,
 } from "./DiscoveryEvidencePane";
 import { cleanResearchLabel, discoveryScope, historyScope, historyWindow } from "./discoveryScope";
-import { resolveBatchHistory } from "./researchHistory";
+import { historyAccessDenied, historyAccessKey, resolveBatchHistory, retryHistoryRead } from "./researchHistory";
 import { LiveExplore } from "./LiveExplore";
 import { DiscoveryEmptyState } from "./useInventoryFacets";
 import { jobStatusText, useLiveResearchJobs } from "./useLiveResearchJobs";
 
 export default function DiscoveryWorkspace() {
-  const { authGeneration, isAuthenticated, status, openAuthPrompt } = useAuthSession();
+  const { authGeneration, user, status, openAuthPrompt } = useAuthSession();
+  const isAuthenticated = status === "ready" && Boolean(user);
   const [params, setParams] = useSearchParams();
   const [now] = useState(Date.now);
   const [livePanelOpen, setLivePanelOpen] = useState(false);
@@ -59,15 +60,16 @@ export default function DiscoveryWorkspace() {
   const explicitWindow = historyWindow(params, undefined, now);
   const needsBatchDates = !hasLiveResearch && batchIds.length > 0 && batchIds.length <= 100 && !explicitWindow;
   const batchHistory = useQuery({
-    queryKey: ["collection", authGeneration, "batches", "history", batchIds, batchJobId],
+    queryKey: ["collection", authGeneration, "batches", "history", historyAccessKey(user), batchIds, batchJobId],
     enabled: needsBatchDates && isAuthenticated,
-    retry: false,
+    retry: retryHistoryRead,
     queryFn: ({ signal }) => resolveBatchHistory(batchIds, authGeneration, signal, batchJobId),
   });
   const isHistory = Boolean(hasLiveResearch || batchIdsParam);
+  const denied = liveTracker.history.accessDenied || (needsBatchDates && historyAccessDenied(batchHistory.error));
   const scope = useMemo(() => {
     if (!isHistory) return discoveryScope(params, now);
-    if (!isAuthenticated) return null;
+    if (!isAuthenticated || denied) return null;
     if (hasLiveResearch && !aggregate) return null;
     const dates = publicationWindow(aggregate ? [aggregate] : batchHistory.data ?? []);
     const window = historyWindow(params, dates, now);
@@ -79,7 +81,7 @@ export default function DiscoveryWorkspace() {
     const ids = aggregate ? (aggregate.batchId ? [aggregate.batchId] : []) : batchIds;
     if (!ids.length || ids.length > 100) return null;
     return historyScope({ batchIds: ids }, window, params);
-  }, [isHistory, isAuthenticated, hasLiveResearch, aggregate, batchHistory.data, activeResearchId, batchIds, params, now]);
+  }, [isHistory, isAuthenticated, denied, hasLiveResearch, aggregate, batchHistory.data, activeResearchId, batchIds, params, now]);
 
   const hasActiveScope = Boolean(
     params.get("q")?.trim() ||
@@ -325,9 +327,16 @@ export default function DiscoveryWorkspace() {
       {!scope ? (
         <p role="status" className="p-4 text-sm">
           {!isAuthenticated ? "请登录后查看历史研究。"
+            : denied ? "研究访问权限已变更。"
             : liveTracker.loading || (needsBatchDates && batchHistory.isPending) ? "正在读取历史范围…"
             : batchIds.length > 100 ? "手选批次最多 100 个，请缩小范围或按关键词查看完整研究。"
             : liveTracker.error?.message ?? batchHistory.error?.message ?? "当前范围暂无可见批次内容。"}
+          {isAuthenticated && (liveTracker.error || (needsBatchDates && batchHistory.error)) && (
+            <button type="button" className="ml-2 text-[var(--color-primary)] hover:underline"
+              onClick={() => void (liveTracker.error ? liveTracker.retrySelection() : batchHistory.refetch())}>
+              重新读取历史范围
+            </button>
+          )}
         </p>
       ) : hasActiveScope ? (
         <DiscoveryActiveCanvas

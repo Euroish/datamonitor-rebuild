@@ -1,22 +1,66 @@
+import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
-import { batchExploreLink, publicationWindow } from "./collectionModel";
-import { allResearchJobs, batchPage, jobPage, nextHistoryPage, resolveBatchHistory } from "./researchHistory";
+import type { Actor } from "@/api/contracts";
+import { batchExploreLink, publicationWindow, type Job } from "./collectionModel";
+import {
+  batchPage, historyAccessDenied, jobPage, nextHistoryPage,
+  researchHistoryOptions, researchHistoryRows, resolveBatchHistory,
+} from "./researchHistory";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("loads all personal research groups past 12 and 100, deduplicating overlapping pages", async () => {
+const user: Actor = {
+  userId: "viewer", email: "viewer@example.test", role: "viewer", clientKind: "browser",
+  sessionId: "session", scopes: ["read"], allowedSourceIds: null,
+};
+
+it("loads one page on entry, retains it after a bounded retry and resumes at the failed offset", async () => {
+  const offsets: number[] = [];
   vi.stubGlobal("fetch", async (url: string) => {
     const params = new URL(url, "https://fixture.test").searchParams;
-    expect(Object.fromEntries(params)).toMatchObject({ mine: "true", groupResearch: "true", purpose: "research" });
+    expect(Object.fromEntries(params)).toMatchObject({ mine: "true", groupResearch: "true", purpose: "research", limit: "20" });
     const offset = Number(params.get("offset"));
-    const jobs = Array.from({ length: offset ? 2 : 100 }, (_, i) => ({
-      id: `${offset}-${i}`, researchId: String(offset ? 99 + i : i),
+    offsets.push(offset);
+    if (offset && offsets.length < 4) return Response.json({}, { status: 503 });
+    const jobs = Array.from({ length: offset ? 2 : 20 }, (_, i) => ({
+      id: `${offset}-${i}`, researchId: String(offset ? 19 + i : i),
     }));
-    return Response.json({ jobs, nextOffset: offset ? null : 100 });
+    return Response.json({ jobs, nextOffset: offset ? null : 20 });
   });
-  const jobs = await allResearchJobs(0, new AbortController().signal);
-  expect(jobs).toHaveLength(101);
-  expect(jobs.at(-1)?.researchId).toBe("100");
+  const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+  const observer = new InfiniteQueryObserver(client, researchHistoryOptions(0, user));
+  await observer.refetch();
+  expect(offsets).toEqual([0]);
+  const failed = await observer.fetchNextPage();
+  expect(failed.isFetchNextPageError).toBe(true);
+  expect(offsets).toEqual([0, 20, 20]);
+  const pinned = { id: "selected", researchId: "20" } as Job;
+  const rows = researchHistoryRows(failed.data!.pages, pinned);
+  expect(rows).toHaveLength(21);
+  expect(rows[0]).toBe(pinned);
+  const result = await observer.fetchNextPage();
+  expect(offsets).toEqual([0, 20, 20, 20]);
+  expect(result.hasNextPage).toBe(false);
+  const jobs = researchHistoryRows(result.data!.pages, pinned);
+  expect(jobs).toHaveLength(21);
+  expect(jobs.at(-1)).toBe(pinned);
+  client.clear();
+});
+
+it.each([401, 403])("stops reading cached pages on %i and isolates changed source grants", async (status) => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ jobs: [{ id: "private" }], nextOffset: 20 }))
+    .mockImplementation(async () => Response.json({}, { status }));
+  vi.stubGlobal("fetch", fetch);
+  const client = new QueryClient();
+  const observer = new InfiniteQueryObserver(client, researchHistoryOptions(0, user));
+  await observer.refetch();
+  const denied = await observer.fetchNextPage();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(historyAccessDenied(denied.error)).toBe(true);
+  expect(denied.isEnabled).toBe(false);
+  observer.setOptions(researchHistoryOptions(0, { ...user, allowedSourceIds: [] }));
+  expect(observer.getCurrentResult().data).toBeUndefined();
+  client.clear();
 });
 
 it("follows nextOffset for all research runs and batches, independently of the 50-run preview", async () => {

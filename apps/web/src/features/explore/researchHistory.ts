@@ -1,4 +1,6 @@
-import { apiRequest } from "@/api/client";
+import { infiniteQueryOptions } from "@tanstack/react-query";
+import { ApiError, apiRequest, StaleGenerationError } from "@/api/client";
+import type { Actor } from "@/api/contracts";
 import type { Batch, Job } from "./collectionModel";
 
 const limit = 100;
@@ -22,18 +24,45 @@ export async function jobPage(
   })).data;
 }
 
-export async function allResearchJobs(authGeneration: number, signal: AbortSignal) {
-  const groups = new Map<string, Job>();
-  let offset: number | undefined = 0;
-  while (offset !== undefined) {
-    const page = await jobPage(authGeneration, signal, {
+export function historyAccessKey(user: Actor | null) {
+  return [user?.sessionId, user?.role, user?.scopes, user?.allowedSourceIds];
+}
+
+export function historyAccessDenied(error: unknown) {
+  return error instanceof StaleGenerationError || (error instanceof ApiError && (error.isAuthError || error.isForbidden));
+}
+
+export function retryHistoryRead(failures: number, error: Error) {
+  return failures < 1 && (error instanceof TypeError || (error instanceof ApiError && error.isTransient));
+}
+
+export function researchHistoryOptions(authGeneration: number, user: Actor | null) {
+  return infiniteQueryOptions({
+    queryKey: ["live-jobs", authGeneration, historyAccessKey(user), "grouped-research"],
+    staleTime: 60_000,
+    retry: retryHistoryRead,
+    initialPageParam: 0,
+    queryFn: ({ signal, pageParam }) => jobPage(authGeneration, signal, {
       mine: true, groupResearch: true, purpose: "research",
-    }, offset);
+    }, pageParam, 20),
+    getNextPageParam: (page) => nextHistoryPage(page),
+    enabled: (q) => Boolean(user) && !historyAccessDenied(q.state.error),
+  });
+}
+
+export function researchHistoryRows(pages: { jobs: Job[] }[], aggregate?: Job) {
+  const groups = new Map<string, Job>();
+  for (const page of pages) {
     for (const job of page.jobs) {
       const key = job.researchId ?? job.id;
       if (!groups.has(key)) groups.set(key, job);
     }
-    offset = nextHistoryPage(page);
+  }
+  // A deep link can address a group outside the pages loaded so far.
+  if (aggregate) {
+    const key = aggregate.researchId ?? aggregate.id;
+    if (!groups.has(key)) return [aggregate, ...groups.values()];
+    groups.set(key, aggregate);
   }
   return [...groups.values()];
 }
