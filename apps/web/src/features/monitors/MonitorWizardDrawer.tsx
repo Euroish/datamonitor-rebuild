@@ -82,6 +82,7 @@ export default function MonitorWizardDrawer({
   const [monitorMinLikes, setMonitorMinLikes] = useState("");
   const [monitorMinComments, setMonitorMinComments] = useState("");
   const [monitorMinCommentScore, setMonitorMinCommentScore] = useState("");
+  const [monitorMinCommentReplies, setMonitorMinCommentReplies] = useState("");
 
   const [monitorPreview, setMonitorPreview] = useState<{
     loading: boolean;
@@ -119,6 +120,7 @@ export default function MonitorWizardDrawer({
     monitorMinLikes,
     monitorMinComments,
     monitorMinCommentScore,
+    monitorMinCommentReplies,
   ]);
 
   const togglePreferredPlatform = (platform: SocialPlatformChoice) => {
@@ -139,6 +141,7 @@ export default function MonitorWizardDrawer({
       sort: monitorSort,
       minLikes: parseOptionalFilterInt(monitorMinLikes, 1_000_000),
       minComments: parseOptionalFilterInt(monitorMinComments, 100_000),
+      minCommentReplies: parseOptionalFilterInt(monitorMinCommentReplies, 100_000),
       minCommentScore: parseOptionalFilterInt(
         monitorMinCommentScore,
         1_000_000,
@@ -447,7 +450,7 @@ export default function MonitorWizardDrawer({
                     </div>
                   </div>
 
-                  <div className="sm:col-span-2 grid grid-cols-1 gap-2.5 border-t border-[var(--color-border-subtle)] pt-2.5 sm:grid-cols-3">
+                  <div className="sm:col-span-2 grid grid-cols-1 gap-2.5 border-t border-[var(--color-border-subtle)] pt-2.5 sm:grid-cols-2">
                     <div>
                       <label
                         htmlFor="monitor-min-likes"
@@ -491,7 +494,7 @@ export default function MonitorWizardDrawer({
                         htmlFor="monitor-min-comment-score"
                         className="mb-1 block text-[11.5px] font-medium text-[var(--color-ink-muted)]"
                       >
-                        评论最低赞 · Reddit（选填）
+                        评论最低得分 · Reddit（选填）
                       </label>
                       <input
                         id="monitor-min-comment-score"
@@ -507,6 +510,16 @@ export default function MonitorWizardDrawer({
                         className="h-8.5 w-full rounded-[8px] bg-[var(--color-surface)] px-2.5 text-[12.5px] text-[var(--color-ink)] ring-1 ring-[var(--color-border)] outline-none tabular-nums placeholder:text-[var(--color-ink-muted)]"
                       />
                     </div>
+                    <label className="block text-[11.5px] font-medium text-[var(--color-ink-muted)]">
+                      评论最少直接回复数 · Reddit（选填）
+                      <input
+                        type="number" min={0} max={100000} inputMode="numeric"
+                        value={monitorMinCommentReplies}
+                        onChange={(e) => setMonitorMinCommentReplies(e.target.value)}
+                        placeholder="不限，仅筛选评论"
+                        className="mt-1 h-8.5 w-full rounded-[8px] bg-[var(--color-surface)] px-2.5 text-[12.5px] text-[var(--color-ink)] ring-1 ring-[var(--color-border)] tabular-nums placeholder:text-[var(--color-ink-muted)]"
+                      />
+                    </label>
                   </div>
                 </div>
               </details>

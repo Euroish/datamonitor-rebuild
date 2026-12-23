@@ -5,6 +5,7 @@ it("keeps explicit zero scores, drops inactive comment options and preserves com
   const form = new FormData();
   form.set("minLikes", "0");
   form.set("minCommentScore", "8");
+  form.set("minCommentReplies", "2");
   form.set("threads", "5");
   form.set("comments", "20");
   const options = {
@@ -17,7 +18,7 @@ it("keeps explicit zero scores, drops inactive comment options and preserves com
     to: "2026-01-08T00:00:00.000Z", queryHints: { minLikes: 0, replaceEngagementFilters: true } });
   expect(planFromForm(form, { ...options, comments: true }).body).toEqual({
     ...post, includeComments: true, maxCommentPosts: 5, maxCommentsPerPost: 20,
-    queryHints: { ...post.queryHints, minCommentScore: 8 },
+    queryHints: { ...post.queryHints, minCommentScore: 8, minCommentReplies: 2 },
   });
 });
 
@@ -40,7 +41,7 @@ it("fits the post pool and sampled roots into remaining resources, including sea
 it("re-quotes the server alternative without stale comment filters or monetary fields", () => {
   const scope = {sourceId:"fixture", from:"2026-01-01T00:00:00Z", to:"2026-01-02T00:00:00Z"};
   const request = resizePlan({...scope, limit: 10000, includeComments:true, maxCommentPosts:500, maxCommentsPerPost:50,
-    queryHints:{minLikes:3,minCommentScore:1}}, {
+    queryHints:{minLikes:3,minCommentScore:1,minCommentReplies:2}}, {
     limit:80, includeComments:false, personalResources:80, requests:1, maximum:"0.300000", unit:"USD",
   });
   expect(JSON.parse(JSON.stringify(request))).toEqual({...scope,limit:80,includeComments:false,queryHints:{minLikes:3}});

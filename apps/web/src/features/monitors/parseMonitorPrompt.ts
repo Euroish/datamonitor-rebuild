@@ -194,6 +194,7 @@ export function buildMonitorCreateBody(
     minLikes?: number;
     minComments?: number;
     minCommentScore?: number;
+    minCommentReplies?: number;
   },
 ): MonitorCreateRequest {
   const config: MonitorConfigValue = {
@@ -202,6 +203,7 @@ export function buildMonitorCreateBody(
     sort: options.sort,
     ...(options.minLikes !== undefined ? { minLikes: options.minLikes } : {}),
     ...(options.minComments !== undefined ? { minComments: options.minComments } : {}),
+    ...(options.minCommentReplies !== undefined ? { minCommentReplies: options.minCommentReplies } : {}),
     ...(options.minCommentScore !== undefined ? { minCommentScore: options.minCommentScore } : {}),
     ...(intent.keywords.length > 0 ? { keywords: intent.keywords } : {}),
     ...(intent.competitorKeywords.length > 0

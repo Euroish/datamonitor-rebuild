@@ -180,7 +180,10 @@ function EngagementFilters({ posts, comments, reddit }: { posts: boolean; commen
         <label>{reddit ? "帖子最低得分" : "至少点赞"}<input type="number" name="minLikes" min={0} max={1000000} /></label>
         <label>至少评论<input type="number" name="minComments" min={0} max={100000} /></label>
       </>}
-      {comments && <label>评论最低得分<input type="number" name="minCommentScore" min={0} max={1000000} /></label>}
+      {comments && <>
+        <label>评论最低得分<input type="number" name="minCommentScore" min={0} max={1000000} /></label>
+        <label>评论最少直接回复数<input type="number" name="minCommentReplies" min={0} max={100000} /></label>
+      </>}
     </details>
   );
 }

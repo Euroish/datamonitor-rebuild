@@ -244,6 +244,8 @@ export function Tracking({target,onData}:{target:Target;onData?:()=>void}) {
   const client = useQueryClient();
   const [open,show] = useState(false);
   const [hours,period] = useState(8);
+  const [score,setScore] = useState("");
+  const [replies,setReplies] = useState("");
   const community = "community" in target ? target.community : undefined;
   const sourceId = "sourceId" in target ? target.sourceId : undefined;
   const list = q.data?.monitors ?? [];
@@ -252,9 +254,11 @@ export function Tracking({target,onData}:{target:Target;onData?:()=>void}) {
   const base = {enabled:true,scheduleIntervalHours:hours,dailyItemBudget:user?.role==="viewer" ? 2000 : null};
   const body = {...base,sourceId};
   const bundle = ():MonitorCreateRequest => ({...base,name:"r/"+community+" · 新讨论",kind:"community_bundle",
-    config:{platforms:["reddit"],subreddits:[community!],sort:"new",scheduleMode:"per_source"}});
+    config:{platforms:["reddit"],subreddits:[community!],sort:"new",scheduleMode:"per_source",
+      ...(score ? {minCommentScore:Number(score)} : {}),
+      ...(replies ? {minCommentReplies:Number(replies)} : {})}});
   const preview = useQuery({
-    queryKey:["track-preview",authGeneration,target,hours],enabled:open && !monitor,retry:false,
+    queryKey:["track-preview",authGeneration,target,hours,score,replies],enabled:open && !monitor,retry:false,
     queryFn:async({signal})=>sourceId ? (await apiRequest<MonitorPlanPreviewDto>(root+"/from-source/preview",{
       method:"POST",authGeneration,signal,body,
     })).data : previewMonitorPlan(bundle(),authGeneration,signal),
@@ -281,6 +285,14 @@ export function Tracking({target,onData}:{target:Target;onData?:()=>void}) {
       <label>每 <select disabled={create.isPending} value={hours} onChange={e=>period(Number(e.target.value))}>
         {[1,4,8,12,24].map(h=><option key={h}>{h}</option>)}
       </select> 小时</label>
+      {community && <>
+        <label>评论最低得分 <select disabled={create.isPending} value={score} onChange={e=>setScore(e.target.value)}>
+          <option value="">不限</option>{[0,1,3,5,10,20,50].map(n=><option key={n}>{n}</option>)}
+        </select></label>
+        <label>最少直接回复 <select disabled={create.isPending} value={replies} onChange={e=>setReplies(e.target.value)}>
+          <option value="">不限</option>{[1,2,3,5,10].map(n=><option key={n}>{n}</option>)}
+        </select></label>
+      </>}
       {preview.isError ? <button onClick={()=>void preview.refetch()}>预览失败 · 重试</button> :
         plan ? <>
           <span>{plan.sources.map(s=>s.targetLabel).join("、")} · 预计每天 {plan.estimatedDaily.requests} 次请求{plan.dailyItemBudget===null ? " · 无个人日上限" : " · 每日资源上限 "+plan.dailyItemBudget}

@@ -65,7 +65,7 @@ export function planFromForm(form: FormData, options: {
     : to - Number(form.get("days")) * 86400000;
   const target = fixed ? term : String(form.get("target") ?? "").trim();
   const keys = ["minLikes", "minComments"];
-  if (comments) keys.push("minCommentScore");
+  if (comments) keys.push("minCommentScore", "minCommentReplies");
   const queryHints = Object.fromEntries(keys.filter(k => form.get(k)).map(k => [k, Number(form.get(k))]));
   const body: Plan = {
     ...(source?.platform === "reddit" && source.target.type === "community"
@@ -151,7 +151,10 @@ export function windowYield({rawScanned, filteredOutOfWindow}: Pick<Job, "rawSca
 export function resizePlan(body: Plan, choice: CollectionQuote["alternatives"][number]): Plan {
   const { limit, includeComments, maxCommentPosts, maxCommentsPerPost } = choice;
   const queryHints = { ...body.queryHints };
-  if (!includeComments) delete queryHints.minCommentScore;
+  if (!includeComments) {
+    delete queryHints.minCommentScore;
+    delete queryHints.minCommentReplies;
+  }
   return { ...body, limit, includeComments, maxCommentPosts, maxCommentsPerPost,
     queryHints: Object.keys(queryHints).length ? queryHints : undefined };
 }
