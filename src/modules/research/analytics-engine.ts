@@ -3,7 +3,7 @@ import type { DeepResearchDocument, TextReference } from "../../../packages/cont
 import { scoreBilingualSentiment } from "../../shared/text/sentiment";
 import { inferCorpusLang, runSentimentAnalysisTask, runTopicDiscoveryTask, SENTIMENT_ALGO_VERSION, TOPIC_ALGO_VERSION } from "./algorithms";
 import { runComparisonMatrixModule } from "./comparison-matrix";
-import { analyzeDeepDiscovery } from "./findings-analysis";
+import { analyzeNeedBuckets } from "./findings-analysis";
 import { analyzePainPoints, PAIN_METHOD } from "./pain-analysis";
 import { bucketStepMs, buildSentimentOscillatorAndEmotions, evaluateTargetStances } from "./sentiment-stance";
 import { analyzeXPropagation } from "./x-propagation";
@@ -110,9 +110,9 @@ export async function runCpuJob(job: {
       metrics: { score: d.score, comments: d.comments, likes: d.likes, bookmarks: null, upvoteRatio: null },
       accountCreatedAt: null, context: { post: null, parent: null, contextMissing: d.kind === "comment" }, observations: [],
     }));
-    const result = analyzeDeepDiscovery({ documents: deep, windows: { from: null, to: null, splitAt: null, platforms: [] }, totalScopedCount: activeDocs.length, snapshotAt: "frozen", dataVersion: "frozen", truncatedByByteBudget: false });
+    const result = analyzeNeedBuckets(deep);
     const p = module.parameters, pain = analyzePainPoints(activeDocs, p);
-    const buckets = result.summary.needs.buckets.filter((b) => !p.intents || p.intents.includes(b.bucket));
+    const buckets = result.needs.buckets.filter((b) => !p.intents || p.intents.includes(b.bucket));
     for (const [k, refs] of Object.entries(pain.nodes)) setSpanRefs(k, refs);
     for (const bucket of buckets) {
       setSpanRefs(`need:${bucket.bucket}`, result.items.flatMap((i) => i.findings.filter((f) => f.bucket === bucket.bucket && !f.duplicateOf).map((f) => f.excerpt)));
@@ -125,7 +125,7 @@ export async function runCpuJob(job: {
         })
       : undefined;
     return finalize({
-      ...result.summary.needs, buckets, communities, clusters: pain.clusters, switchingGraph: pain.switchingGraph,
+      buckets, communities, clusters: pain.clusters, switchingGraph: pain.switchingGraph,
       selectionRoles: pain.selectionRoles, incidentalQuarantinedCount: pain.incidentalQuarantinedCount,
       rawMatchedCount: pain.rawMatchedCount, deduplicatedMatchedCount: pain.deduplicatedMatchedCount,
       duplicateCount: pain.rawMatchedCount - pain.deduplicatedMatchedCount, ...propExtra,

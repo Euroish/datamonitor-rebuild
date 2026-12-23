@@ -128,8 +128,7 @@ function voices(docs: DeepResearchDocument[]) {
   return selected.map(s => s.ref);
 }
 
-export function analyzeDeepDiscovery(job: DeepDiscoveryJob): DeepDiscoveryResult {
-  const { documents: docs, windows } = job;
+export function analyzeNeedBuckets(docs: DeepResearchDocument[]) {
   const tokens = docs.map(doc => tokenizeText(`${doc.title ?? ""}\n${doc.body_text ?? ""}`, { maxTokensPerDoc: 240 }));
   const tokenSets = tokens.map(words => new Set(words));
   const counts = tokens.map(words => {
@@ -169,6 +168,14 @@ export function analyzeDeepDiscovery(job: DeepDiscoveryJob): DeepDiscoveryResult
       communityCount: new Set(raw.flatMap(i => docs[i].community ? [`${docs[i].platform}\0${docs[i].community}`] : [])).size,
       distinctiveTerms: contrast(bucketSets[b]), examples: unique.slice(0, 3).map(i => items[i].findings.find(f => f.bucket === bucket)!) };
   }).sort((a, b) => b.uniqueAuthorCount - a.uniqueAuthorCount || b.communityCount - a.communityCount);
+  const needs = { rawMatchedCount: matched.size, deduplicatedMatchedCount: distinct.filter(i => matched.has(i)).length,
+    duplicateCount: docs.length - distinct.length, buckets };
+  return { needs, items, matched, distinct, contrast, bucketSets, tokenSets };
+}
+
+export function analyzeDeepDiscovery(job: DeepDiscoveryJob): DeepDiscoveryResult {
+  const { documents: docs, windows } = job;
+  const { needs, items, matched, distinct, contrast, bucketSets, tokenSets } = analyzeNeedBuckets(docs);
   const authorCounts = new Map<string, number>(), communityCounts = new Map<string, number>();
   for (const d of docs) {
     const key = authorKey(d.platform, d.author_handle);
@@ -219,8 +226,7 @@ export function analyzeDeepDiscovery(job: DeepDiscoveryJob): DeepDiscoveryResult
     taskType: "discovery", methodVersion: FINDINGS_METHOD, totalScopedCount: job.totalScopedCount, selectedCount: docs.length,
     uniqueAuthorCount: authorCounts.size, freshness: { snapshotAt: job.snapshotAt, dataVersion: job.dataVersion },
     sampling: { methodVersion: "platform-time-engagement-text-v2", limit: 5000, truncatedByByteBudget: job.truncatedByByteBudget, isPopulationEstimate: false },
-    needs: { rawMatchedCount: matched.size, deduplicatedMatchedCount: distinct.filter(i => matched.has(i)).length,
-      duplicateCount: docs.length - distinct.length, buckets },
+    needs,
     exploration: {
       what: { earliestVisibleAt: windows.from, latestVisibleAt: windows.to, windows: [...new Set(windows.platforms.map(p => p.platform))].map(platform => {
         const before = windows.platforms.find(p => p.platform === platform && p.window === "before") ?? { count: 0, avgEngagement: null };
