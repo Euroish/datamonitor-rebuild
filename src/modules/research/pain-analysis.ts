@@ -6,8 +6,9 @@ import { classifyProductSelectionRoles, findCommercialNeeds } from "../../shared
 import { scoreBilingualSentiment } from "../../shared/text/sentiment";
 import { sentenceClauses, sentences, type AnalyticsDocument } from "./analytics-text";
 import { extractCorpusSwitchingGraph } from "./switching-graph";
+import { issueBoundary, semanticLinks, SEMANTIC_MODEL } from "./semantic-issues";
 
-export const PAIN_METHOD = "statistical-pain-clusters-v4";
+export const PAIN_METHOD = "pain-clusters-v5-" + (process.env.ANALYTICS_SEMANTIC_DIR ? SEMANTIC_MODEL : "lexical");
 type Parameters = Extract<AnalyticsModule, { id: "pain_points" }>["parameters"];
 type Fields = { expectation: TextReference | null; constraint: TextReference | null; alternative: TextReference | null };
 type Candidate = { doc: AnalyticsDocument; bucket: NeedBucket; ref: TextReference; terms: Set<string>; vec: Map<string, number>; fields: Fields; duplicateOf: Candidate | null; outcome: Outcome };
@@ -108,7 +109,8 @@ function cosineSparse(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, num
   return { cosine: dot, shared };
 }
 
-type Group = { key: string; seed: Candidate; members: Candidate[]; centroid: Map<string, number>; norm: number };
+type Group = { key: string; seed: Candidate; members: Candidate[]; centroid: Map<string, number>; norm: number;
+  semanticMatches?: { reference: TextReference; similarity: number }[] };
 
 // Keep the sum of unit vectors. Renormalizing after every insertion would overweight earlier items.
 function addVector(group: Group, vector: Map<string, number>) {
@@ -172,7 +174,8 @@ function closestGroup(candidate: Candidate, nearby: Map<Group, number>, weights:
 function clusterCandidates(candidates: Candidate[], byCommunity: boolean) {
   const owners = new Map<string, Candidate>(), keys = new Map<Candidate, string>();
   for (const c of candidates) {
-    const key = byCommunity ? `${c.bucket}:${c.doc.platform}:${c.doc.community ?? "unknown"}` : c.bucket;
+    const scope = byCommunity ? `${c.bucket}:${c.doc.platform}:${c.doc.community ?? "unknown"}` : c.bucket;
+    const key = scope + ":" + issueBoundary(c.ref.text);
     const signature = JSON.stringify([key, normalized(c.ref.text), c.outcome?.kind,
       ...Object.values(c.fields).map(ref => ref && normalized(ref.text))]);
     c.duplicateOf = owners.get(signature) ?? null;
@@ -264,7 +267,7 @@ function findCounterExamples(terms: string[], group: Group, positives: Map<strin
   return [...counters.values()];
 }
 
-export function analyzePainPoints(documents: AnalyticsDocument[], parameters: Parameters) {
+function preparePain(documents: AnalyticsDocument[], parameters: Parameters) {
   const candidates: Candidate[] = [], sortedDocs = [...documents].sort((a, b) => a.id.localeCompare(b.id));
   const roleBuckets = new Map<ProductSelectionRole, { docIds: Set<string>; authors: Set<string>; examples: TextReference[] }>();
   const positives = new Map<string, Positive[]>();
@@ -292,6 +295,28 @@ export function analyzePainPoints(documents: AnalyticsDocument[], parameters: Pa
   }
 
   const groups = clusterCandidates(candidates, parameters.groupByCommunity === true);
+  return { sortedDocs, parameters, roleBuckets, positives, candidates, groups };
+}
+
+export function analyzePainPoints(documents: AnalyticsDocument[], parameters: Parameters) {
+  return summarizePain(preparePain(documents, parameters));
+}
+
+export async function analyzeSemanticPain(documents: AnalyticsDocument[], parameters: Parameters, deadline: number) {
+  const prepared = preparePain(documents, parameters);
+  const { links, semantic } = await semanticLinks(prepared.groups, deadline);
+  const merged = new Set<Group>();
+  for (const { leader, member, similarity } of links) {
+    (leader.semanticMatches ??= []).push({ reference: member.seed.ref, similarity });
+    addVector(leader, member.centroid);
+    for (const candidate of member.members) leader.members.push(candidate);
+    merged.add(member);
+  }
+  prepared.groups = prepared.groups.filter(group => !merged.has(group));
+  return { ...summarizePain(prepared), semantic };
+}
+
+function summarizePain({ sortedDocs, parameters, roleBuckets, positives, candidates, groups }: ReturnType<typeof preparePain>) {
 
   const switching = parameters.extractSwitchingGraph !== false ? extractCorpusSwitchingGraph(sortedDocs) : undefined;
   const nodes: Record<string, TextReference[]> = { ...(switching?.edgeNodes ?? {}) };
@@ -315,12 +340,17 @@ export function analyzePainPoints(documents: AnalyticsDocument[], parameters: Pa
       : successfulSwitchCount >= Math.ceil(contentCount * 0.4) && successfulSwitchCount > workaroundFailureCount
         ? "has_viable_alternative" : "unverified_need";
     if (evidence.length) nodes[`pain:${id}:outcome`] = evidence;
+    if (group.semanticMatches) {
+      nodes[`pain:${id}:semantic`] = [group.seed.ref, ...group.semanticMatches.map(m => m.reference)];
+    }
     nodes[`pain:${id}`] = [...unique.map((c) => c.ref), ...Object.values(fields).filter((ref): ref is TextReference => ref !== null)];
     if (counterExamples.length) nodes[`pain:${id}:counter`] = counterExamples;
     return [{ id, bucket: group.seed.bucket, label: terms.slice(0, 3).map((t) => t.term).join(" / ") || group.seed.ref.text.slice(0, 80),
       summary: `${contentCount} distinct stored contents mention ${group.seed.bucket}.`, contentCount, rawContentCount: new Set(group.members.map((c) => c.doc.id)).size,
       duplicateCount: new Set(group.members.map((c) => c.doc.id)).size - contentCount, uniqueAuthorCount, uniqueRootCount, crossWeekBuckets,
       ...outcomes, disposition,
+      ...(group.semanticMatches && { semanticMergeCount: group.semanticMatches.length,
+        minimumSimilarity: group.semanticMatches.reduce((min, m) => Math.min(min, m.similarity), 1) }),
       communities: [...new Set(unique.map((c) => `${c.doc.platform}:${c.doc.community ?? "unknown"}`))],
       terms, ...fields, examples: representativeExamples(unique, group), counterExamples }];
   }).sort((a, b) => b.contentCount - a.contentCount || b.uniqueAuthorCount - a.uniqueAuthorCount || a.id.localeCompare(b.id));

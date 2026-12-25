@@ -4,7 +4,7 @@ import { scoreBilingualSentiment } from "../../shared/text/sentiment";
 import { inferCorpusLang, runSentimentAnalysisTask, runTopicDiscoveryTask, SENTIMENT_ALGO_VERSION, TOPIC_ALGO_VERSION } from "./algorithms";
 import { runComparisonMatrixModule } from "./comparison-matrix";
 import { analyzeNeedBuckets } from "./findings-analysis";
-import { analyzePainPoints, PAIN_METHOD } from "./pain-analysis";
+import { analyzeSemanticPain, PAIN_METHOD } from "./pain-analysis";
 import { bucketStepMs, buildSentimentOscillatorAndEmotions, evaluateTargetStances } from "./sentiment-stance";
 import { analyzeXPropagation } from "./x-propagation";
 import { documentReference, type AnalyticsDocument } from "./analytics-text";
@@ -100,6 +100,7 @@ export async function runCpuJob(job: {
   compactNodes?: boolean;
 }): Promise<ModuleOutput> {
   const { module, documents, compactNodes } = job;
+  const started = performance.now();
   const documentById = new Map(documents.map((d) => [d.id, d]));
   const { pushDocRef, setSpanRefs, finalize, initNode } = evidenceIndex(documents, compactNodes);
 
@@ -153,7 +154,9 @@ export async function runCpuJob(job: {
       accountCreatedAt: null, context: { post: null, parent: null, contextMissing: d.kind === "comment" }, observations: [],
     }));
     const result = analyzeNeedBuckets(deep);
-    const p = module.parameters, pain = analyzePainPoints(activeDocs, p);
+    const p = module.parameters;
+    // Leave room in the 120 s CPU job for evidence selection and result serialization.
+    const pain = await analyzeSemanticPain(activeDocs, p, started + 90_000);
     const buckets = result.needs.buckets.filter((b) => !p.intents || p.intents.includes(b.bucket));
     for (const [k, refs] of Object.entries(pain.nodes)) setSpanRefs(k, refs);
     for (const bucket of buckets) {
@@ -167,7 +170,7 @@ export async function runCpuJob(job: {
         })
       : undefined;
     return finalize({
-      buckets, communities, clusters: pain.clusters, switchingGraph: pain.switchingGraph,
+      buckets, communities, clusters: pain.clusters, switchingGraph: pain.switchingGraph, semantic: pain.semantic,
       selectionRoles: pain.selectionRoles, incidentalQuarantinedCount: pain.incidentalQuarantinedCount,
       rawMatchedCount: pain.rawMatchedCount, deduplicatedMatchedCount: pain.deduplicatedMatchedCount,
       duplicateCount: pain.rawMatchedCount - pain.deduplicatedMatchedCount, ...propExtra,

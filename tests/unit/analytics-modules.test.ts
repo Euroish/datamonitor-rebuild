@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { runCpuJob, type AnalyticsDocument } from "../../src/modules/research/analytics-engine";
 import type { TextReference } from "../../packages/contracts/src/research-findings";
 import { clauses, documentReference, sentences } from "../../src/modules/research/analytics-text";
-import { analyzePainPoints } from "../../src/modules/research/pain-analysis";
+import { analyzePainPoints, analyzeSemanticPain } from "../../src/modules/research/pain-analysis";
 import { buildSentimentOscillatorAndEmotions, evaluateTargetStances } from "../../src/modules/research/sentiment-stance";
 
 function document(id:string,body:string,extra:Partial<AnalyticsDocument>={}):AnalyticsDocument {
@@ -22,6 +22,46 @@ test("sentence and clause references preserve full field hashes and UTF-16 offse
       assert.deepEqual(ref, documentReference(doc, ref.field, ref.start, ref.end));
     }
   }
+});
+
+test("semantic work respects community, operation and file-format boundaries before inference", async () => {
+  const docs = [
+    document("export", "PDF export keeps crashing."),
+    document("import", "PDF import keeps crashing."),
+    document("csv", "CSV export keeps crashing."),
+    document("other", "导出 PDF 总是崩溃。", { community: "other" }),
+  ];
+  const result = await analyzeSemanticPain(docs, { groupByCommunity: true }, Infinity);
+  assert.equal(result.semantic.status, "not_needed");
+  assert.equal(result.clusters.length, 4);
+  const fallback = await analyzeSemanticPain(docs, {}, 0);
+  assert.equal(fallback.semantic.status, "timeout");
+  assert.equal(fallback.semantic.candidates, 2);
+  assert.equal(fallback.semantic.encoded, 0);
+  assert.deepEqual(fallback.clusters, analyzePainPoints(docs, {}).clusters);
+});
+
+test("multilingual pain clusters keep distinct sources and spans after semantic merging", async () => {
+  const texts = ["PDF export keeps crashing.", "导出 PDF 总是崩溃。", "This subscription is too expensive.", "订阅价格太贵了。",
+    "I need a tool for editing PDFs.", "求推荐一个编辑 PDF 的工具。", "Invoice sync keeps crashing."];
+  const docs = texts.map((text, i) => document(String(i), text));
+  const result = await analyzeSemanticPain(docs, { minClusterSize: 2 }, performance.now() + 30000);
+  if (!process.env.ANALYTICS_SEMANTIC_DIR) {
+    assert.equal(result.semantic.status, "disabled");
+    assert.equal(result.semantic.encoded, 0);
+    return;
+  }
+  assert.equal(result.semantic.status, "complete");
+  assert.equal(result.semantic.merged, 3);
+  assert.equal(result.deduplicatedMatchedCount, docs.length);
+  const pairs = result.clusters.map(c => {
+    assert.equal(c.contentCount, 2);
+    assert.equal(c.uniqueAuthorCount, 2);
+    const refs = result.nodes[`pain:${c.id}:semantic`];
+    for (const ref of refs) assert.equal(texts[Number(ref.contentId)].slice(ref.start, ref.end), ref.text);
+    return refs.map(ref => ref.contentId).join(",");
+  });
+  assert.deepEqual(pairs.sort(), ["0,1", "2,3", "4,5"]);
 });
 
 test("outcome evidence separates requests, unresolved issues and successful switches", () => {

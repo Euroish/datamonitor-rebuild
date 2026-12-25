@@ -115,7 +115,9 @@ async function saveModule(pool:Pool,row:Row,token:string,summary:Summary,state:M
     const gate=await db.query(`SELECT id FROM intel_research_task WHERE id=$1 AND status='running' AND lease_token=$2 AND lease_until>clock_timestamp() FOR UPDATE`,[row.id,token]);
     if(!gate.rowCount)fail(409,"Analysis lease lost before publication");
     state.resultId=resultId;state.status="succeeded";state.cacheHit=Boolean(cache);state.error=null;
-    const key=moduleCacheKey(input,state);
+    const semantic = output.data.semantic as { status: string } | undefined;
+    const degraded = semantic && ["memory", "timeout", "unavailable"].includes(semantic.status);
+    const key=degraded ? null : moduleCacheKey(input,state);
     const response=cache?.response_json??{data:output.data,evidenceRefs:nodeKeys.map(nodeId=>({nodeId,coverage:input.coverage==='all'?'complete_scope':'selected_inputs'})),coverage:{mode:input.coverage,totalScopedCount:input.total,fullText:input.coverage==='all',complete:input.coverage==='all'&&input.documents.length===input.total,
       eligibleTextCount:input.eligibleTextCount,selectedCount:input.documents.length,
       fitPopulation:state.moduleId==="topics"?(output.data.fitPopulation??input.documents.length):null,assignedPopulation:output.data.assignedPopulation??null,unclassifiedCount:output.data.unclassifiedCount??null,

@@ -15,6 +15,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 python3
     && /opt/analytics/bin/pip install --no-cache-dir -r deploy/analytics-requirements.txt \
     && npm ci --omit=dev --ignore-scripts && npm cache clean --force
 ENV ANALYTICS_PYTHON=/opt/analytics/bin/python3 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+ENV ANALYTICS_SEMANTIC_DIR=/opt/siftline-models/minilm-2c4055b
+COPY deploy/install-semantic.py ./deploy/install-semantic.py
+RUN python3 deploy/install-semantic.py
 COPY --from=build --chown=node:node /app/dist ./dist
 USER node
 CMD ["node", "dist/apps/api/src/server.js"]
