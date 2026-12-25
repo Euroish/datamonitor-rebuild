@@ -207,22 +207,104 @@ export async function runSentimentAnalysisTask(
   };
 }
 
+type TopicOptions = {
+  numTopics?: number;
+  autoKRange?: readonly [number, number];
+  excludeSeedTerms?: boolean;
+  seedTerms?: readonly string[];
+  minTopicConfidence?: number;
+  maxVocab?: number;
+  phraseLength?: number;
+  maxTokensPerDoc?: number;
+  lang?: "zh" | "en";
+  signal?: AbortSignal;
+  onProgress?: (pct: number, stage: string) => void | Promise<void>;
+};
+
+function topicCounts(docs: readonly L3SourceDocument[], options: TopicOptions) {
+  const D = docs.length;
+  const maxTokPerDoc = Math.min(options.maxTokensPerDoc ?? 600, 1200);
+  const phraseLen = Math.max(1, Math.min(3, options.phraseLength ?? 2));
+  const rawClauses: string[][][] = [];
+  const rawUniDf = new Map<string, number>();
+
+  for (let i = 0; i < D; i++) {
+    if (options.signal?.aborted) throw new Error("Task cancelled");
+    const cl = tokenizeClauses([docs[i].title, docs[i].text].filter(Boolean).join("。"), { maxTokensPerDoc: maxTokPerDoc, preserveTechPhrases: true });
+    rawClauses.push(cl);
+    for (const tok of new Set(cl.flat())) rawUniDf.set(tok, (rawUniDf.get(tok) ?? 0) + 1);
+  }
+
+  const stemCanon = buildStemCanonicalMap(rawUniDf);
+  const excludedSeeds = new Set<string>();
+  if (options.excludeSeedTerms !== false && options.seedTerms?.length) {
+    for (const s of options.seedTerms) for (const tok of tokenizeClauses(s).flat()) excludedSeeds.add(stemCanon.get(tok) ?? tok);
+  }
+
+  let totalUnigrams = 0;
+  const occurrences = new Map<string, number>(), df = new Map<string, number>();
+  const docTermCounts = rawClauses.map(clauses => {
+    const counts = new Map<string, number>();
+    for (const clause of clauses) {
+      let previous = "", previousPair = "";
+      for (const token of clause) {
+        const term = stemCanon.get(token) ?? token;
+        if (excludedSeeds.has(term)) {
+          previous = previousPair = "";
+          continue;
+        }
+        totalUnigrams++;
+        counts.set(term, (counts.get(term) ?? 0) + 1);
+        if (phraseLen >= 3 && previousPair) {
+          const triple = previousPair + " " + term;
+          counts.set(triple, (counts.get(triple) ?? 0) + 1);
+        }
+        if (phraseLen >= 2 && previous) {
+          previousPair = previous + " " + term;
+          counts.set(previousPair, (counts.get(previousPair) ?? 0) + 1);
+        }
+        previous = term;
+      }
+    }
+    for (const [term, count] of counts) {
+      df.set(term, (df.get(term) ?? 0) + 1);
+      occurrences.set(term, (occurrences.get(term) ?? 0) + count);
+    }
+    return counts;
+  });
+  return { totalUnigrams, occurrences, df, docTermCounts };
+}
+
+function topicVocabulary(D: number, maxVocab: number, { totalUnigrams, occurrences, df }: ReturnType<typeof topicCounts>) {
+  const minDf = D >= 20 ? 2 : 1;
+  const maxDf = D >= 30 ? Math.max(minDf + 1, Math.floor(D * 0.55)) : D >= 10 ? Math.max(minDf + 1, Math.floor(D * 0.8)) : D;
+  const minPhraseDf = D >= 20 ? Math.max(2, Math.floor(D * 0.003)) : 2;
+  const safeTokTotal = Math.max(1, totalUnigrams);
+  const termDispersion = new Map<string, number>();
+
+  for (const [term, docFreq] of df.entries()) {
+    if (docFreq < minDf || docFreq > maxDf) continue;
+    const isPhrase = term.includes(" ");
+    if (isPhrase) {
+      if (docFreq < minPhraseDf) continue;
+      let denom = 1;
+      for (const p of term.split(" ")) denom *= (occurrences.get(p) ?? 1) / safeTokTotal;
+      const pmi = Math.log2(Math.max(1e-12, ((occurrences.get(term) ?? docFreq) / safeTokTotal) / Math.max(1e-12, denom)));
+      if (pmi < 1.8) continue;
+    }
+    const idf = Math.log((D + 1) / (docFreq + 1)) + 1;
+    termDispersion.set(term, docFreq * idf * idf * (isPhrase ? 1.15 : 1.0));
+  }
+
+  return [...termDispersion.entries()]
+    .sort((a, b) => b[1] - a[1] || (df.get(b[0]) ?? 0) - (df.get(a[0]) ?? 0) || a[0].localeCompare(b[0]))
+    .slice(0, maxVocab).map(([term]) => term);
+}
+
 /** Deterministic NMF topic discovery over sparse TF-IDF document matrix */
 export async function runTopicDiscoveryTask(
   docs: readonly L3SourceDocument[],
-  options: {
-    numTopics?: number;
-    autoKRange?: readonly [number, number];
-    excludeSeedTerms?: boolean;
-    seedTerms?: readonly string[];
-    minTopicConfidence?: number;
-    maxVocab?: number;
-    phraseLength?: number;
-    maxTokensPerDoc?: number;
-    lang?: "zh" | "en";
-    signal?: AbortSignal;
-    onProgress?: (pct: number, stage: string) => void | Promise<void>;
-  } = {},
+  options: TopicOptions = {},
 ): Promise<{ summary: L3TopicSummary; items: L3ItemAssignment[] }> {
   const lang = options.lang ?? inferCorpusLang(docs);
   const D = docs.length;
@@ -236,74 +318,11 @@ export async function runTopicDiscoveryTask(
     };
   }
 
-  const maxTokPerDoc = Math.min(options.maxTokensPerDoc ?? 600, 1200);
-  const phraseLen = Math.max(1, Math.min(3, options.phraseLength ?? 2));
-  const rawClauses: string[][][] = [];
-  const rawUniDf = new Map<string, number>();
-
-  for (let i = 0; i < D; i++) {
-    if (options.signal?.aborted) throw new Error("Task cancelled");
-    const cl = tokenizeClauses([docs[i].title, docs[i].text].filter(Boolean).join(" "), { maxTokensPerDoc: maxTokPerDoc, preserveTechPhrases: true });
-    rawClauses.push(cl);
-    for (const tok of new Set(cl.flat())) rawUniDf.set(tok, (rawUniDf.get(tok) ?? 0) + 1);
-  }
-
-  const stemCanon = buildStemCanonicalMap(rawUniDf);
-  const excludedSeeds = new Set<string>();
-  if (options.excludeSeedTerms !== false && options.seedTerms?.length) {
-    for (const s of options.seedTerms) for (const tok of tokenizeClauses(s).flat()) excludedSeeds.add(stemCanon.get(tok) ?? tok);
-  }
-
-  let totalUnigrams = 0;
-  const uniCount = new Map<string, number>(), ngramCount = new Map<string, number>(), df = new Map<string, number>();
-  const docTermCounts: Array<Map<string, number>> = [], docUnigramSets: Array<Set<string>> = [];
-
-  for (let i = 0; i < D; i++) {
-    const clauses = rawClauses[i].map((cl) => cl.map((t) => stemCanon.get(t) ?? t).filter((t) => !excludedSeeds.has(t)));
-    const cMap = new Map<string, number>(), uSet = new Set<string>();
-    for (const cl of clauses) {
-      for (let at = 0; at < cl.length; at++) {
-        const u = cl[at];
-        totalUnigrams += 1; uniCount.set(u, (uniCount.get(u) ?? 0) + 1);
-        cMap.set(u, (cMap.get(u) ?? 0) + 1); uSet.add(u);
-        const maxN = Math.min(phraseLen, cl.length - at);
-        for (let n = 2; n <= maxN; n++) {
-          const ng = cl.slice(at, at + n).join(" ");
-          ngramCount.set(ng, (ngramCount.get(ng) ?? 0) + 1);
-          cMap.set(ng, (cMap.get(ng) ?? 0) + 1);
-        }
-      }
-    }
-    for (const tok of cMap.keys()) df.set(tok, (df.get(tok) ?? 0) + 1);
-    docTermCounts.push(cMap); docUnigramSets.push(uSet);
-  }
-
+  const corpus = topicCounts(docs, options);
   await options.onProgress?.(25, lang === "zh" ? "构建 TF-IDF 词表..." : "Building TF-IDF vocabulary...");
   await yieldTick();
-
-  const minDf = D >= 20 ? 2 : 1;
-  const maxDf = D >= 30 ? Math.max(minDf + 1, Math.floor(D * 0.55)) : D >= 10 ? Math.max(minDf + 1, Math.floor(D * 0.8)) : D;
-  const minPhraseDf = D >= 20 ? Math.max(2, Math.floor(D * 0.003)) : 2;
-  const safeTokTotal = Math.max(1, totalUnigrams);
-  const termDispersion = new Map<string, number>();
-
-  for (const [term, docFreq] of df.entries()) {
-    if (docFreq < minDf || docFreq > maxDf) continue;
-    const isPhrase = term.includes(" ");
-    if (isPhrase) {
-      if (docFreq < minPhraseDf) continue;
-      let denom = 1;
-      for (const p of term.split(" ")) denom *= (uniCount.get(p) ?? 1) / safeTokTotal;
-      const pmi = Math.log2(Math.max(1e-12, ((ngramCount.get(term) ?? docFreq) / safeTokTotal) / Math.max(1e-12, denom)));
-      if (pmi < 1.8) continue;
-    }
-    const idf = Math.log((D + 1) / (docFreq + 1)) + 1;
-    termDispersion.set(term, docFreq * idf * idf * (isPhrase ? 1.15 : 1.0));
-  }
-
-  const vocab = [...termDispersion.entries()]
-    .sort((a, b) => b[1] - a[1] || (df.get(b[0]) ?? 0) - (df.get(a[0]) ?? 0) || a[0].localeCompare(b[0]))
-    .slice(0, maxVocab).map(([term]) => term);
+  const { df, docTermCounts } = corpus;
+  const vocab = topicVocabulary(D, maxVocab, corpus);
 
   const V = vocab.length;
   if (V < 2) {
@@ -316,7 +335,8 @@ export async function runTopicDiscoveryTask(
 
   const vocabIdx = new Map(vocab.map((t, idx) => [t, idx]));
   const rows: Array<Array<[number, number]>> = [];
-  const nonEmptyDocIndices: number[] = [];
+  const idf = vocab.map(term => Math.log((D + 1) / (df.get(term)! + 1)) + 1);
+  let activeCount = 0;
 
   for (let i = 0; i < D; i++) {
     const entries: Array<[number, number]> = [];
@@ -324,18 +344,17 @@ export async function runTopicDiscoveryTask(
     for (const [term, tf] of docTermCounts[i].entries()) {
       const col = vocabIdx.get(term);
       if (col === undefined) continue;
-      const val = (1 + Math.log(tf)) * (Math.log((D + 1) / ((df.get(term) ?? 1) + 1)) + 1);
+      const val = (1 + Math.log(tf)) * idf[col];
       entries.push([col, val]); normSq += val * val;
     }
     if (normSq > 0) {
       const inv = 1 / Math.sqrt(normSq);
       for (const e of entries) e[1] *= inv;
-      nonEmptyDocIndices.push(i);
+      activeCount++;
     }
     rows.push(entries);
   }
 
-  const activeCount = Math.max(1, nonEmptyDocIndices.length);
   const autoSelect = options.numTopics === undefined;
   let requestedK: number;
   let candidateKs: number[] | undefined;
@@ -430,14 +449,16 @@ export async function runTopicDiscoveryTask(
       : sharePct >= 25 ? "hot" : "steady";
 
     const pool = rt.members.slice(0, 24), chosen: typeof pool = [], seenAuthors = new Set<string>();
+    const words = new Map(pool.map(({ docIdx }) => [docIdx,
+      new Set([...docTermCounts[docIdx].keys()].filter(term => !term.includes(" ")))]));
     while (chosen.length < 4 && chosen.length < pool.length) {
       let best: (typeof pool)[number] | undefined, bestMmr = -Infinity;
       for (const cand of pool) {
         if (chosen.some((c) => c.docIdx === cand.docIdx)) continue;
-        const candDoc = docs[cand.docIdx], candSet = docUnigramSets[cand.docIdx];
+        const candDoc = docs[cand.docIdx], candSet = words.get(cand.docIdx)!;
         let maxOv = 0;
         for (const prev of chosen) {
-          const prevSet = docUnigramSets[prev.docIdx];
+          const prevSet = words.get(prev.docIdx)!;
           let inter = 0; for (const t of candSet) if (prevSet.has(t)) inter++;
           maxOv = Math.max(maxOv, inter / Math.max(1, candSet.size + prevSet.size - inter));
         }

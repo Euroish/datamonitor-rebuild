@@ -6,7 +6,7 @@ const DEFAULT_ANALYTICS_PYTHON =
   ["/opt/analytics/bin/python3", "/tmp/siftline-analytics/bin/python3"].find((candidate) => existsSync(candidate)) ??
   "python3";
 
-export const NMF_METHOD_VERSION = "sklearn-1.7.2-nmf-tfidf-v2";
+export const NMF_METHOD_VERSION = "sklearn-1.7.2-nmf-tfidf-v3";
 
 export interface SparseNmfCandidateScore {
   k: number;

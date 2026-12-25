@@ -15,7 +15,7 @@ export const MODULE_METHODS: Record<ModuleId, string> = {
   trends: "sql-count-mad-v2",
   facets: "sql-facets-v1",
   topics: `${TOPIC_ALGO_VERSION}-fulltext-v4`,
-  sentiment: `${SENTIMENT_ALGO_VERSION}-clause-stance-v3`,
+  sentiment: `${SENTIMENT_ALGO_VERSION}-clause-stance-v4`,
   pain_points: PAIN_METHOD,
   comparison: "polarity-matrix-v3",
   evidence: "utf16-projection-v2",
@@ -76,12 +76,13 @@ export async function runCpuJob(job: {
     for (const topic of result.summary.topics) {
       const key = `topic:${topic.topicIndex}`;
       if (cNodes) cNodes[key] = []; else nodes[key] = [];
-      for (const item of result.items) if (item.topicIndex === topic.topicIndex) pushDocRef(key, documentById.get(item.contentId)!);
     }
     const trend = new Map<string, number>();
     for (const item of result.items) {
+      if (item.topicIndex == null) continue;
       const doc = documentById.get(item.contentId)!;
-      if (doc.ts && item.topicIndex !== null) { const key = `${doc.ts.slice(0, 10)}:${item.topicIndex}`; trend.set(key, (trend.get(key) ?? 0) + 1); }
+      pushDocRef(`topic:${item.topicIndex}`, doc);
+      if (doc.ts) { const key = `${doc.ts.slice(0, 10)}:${item.topicIndex}`; trend.set(key, (trend.get(key) ?? 0) + 1); }
     }
     return finalize({ ...result.summary, autoSelectedK: result.summary.solver?.autoSelectedK ? result.summary.numTopics : null, npmiCoherence: result.summary.solver?.coherenceNpmi ?? null, lowConfidenceUnassignedCount: result.summary.solver?.lowConfidenceUnassignedCount ?? 0, fitPopulation: l3Docs.length, assignedPopulation: l3Docs.length - result.summary.unassignedCount, timeSeries: [...trend].map(([key, count]) => ({ bucket: key.slice(0, 10), topicIndex: Number(key.slice(11)), count })), ...propExtra }, result.items);
   }
@@ -93,8 +94,8 @@ export async function runCpuJob(job: {
     for (const label of ["positive", "negative", "neutral", "unclassified"] as const) {
       const key = `sentiment:${label}`;
       if (cNodes) cNodes[key] = []; else nodes[key] = [];
-      for (const i of result.items) if (i.sentimentLabel === label) pushDocRef(key, documentById.get(i.contentId)!);
     }
+    for (const item of result.items) if (item.sentimentLabel) pushDocRef(`sentiment:${item.sentimentLabel}`, documentById.get(item.contentId)!);
     const stanceOut = evaluateTargetStances(selectedUnits.flatMap((u) => u.members), {
       stanceTargets: module.parameters.stanceTargets, autoDiscoverTargets: module.parameters.autoDiscoverTargets, maxAutoTargets: module.parameters.maxAutoTargets, preferZh,
     });

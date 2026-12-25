@@ -2,7 +2,7 @@ import type { AnalyticsSentimentOscillatorPoint } from "../../../packages/contra
 import type { TextReference } from "../../../packages/contracts/src/research-findings";
 import { literalPattern } from "../../shared/text/features";
 import { classifyEmotionTone, scoreBilingualSentiment, type EmotionTone } from "../../shared/text/sentiment";
-import { documentReference, sentences, type AnalyticsDocument } from "./analytics-text";
+import { sentenceClauses, sentences, type AnalyticsDocument } from "./analytics-text";
 
 type TargetDescriptor = {
   target: string;
@@ -63,29 +63,86 @@ function discoverTargets(docs: readonly AnalyticsDocument[], maxTargets: number,
   return out.sort((a, b) => (a.discoverySource !== b.discoverySource ? (a.discoverySource === "auto_entity" ? -1 : 1) : 0) || b.df - a.df || a.target.localeCompare(b.target)).slice(0, maxTargets);
 }
 
-type SplitSubclause = { text: string; ref: TextReference; contrastiveFromPrev: boolean };
+type Label = "support" | "oppose" | "mixed" | "unclassified";
+type Evidence = { contentId: string; label: Label; rule: string; reference: TextReference };
+type Hit = { target: TargetDescriptor; start: number; end: number };
+type Match = { reference: TextReference; direction: number; rule: string };
 
-function splitSentenceSubclauses(doc: AnalyticsDocument): SplitSubclause[][] {
-  const splitRe = /([,，;；\r\n]+|\b(?:but|however|whereas|although|yet|and)\b|但是|可是|不过|然而|而且|但)/giu;
-  const contrastRe = /\b(?:but|however|whereas|although|yet)\b|但是|可是|不过|然而|但/iu;
-  return sentences(doc).map((sentence) => {
-    const parts: SplitSubclause[] = [];
-    let start = 0, nextContrastive = false;
-    const append = (end: number, isContrast: boolean) => {
-      const raw = sentence.text.slice(start, end), trimmed = raw.trim();
-      if (trimmed) {
-        const offset = start + raw.indexOf(trimmed);
-        parts.push({ text: trimmed, ref: documentReference(doc, sentence.ref.field, sentence.ref.start + offset, sentence.ref.start + offset + trimmed.length), contrastiveFromPrev: isContrast });
-      }
-    };
-    for (const match of sentence.text.matchAll(splitRe)) {
-      append(match.index!, nextContrastive);
-      nextContrastive = contrastRe.test(match[0]);
-      start = match.index! + match[0].length;
+function comparisonDirection(text: string, left: Hit, right: Hit) {
+  if (left.end > right.start) return undefined;
+  const before = text.slice(0, left.start);
+  const between = text.slice(left.end, right.start).trim();
+  const after = text.slice(right.end);
+  let direction: number;
+  if (/\b(?:better|worse)\s+than$/iu.test(between)) direction = /\bworse\b/iu.test(between) ? -1 : 1;
+  else if (/\bprefer\s*$/iu.test(before) && /^(?:over|to)$/iu.test(between)) direction = 1;
+  else if (between === "比" && /^\s*更?[好差]/u.test(after)) direction = /^\s*更?差/u.test(after) ? -1 : 1;
+  else return undefined;
+  if (/[?？]|\b(?:not|never|no|isn't|isn’t|don't|don’t|if|whether)\b|不比|未必|并非|是否|如果/iu.test(text)) return 0;
+  return direction;
+}
+
+function matchedClauses(sentence: ReturnType<typeof sentences>[number], targets: TargetDescriptor[]) {
+  return sentenceClauses(sentence).map(({ text, ref }) => {
+    const hits: Hit[] = [];
+    for (const target of targets) {
+      const match = target.regex.exec(text);
+      if (match) hits.push({ target, start: match.index, end: match.index + match[0].length });
     }
-    append(sentence.text.length, nextContrastive);
-    return parts;
+    return { text, ref, hits };
   });
+}
+
+function contrastEvidence(sentence: ReturnType<typeof sentences>[number], parts: ReturnType<typeof matchedClauses>, at: number) {
+  const next = parts[at + 1], current = parts[at];
+  if (!next || next.hits.length) return;
+  const offset = sentence.ref.start;
+  const gap = sentence.text.slice(current.ref.end - offset, next.ref.start - offset);
+  if (!/\b(?:but|however|whereas|although|yet)\b|但是|可是|不过|然而|但/iu.test(gap)) return;
+  // A new named subject may be outside the configured watchlist.
+  if (/^[A-Z][\w.+-]*\s+(?:is|was|has|does|seems|feels|works)\b/u.test(next.text) && !/^(?:It|This|That)\b/u.test(next.text)) return;
+  const tail = scoreBilingualSentiment(next.text);
+  if (tail.label === "unclassified") return;
+  const text = sentence.text.slice(current.ref.start - offset, next.ref.end - offset);
+  return { reference: { ...current.ref, end: next.ref.end, text }, score: tail.score };
+}
+
+function documentMatches(doc: AnalyticsDocument, targets: TargetDescriptor[]) {
+  const matches = new Map<TargetDescriptor, Match[]>();
+  if (!targets.some(t => t.regex.test(doc.body ?? "") || t.regex.test(doc.title ?? ""))) return matches;
+  function record(target: TargetDescriptor, reference: TextReference, direction: number, rule: string) {
+    const list = matches.get(target) ?? [];
+    list.push({ reference, direction, rule });
+    matches.set(target, list);
+  }
+  for (const sentence of sentences(doc)) {
+    const parts = matchedClauses(sentence, targets);
+    for (const [i, { hits, text, ref }] of parts.entries()) {
+      if (!hits.length) continue;
+      if (hits.length === 2) {
+        const [left, right] = hits.sort((a, b) => a.start - b.start);
+        const direction = comparisonDirection(text, left, right);
+        if (direction !== undefined) {
+          record(left.target, ref, direction, "target_comparison");
+          record(right.target, ref, -direction, "target_comparison");
+          continue;
+        }
+      }
+      const base = scoreBilingualSentiment(text);
+      const tail = contrastEvidence(sentence, parts, i);
+      const score = tail ? 0.45 * base.score + 1.55 * tail.score : base.score;
+      const direction = score >= 0.15 ? 1 : score <= -0.15 ? -1 : 0;
+      for (const hit of hits) record(hit.target, tail?.reference ?? ref, direction, "target_clause_lexicon");
+    }
+  }
+  return matches;
+}
+
+function stanceLabel(matches: Match[]): Label {
+  const positive = matches.some(m => m.direction > 0);
+  const negative = matches.some(m => m.direction < 0);
+  if (positive && negative) return "mixed";
+  return positive ? "support" : negative ? "oppose" : "unclassified";
 }
 
 export function evaluateTargetStances(
@@ -98,43 +155,28 @@ export function evaluateTargetStances(
 
   const nodes: Record<string, TextReference[]> = {};
   if (!descriptors.length) return { stance: [], nodes };
-  const docSubclauses = new Map(selectedDocs.map((d) => [d.id, splitSentenceSubclauses(d)]));
-
-  const stance = descriptors.map((desc) => {
-    const counts = { support: 0, oppose: 0, mixed: 0, unclassified: 0 };
-    const allEvidence: Array<{ contentId: string; label: "support" | "oppose" | "mixed" | "unclassified"; rule: string; reference: TextReference }> = [];
-    for (const doc of selectedDocs) {
-      const matched: Array<{ ref: TextReference; polarity: "positive" | "neutral" | "negative" | "unclassified" }> = [];
-      for (const subs of docSubclauses.get(doc.id) ?? []) {
-        for (let k = 0; k < subs.length; k++) {
-          const cur = subs[k];
-          if (!desc.regex.test(cur.text)) continue;
-          const baseSent = scoreBilingualSentiment(cur.text);
-          let effectivePol = baseSent.label;
-          const next = subs[k + 1];
-          if (next && next.contrastiveFromPrev && !descriptors.some((o) => o.regex.test(next.text))) {
-            const nextSent = scoreBilingualSentiment(next.text);
-            if (nextSent.label !== "unclassified") {
-              const blended = 0.45 * baseSent.score + 1.55 * nextSent.score;
-              effectivePol = blended >= 0.15 ? "positive" : blended <= -0.15 ? "negative" : "neutral";
-            }
-          }
-          matched.push({ ref: cur.ref, polarity: effectivePol });
-        }
+  const results = new Map(descriptors.map(desc => {
+    nodes["stance:" + desc.target] = [];
+    return [desc, { counts: { support: 0, oppose: 0, mixed: 0, unclassified: 0 }, evidence: [] as Evidence[] }];
+  }));
+  for (const doc of selectedDocs) {
+    for (const [desc, matches] of documentMatches(doc, descriptors)) {
+      const result = results.get(desc)!;
+      const label = stanceLabel(matches);
+      result.counts[label]++;
+      const key = "stance:" + desc.target;
+      for (const { reference, rule } of matches) {
+        nodes[key].push(reference);
+        if (label !== "unclassified") (nodes[key + ":" + label] ??= []).push(reference);
+        if (result.evidence.length < 20) result.evidence.push({ contentId: doc.id, label, rule, reference });
       }
-      if (!matched.length) continue;
-      const pols = matched.map((m) => m.polarity);
-      const label = pols.includes("positive") && pols.includes("negative") ? "mixed" : pols.includes("positive") ? "support" : pols.includes("negative") ? "oppose" : "unclassified";
-      counts[label]++;
-      for (const m of matched) allEvidence.push({ contentId: doc.id, label, rule: "target_clause_lexicon", reference: m.ref });
     }
-    nodes[`stance:${desc.target}`] = allEvidence.map((e) => e.reference);
-    for (const pol of ["support", "oppose", "mixed"] as const) {
-      const subset = allEvidence.filter((e) => e.label === pol).map((e) => e.reference);
-      if (subset.length) nodes[`stance:${desc.target}:${pol}`] = subset;
-    }
+  }
+  const stance = descriptors.map(desc => {
+    const { counts, evidence } = results.get(desc)!;
     const polarized = counts.support + counts.oppose + counts.mixed;
-    return { target: desc.target, discoverySource: desc.discoverySource, counts, netStancePct: polarized > 0 ? Number((((counts.support - counts.oppose) / polarized) * 100).toFixed(1)) : null, evidence: allEvidence.slice(0, 20) };
+    const netStancePct = polarized ? Number((((counts.support - counts.oppose) / polarized) * 100).toFixed(1)) : null;
+    return { target: desc.target, discoverySource: desc.discoverySource, counts, netStancePct, evidence };
   });
   return { stance, nodes };
 }
@@ -164,25 +206,28 @@ export function buildSentimentOscillatorAndEmotions(
   }
 
   const sortedKeys = [...buckets.keys()].sort();
-  const vols = sortedKeys.map((k) => { const b = buckets.get(k)!; return b.positive + b.neutral + b.negative + b.unclassified; }).sort((a, b) => a - b);
-  const medVol = vols.length ? vols[Math.floor(vols.length / 2)] : 0;
-  let emaFast = 0, emaSlow = 0, prevWeighted = 0;
+  const vols = [...buckets.values()].map(b => b.positive + b.neutral + b.negative).filter(n => n > 0).sort((a, b) => a - b);
+  const middle = Math.floor(vols.length / 2);
+  const medVol = vols.length === 0 ? 0 : (vols[middle] + vols[Math.floor((vols.length - 1) / 2)]) / 2;
+  let emaFast = 0, emaSlow = 0, prevWeighted: number | undefined;
   const alphaFast = 0.5, alphaSlow = 0.25;
   const trend: Array<Record<string, number | string>> = [];
   const oscillator: AnalyticsSentimentOscillatorPoint[] = [];
 
-  sortedKeys.forEach((bucket, idx) => {
-    const b = buckets.get(bucket)!, classified = b.positive + b.neutral + b.negative, totalVol = classified + b.unclassified;
+  sortedKeys.forEach((bucket) => {
+    const b = buckets.get(bucket)!, classified = b.positive + b.neutral + b.negative;
     const netIdx = classified > 0 ? Number(((b.positive - b.negative) / classified).toFixed(4)) : 0;
     const weightedIdx = b.weightTotal > 0 ? Number((b.weightedSum / b.weightTotal).toFixed(4)) : 0;
-    if (idx === 0) { emaFast = weightedIdx; emaSlow = weightedIdx; }
-    else { emaFast = alphaFast * weightedIdx + (1 - alphaFast) * emaFast; emaSlow = alphaSlow * weightedIdx + (1 - alphaSlow) * emaSlow; }
+    if (classified > 0) {
+      emaFast = prevWeighted === undefined ? weightedIdx : alphaFast * weightedIdx + (1 - alphaFast) * emaFast;
+      emaSlow = prevWeighted === undefined ? weightedIdx : alphaSlow * weightedIdx + (1 - alphaSlow) * emaSlow;
+    }
     let divergence: "bullish" | "bearish" | null = null;
-    if (sortedKeys.length >= 3 && totalVol >= Math.max(3, medVol * 1.35)) {
+    if (prevWeighted !== undefined && vols.length >= 3 && classified >= Math.max(3, medVol * 1.35)) {
       if (weightedIdx - prevWeighted <= -0.2 || (weightedIdx <= -0.25 && emaFast < emaSlow - 0.05)) divergence = "bearish";
       else if (weightedIdx - prevWeighted >= 0.2 || (weightedIdx >= 0.25 && emaFast > emaSlow + 0.05)) divergence = "bullish";
     }
-    prevWeighted = weightedIdx;
+    if (classified > 0) prevWeighted = weightedIdx;
     trend.push({ bucket, positive: b.positive, neutral: b.neutral, negative: b.negative, unclassified: b.unclassified });
     oscillator.push({ bucket, positive: b.positive, neutral: b.neutral, negative: b.negative, unclassified: b.unclassified, netSentimentIndex: netIdx, weightedSentimentIndex: weightedIdx, emaFast: Number(emaFast.toFixed(4)), emaSlow: Number(emaSlow.toFixed(4)), volumeSentimentDivergence: divergence });
   });

@@ -4,6 +4,7 @@ import { runCpuJob, type AnalyticsDocument } from "../../src/modules/research/an
 import type { TextReference } from "../../packages/contracts/src/research-findings";
 import { clauses, documentReference, sentences } from "../../src/modules/research/analytics-text";
 import { analyzePainPoints } from "../../src/modules/research/pain-analysis";
+import { buildSentimentOscillatorAndEmotions, evaluateTargetStances } from "../../src/modules/research/sentiment-stance";
 
 function document(id:string,body:string,extra:Partial<AnalyticsDocument>={}):AnalyticsDocument {
   return {id,body,title:null,platform:"reddit",kind:"post",community:"tools",author:id,language:"en",domain:null,
@@ -106,6 +107,38 @@ test("pain points separate issues within an intent, deduplicate, and retain expl
   }
   const filtered=await runCpuJob({module:{id:"pain_points",parameters:{intents:["workflow_friction"],minClusterSize:4}},documents});
   assert.deepEqual(filtered.data.clusters,[]);
+});
+
+test("explicit comparisons assign opposite stances and abstain on negation or questions", () => {
+  for (const [text, a, b] of [
+    ["Alpha is better than Beta.", "support", "oppose"],
+    ["Beta is worse than Alpha.", "support", "oppose"],
+    ["I prefer Beta over Alpha.", "oppose", "support"],
+    ["Alpha比Beta更差。", "oppose", "support"],
+    ["Alpha is not better than Beta.", "unclassified", "unclassified"],
+    ["Is Alpha better than Beta?", "unclassified", "unclassified"],
+  ] as const) {
+    const { stance } = evaluateTargetStances([document("cmp", text)], { stanceTargets: ["Alpha", "Beta"] });
+    assert.equal(stance[0].counts[a], 1, text);
+    assert.equal(stance[1].counts[b], 1, text);
+  }
+});
+
+test("contrast evidence includes the decisive clause, and never borrows a different named subject", () => {
+  const body = "😀 Alpha is excellent, but crashes constantly.";
+  const { nodes } = evaluateTargetStances([document("x", body), document("y", "Alpha is excellent, but Beta is terrible.")],
+    { stanceTargets: ["Alpha"] });
+  assert.equal(nodes["stance:Alpha:oppose"][0].text, body);
+  assert.equal(nodes["stance:Alpha:support"][0].contentId, "y");
+});
+
+test("unclassified volume cannot create sentiment reversals or reset moving averages", () => {
+  const docs = [0, 0, 0, 0, 1, 2, 3, 3, 3, 3, 4, 4, 4, 4].map((day, i) => document(String(i), "", { ts: `2026-12-0${day + 1}T00:00:00Z` }));
+  const items = docs.map((d, i) => ({ contentId: d.id, sentimentLabel: i < 6 ? "positive" : i < 10 ? "unclassified" : "negative",
+    sentimentScore: i < 6 ? 0.8 : i < 10 ? 0 : -0.8 }));
+  const { oscillator } = buildSentimentOscillatorAndEmotions(items, new Map(docs.map(d => [d.id, d])), 86400000);
+  assert.deepEqual(oscillator.map(b => b.emaFast), [0.8, 0.8, 0.8, 0.8, 0]);
+  assert.deepEqual(oscillator.map(b => b.volumeSentimentDivergence), [null, null, null, null, "bearish"]);
 });
 
 test("stance scores only the target clause and combines conflicting target clauses as mixed",async()=>{
@@ -258,6 +291,21 @@ test("X propagation stitches chronological author self-threads, isolates reposts
   for(const ref of Object.values(sent.nodes).flat()){
     const src=allDocs.find(d=>d.id===ref.contentId)!;
     assert.equal((ref.field==="title"?src.title:src.body)?.slice(ref.start,ref.end),ref.text);
+  }
+});
+
+test("topics do not invent phrases across titles and excluded seed terms", async () => {
+  const documents = ["audio", "battery", "focus", "sensor"].flatMap((feature, i) =>
+    Array.from({ length: 6 }, (_, j) => document(`${i}-${j}`, `${feature} camera error${i} repair${i}`, { title: `brand${i}` })));
+  const result = await runCpuJob({ module: { id: "topics", parameters: { numTopics: 4, phraseLength: 3 } },
+    seedTerms: ["camera"], documents, compactNodes: true });
+  const topics = result.data.topics as Array<{ topicIndex: number; docCount: number; topTerms: { term: string }[] }>;
+  assert.equal(topics.length, 4);
+  for (const topic of topics) {
+    const phrases = topic.topTerms.map(t => t.term).filter(t => t.includes(" "));
+    assert.equal(phrases.length, 1);
+    assert.match(phrases[0], /^error(\d) repair\1$/);
+    assert.equal(result.compactNodes![`topic:${topic.topicIndex}`].length, topic.docCount);
   }
 });
 
