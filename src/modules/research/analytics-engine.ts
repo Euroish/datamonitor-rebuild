@@ -31,6 +31,66 @@ export type ModuleOutput = {
 
 const MEASURED_CUE_RE = /\b(?:tested|measured|benchmark(?:ed|s)?|reproduc(?:ed|ible)|experiment|after\s+\d+\s+(?:days?|weeks?|months?|years?)|\d+\s*(?:ms|fps|gb|mb|oz|ml|hours?))\b|实测|复现|测试|跑分|用了.{0,6}(?:天|周|个月|年)|数据对比/iu;
 
+function evidenceIndex(documents: AnalyticsDocument[], compact = false) {
+  const ordinal = new Map(documents.map((d, idx) => [d.id, idx]));
+  const nodes: ModuleOutput["nodes"] = { scope: compact ? [] : documents.map(d => documentReference(d)) };
+  const packed: Record<string, CompactEvidenceEntry[]> = compact ? { scope: documents.map((_, i) => i) } : {};
+  function initNode(key: string) {
+    nodes[key] = [];
+    if (compact) packed[key] = [];
+  }
+  function pushDocRef(key: string, doc: AnalyticsDocument) {
+    const index = ordinal.get(doc.id);
+    if (index === undefined) return;
+    if (!nodes[key]) initNode(key);
+    if (compact) packed[key].push(index);
+    else nodes[key].push(nodes.scope[index]);
+  }
+  function setSpanRefs(key: string, refs: TextReference[]) {
+    if (!compact) { nodes[key] = refs; return; }
+    initNode(key);
+    for (const ref of refs) {
+      const index = ordinal.get(ref.contentId);
+      if (index !== undefined) packed[key].push([index, ref.field === "title" ? 0 : 1, ref.start, ref.end]);
+    }
+  }
+  function finalize(data: Record<string, unknown>, assignments?: ModuleOutput["assignments"]): ModuleOutput {
+    return { data, nodes, ...(compact && { compactNodes: packed }), ...(assignments && { assignments }) };
+  }
+  return { initNode, pushDocRef, setSpanRefs, finalize };
+}
+
+type EvidenceOptions = Extract<AnalyticsModule, { id: "evidence" }>["parameters"];
+const polarityLabels = { pro: "positive", con: "negative", counter: "negative", mixed: "neutral" } as const;
+
+function evidencePage(documents: AnalyticsDocument[], options: EvidenceOptions, roles: ReadonlyMap<string, string>) {
+  const { polarity, kinds, role, after, limit = 20 } = options;
+  const kindSet = kinds && new Set<string>(kinds);
+  const required = polarity && polarityLabels[polarity];
+  const selected = documents.filter(doc => {
+    if (kindSet && !kindSet.has(doc.kind)) return false;
+    if (role === "first" && roles.get(doc.id) === "repost_amplification") return false;
+    const text = `${doc.title ?? ""} ${doc.body ?? ""}`;
+    if (role === "measured" && !MEASURED_CUE_RE.test(text)) return false;
+    if (!required && role !== "counter") return true;
+    const { label } = scoreBilingualSentiment(text);
+    return (!required || label === required) && (role !== "counter" || label === "negative");
+  });
+  const sort = role === "first" ? "first" : options.sort;
+  selected.sort((a, b) => {
+    let order = b.engagement - a.engagement;
+    if (sort === "first") order = (a.ts ?? "9999").localeCompare(b.ts ?? "9999");
+    if (sort === "time") order = (b.ts ?? "").localeCompare(a.ts ?? "");
+    return order || a.id.localeCompare(b.id);
+  });
+  const start = after ? selected.findIndex(d => d.id === after) + 1 : 0;
+  const page = selected.slice(start, start + limit);
+  return {
+    total: selected.length, items: page.map(d => ({ ...d, reference: documentReference(d) })),
+    next: page.length && start + page.length < selected.length ? page.at(-1)!.id : null,
+  };
+}
+
 export async function runCpuJob(job: {
   module: AnalyticsModule;
   documents: AnalyticsDocument[];
@@ -41,26 +101,7 @@ export async function runCpuJob(job: {
 }): Promise<ModuleOutput> {
   const { module, documents, compactNodes } = job;
   const documentById = new Map(documents.map((d) => [d.id, d]));
-  const ordinalById = new Map(documents.map((d, idx) => [d.id, idx]));
-  const nodes: Record<string, TextReference[]> = compactNodes ? {} : { scope: documents.map((d) => documentReference(d)) };
-  const cNodes: Record<string, CompactEvidenceEntry[]> | undefined = compactNodes ? { scope: documents.map((_, idx) => idx) } : undefined;
-
-  const pushDocRef = (key: string, doc: AnalyticsDocument) => {
-    if (cNodes) { const ord = ordinalById.get(doc.id); if (ord !== undefined) (cNodes[key] ??= []).push(ord); }
-    else (nodes[key] ??= []).push(documentReference(doc));
-  };
-  const setSpanRefs = (key: string, refs: TextReference[]) => {
-    if (cNodes) cNodes[key] = refs.map((r): CompactEvidenceEntry | null => { const ord = ordinalById.get(r.contentId); return ord === undefined ? null : [ord, r.field === "title" ? 0 : 1, r.start, r.end]; }).filter((x): x is CompactEvidenceEntry => x !== null);
-    else nodes[key] = refs;
-  };
-  const finalize = (data: Record<string, unknown>, assignments?: ModuleOutput["assignments"]): ModuleOutput => {
-    if (cNodes) {
-      const emptyNodes: Record<string, TextReference[]> = {};
-      for (const k of Object.keys(cNodes)) emptyNodes[k] = [];
-      return { data, nodes: emptyNodes, compactNodes: cNodes, ...(assignments ? { assignments } : {}) };
-    }
-    return { data, nodes, ...(assignments ? { assignments } : {}) };
-  };
+  const { pushDocRef, setSpanRefs, finalize, initNode } = evidenceIndex(documents, compactNodes);
 
   const xProp = analyzeXPropagation(documents, job.propagationMode ?? "original_and_quotes");
   const propExtra = xProp.summary ? { xPropagation: xProp.summary } : {};
@@ -75,7 +116,7 @@ export async function runCpuJob(job: {
     const result = await runTopicDiscoveryTask(l3Docs, { ...module.parameters, seedTerms: job.seedTerms, lang: preferZh ? "zh" : "en", maxTokensPerDoc: 800 });
     for (const topic of result.summary.topics) {
       const key = `topic:${topic.topicIndex}`;
-      if (cNodes) cNodes[key] = []; else nodes[key] = [];
+      initNode(key);
     }
     const trend = new Map<string, number>();
     for (const item of result.items) {
@@ -93,7 +134,7 @@ export async function runCpuJob(job: {
     const result = await runSentimentAnalysisTask(l3Docs.filter((d) => selectedIds.has(d.id)), { lang: preferZh ? "zh" : "en" });
     for (const label of ["positive", "negative", "neutral", "unclassified"] as const) {
       const key = `sentiment:${label}`;
-      if (cNodes) cNodes[key] = []; else nodes[key] = [];
+      initNode(key);
     }
     for (const item of result.items) if (item.sentimentLabel) pushDocRef(`sentiment:${item.sentimentLabel}`, documentById.get(item.contentId)!);
     const stanceOut = evaluateTargetStances(selectedUnits.flatMap((u) => u.members), {
@@ -139,40 +180,14 @@ export async function runCpuJob(job: {
     for (const [k, refs] of Object.entries(cmp.spanNodes)) setSpanRefs(k, refs);
     for (const g of cmp.groups) {
       const gk = `group:${g.id}`;
-      if (cNodes) cNodes[gk] = []; else nodes[gk] = [];
+      initNode(gk);
       for (const d of g.members) pushDocRef(gk, d);
     }
     return finalize({ ...cmp.data, ...propExtra });
   }
 
   if (module.id === "evidence") {
-    let selected = documents.filter((d) => !module.parameters.kinds || module.parameters.kinds.includes(d.kind as "post"));
-    if (module.parameters.polarity) {
-      selected = selected.filter((d) => {
-        const s = scoreBilingualSentiment(`${d.title ?? ""} ${d.body ?? ""}`);
-        if (module.parameters.polarity === "pro") return s.label === "positive";
-        if (module.parameters.polarity === "con" || module.parameters.polarity === "counter") return s.label === "negative";
-        return s.label === "neutral";
-      });
-    }
-    if (module.parameters.role) {
-      if (module.parameters.role === "measured") selected = selected.filter((d) => MEASURED_CUE_RE.test(`${d.title ?? ""} ${d.body ?? ""}`));
-      else if (module.parameters.role === "counter") selected = selected.filter((d) => scoreBilingualSentiment(`${d.title ?? ""} ${d.body ?? ""}`).label === "negative");
-      else if (module.parameters.role === "first") selected = selected.filter((d) => xProp.roleByDocId.get(d.id) !== "repost_amplification");
-    }
-    const sort = module.parameters.role === "first" ? "first" : (module.parameters.sort ?? "relevance");
-    selected = [...selected].sort((a, b) =>
-      sort === "first" ? (a.ts ?? "9999").localeCompare(b.ts ?? "9999") || a.id.localeCompare(b.id)
-        : sort === "time" ? (b.ts ?? "").localeCompare(a.ts ?? "") || a.id.localeCompare(b.id)
-        : b.engagement - a.engagement || a.id.localeCompare(b.id),
-    );
-    const after = module.parameters.after;
-    const start = after ? selected.findIndex((d) => d.id === after) + 1 : 0;
-    const page = selected.slice(start, start + (module.parameters.limit ?? 20));
-    return finalize({
-      total: selected.length, items: page.map((d) => ({ ...d, reference: documentReference(d) })),
-      next: page.length && start + page.length < selected.length ? page.at(-1)!.id : null, ...propExtra,
-    });
+    return finalize({ ...evidencePage(documents, module.parameters, xProp.roleByDocId), ...propExtra });
   }
 
   if (module.id === "trends") {

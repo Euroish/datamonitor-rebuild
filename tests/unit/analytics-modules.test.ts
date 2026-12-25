@@ -109,6 +109,33 @@ test("pain points separate issues within an intent, deduplicate, and retain expl
   assert.deepEqual(filtered.data.clusters,[]);
 });
 
+test("evidence roles intersect polarity and preserve stable paging for tied items", async () => {
+  const documents = [document("b", "Awful update."), document("a", "Terrible update."), document("c", "Excellent update.")];
+  const page = (after?: string) => runCpuJob({ documents, module: { id: "evidence",
+    parameters: { role: "counter", polarity: "con", limit: 1, after } } });
+  const first = await page();
+  assert.equal(first.data.total, 2);
+  assert.equal(first.data.next, "a");
+  const last = await page("a");
+  assert.equal(last.data.next, null);
+  assert.equal((last.data.items as Array<{ reference: TextReference }>)[0].reference.contentId, "b");
+  const contradictory = await runCpuJob({ documents, module: { id: "evidence", parameters: { role: "counter", polarity: "pro" } } });
+  assert.equal(contradictory.data.total, 0);
+});
+
+test("compact stance evidence decodes to the same source spans and empty buckets as full evidence", async () => {
+  const documents = [document("positive", "Alpha is great."), document("negative", "😀 Alpha is fast, but crashes constantly.")];
+  const module = { id: "sentiment" as const, parameters: { stanceTargets: ["Alpha", "Missing"] } };
+  const full = await runCpuJob({ documents, module });
+  const packed = await runCpuJob({ documents, module, compactNodes: true });
+  assert.deepEqual(Object.keys(packed.nodes).sort(), Object.keys(full.nodes).sort());
+  for (const [key, entries] of Object.entries(packed.compactNodes!)) {
+    const refs = entries.map(entry => typeof entry === "number" ? documentReference(documents[entry])
+      : documentReference(documents[entry[0]], entry[1] ? "body_text" : "title", entry[2], entry[3]));
+    assert.deepEqual(refs, full.nodes[key], key);
+  }
+});
+
 test("explicit comparisons assign opposite stances and abstain on negation or questions", () => {
   for (const [text, a, b] of [
     ["Alpha is better than Beta.", "support", "oppose"],
