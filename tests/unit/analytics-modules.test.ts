@@ -4,6 +4,7 @@ import { runCpuJob, type AnalyticsDocument } from "../../src/modules/research/an
 import type { TextReference } from "../../packages/contracts/src/research-findings";
 import { clauses, documentReference, sentences } from "../../src/modules/research/analytics-text";
 import { analyzePainPoints, analyzeSemanticPain } from "../../src/modules/research/pain-analysis";
+import { semanticText } from "../../src/modules/research/semantic-issues";
 import { buildSentimentOscillatorAndEmotions, evaluateTargetStances } from "../../src/modules/research/sentiment-stance";
 
 function document(id:string,body:string,extra:Partial<AnalyticsDocument>={}):AnalyticsDocument {
@@ -21,6 +22,14 @@ test("sentence and clause references preserve full field hashes and UTF-16 offse
       assert.equal(ref.text, text);
       assert.deepEqual(ref, documentReference(doc, ref.field, ref.start, ref.end));
     }
+  }
+});
+
+test("encoder normalization strips only explicit trailing ticket IDs", () => {
+  assert.equal(semanticText("PDF export keeps crashing Case 42"), "PDF export keeps crashing.");
+  assert.equal(semanticText("导出 PDF 总是崩溃 工单编号：307"), "导出 PDF 总是崩溃.");
+  for (const text of ["HTTP error 503", "Version 2.5", "$45 per seat", "容量 500", "Ticket 42 is broken"]) {
+    assert.equal(semanticText(text), text + ".");
   }
 });
 
@@ -44,15 +53,18 @@ test("semantic work respects community, operation and file-format boundaries bef
 test("multilingual pain clusters keep distinct sources and spans after semantic merging", async () => {
   const texts = ["PDF export keeps crashing.", "导出 PDF 总是崩溃。", "This subscription is too expensive.", "订阅价格太贵了。",
     "I need a tool for editing PDFs.", "求推荐一个编辑 PDF 的工具。", "Invoice sync keeps crashing."];
-  const docs = texts.map((text, i) => document(String(i), text));
-  const result = await analyzeSemanticPain(docs, { minClusterSize: 2 }, performance.now() + 30000);
+  texts.push("PDF export keeps crashing Case 42", "导出 PDF 总是崩溃 编号42");
+  const docs = texts.map((text, i) => document(String(i), text, { community: i >= 7 ? "another" : "tools" }));
+  const result = await analyzeSemanticPain(docs, { minClusterSize: 2, groupByCommunity: true }, performance.now() + 30000);
   if (!process.env.ANALYTICS_SEMANTIC_DIR) {
     assert.equal(result.semantic.status, "disabled");
     assert.equal(result.semantic.encoded, 0);
     return;
   }
   assert.equal(result.semantic.status, "complete");
-  assert.equal(result.semantic.merged, 3);
+  assert.equal(result.semantic.merged, 4);
+  assert.equal(result.semantic.covered, 8);
+  assert.ok(result.semantic.encoded < result.semantic.covered);
   assert.equal(result.deduplicatedMatchedCount, docs.length);
   const pairs = result.clusters.map(c => {
     assert.equal(c.contentCount, 2);
@@ -61,7 +73,7 @@ test("multilingual pain clusters keep distinct sources and spans after semantic 
     for (const ref of refs) assert.equal(texts[Number(ref.contentId)].slice(ref.start, ref.end), ref.text);
     return refs.map(ref => ref.contentId).join(",");
   });
-  assert.deepEqual(pairs.sort(), ["0,1", "2,3", "4,5"]);
+  assert.deepEqual(pairs.sort(), ["0,1", "2,3", "4,5", "7,8"]);
 });
 
 test("outcome evidence separates requests, unresolved issues and successful switches", () => {

@@ -96,14 +96,14 @@ def merge(vectors):
 def analyze(groups):
     if available_mib() < 480:
         raise MemoryError
-    texts = [text for group in groups for text in group]
-    vectors = embed(texts)
+    # Share the encoding only. Membership and evidence stay in their original partitions.
+    unique = dict.fromkeys(text for group in groups for text in group)
+    positions = {text: i for i, text in enumerate(unique)}
+    vectors = embed(list(unique))
     links = []
-    offset = 0
     for group in groups:
-        links.append(merge(vectors[offset:offset + len(group)]))
-        offset += len(group)
-    return {"status": "complete", "links": links}
+        links.append(merge(vectors[[positions[text] for text in group]]))
+    return {"status": "complete", "links": links, "encoded": len(unique)}
 
 
 try:
