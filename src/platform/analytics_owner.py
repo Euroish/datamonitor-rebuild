@@ -15,7 +15,8 @@ threading.Thread(target=watch_owner, daemon=True).start()
 
 # A terminated Node worker must not leave a numeric subprocess behind (Linux deploy).
 if sys.platform == "linux":
-    parent = os.getppid()
+    # Node itself may be PID 1. Compare against the spawning process, not a PID heuristic.
+    parent = int(os.environ["ANALYTICS_OWNER_PID"])
     ctypes.CDLL(None).prctl(1, signal.SIGKILL)
-    if os.getppid() != parent or parent == 1:
+    if os.getppid() != parent:
         sys.exit(1)

@@ -10,7 +10,10 @@ export function runAnalyticsPython<T>(script: "nmf" | "semantic", input: unknown
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(process.env.ANALYTICS_PYTHON ?? DEFAULT_ANALYTICS_PYTHON, [join(__dirname, script + ".py")], {
-      env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", TOKENIZERS_PARALLELISM: "false", OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", MKL_NUM_THREADS: "1" },
+      env: {
+        ...process.env, ANALYTICS_OWNER_PID: String(process.pid), PYTHONDONTWRITEBYTECODE: "1",
+        TOKENIZERS_PARALLELISM: "false", OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", MKL_NUM_THREADS: "1",
+      },
       signal,
       killSignal: "SIGKILL",
       stdio: ["pipe", "pipe", "pipe", "pipe"],
