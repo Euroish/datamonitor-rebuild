@@ -3,7 +3,7 @@ import { CheckCircle2, Loader2, Radar, Sparkles } from "lucide-react";
 import { Link, useNavigate } from "react-router";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
-import { ApiError } from "@/api/client";
+import { ApiError, createIdempotencyKey } from "@/api/client";
 import type { MonitorPlanPreviewDto } from "@/api/contracts";
 import { createMonitor, previewMonitorPlan } from "@/api/queries";
 import { useAuthSession } from "@/app/AuthSessionProvider";
@@ -14,7 +14,6 @@ import { StateNotice } from "@/ui/StateNotice";
 import {
   buildMonitorCreateBody,
   monitorBlocker,
-  createIdempotencyKey,
   parseMonitorPrompt,
   type ParsedMonitorIntent,
   type SocialPlatformChoice,

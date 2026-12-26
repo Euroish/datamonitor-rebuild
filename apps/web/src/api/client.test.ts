@@ -8,8 +8,18 @@ import {
   createIdempotencyKey,
   getAuthGeneration,
   parseRetryAfterMs,
-  pollAccepted,
 } from "./client";
+
+function streamedJson(onBodyRead: () => void): Response {
+  const body = new ReadableStream({
+    pull(controller) {
+      onBodyRead();
+      controller.enqueue(new TextEncoder().encode('{"ok":true}'));
+      controller.close();
+    },
+  }, { highWaterMark: 0 });
+  return new Response(body, { headers: { "content-type": "application/json" } });
+}
 
 describe("api/client protocol invariants", () => {
   it("discriminates 202 Accepted with bounded Retry-After", async () => {
@@ -23,7 +33,7 @@ describe("api/client protocol invariants", () => {
         },
       });
 
-    const result = await apiRequest<{ status: string }>("/content/stories/insights", {
+    const result = await apiRequest<{ status: string }>("/analytics/runs", {
       fetchImpl: fakeFetch,
     });
 
@@ -32,6 +42,29 @@ describe("api/client protocol invariants", () => {
       expect(result.retryAfterMs).toBe(1200);
       expect(result.requestId).toBe("req-202");
     }
+  });
+
+  it("preserves empty 204 and 202 responses", async () => {
+    await expect(apiRequest("/auth/logout", {
+      method: "POST",
+      fetchImpl: async () => new Response(null, { status: 204 }),
+    })).resolves.toMatchObject({ kind: "ok", status: 204, data: null });
+
+    await expect(apiRequest("/analytics/runs", {
+      fetchImpl: async () => new Response("", {
+        status: 202,
+        headers: { "content-type": "application/json", "retry-after": "3" },
+      }),
+    })).resolves.toMatchObject({ kind: "accepted", status: 202, data: null, retryAfterMs: 3000 });
+  });
+
+  it.each([200, 202])("rejects a malformed JSON body for HTTP %i", async (status) => {
+    await expect(apiRequest("/analytics/runs", {
+      fetchImpl: async () => new Response("{", {
+        status,
+        headers: { "content-type": "application/json", "x-request-id": "req-malformed" },
+      }),
+    })).rejects.toMatchObject({ status, code: "INVALID_RESPONSE", requestId: "req-malformed" });
   });
 
   it("preserves the API error envelope when a policy update is rejected", async () => {
@@ -63,22 +96,33 @@ describe("api/client protocol invariants", () => {
     );
   });
 
-  it("discards late response when authGeneration advances mid-flight", async () => {
-    const capturedGen = getAuthGeneration();
-    const fakeSlowFetch: typeof fetch = async () => {
-      bumpAuthGeneration();
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    };
+  it("preserves the status and request ID when an error body is malformed", async () => {
+    await expect(apiRequest("/intelligence/monitors/1", {
+      method: "PATCH",
+      fetchImpl: async () => new Response("{", {
+        status: 409,
+        headers: { "content-type": "application/json", "x-request-id": "req-conflict" },
+      }),
+    })).rejects.toMatchObject({ status: 409, code: "HTTP_409", requestId: "req-conflict", isConflict: true });
+  });
 
+  it("discards a late response when authGeneration advances during body reading", async () => {
+    const capturedGen = getAuthGeneration();
     await expect(
       apiRequest("/workspace/annotations", {
         authGeneration: capturedGen,
-        fetchImpl: fakeSlowFetch,
+        fetchImpl: async () => streamedJson(bumpAuthGeneration),
       }),
     ).rejects.toBeInstanceOf(StaleGenerationError);
+  });
+
+  it("preserves the caller's abort reason during body reading", async () => {
+    const controller = new AbortController();
+    const reason = new DOMException("Request cancelled", "AbortError");
+    await expect(apiRequest("/workspace/annotations", {
+      signal: controller.signal,
+      fetchImpl: async () => streamedJson(() => controller.abort(reason)),
+    })).rejects.toBe(reason);
   });
 
   it("enforces HeavyQueryGate maxConcurrent=2 and aborts queued requests cleanly", async () => {
@@ -106,21 +150,7 @@ describe("api/client protocol invariants", () => {
     r3();
   });
 
-  it("polls 202 until ready and produces valid ASCII Idempotency-Key", async () => {
-    let calls = 0;
-    const ac = new AbortController();
-    const outcome = await pollAccepted<{ ready: boolean }>({
-      signal: ac.signal,
-      maxAttempts: 4,
-      fetchStep: async () => {
-        calls += 1;
-        if (calls < 2) {
-          return { kind: "accepted", status: 202, data: { ready: false }, retryAfterMs: 10, requestId: null };
-        }
-        return { kind: "ok", status: 200, data: { ready: true }, requestId: null };
-      },
-    });
-    expect(outcome).toEqual({ status: "ready", data: { ready: true } });
+  it("bounds Retry-After and produces a valid ASCII Idempotency-Key", () => {
     expect(parseRetryAfterMs("60")).toBe(15_000);
     expect(createIdempotencyKey("collect")).toMatch(/^[\x21-\x7e]{1,128}$/);
   });

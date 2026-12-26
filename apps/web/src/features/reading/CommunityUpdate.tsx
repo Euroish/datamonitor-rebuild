@@ -81,7 +81,7 @@ function UpdateOffer({
         更新 r/{name} · {range.from.slice(0, 16).replace("T", " ")} 至{" "}
         {range.to.slice(0, 16).replace("T", " ")} UTC
         {data.matchedSource?.provider === "kaix" &&
-          " · 按最新排序，采集后按时间去重筛选；渠道单次最多请求 10,000 帖，历史可能有缺口"}
+          " · 按最新排序，采集后按时间去重筛选。本页单次最多请求 10,000 帖，历史可能有缺口"}
       </p>
       {body.limit < goal && (
         <p>

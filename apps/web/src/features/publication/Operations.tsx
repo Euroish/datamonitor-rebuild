@@ -1,23 +1,12 @@
 import { useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { CollectionSource } from "@contracts/collection";
+import type { CollectionSource, PersonalQuotaSummary, PlanPolicyInput } from "@contracts/collection";
 import { ApiError, apiRequest } from "@/api/client";
 import { providerBudgetBounds } from "@contracts/collection-budget";
-import type { PlanPolicyInput } from "@contracts/collection";
 import type { Static } from "@sinclair/typebox";
 import { useAuthSession } from "@/app/AuthSessionProvider";
 import { Button } from "@/ui/Button";
 
-type Usage = {
-  bypassPlanLimits: boolean;
-  resetsAtUtc: string;
-  myUsage: { resourcesReserved: number; requestsExecuted: number };
-  effectivePolicy: {
-    dailyResources: number | null;
-    minScheduleIntervalHours: number;
-    allowAutoSchedule: boolean;
-  };
-};
 type Key = {
   id: string;
   label: string;
@@ -58,7 +47,7 @@ function usePersonal<T>(path: string, enabled = true) {
   });
 }
 export function Operations({ staff }: { staff: boolean }) {
-  const allowance = usePersonal<Usage>("/quotas/summary?mine=true");
+  const allowance = usePersonal<PersonalQuotaSummary>("/quotas/summary?mine=true");
   const usage = allowance.data;
   const { user } = useAuthSession();
   return (
@@ -410,8 +399,8 @@ function BudgetControls() {
       <details>
         <summary>渠道预算与用量</summary>
         <p>
-          所有账号共享渠道预算。资源上限留空表示不限，填 0
-          表示暂停。付费渠道另按采购批次和金额上限执行。
+          所有账号共享渠道预算。资源上限留空表示不限，填 0 会限制部分报价和新任务。
+          如需暂停派发，请关闭渠道开关。付费渠道另按采购批次和金额上限执行。
         </p>
         {budgets.isError ? (
           <p role="alert">读取渠道用量失败</p>

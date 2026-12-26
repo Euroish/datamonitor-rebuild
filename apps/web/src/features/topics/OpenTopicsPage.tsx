@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -16,7 +16,7 @@ import {
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
-import type { OpenTopicResponseDto } from "@/api/contracts";
+import { ApiError } from "@/api/client";
 import {
   openTopicDetailQueryOptions,
   openTopicsListQueryOptions,
@@ -54,11 +54,6 @@ function platformLabel(platform: string): string {
   return platform;
 }
 
-/**
- * R Open: Zero-login public topic exploration workspace (`/topics` and `/topics/:slug`).
- * - Backed by GET /v1/open/topics and GET /v1/open/topics/:slug.
- * - Includes batch Chinese translation via /v1/content/translations and in-app PostReaderDrawer.
- */
 export default function OpenTopicsPage() {
   const { slug: routeSlug } = useParams();
   const navigate = useNavigate();
@@ -71,8 +66,6 @@ export default function OpenTopicsPage() {
   const activeQuery = searchParams.get("query") || "";
 
   const [searchDraft, setSearchDraft] = useState(activeQuery);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [extraEvidence, setExtraEvidence] = useState<OpenTopicResponseDto["evidence"]>([]);
   const [saving, setSaving] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [readerSeed, setReaderSeed] = useState<PostReaderDrawerSeed | null>(null);
@@ -81,85 +74,38 @@ export default function OpenTopicsPage() {
     setSearchDraft(activeQuery);
   }, [activeQuery]);
 
-  const [sampleTopicsMode, setSampleTopicsMode] = useState(false);
   const listQuery = useQuery(openTopicsListQueryOptions(authGeneration));
   const liveTopics = listQuery.data?.topics ?? [];
-  const hasLiveTopics = liveTopics.length > 0;
-  const isDemoMode = sampleTopicsMode && !hasLiveTopics;
-
-  const topicSummaries = hasLiveTopics
-    ? liveTopics
-    : sampleTopicsMode
-      ? DEMO_OPEN_TOPIC_LIST.topics
-      : [];
-  const activeSlug =
-    routeSlug ?? topicSummaries[0]?.slug ?? null;
-
-  const dayRange = useMemo(() => {
-    if (!activeDay) return { from: undefined, to: undefined };
-    return {
-      from: `${activeDay}T00:00:00.000Z`,
-      to: `${activeDay}T23:59:59.999Z`,
-    };
-  }, [activeDay]);
-
-  useEffect(() => {
-    setCursor(null);
-    setExtraEvidence([]);
-  }, [activeSlug, activeCommunity, activeDay, activeQuery]);
-
-  const detailQuery = useQuery(
+  const demo = !liveTopics.length && searchParams.get("demo") === "1" &&
+    routeSlug && Object.hasOwn(DEMO_OPEN_TOPICS, routeSlug)
+    ? DEMO_OPEN_TOPICS[routeSlug]
+    : undefined;
+  const topicSummaries = demo ? DEMO_OPEN_TOPIC_LIST.topics : liveTopics;
+  const detailQuery = useInfiniteQuery(
     openTopicDetailQueryOptions(
-      hasLiveTopics ? activeSlug : null,
+      demo ? null : routeSlug ?? null,
       {
-        from: dayRange.from,
-        to: dayRange.to,
+        from: activeDay ? `${activeDay}T00:00:00.000Z` : undefined,
+        to: activeDay ? `${activeDay}T23:59:59.999Z` : undefined,
         community: activeCommunity ?? undefined,
         query: activeQuery || undefined,
-        cursor: cursor ?? undefined,
         limit: 20,
       },
       authGeneration,
     ),
   );
 
-  useEffect(() => {
-    if (!cursor || !detailQuery.data) return;
-    setExtraEvidence((prev) => {
-      const seen = new Set(prev.map((item) => item.id));
-      const fresh = detailQuery.data.evidence.filter((item) => !seen.has(item.id));
-      return fresh.length > 0 ? [...prev, ...fresh] : prev;
-    });
-  }, [cursor, detailQuery.data]);
-
-  const demoDetail = useMemo<OpenTopicResponseDto | null>(() => {
-    if (!isDemoMode || !activeSlug) return null;
-    const base =
-      DEMO_OPEN_TOPICS[activeSlug] ?? Object.values(DEMO_OPEN_TOPICS)[0] ?? null;
-    if (!base) return null;
-    return filterDemoOpenTopic(base, {
-      day: activeDay,
-      community: activeCommunity,
-      query: activeQuery,
-    });
-  }, [isDemoMode, activeSlug, activeDay, activeCommunity, activeQuery]);
-
-  const topicDetail: OpenTopicResponseDto | null = hasLiveTopics
-    ? (detailQuery.data ?? null)
-    : demoDetail;
-
-  const visibleEvidence = useMemo(() => {
-    if (!topicDetail) return [];
-    if (!cursor) return topicDetail.evidence;
-    return extraEvidence.length > 0 ? extraEvidence : topicDetail.evidence;
-  }, [topicDetail, cursor, extraEvidence]);
-
-  // Universal batch translation for Open Topics evidence posts
-  const evidenceIds = useMemo(() => visibleEvidence.map((item) => item.id), [visibleEvidence]);
+  const { error } = detailQuery;
+  const accessDenied = error instanceof ApiError && (error.isAuthError || error.isForbidden);
+  const loadError = detailQuery.isFetchNextPageError && !accessDenied ? null : error;
+  const topicDetail = demo
+    ? filterDemoOpenTopic(demo, { day: activeDay, community: activeCommunity, query: activeQuery })
+    : loadError ? undefined : detailQuery.data;
+  const visibleEvidence = topicDetail?.evidence ?? [];
   const evidenceTranslations = useContentTranslations({
-    ids: evidenceIds,
+    ids: visibleEvidence.map((post) => post.id),
     variant: "card",
-    enabled: !isDemoMode && preferChinese && evidenceIds.length > 0,
+    enabled: !demo && preferChinese && visibleEvidence.length > 0,
   });
 
   const updateFilterParams = (patch: Record<string, string | null>) => {
@@ -171,8 +117,8 @@ export default function OpenTopicsPage() {
     setSearchParams(next, { replace: false });
   };
 
-  const handleSelectTopic = (slug: string) => {
-    void navigate(`/topics/${encodeURIComponent(slug)}`);
+  const handleSelectTopic = (slug: string, showDemo = Boolean(demo)) => {
+    void navigate(`/topics/${encodeURIComponent(slug)}${showDemo ? "?demo=1" : ""}`);
   };
 
   const handleSearchSubmit = (e: FormEvent) => {
@@ -190,7 +136,7 @@ export default function OpenTopicsPage() {
 
   const handleClearFilters = () => {
     setSearchDraft("");
-    setSearchParams({}, { replace: false });
+    setSearchParams(demo ? { demo: "1" } : {});
   };
 
   const handleCopyShareLink = async () => {
@@ -219,8 +165,8 @@ export default function OpenTopicsPage() {
         labelParts.join(" · ").slice(0, 120),
         {
           slug: topicDetail.topic.slug,
-          from: dayRange.from ?? topicDetail.topic.window.from,
-          to: dayRange.to ?? topicDetail.topic.window.to,
+          from: topicDetail.topic.window.from,
+          to: topicDetail.topic.window.to,
           community: activeCommunity ?? undefined,
           query: activeQuery || undefined,
         },
@@ -250,7 +196,37 @@ export default function OpenTopicsPage() {
 
   const hasActiveFilters = Boolean(activeCommunity || activeDay || activeQuery);
   const showCommunities = communityRows.length > 0;
-  if (routeSlug && listQuery.isSuccess && !topicSummaries.some(t => t.slug === routeSlug)) return <div className="p-8"><h1>话题未公开或已下架</h1><Link className="underline" to="/topics">返回公开话题</Link></div>;
+
+  if (loadError) {
+    const unavailable = loadError instanceof ApiError && loadError.status === 404;
+    return (
+      <div className="p-8">
+        <StateNotice
+          kind={unavailable ? "empty" : "error"}
+          title={unavailable ? "话题未公开或已下架" : "公开话题加载失败"}
+          description={unavailable ? "可以到社区广场查看其他话题。" : loadError.message}
+          action={
+            <>
+              <Link className="underline" to="/topics">返回社区广场</Link>
+              <Button size="sm" variant="secondary" onClick={() => void navigate("/explore")}>
+                去探索
+              </Button>
+              {!listQuery.isLoading && !liveTopics.length ? (
+                <Button size="sm" variant="secondary" onClick={() => handleSelectTopic(DEMO_OPEN_TOPIC_LIST.topics[0]!.slug, true)}>
+                  查看示例话题
+                </Button>
+              ) : null}
+              {!unavailable ? (
+                <Button size="sm" variant="primary" onClick={() => void detailQuery.refetch()}>
+                  重新加载
+                </Button>
+              ) : null}
+            </>
+          }
+        />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -314,12 +290,12 @@ export default function OpenTopicsPage() {
               <Compass className="size-3" />
               公开可读
             </span>
-            {isDemoMode ? (
+            {demo ? (
               <>
                 <Badge variant="accent">示例话题</Badge>
                 <button
                   type="button"
-                  onClick={() => setSampleTopicsMode(false)}
+                  onClick={() => updateFilterParams({ demo: null })}
                   className="cursor-pointer text-[12px] font-medium text-[var(--color-accent)] underline"
                 >
                   退出示例
@@ -335,39 +311,11 @@ export default function OpenTopicsPage() {
           </div>
         </header>
 
-        {/* Honest empty state when no public topics are published yet */}
-        {!listQuery.isLoading && !hasLiveTopics && !sampleTopicsMode ? (
-          <StateNotice
-            kind={listQuery.isError ? "error" : "empty"}
-            title={listQuery.isError ? "公开话题加载失败" : "还没有公开话题"}
-            description={
-              listQuery.isError
-                ? (listQuery.error instanceof Error ? listQuery.error.message : "请稍后重试。")
-                : "可以先看一个示例，或到「探索」搜索你关心的话题。"
-            }
-            action={
-              <div className="flex flex-wrap items-center gap-2">
-                <Button size="sm" variant="primary" onClick={() => void navigate("/explore")}>
-                  去探索
-                </Button>
-                <Button size="sm" variant="secondary" onClick={() => setSampleTopicsMode(true)}>
-                  查看示例话题
-                </Button>
-                {listQuery.isError ? (
-                  <Button size="sm" variant="ghost" onClick={() => void listQuery.refetch()}>
-                    重试
-                  </Button>
-                ) : null}
-              </div>
-            }
-          />
-        ) : null}
-
         {/* Topic Switcher Pills */}
         {topicSummaries.length > 1 ? (
           <nav aria-label="切换公开话题" className="flex flex-wrap items-center gap-2">
             {topicSummaries.map((item) => {
-              const active = item.slug === activeSlug;
+              const active = item.slug === routeSlug;
               return (
                 <button
                   key={item.slug}
@@ -396,27 +344,12 @@ export default function OpenTopicsPage() {
           </nav>
         ) : null}
 
-        {listQuery.isLoading || (hasLiveTopics && detailQuery.isLoading) ? (
+        {detailQuery.isLoading ? (
           <div className="space-y-4 rounded-[var(--radius-sheet)] bg-[var(--color-paper)] p-6 shadow-[var(--shadow-sheet)] ring-1 ring-[var(--color-border)]">
             <SkeletonBlock className="h-6 w-48" />
             <SkeletonBlock className="h-[240px] w-full" />
             <SkeletonBlock className="h-24 w-full" />
           </div>
-        ) : hasLiveTopics && detailQuery.isError ? (
-          <StateNotice
-            kind="error"
-            title="公开话题加载失败"
-            description={
-              detailQuery.error instanceof Error
-                ? detailQuery.error.message
-                : "请稍后重试或切换其他话题。"
-            }
-            action={
-              <Button size="sm" variant="primary" onClick={() => void detailQuery.refetch()}>
-                重新加载
-              </Button>
-            }
-          />
         ) : topicDetail ? (
           <section
             aria-label="话题趋势与原帖"
@@ -602,6 +535,15 @@ export default function OpenTopicsPage() {
                   const fallbackTitle = post.title ?? post.excerpt?.slice(0, 84) ?? "无标题帖子";
                   const displayTitle = showZh && tr?.title ? tr.title : fallbackTitle;
                   const displaySummary = (showZh && tr?.summary) || post.excerpt || null;
+                  const openPost = () => setReaderSeed({
+                    id: post.id,
+                    platform: post.platform,
+                    title: fallbackTitle,
+                    snippet: displaySummary,
+                    url: post.url,
+                    publishedAt: post.eventAt,
+                    community: post.community,
+                  });
 
                   return (
                     <article
@@ -610,17 +552,7 @@ export default function OpenTopicsPage() {
                     >
                       <button
                         type="button"
-                        onClick={() =>
-                          setReaderSeed({
-                            id: post.id,
-                            platform: post.platform,
-                            title: fallbackTitle,
-                            snippet: displaySummary,
-                            url: post.url,
-                            publishedAt: post.eventAt,
-                            community: post.community,
-                          })
-                        }
+                        onClick={openPost}
                         className="group min-w-0 flex-1 cursor-pointer space-y-1.5 text-left"
                       >
                         <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--color-ink-muted)]">
@@ -658,17 +590,7 @@ export default function OpenTopicsPage() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() =>
-                            setReaderSeed({
-                              id: post.id,
-                              platform: post.platform,
-                              title: fallbackTitle,
-                              snippet: displaySummary,
-                              url: post.url,
-                              publishedAt: post.eventAt,
-                              community: post.community,
-                            })
-                          }
+                          onClick={openPost}
                           icon={<BookOpen className="size-3.5" />}
                         >
                           站内读
@@ -691,15 +613,15 @@ export default function OpenTopicsPage() {
               </div>
             )}
 
-            {hasLiveTopics && topicDetail.nextCursor ? (
+            {detailQuery.hasNextPage ? (
               <div className="border-t border-[var(--color-border-subtle)] px-6 py-4 text-center">
                 <Button
                   size="sm"
                   variant="secondary"
                   disabled={detailQuery.isFetching}
-                  onClick={() => setCursor(topicDetail.nextCursor)}
+                  onClick={() => void detailQuery.fetchNextPage()}
                 >
-                  {detailQuery.isFetching ? "正在加载更多帖子…" : "加载更多帖子"}
+                  {detailQuery.isFetchingNextPage ? "正在加载更多帖子…" : detailQuery.isFetchNextPageError ? "加载失败，重试" : "加载更多帖子"}
                 </Button>
               </div>
             ) : null}
@@ -707,7 +629,10 @@ export default function OpenTopicsPage() {
         ) : null}
       </div>
 
-      <PostReaderDrawer seed={readerSeed} onClose={() => setReaderSeed(null)} />
+      <PostReaderDrawer
+        seed={readerSeed && visibleEvidence.some(post => post.id === readerSeed.id) ? readerSeed : null}
+        onClose={() => setReaderSeed(null)}
+      />
     </div>
   );
 }

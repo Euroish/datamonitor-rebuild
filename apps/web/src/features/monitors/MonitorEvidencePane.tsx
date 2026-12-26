@@ -2,7 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { apiRequest } from "@/api/client";
 import type { IntelMonitorDto } from "@/api/contracts";
 import { useAuthSession } from "@/app/AuthSessionProvider";
-import { withinDay, type Range } from "@/features/reading/community";
+import type { Range } from "@contracts/community";
+import { withinDay } from "../community";
 import {
   EvidenceRail,
   type AnalyticsEvidenceRef,

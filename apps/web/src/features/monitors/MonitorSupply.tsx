@@ -10,7 +10,8 @@ import { useAuthSession } from "@/app/AuthSessionProvider";
 import { SlidingPillTabs } from "@/ui/MotionPrimitives";
 import { CoverageGanttStrip, type CoverageGanttRow } from "@/viz/charts/CoverageGanttStrip";
 import { buildCalendarDays } from "@/viz/models/chartModels";
-import { supplyLabel, type Stored } from "../reading/community";
+import type { Stored } from "@contracts/community";
+import { supplyLabel } from "../community";
 import { monitorBlocker } from "./parseMonitorPrompt";
 import { coverageGroups, sourceHistory } from "./supply";
 

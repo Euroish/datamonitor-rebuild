@@ -1,5 +1,16 @@
 import { describe, it, expect } from "vitest";
 import { completeTail, reportRows } from "./reportModel";
+import { isReportRunning, reportQueryOptions } from "./reportQuery";
+
+it("报告缓存按任务和账号代次隔离，仅在排队和运行时轮询", () => {
+  expect(reportQueryOptions(null, 1).enabled).toBe(false);
+  const { queryKey } = reportQueryOptions("one", 1);
+  expect(reportQueryOptions("two", 1).queryKey).not.toEqual(queryKey);
+  expect(reportQueryOptions("one", 2).queryKey).not.toEqual(queryKey);
+  expect(["queued", "running", "failed", "cancelled", "partial", "succeeded"].filter(isReportRunning))
+    .toEqual(["queued", "running"]);
+});
+
 describe("报告口径", () => {
   it("保留同句共现单位与稳定证据键", () => {
     const { rows } = reportRows({

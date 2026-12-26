@@ -1,29 +1,55 @@
 import { collectionBatchLimit, kaixCollectionBudget, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE, KAIX_MAX_POSTS } from "@contracts/collection-budget";
-import type { CollectionSource, CollectionReceipt, CollectionQuote } from "@contracts/collection";
+import type { CollectionSource, CollectionReceipt, CollectionQuote, PersonalQuotaSummary } from "@contracts/collection";
 import type {
   ResearchPlanPreviewRequest as Plan,
   ResearchPlanPreviewResponse as Preview,
 } from "@/api/contracts";
-
-export type Allowance = {
-  bypassPlanLimits: boolean;
-  effectivePolicy: {
-    maxLookbackDays: number | null;
-    maxBatchLimit: number;
-    maxCommentsPerPost: number;
-    dailyResources: number | null;
-    dailyRequests: number | null;
-  };
-  resetsAtUtc: string;
-  myUsage: { resourcesReserved: number; requestsReserved: number };
-};
 
 export type PlanWindow = { from: string; to: string; comments: boolean; target: "community" | "search" };
 
 type PlanSource = Pick<CollectionSource, "id" | "platform" | "target" | "primaryProvider" | "fetchPolicy">;
 type Site = "reddit" | "x" | "web";
 
-export function planLimits(allowance: Allowance, source: PlanSource | undefined, site: Site, type: string) {
+type BackfillPlatformChoice = "reddit" | "x";
+interface ParsedBackfillTarget {
+  platform: BackfillPlatformChoice;
+  targetType: "community" | "account" | "search";
+  targetValue: string;
+}
+
+export function parseBackfillTarget(
+  rawInput: string,
+  fallbackPlatform: BackfillPlatformChoice = "reddit",
+): ParsedBackfillTarget | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  const subMatch = trimmed.match(/^r\/([a-zA-Z0-9_]{2,40})$/i);
+  if (subMatch?.[1]) {
+    return {
+      platform: "reddit",
+      targetType: "community",
+      targetValue: subMatch[1],
+    };
+  }
+
+  const handleMatch = trimmed.match(/^@([a-zA-Z0-9_.-]{1,64})$/);
+  if (handleMatch?.[1]) {
+    return {
+      platform: "x",
+      targetType: "account",
+      targetValue: handleMatch[1],
+    };
+  }
+
+  return {
+    platform: fallbackPlatform,
+    targetType: "search",
+    targetValue: trimmed.slice(0, 512),
+  };
+}
+
+export function planLimits(allowance: PersonalQuotaSummary, source: PlanSource | undefined, site: Site, type: string) {
   const targetType = source?.target.type ?? type;
   const social = source?.platform ?? site;
   const canFilter =
@@ -113,7 +139,13 @@ export function fitSample(target: string, remaining: number, posts: number, thre
   return { posts: limit, threads: sample, resources: cost(limit, sample) };
 }
 
+export function needsReconciliation(plan: Pick<Preview, "blockersByStage" | "restrictions">) {
+  return plan.restrictions.includes("charge_unresolved") ||
+    !!plan.blockersByStage?.some(blocker => blocker.nextAction === "reconcile");
+}
+
 export function collectionMessage(value: string) {
+  if (value.includes("API key is not configured")) return "渠道凭据尚未配置，请联系管理员。";
   if (value.includes("account spend budget is exhausted"))
     return "本批报价超过渠道可用余额（含待结预留）。可调整本批规模，或由管理员核对账单。";
   if (value.includes("System channel budget")) return "渠道预算已停用或为零，请管理员检查渠道配置。";

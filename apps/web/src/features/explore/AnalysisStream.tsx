@@ -8,6 +8,7 @@ import { useAuthSession } from "@/app/AuthSessionProvider";
 import type { AnalyticsEvidenceRef, EvidenceRailItem } from "@/ui/EvidenceRail";
 import { CossTabs } from "@/ui/Tabs";
 import { moduleInfo, states, type ModuleId, type Run } from "./reportModel";
+import { isReportRunning, reportQueryOptions } from "./reportQuery";
 
 const Results = lazy(() =>
   import("./ReportResults").then((m) => ({ default: m.ReportResults })),
@@ -154,21 +155,13 @@ function AnalysisInner({
     }
   }, [autoJob, autoRun, isAuthenticated, id, idemKey, mutate, preset, comparisonGroups]);
 
-  const query = useQuery({
-    queryKey: ["report-status", id, authGeneration],
-    enabled: Boolean(id),
-    retry: false,
-    queryFn: async ({ signal }) =>
-      (await apiRequest<Run>(`/analytics/runs/${id}`, { authGeneration, signal })).data,
-    refetchInterval: (q) =>
-      ["queued", "running"].includes(q.state.data?.status ?? "") ? 2200 : false,
-  });
+  const query = useQuery(reportQueryOptions(id, authGeneration));
 
   const run = query.data;
   const done = run?.modules.filter((m) => m.status === "succeeded" && m.resultId) ?? [];
   const totalMods = run?.modules.length ?? 4;
   const running =
-    isPending || (Boolean(id) && query.isPending) || run?.status === "queued" || run?.status === "running";
+    isPending || (Boolean(id) && query.isPending) || isReportRunning(run?.status);
   const failed = run?.status === "failed" || run?.status === "cancelled";
 
   const chartDone = done.filter((m) => m.moduleId !== "evidence");

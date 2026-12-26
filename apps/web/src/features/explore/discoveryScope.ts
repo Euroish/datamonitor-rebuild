@@ -1,5 +1,5 @@
 import type { ResearchPlanPreviewRequest } from "@/api/contracts";
-import { communityName, DAY, withinDay } from "../reading/community";
+import { communityName, DAY, withinDay } from "../community";
 
 export const platforms = { reddit: "Reddit", web: "网页", x: "X", bluesky: "Bluesky" };
 export const kinds = { post: "帖子", comment: "评论", article: "文章" };

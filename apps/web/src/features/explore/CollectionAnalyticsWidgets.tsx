@@ -1,4 +1,4 @@
-import type { CollectionSource, SourceCoverage } from "@contracts/collection";
+import type { CollectionSource, PersonalQuotaSummary, SourceCoverage } from "@contracts/collection";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ShieldCheck } from "lucide-react";
 import { useState } from "react";
@@ -11,20 +11,7 @@ import { CoverageGanttStrip, type CoverageGanttRow } from "@/viz/charts/Coverage
 import { buildCalendarDays } from "@/viz/models/chartModels";
 import type { Job } from "./collectionModel";
 
-interface QuotaSummaryShape {
-  bypassPlanLimits: boolean;
-  effectivePolicy: {
-    maxLookbackDays: number | null;
-    maxBatchLimit: number;
-    maxCommentsPerPost: number;
-    dailyResources: number | null;
-    dailyRequests: number | null;
-  };
-  resetsAtUtc: string;
-  myUsage: { resourcesReserved: number; requestsReserved: number };
-}
-
-export function CollectionQuotaStrip({ allowance }: { allowance: QuotaSummaryShape }) {
+export function CollectionQuotaStrip({ allowance }: { allowance: PersonalQuotaSummary }) {
   const p = allowance.effectivePolicy;
   const u = allowance.myUsage;
   return (

@@ -24,13 +24,6 @@ function WorkspaceRouteFallback() {
   );
 }
 
-/**
- * 4-mode top-level workspace router:
- * - `/` Editorial Reading stream & full discussion reader
- * - `/explore` Curiosity-driven Exploration & Demand/Pain-Point Studio (R6.1)
- * - `/topics` & `/topics/:slug` Zero-login R Open Topics exploration
- * - `/monitors` Continuous Monitors, Trend Analytics & Mention Matrix
- */
 export const router = createBrowserRouter([
   ...["docs", "docs/:slug", "account", "account/confirm", "account/reset", "account/verify"].map(path => ({ path, lazy: () => import("@/features/publication/PublicationRoute") })),
   {

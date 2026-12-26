@@ -14,8 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
-import { parseBackfillTarget } from "@/features/monitors/parseMonitorPrompt";
-import type { CollectionSource, SourceCoverage } from "@contracts/collection";
+import type { CollectionSource, PersonalQuotaSummary as Allowance, SourceCoverage } from "@contracts/collection";
 import { KAIX_COMMENT_BATCH_SIZE, KAIX_COMMENT_POST_CAP, KAIX_LARGE_SAMPLE } from "@contracts/collection-budget";
 import { apiRequest, ApiError } from "@/api/client";
 import { pricePlan, startExploration, canExplore, QuoteChanged, QuoteActions } from "./CollectionQuote";
@@ -45,12 +44,13 @@ import {
   batchExploreLink,
   batchTitle,
   collectionMessage as message,
+  needsReconciliation,
   canStartFree,
   fitSample,
+  parseBackfillTarget,
   planFromForm,
   planLimits,
   type PlanWindow,
-  type Allowance,
   windowYield,
   analysisWindows,
   dateLabel,
@@ -214,7 +214,7 @@ function QuoteSummary({ plan, showSource }: { plan: Awaited<ReturnType<typeof pr
       {result.matchedSource && showSource && (
         <h3>{result.matchedSource.label}</h3>
       )}
-      {result.blockers.some(b => b.includes("unresolved paid request")) &&
+      {needsReconciliation(result) &&
         <Link className="cl-link" to={path("jobs")}>查看待对账任务 →</Link>}
       {result.coverage.timeWindowFilterMode === "post_filter" &&
       available ? (

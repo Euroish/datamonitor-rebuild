@@ -7,7 +7,7 @@
 | 公开首页与指南 | `editorial/atlas.ts`、`src/public.tsx`、[PublicSite](src/features/publication/PublicSite.tsx)、[ProductHome](src/features/publication/ProductHome.tsx) |
 | 文档与账户 | [PublicationRoute](src/features/publication/PublicationRoute.tsx)、[Operations](src/features/publication/Operations.tsx) |
 | `/read` 行情发现、`/feed` 信息流 | [ReadingPage](src/features/reading/ReadingPage.tsx) 组织路由切换，[MarketDiscoverWorkspace](src/features/reading/MarketDiscoverWorkspace.tsx) 与 [MarketScreenerTable](src/features/reading/MarketScreenerTable.tsx) 提供全市场社区行情筛查，`FeedListPane` 与 `ReaderPane` 承载信息流沉浸阅读 |
-| 故事、话题、社区、作者 | [ReadingLibrary](src/features/reading/ReadingLibrary.tsx)、单标的多图终端 [CommunityView](src/features/reading/CommunityView.tsx) 与 [CommunityAnalyticsGrid](src/features/reading/CommunityAnalyticsGrid.tsx)；公开专题走 [OpenTopicsPage](src/features/topics/OpenTopicsPage.tsx) |
+| 话题、社区、作者与旧链接 | `/topics` 进入[广场](src/features/reading/Plaza.tsx)，社区和作者由 [ReadingLibrary](src/features/reading/ReadingLibrary.tsx) 分派。社区详情见 [CommunityView](src/features/reading/CommunityView.tsx) 与 [CommunityAnalyticsGrid](src/features/reading/CommunityAnalyticsGrid.tsx)。`/topics/:slug` 由 [OpenTopicsPage](src/features/topics/OpenTopicsPage.tsx) 独立读取，`/topics/published` 跳转至 `/read`，`/stories` 跳转至 `/feed?mode=trending` |
 | `/explore` | 统一研究工作台 [DiscoveryWorkspace](src/features/explore/DiscoveryWorkspace.tsx) 联立一阶库存时序与二阶多图流 [AnalysisStream](src/features/explore/AnalysisStream.tsx)，非阻塞联网核价见 [LiveExplore](src/features/explore/LiveExplore.tsx)，参数编排见 [ReportComposer](src/features/explore/ReportComposer.tsx)；独立入口 `/collect` 进入 [CollectionPage](src/features/explore/CollectionPage.tsx) |
 | `/explore/runs/:id` | [ReportPage](src/features/explore/ReportPage.tsx) 与 [ReportRunWorkspace](src/features/explore/ReportRunWorkspace.tsx) 恢复任务与导出，[ReportResults](src/features/explore/ReportResults.tsx) 驱动证据核对，[reportModel](src/features/explore/reportModel.ts) 解释指标，[ReportPlot](src/features/explore/ReportPlot.tsx) 渲染多维图表 |
 | `/monitors` | 自选观察列表与未读异动终端 [MonitorsPage](src/features/monitors/MonitorsPage.tsx)、[MonitorWatchlistOverview](src/features/monitors/MonitorWatchlistOverview.tsx)、[MonitorDetailCanvas](src/features/monitors/MonitorDetailCanvas.tsx)、[Tracking](src/features/monitors/Tracking.tsx) 与 `MonitorWizardDrawer` |
@@ -19,7 +19,7 @@
 ## 平台改造切入点
 
 - 社区详情：[CommunityView](src/features/reading/CommunityView.tsx) 按权限读取公开快照或授权报告。[CommunityUpdate](src/features/reading/CommunityUpdate.tsx) 预览报价。用户确认后，页面提交付费任务并查询回执。关注操作单独处理。
-- 数据展示：`community.ts` 处理输入归一、UTC 日裁剪和共同有帖日标签对标。`Originals` 按系列、实际范围、可见性与标签下钻。
+- 数据展示：[社区工具](src/features/community.ts) 负责名称归一和 UTC 日裁剪，[社区报告](src/features/reading/community.ts) 负责共同有帖日标签对标。`Originals` 按系列、实际范围、可见性与标签下钻。
 - 社区广场：[Plaza](src/features/reading/Plaza.tsx) 展示社区入口。`ReadingLibrary` 处理社区名、链接和搜索。区分社区目录、已发布专题和历史提及。
 - 讨论树：从 `ReadingPage` 的 `threadQuery` 到 `ReaderPane` 的评论切片。优先消费 `capped` 和 `contextMissing`。接入按分支分页后再替换整页展开。
 - X 教程：从原帖详情、回复和引用关系构造作者串。原帖阅读与教程步骤共享定位器。专题使用 `ReportResults` 的证据路径。
