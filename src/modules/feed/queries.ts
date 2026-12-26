@@ -164,6 +164,27 @@ function mapCandidateRow(row: import("pg").QueryResultRow): FeedCandidateRow {
   };
 }
 
+// The feed always uses public visibility. Intersect narrow time and source
+// indexes before reading bodies or probing privacy for each discovery.
+function feedDiscoveries(window: string, lanes: string) {
+  return `recent AS MATERIALIZED (
+    SELECT c.id FROM content c
+    WHERE c.availability='available' AND c.kind IN ('post','article') AND ${window}
+  ), eligible AS MATERIALIZED (
+    SELECT d.content_id,d.collection_source_id FROM recent r
+    JOIN content_discovery d ON d.content_id=r.id
+    JOIN collection_source cs ON cs.id=d.collection_source_id
+    WHERE cs.state='active' AND cs.feed_lane = ANY(${lanes})
+      AND ($1::uuid[] IS NULL OR cs.id = ANY($1))
+  )`;
+}
+
+// Keep both the private-batch veto and the cross-source embargo correlated
+// to the selected IDs. Pulling the embargo up scans every discovery again.
+function feedVisibility(visibility: BatchMembership | undefined, values: unknown[]) {
+  return visibility ? ` AND (SELECT ${visibility.contains(v => `$${values.push(v)}`, "d.content_id")})` : "";
+}
+
 export async function queryFeedCandidates(
   pool: Pool | PoolClient,
   actor: Actor,
@@ -189,7 +210,7 @@ export async function queryFeedCandidates(
     visibility?: BatchMembership;
   },
 ): Promise<FeedCandidateRow[]> {
-  const lanes = input.includeNews ? ["discussion", "release", "news", "monitor_only"] : ["discussion", "release", "monitor_only"];
+  const lanes = input.includeNews ? ["discussion", "release", "news"] : ["discussion", "release"];
   const excludeIds = input.excludeContentIds ?? [];
   const mutedSources = input.mutedSourceIds ?? [];
   const mutedAuthors = input.mutedAuthors ?? [];
@@ -215,9 +236,7 @@ export async function queryFeedCandidates(
     input.contentIds ?? null,
     input.readerPolicy ?? null,
   ];
-  const visSql = input.visibility
-    ? ` AND ${input.visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
-    : "";
+  const visSql = feedVisibility(input.visibility, values);
   const followingSql = input.followingUserId
     ? ` AND (EXISTS (SELECT 1 FROM user_source_subscription sub WHERE sub.user_id = $${values.push(input.followingUserId)} AND sub.collection_source_id = cs.id)
         OR EXISTS (SELECT 1 FROM feed_user_preference pref WHERE pref.user_id = $${values.length} AND cs.source_group = ANY(pref.followed_topics)))`
@@ -232,8 +251,12 @@ export async function queryFeedCandidates(
       ? " AND s.code = ANY(ARRAY['reddit','x','bluesky']::text[])"
       : "";
 
+  const window = `COALESCE(c.created_at_source, c.first_seen_at) >= $12::timestamptz - (GREATEST($3::integer,${input.editorial && !input.contentIds ? 336 : 0}) * interval '1 hour')
+    AND COALESCE(c.created_at_source, c.first_seen_at) < $12::timestamptz
+    AND c.first_seen_at <= $12::timestamptz
+    AND ($14::uuid[] IS NULL OR c.id=ANY($14))`;
   const { rows } = await pool.query(
-    `WITH visible AS MATERIALIZED (
+    `WITH ${feedDiscoveries(window, "$2::text[]")}, visible AS MATERIALIZED (
        SELECT DISTINCT ON (c.id)
          c.id,c.source_id platform_id,c.created_at_source,c.first_seen_at,c.engagement_score,c.velocity_score,
          cs.id collection_source_id,cs.label source_label,cs.tier source_tier,cs.source_group,cs.feed_lane,cs.reader_policy,
@@ -243,18 +266,9 @@ export async function queryFeedCandidates(
            ELSE c.id::text END release_group
        FROM content c
        JOIN source s ON s.id = c.source_id
-       JOIN content_discovery d ON d.content_id = c.id
+       JOIN eligible d ON d.content_id = c.id
        JOIN collection_source cs ON cs.id = d.collection_source_id
-       WHERE c.availability = 'available'
-         AND c.kind IN ('post', 'article')
-         AND COALESCE(c.created_at_source, c.first_seen_at) >= $12::timestamptz - (GREATEST($3::integer,${input.editorial && !input.contentIds ? 336 : 0}) * interval '1 hour')
-         AND COALESCE(c.created_at_source, c.first_seen_at) < $12::timestamptz
-         AND c.first_seen_at <= $12::timestamptz
-         AND ($14::uuid[] IS NULL OR c.id=ANY($14))
-         AND ($15::text IS NULL OR cs.reader_policy=$15 ${input.editorial ? "OR cs.reader_policy='media'" : ''})
-         AND cs.state = 'active'
-         AND cs.feed_lane = ANY($2::text[])
-         AND ($1::uuid[] IS NULL OR cs.id = ANY($1))
+       WHERE ($15::text IS NULL OR cs.reader_policy=$15 ${input.editorial ? "OR cs.reader_policy='media'" : ''})
          AND NOT (c.id = ANY($4::uuid[]))
          AND NOT (cs.id = ANY($5::uuid[]))
          AND ($6::text[] = '{}' OR c.author_handle IS NULL OR NOT (c.author_handle = ANY($6::text[])))
@@ -371,9 +385,9 @@ export async function loadPlatformEngagementBaselines(
   visibility?: BatchMembership,
 ): Promise<Map<ContentPlatform, PlatformEngagementBaseline>> {
   const values: unknown[] = [actor.allowedSourceIds];
-  const visSql = visibility
-    ? ` AND ${visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
-    : "";
+  const visSql = feedVisibility(visibility, values);
+  const recent = feedDiscoveries("COALESCE(c.created_at_source, c.first_seen_at) >= NOW() - interval '7 days'",
+    "ARRAY['discussion','release','news']::text[]");
   const runQuery = async () => {
     const { rows } = await pool.query<{
       platform: ContentPlatform;
@@ -382,27 +396,8 @@ export async function loadPlatformEngagementBaselines(
       p90: number;
       max: number;
     }>(
-      `WITH eligible_sources AS MATERIALIZED (
-         SELECT cs.id
-         FROM collection_source cs
-         WHERE cs.state = 'active'
-           AND cs.feed_lane IN ('discussion', 'release', 'news', 'monitor_only')
-           AND ($1::uuid[] IS NULL OR cs.id = ANY($1::uuid[]))
-       ),
-       recent AS MATERIALIZED (
-         SELECT c.id, c.source_id, c.engagement_score
-         FROM content c
-         WHERE c.availability = 'available'
-           AND c.kind IN ('post', 'article')
-           AND COALESCE(c.created_at_source, c.first_seen_at) >= NOW() - interval '7 days'
-       ),
-       visible_recent AS (
-         SELECT DISTINCT ON (c.id) c.id, c.source_id, c.engagement_score
-         FROM recent c
-         JOIN content_discovery d ON d.content_id = c.id
-         JOIN eligible_sources es ON es.id = d.collection_source_id
-         WHERE TRUE${visSql}
-         ORDER BY c.id
+      `WITH ${recent}, visible_recent AS (
+         SELECT DISTINCT d.content_id FROM eligible d WHERE TRUE${visSql}
        )
        SELECT
          s.code AS platform,
@@ -410,7 +405,8 @@ export async function loadPlatformEngagementBaselines(
          COALESCE(PERCENTILE_CONT(0.75) WITHIN GROUP (ORDER BY c.engagement_score), 0)::float8 AS p75,
          COALESCE(PERCENTILE_CONT(0.90) WITHIN GROUP (ORDER BY c.engagement_score), 0)::float8 AS p90,
          COALESCE(MAX(c.engagement_score), 1)::float8 AS max
-       FROM visible_recent c
+       FROM visible_recent v
+       JOIN content c ON c.id=v.content_id
        JOIN source s ON s.id = c.source_id
        GROUP BY s.code`,
       values,
@@ -434,9 +430,7 @@ export async function loadTopCommentsForPosts(
   if (!posts.length) return result;
   const payload = posts.map((p) => JSON.stringify(p));
   const values: unknown[] = [payload, maxPerPost, actor.allowedSourceIds];
-  const visSql = visibility
-    ? ` AND ${visibility.contains((v) => `$${values.push(v)}`, "d.content_id")}`
-    : "";
+  const visSql = feedVisibility(visibility, values);
   const { rows } = await pool.query<{
     post_id: string;
     author: string | null;

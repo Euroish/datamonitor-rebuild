@@ -168,6 +168,21 @@ test("feed baselines, comment previews and warm stories honor source scope and m
   const afterInsights = await readInsights();
   assert.equal(afterInsights.sample.analyzedCount, 1);
   assert.ok(!afterInsights.composition.bySource.some((source: { label: string }) => source.label === "scope-0"));
+  const feed = async () => {
+    const response = await app.inject({ url: "/v1/feed/stream?includeNews=true" });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json().items.map((item: { headline: string }) => item.headline);
+  };
+  assert.deepEqual(await feed(), [titles[1]], "private batches and monitor-only posts are hidden");
+  await transaction(db.pool, async client => {
+    const { rows: [source] } = await client.query("SELECT platform_id FROM collection_source WHERE id=$1", [sources[2]]);
+    const duplicate = batchItem(sources[2], { externalId: "t3_scope1", title: titles[1], text: titles[1],
+      url: "https://www.reddit.com/r/scope/comments/scope1/", publishedAt, fetchedAt: now });
+    duplicate.observation = { ...duplicate.observation, fetchedAt: now, sourceObservedAt: now };
+    await commitContentBatch(client, { id: sources[2], platformId: source.platform_id, platform: "reddit",
+      provider: "kaix", contentKinds: ["post", "comment"] }, prepareContentBatch([duplicate]), now);
+  });
+  assert.deepEqual(await feed(), [], "a monitor discovery vetoes the same item on a public source");
   await db.pool.query("UPDATE collection_source SET feed_lane='monitor_only' WHERE id=$1", [sources[1]]);
   const afterLaneChange = await app.inject({ url: "/v1/content/stories" });
   assert.equal(afterLaneChange.statusCode, 200, afterLaneChange.body);
