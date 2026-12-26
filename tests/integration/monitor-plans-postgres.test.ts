@@ -109,6 +109,83 @@ test("monitor plan preview and creation use the same normalized sources without 
   assert.equal(collect.json().estimatedMaxItems, estimate.json().estimatedMaxItems);
   assert.equal((await db.pool.query("SELECT resources_reserved FROM intel_monitor_usage WHERE monitor_id=$1", [monitorId])).rows[0].resources_reserved, estimate.json().estimatedMaxItems);
 
+  await t.test("manual runs reserve the exact window and sort demand once across shared providers", async () => {
+    const create = async (sort: string) => {
+      const response = await app.inject({ method: "POST", url: "/v1/intelligence/monitors", headers,
+        payload: { kind: "community_bundle", name: `Window ${sort}`,
+          config: { platforms: ["reddit"], subreddits: [`window${sort}`], sort } } });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json().monitor.id as string;
+    };
+    const id = await create("new");
+    const run = (lookbackHours: number, key?: string) => app.inject({
+      method: "POST", url: `/v1/intelligence/monitors/${id}/${key ? "collect" : "estimate"}`,
+      headers: key ? { ...headers, "idempotency-key": key } : headers,
+      payload: { lookbackHours, limitPerSource: 50 },
+    });
+    const usage = async () => (await db.pool.query(`SELECT m.requests, m.resources_reserved AS monitor,
+        u.requests_reserved AS personal_requests, u.resources_reserved AS personal
+      FROM intel_monitor_usage m JOIN intel_monitor i ON i.id=m.monitor_id
+      JOIN user_provider_usage u ON u.user_id=i.owner_user_id AND u.day=m.day AND u.provider='kaix'
+      WHERE m.monitor_id=$1`, [id])).rows[0];
+    const week = await run(168);
+    assert.equal(week.statusCode, 200, week.body);
+    assert.deepEqual([week.json().estimatedRequests, week.json().estimatedMaxItems, week.json().estimatedSystemResources], [1, 50, 51]);
+    const first = await run(168, randomUUID());
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(first.json().estimatedMaxItems, 50);
+    const firstJob = await db.pool.query(`UPDATE source_collection_job SET status='cancelled', finished_at=now()
+      WHERE id=$1 RETURNING max_pages`, [first.json().jobIds[0]]);
+    assert.equal(firstJob.rows[0].max_pages, 1);
+    const beforeRun = await usage();
+    assert.equal(beforeRun.monitor, 50);
+
+    // A legacy monitor can bind sources with different sorts on the same provider.
+    const hot = await create("hot");
+    await db.pool.query(`INSERT INTO intel_monitor_source(monitor_id,collection_source_id,role,target_label,authorization_scope)
+      SELECT $1,collection_source_id,role,target_label,authorization_scope FROM intel_monitor_source WHERE monitor_id=$2`, [id, hot]);
+    await db.pool.query("UPDATE source_global_budget SET daily_social_item_ceiling=203");
+    await db.pool.query("UPDATE source_billing_account SET daily_limit=3 WHERE account='apify'");
+    const month = await run(720);
+    assert.equal(month.statusCode, 200, month.body);
+    const plan = month.json();
+    assert.deepEqual([plan.estimatedRequests, plan.estimatedMaxItems, plan.estimatedSystemResources], [4, 200, 204]);
+    assert.equal(plan.exceedsSystemCeiling, true);
+    for (const source of plan.sources) {
+      assert.deepEqual([source.requests, source.personalResources, source.systemResources],
+        source.target.sort === "new" ? [3, 150, 153] : [1, 50, 51]);
+      assert.ok(source.blockers.some((reason: string) => reason.includes("account spend budget")),
+        "both sources must be quoted with all four starts");
+    }
+    await db.pool.query("UPDATE source_billing_account SET daily_limit=10000 WHERE account='apify'");
+    const key = randomUUID();
+    const denied = await run(720, key);
+    assert.equal(denied.statusCode, 429, denied.body);
+    assert.deepEqual(await usage(), beforeRun);
+    assert.equal((await db.pool.query("SELECT 1 FROM source_collection_job WHERE request_key LIKE $1", [`${key}:%`])).rowCount, 0);
+
+    await db.pool.query("UPDATE source_global_budget SET daily_social_item_ceiling=204");
+    const accepted = await run(720, key);
+    assert.equal(accepted.statusCode, 200, accepted.body);
+    assert.equal(accepted.json().estimatedMaxItems, plan.estimatedMaxItems);
+    const { rows: jobs } = await db.pool.query(`SELECT cs.target->>'sort' AS sort,j.max_pages,j.from_at,j.to_at
+      FROM source_collection_job j JOIN collection_source cs ON cs.id=j.collection_source_id
+      WHERE j.id=ANY($1::uuid[]) ORDER BY sort`, [accepted.json().jobIds]);
+    assert.deepEqual(jobs.map(job => [job.sort, job.max_pages]), [["hot", 1], ["new", 3]]);
+    assert.equal(jobs[0].to_at.getTime() - jobs[0].from_at.getTime(), 720 * 3_600_000);
+    assert.deepEqual(jobs[0].from_at, jobs[1].from_at);
+    assert.deepEqual(jobs[0].to_at, jobs[1].to_at);
+    const charged = await usage();
+    assert.deepEqual(charged, { requests: 3, monitor: 250, personal_requests: beforeRun.personal_requests + 2, personal: beforeRun.personal + 200 });
+    await db.pool.query("UPDATE source_global_budget SET daily_social_item_ceiling=0");
+    const replay = await run(720, key);
+    assert.equal(replay.statusCode, 200, replay.body);
+    assert.deepEqual(replay.json(), accepted.json());
+    assert.equal((await run(168, key)).statusCode, 409);
+    assert.deepEqual(await usage(), charged);
+    await db.pool.query("UPDATE source_global_budget SET daily_social_item_ceiling=NULL");
+  });
+
   await t.test("editing a legacy configuration preserves its original ordering and source", async () => {
     const legacyConfig = { platforms: ["reddit"], keywords: ["legacy topic", "legacy other"], sort: "top" };
     const old = await app.inject({ method: "POST", url: "/v1/intelligence/monitors", headers,

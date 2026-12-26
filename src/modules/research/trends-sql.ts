@@ -15,6 +15,24 @@ export function resolveTrendStepMs(bucket?: "1h" | "6h" | "1d" | "1w"): number {
   return 86_400_000;
 }
 
+export function annotateTrendAnomalies<T extends { count: number }>(points: readonly T[], sensitivity?: number) {
+  const counts = points.map((point) => point.count).sort((a, b) => a - b);
+  const middle = Math.floor(counts.length / 2);
+  const median = counts[middle] ?? 0;
+  const deviations = counts.map((count) => Math.abs(count - median)).sort((a, b) => a - b);
+  const mad = deviations[middle] ?? 0;
+  const threshold = (sensitivity ?? 3) * Math.max(1, mad);
+
+  return points.map((point) => {
+    const deviation = point.count - median;
+    return {
+      ...point,
+      robustZ: mad ? Number(((0.6745 * deviation) / mad).toFixed(4)) : null,
+      isAnomaly: points.length >= 4 && Math.abs(deviation) > threshold,
+    };
+  });
+}
+
 export async function computeExactTrendsSql(
   db: Pool | PoolClient,
   actor: Actor,
@@ -143,9 +161,7 @@ export async function computeExactTrendsSql(
     });
   }
 
-  const sorted = rawPoints.map((p) => p.count).sort((a, b) => a - b), median = sorted[Math.floor(sorted.length / 2)] ?? 0;
-  const devs = sorted.map((c) => Math.abs(c - median)).sort((a, b) => a - b), mad = devs[Math.floor(devs.length / 2)] ?? 0;
-  const points = rawPoints.map((p) => ({ ...p, robustZ: mad ? Number(((0.6745 * (p.count - median)) / mad).toFixed(4)) : null, isAnomaly: rawPoints.length >= 4 && Math.abs(p.count - median) > (params.anomalySensitivity ?? 3) * Math.max(1, mad) }));
+  const points = annotateTrendAnomalies(rawPoints, params.anomalySensitivity);
 
   const current = totalCount || points.reduce((sum, p) => sum + p.count, 0);
   return { granularity: gran, current, previous, deltaRatio: previous ? (current - previous) / Math.abs(previous) : null, baselineState: previous === null ? "unavailable" : previous === 0 ? (current ? "new" : "flat") : "ready", comparisonBasis: "stored_cohort", coverage: "authorized_stored_records", outliers, points };

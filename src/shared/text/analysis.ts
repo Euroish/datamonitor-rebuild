@@ -645,38 +645,3 @@ export function computeDistinctiveTermsForGroups(
     };
   });
 }
-
-export function detectBucketAnomalies(
-  series: ReadonlyArray<{
-    bucket: string;
-    count: number;
-    topTerms: string[];
-    topItemIds: string[];
-  }>,
-  sensitivity: "low" | "medium" | "high" = "medium",
-) {
-  const thresholdZ = sensitivity === "high" ? 1.5 : sensitivity === "low" ? 2.5 : 2.0;
-  if (series.length === 0) return { thresholdZ, points: [] };
-  const counts = series.map((s) => s.count);
-  const mean = counts.reduce((a, b) => a + b, 0) / counts.length;
-  const variance = counts.reduce((acc, c) => acc + (c - mean) ** 2, 0) / Math.max(1, counts.length);
-  const std = Math.sqrt(variance);
-
-  const points = series.map((pt) => {
-    const z = std > 0 ? (pt.count - mean) / std : 0;
-    const isAnomaly = series.length >= 4 && std > 0 && Math.abs(z) >= thresholdZ;
-    const direction: "spike" | "drop" | "normal" = !isAnomaly ? "normal" : z > 0 ? "spike" : "drop";
-    return {
-      bucket: pt.bucket,
-      count: pt.count,
-      baselineAvg: Number(mean.toFixed(2)),
-      zScore: Number(z.toFixed(2)),
-      isAnomaly,
-      direction,
-      topTerms: pt.topTerms,
-      topItemIds: pt.topItemIds,
-    };
-  });
-
-  return { thresholdZ, points };
-}

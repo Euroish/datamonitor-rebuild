@@ -83,8 +83,17 @@ test("PG16 provider credentials, Apify aggregation, dynamic Free/Pro policies, q
     payload: { label: "agent-key", scopes: ["read", "sources:write", "collect"], allowedSourceIds: [], expiresInDays: 7 },
   });
   const machineToken = mkRes.json<{ token: string }>().token;
-  for (const path of ["/v1/sources/credentials", "/v1/quotas/summary", "/v1/access/users"]) {
+  for (const path of ["/v1/sources/credentials", "/v1/quotas/summary", "/v1/access/users", "/v1/sources/budgets", "/v1/sources/budgets/global"]) {
     assert.equal((await app.inject({ method: "GET", url: path, headers: { authorization: `Bearer ${machineToken}` } })).statusCode, 403);
+  }
+  for (const [method, url] of [
+    ["POST", "/v1/sources"], ["POST", "/v1/sources/import"], ["DELETE", "/v1/sources/00000000-0000-4000-8000-000000000001"],
+  ] as const) {
+    const send = (headers: Record<string, string>) => app.inject({ method, url, headers: { origin: ORIGIN, ...headers } });
+    assert.equal((await send({})).statusCode, 401);
+    assert.equal((await send({ authorization: "Bearer invalid" })).statusCode, 401);
+    assert.equal((await send({ authorization: `Bearer ${machineToken}` })).statusCode, 403);
+    assert.equal((await send({ cookie: freeCookie })).statusCode, 403);
   }
   assert.equal((await app.inject({ method: "GET", url: "/v1/sources/credentials", headers: { cookie: freeCookie } })).statusCode, 403);
 

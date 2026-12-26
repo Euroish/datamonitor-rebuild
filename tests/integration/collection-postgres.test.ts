@@ -935,18 +935,21 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
   const tick = () => workOnce(db.pool, providers, undefined, undefined, { authorizeScheduledSourceDispatch });
 
   await t.test("three Kaix jobs and a feed compete; overdue remote runs occupy the shared pool until GET reconciliation", async () => {
-    const kaixIds = [];
+    const kaixIds: string[] = [];
     for (let i = 0; i < 3; i++) kaixIds.push(await enqueue(await createSource(`Slot ${i}`)));
     const feedId = await enqueue(await createSource("Independent feed", { isFeed: true }));
+    // Only poll a paid run when the test explicitly wakes it, even on a slow worker.
+    const deferPolls = () => db.pool.query(`UPDATE source_collection_job SET next_run_at=NOW()+interval '1 day'
+      WHERE id=ANY($1::uuid[]) AND provider_run_id IS NOT NULL AND status='queued'`, [kaixIds]);
     await Promise.all(Array.from({ length: 4 }, tick));
     // Concurrent transactions can defer briefly when a peer's reservation is newer than their start time.
-    for (let attempt = 0; starts.length < 2 && attempt < 20; attempt++) {
+    for (let attempt = 0; attempt < 20 && (starts.length < 2 || !feedChecks); attempt++) {
+      await deferPolls();
       await new Promise(resolve => setTimeout(resolve, 50));
       await tick();
     }
     assert.equal(starts.length, 2);
-    // An initial claimant can lose the slot race; let it take another turn.
-    if ((await job(feedId)).status === "queued") assert.equal(await tick(), true);
+    assert.deepEqual(polls, []);
     assert.equal(feedChecks, 1);
     assert.equal((await job(feedId)).status, "succeeded");
     const jobs = await Promise.all(kaixIds.map(job));
@@ -960,6 +963,7 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
       lease_until=NOW()-interval '1 second', next_run_at=NOW()+interval '1 day' WHERE id=$1`, [expired.id, randomUUID()]);
     // An already-paid peer from the other actor consumes a slot in the same account.
     await db.pool.query("UPDATE source_collection_job SET provider='red_crawler',next_run_at=NOW()+interval '1 day' WHERE id=$1", [peer.id]);
+    await wake(waiting.id);
     assert.equal(await tick(), false);
     assert.equal(starts.length, 2);
     await db.pool.query("UPDATE collection_source SET state='paused' WHERE id=$1", [expired.collection_source_id]);
@@ -968,8 +972,10 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
     assert.deepEqual(polls, [expired.provider_run_id]);
     assert.equal((await job(expired.id)).provider_state.phase, "reading");
     assert.equal(starts.length, 2, "paused source only reconciles its existing run");
+    await deferPolls();
     assert.equal(await tick(), true);
     assert.equal(starts.length, 3, "a confirmed terminal run releases its remote slot before recovery");
+    await deferPolls();
     await wake(expired.id);
     assert.equal(await tick(), true);
     assert.equal((await job(expired.id)).status, "succeeded");
@@ -1387,12 +1393,16 @@ test("PG16 Apify slot accounting, authorized capacity retries, and read-only rec
     const started = new Promise<void>(resolve => { onStart = resolve; });
     const before = starts.length;
     const work = tick();
-    await started;
-    await db.pool.query("UPDATE source_collection_job SET lease_until=now()-interval '1 second' WHERE id=$1", [id]);
-    release();
-    await work;
-    holdStart = undefined;
-    onStart = undefined;
+    try {
+      const entered = await Promise.race([started.then(() => true), work.then(() => false)]);
+      assert.equal(entered, true, "worker finished without starting the simulated run");
+      await db.pool.query("UPDATE source_collection_job SET lease_until=now()-interval '1 second' WHERE id=$1", [id]);
+    } finally {
+      release();
+      holdStart = undefined;
+      onStart = undefined;
+      await work;
+    }
     let row = await job(id);
     assert.equal(row.provider_state.phase, "starting");
     assert.equal(row.provider_run_id, null);

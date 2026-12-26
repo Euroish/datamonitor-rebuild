@@ -7,8 +7,8 @@
 - 分析运行入口使用 browserOnly。GET /analytics/modules 返回七模块 schema、方法版本与预算。POST /analytics/runs 接收 Scope、modules、coverage、sampling 和可选 inputSnapshotId，要求 Idempotency-Key。
 - GET /analytics/runs、/:id、/:id/results 提供主体列表、逐模块状态与结果。POST /:id/cancel 保留成功模块；POST /:id/retry 选择失败或取消模块，复用冻结输入。状态支持 partial。
 - 模块为 trends、facets、topics、sentiment、pain_points、comparison、evidence。统计覆盖完整 Scope；文本返回覆盖模式、完整总体与实际输入数。all 使用所有获准匹配记录及完整正文，topics/sentiment/pain_points/evidence 消费同一冻结清单。
-- pain_points.clusters 按意图内的词项相似度聚类，返回簇 ID、标签、原始/去重内容数、作者、社区、词项与 MMR 代表句。minClusterSize 约束簇内去重内容数；groupByCommunity 开启后各平台社区分别聚类。expectation/constraint/alternative 为原句 TextReference 或 null。
-- sentiment.stance 采用 target_clause_lexicon，只评分显式包含目标的分句。同一内容同一目标有正负分句时标为 mixed。两个模块使用新方法版本隔离旧缓存。证据引用带 runId/resultId/moduleId/nodeId；GET /analytics/evidence 的 ref 参数使用该对象的 JSON 字符串。
+- pain_points.clusters 先在同一意图内按词项相似度聚类，配置本地 MiniLM 后可继续合并语义接近的痛点。semantic.status 区分 complete、not_needed、disabled、memory、timeout 和 unavailable。返回簇 ID、标签、原始和去重内容数、作者、社区、词项与 MMR 代表句。minClusterSize 约束簇内去重内容数。groupByCommunity 开启时按平台社区分组。expectation、constraint、alternative 返回原句 TextReference 或 null。
+- sentiment.stance 根据目标分句的词项判断立场（target_clause_lexicon），比较句还可按比较方向分别给两个目标评分（target_comparison）。同一内容同一目标兼有正负立场时标为 mixed。证据引用包含 runId、resultId、moduleId、nodeId。GET /analytics/evidence 的 ref 参数使用该对象的 JSON 字符串。
 - 普通运行的 ref 可附 `snapshotId`，其值须等于结果的 `inputSnapshotId`（复用冻结输入时可能与 runId 不同）。预计算引用应原样回传模块签发的 `evidenceRefs` 或统计节点的 `evidenceRef`。深度分析使用 `<scopeKey>:<7|30|90>` 与结果 UUID，统计节点使用 `overview:<token>` 与 `statistics`。不要用顶层 overview 快照替换模块快照。
 - GET /analytics/runs/:id/export?format=json|markdown 流式导出所选结果与冻结原文，末尾保留完整标记。证据读重验权限与投影，并返回获准父上下文和已存高分评论。
 - POST /analytics/query 支持 execution=async；auto 的派生过滤交给 Worker。instant 在特征缺失时返回 feature_pending。classificationVersion 为 bilingual-clauses-need-v1。
@@ -76,7 +76,7 @@
 - `GET /quotas/summary` 的 `bypassPlanLimits` 对管理员和 Owner 返回 true。浏览器管理员可按 revision 修改渠道预算，Owner 可按 revision 修改套餐。渠道预算与付费采购授权分开管理。
 - quotaOverride 仅存例外字段。整份覆盖为 null 恢复继承；dailyRequests/dailyResources 内的 null 表示个人不限量，0 表示零额度。套餐修改使用 revision。
 - 个人窗口规则作用于新采集请求。授权存量读取按接口窗口执行。管理员和 Owner 的日请求、日资源、采集回看窗口及其名下监测 `dailyItemBudget` 返回 null；旧监测保存的数字在这些账号下不参与受理，角色变为 Viewer 后继续生效。Viewer 按生效个人策略和监测预算受理。渠道、账户费用预算与采购授权继续生效。
-- global/provider 资源业务帽退役。provider 开关、请求预算、并发、速率和费用回执继续生效。个人日资源跨 provider 汇总并在账户锁内预扣；共享来源任务只扣一个计费主体。
+- 渠道和全局资源上限默认留空。全局社媒上限仍参与资源准入。渠道日、月资源值参与可用性判断和 Kaix 社区、搜索报价，派发时的渠道时间窗按开关、请求数和最小间隔计算。暂停渠道请关闭渠道开关。个人日资源跨渠道汇总并在账户锁内预扣，共享来源任务只扣一个计费主体。
 - 定时、手动、回填、自动水合分别走既有预扣入口；估计资源是有界供给预留，处理、新增、更新、去重、次级评论和真实费用分别记录。`accountingVersion:2` 区分 acceptedPrimary/acceptedSecondary；旧运行恢复中无法还原的分类用 null。
 - 多 monitor 引用一个托管来源使用最短启用周期；无引用停止调度及未启动任务，保留来源/历史。per-monitor 与 per_source 调度并存。
 - Kaix 社区和搜索的手动采集、研究计划、监测手动采集共用分阶段预算。开启 includeComments 时，limit 只限制帖子；maxCommentPosts（1–1,000，省略按 50）限制抽样帖子数，maxCommentsPerPost 省略按 15。Web 管理员和 Owner 默认 10,000 帖，开启评论后默认 500 串 × 50 条；手动监测每来源最多 10,000 帖。先收录窗口内合格帖子，再从有讨论的帖子中每五席按评论数、得分、发布时间、评论数、评论数依次选取未选中的帖子，每 25 帖一组取 Top 回复。定时发现仍独立于自动补评论。
@@ -142,7 +142,7 @@ type TrendingResponse = {
 - keyword 显式 redditKeywordScope=subreddits 才按词×社区编译，最多 20 个查询；未设置保持原范围。发现来源统计可多词命中，返回样本归属。
 - overview/posts 支持 days 或成对 from/to，最长 90 天。概览默认 14 天，帖子默认 30 天。posts 的 score/comments/views 按对应原生指标降序、缺失置后，再按时间降序及 ID 升序；offset 上限 2147483647。Rollup 当前仅约 30/14 天，读时可能补算边界或扫描全窗。
 - `GET /intelligence/monitors/:id/overview?window=7d|30d|90d&view=trend` 单独读取[监测趋势](../packages/contracts/src/intelligence.ts)。`current/previous` 为等长 UTC 半开窗内按平台分组的稀疏日桶，`postCount` 不含评论，`sumComments` 为主帖平台报数之和，未观测返回 null。首尾按 `window.from/to` 裁剪。本人且不限来源时可读通过 ACL 与输入版本检查的近 10 分钟快照（附社区主帖数前十）；旧版、未就绪、超时效及其他授权范围使用轻量实时汇总。`freshness` 标明 `mode/asOf/stale`。不传 `view` 的固定窗仍按统计和分析证据协议读取，完整讨论排行按需用同一 `from/to` 请求。
-- KPI 当前 posts 为帖子数、comments 为平台 metric_comments 累计、totalEngagement 为带权热度。已查询前窗但 previous 固定 null，coverage.previousWindowCoverage 固定 unknown。`deltaPct` 算式为比率，消费者需乘 100。
+- 监测概览中 posts 为帖子数，comments 为平台 metric_comments 累计，totalEngagement 为带权热度。coverage.previousWindowCoverage 按前窗有观测的天数返回 unobserved、observed_partial 或 complete。无观测时 previous 为 null，有观测时还要按指标判断是否有可用样本。`deltaPct` 为比率，展示百分数时乘 100。
 - `GET /explore/overview` 读取 baseline30。社区目录支持 search/after/limit。登录后默认按直接采集的社区目标及其可见发现记录列目录。`view=historical` 单列历史提及。匿名目录走公开投影。
 - 授权社区目录可传 `summary=true` 读取轻量整页摘要，省略时保留 `overview`。窗口使用 `window=7d|30d|90d`（默认 30d），或互斥的成对 `from/to`（最多 90 天）；`timeBasis=published|published_at_or_first_seen` 默认 published。响应 `window` 固定绝对 UTC 半开窗。各项 `summary` 给出可用去重新帖 `postCount`、可读评论 `commentCount`、分别的 `latestPostPublishedAt/latestCommentPublishedAt`、同窗代表帖 `representativePost:{id,title}|null` 和稀疏 UTC `trend:[{day,postCount}]`；无帖日保留空白。计数、标题与趋势使用同一来源/批次/monitor 权限交集，`collectionState` 和 `nextCursor` 保留。匿名目录包含 baseline30 和显式上架的社区；摘要和详情只计公开投影允许的帖子，不开放评论。
 - Worker 维护 180 天日桶、14 天 6h 桶与固定窗快照。内容、discovery 和 ACL 变动持久失效；前后日期分别标脏。回填分批恢复。读请求返回 not_ready/backfill_pending 或 input_changed；GET 保持只读。
@@ -155,9 +155,9 @@ type TrendingResponse = {
 
 | 请求 | 返回与用途 |
 |---|---|
-| `from` + `to`（Web 概览） | UTC 半开窗，最多 90 天，与 days/window/monitorId 互斥。匿名仍走公开投影；授权用户走[同一快照](../src/modules/intelligence/community-report.ts)，空窗也返回六组数据、紧邻等长前窗数量和实际边界 |
+| `from` + `to`（Web 概览） | UTC 半开窗，最多 90 天，与 days、window 互斥。匿名走公开投影，不接受 monitorId 或 excludeRootIds。授权用户可携带这两项走[社区报告](../src/modules/intelligence/community-report.ts)，空窗也返回六组数据、紧邻等长前窗数量和实际边界 |
 | 匿名访问 | [公开投影](../src/modules/intelligence/open-topics.ts)按发布范围返回日桶和最多 30 条白名单证据 |
-| 登录后传 `window` | [预计算读取](../src/modules/intelligence/precomputed.ts)的社区分支返回 `scopeCoverage.state=not_ready`、`reasonCode=public_snapshot_audience`。该码表示快照适用主体不同。与 `monitorId` 同传返回 422 |
+| 登录后传 `window` | 带 `monitorId` 或 `excludeRootIds` 时转换为绝对窗口读取社区报告。单传窗口时走[预计算读取](../src/modules/intelligence/precomputed.ts)，受限来源返回 restricted 和 custom_source_scope，其余授权主体返回 not_ready 和 public_snapshot_audience |
 | 登录后传 `days` 且省略 `window` | [即时详情](../src/modules/intelligence/analytics.ts)默认近 14 天。返回下列六组字段。无可见样本时返回 404 |
 
 社区绝对窗 `GET /intelligence/communities/:subreddit?from=…&to=…` 返回 UTC 半开窗和结果 `version`。Web 显式传 `timeBasis=published`；省略时按 `published_at_or_first_seen` 使用可见首次发现回退，返回 `fallbackCount`。授权响应保留稀疏 trend；buckets 列出裁剪后的全部 UTC 日，coverage 为 partial 或 unobserved。未观测日的计数占位仅用于加总；部分观测日的零值指样本内零条。lateCount 为首次可见收录日晚于发布日的条数。collectionState 单列当前供给状态。
@@ -170,7 +170,7 @@ type TrendingResponse = {
 
 仅计可用的 Reddit 帖与评论。非空 UTC 日算部分观测，空白日期标为未观测。平台报数只加总有指标的帖子，样本数见 `reportedPosts`，全部缺失返回 null。授权报告的每个 `buckets` 日桶给出主帖 `sumScore`、`scoredPosts`、`reportedPosts` 和 `topScore:{id,title,score}|null`；最高分按得分降序、ID 升序选择，保留零与负分。发帖者与回复者分别按 handle 去重。标签排除未标注，前 12 项带逐日计数；同行按共同有帖日比较，缺榜标明未入榜。下钻 `GET /content` 复用窗口、timeBasis、community、kind 和 `availableOnly=true`，可传精确 `flair` 和逗号分隔的 `utcDays`。
 
-Reddit 社区页按权限读取库存，最近窗口只预览付费方案。快速更新最多 100 帖，批量采集在采集中心配置，均须确认。原生 RSS 入口和调度已移除。discussion 统计窗口内最近 200 个非空标题的重复词组（至少两帖），每组带最多三个原帖入口。
+Reddit 社区页按权限读取库存，最近窗口只预览付费方案。快速更新默认请求 10,000 帖，100 帖是快捷选项。本页单次最多请求 10,000 帖，采集中心的 Kaix 社区和搜索手动批次上限为 50,000 帖，最终按权限和报价确认。原生 RSS 入口和调度已移除。discussion 统计窗口内最近 200 个非空标题的重复词组（至少两帖），每组带最多三个原帖入口。
 
 GET /sources/coverage 按授权来源（ids 最多 20 个）、days=7/30/90 与可选 `basis=fetched|published`（默认 `fetched`）查询 UTC 日覆盖（按首次发现时间或 `COALESCE(created_at_source, first_fetched_at)` 发布时间）、可见帖子/评论/文章数和最近一次定时任务状态。当天为部分日；跨来源可重复，首次发现与任务全局新增分开计数。
 

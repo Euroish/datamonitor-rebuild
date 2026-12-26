@@ -19,6 +19,7 @@ import { canonical } from "../../shared/canonical";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
 import { withResearchRead } from "./read-gate";
+import { lockTaskSource, requireViewerTaskCapacity } from "./tasks";
 import { renewResearchLease } from "./lease";
 import type { CpuExecutor, CpuJob } from "../../platform/cpu-executor";
 import { MODULE_METHODS, MODULE_ORDER, documentReference, type CompactEvidenceEntry, type ModuleOutput } from "./analytics-engine";
@@ -79,14 +80,17 @@ async function snapshot(db:PoolClient,row:Row,actor:Actor):Promise<AnalyticsInpu
   const meta=await loadManifest(db,row);
   const full=meta.coverage==='all';
   const scope=await compileAnalyticsScope(db,actor,meta.scope,resolveAnalyticsScopeAccess,new Date(meta.snapshotAt),{checkFeatureCoverage:false,coverageAll:full});
+  return { ...meta, documents: await readManifestDocuments(db, actor, scope, meta.manifest, full) };
+}
+async function readManifestDocuments(
+  db: PoolClient, actor: Actor, scope: Awaited<ReturnType<typeof compileAnalyticsScope>>, manifest: ManifestEntry[], full: boolean,
+) {
   const docsMap=new Map<string,AnalyticsInput["documents"][number]>();
-  const ids=meta.manifest.map(m=>m.id);
+  const ids=manifest.map(m=>m.id);
   for(let offset=0;offset<ids.length;offset+=2000){
     for(const d of await readAnalyticsDocuments(db,actor,scope,ids.slice(offset,offset+2000),full))docsMap.set(d.id,d);
   }
-  const documents=meta.manifest.map(m=>docsMap.get(m.id)).filter((d):d is AnalyticsInput["documents"][number]=>Boolean(d));
-  if(documents.length!==meta.manifest.length)fail(409,"Analytics input changed or access was revoked");
-  return {...meta,documents};
+  return ids.map(id => docsMap.get(id) ?? fail(409, "Analytics input changed or access was revoked"));
 }
 async function freezeInput(pool:Pool,row:Row,token:string,input:AnalyticsInput){
   await transaction(pool,async db=>{
@@ -234,16 +238,14 @@ export async function submitAnalyticsRun(pool:Pool,actor:Actor,body:CreateAnalyt
   const hash=analyticsHash(body);
   body={...body,coverage:analyticsCoverage(body)};
   return transaction(pool,async db=>{
+    const source = { adhocOwnerId: actor.userId };
+    await lockTaskSource(db, actor, source);
     const currentActor=await refreshBrowserActor(db,actor);
-    await db.query("SELECT pg_advisory_xact_lock(hashtextextended('analytics-admit:' || $1,0))",[actor.userId]);
     const {rows:[old]}=await db.query<Row>("SELECT * FROM intel_research_task WHERE adhoc_owner_id=$1 AND created_by_user_id=$1 AND idempotency_key=$2",[actor.userId,key]);
     if(old){if(old.request_hash!==hash)fail(409,"Idempotency-Key reused with different input");return status(await loadOwned(db,currentActor,old.id));}
     if(analyticsCoverage(body)==='all' && body.sampling)fail(422,'Sampling parameters require explicit coverage:sampled');
-    const scope=await compileAnalyticsScope(db,actor,body.scope,resolveAnalyticsScopeAccess,new Date(),{prepareFeatures:true,coverageAll:analyticsCoverage(body)==='all'});
-    if(currentActor.role==='viewer') {
-      const {rows:[count]}=await db.query<{count:number}>("SELECT COUNT(*)::int count FROM intel_research_task WHERE adhoc_owner_id=$1 AND status IN ('queued','running')",[actor.userId]);
-      if(count.count>=5)fail(429,"Too many active analysis runs");
-    }
+    const scope=await compileAnalyticsScope(db,currentActor,body.scope,resolveAnalyticsScopeAccess,new Date(),{prepareFeatures:true,coverageAll:analyticsCoverage(body)==='all'});
+    if (currentActor.role === "viewer") await requireViewerTaskCapacity(db, source, "Too many active analysis runs");
     const id=randomUUID();const {rows:[row]}=await db.query<Row>(`INSERT INTO intel_research_task(id,scope_kind,adhoc_owner_id,created_by_user_id,task_type,scope_hash,scope_json,config_json,data_version,algorithm_version,
       sample_limit,summary_json,execution_user_id,execution_session_id,execution_role,idempotency_key,request_hash)
       VALUES($1,'adhoc',$2,$2,'analysis',$3,$4,$5,'pending','analytics-v3',$6,$7,$2,$8,$9,$10,$11) RETURNING *`,
@@ -252,9 +254,13 @@ export async function submitAnalyticsRun(pool:Pool,actor:Actor,body:CreateAnalyt
   });
 }
 export async function readAnalyticsResults(pool:Pool,actor:Actor,id:string,module?:string){
+  return (await readResultSnapshot(pool, actor, id, module, "results")).result;
+}
+async function readResultSnapshot(pool: Pool, actor: Actor, id: string, module: string | undefined, mode: "results" | "export") {
   return withResearchRead(signal=>transaction(pool,async db=>{
     await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const current = await refreshBrowserActor(db, actor);
+    if (mode === "export") await assertBrowserExportAllowed(db, current);
     const row = await loadOwnedRow(db, current, id);
     // freezeInput stores the same scope on the task and the snapshot. Validation
     // resolves it once, retaining both access checks for divergent legacy rows.
@@ -278,12 +284,17 @@ export async function readAnalyticsResults(pool:Pool,actor:Actor,id:string,modul
     }
     if (states.some(state => state.status === "succeeded" && (!state.resultId || !results.has(state.resultId))))
       fail(410, "Analysis result is no longer available");
-    return {schemaVersion:"analytics-v3",scopeKey:input.scopeKey,resolvedScope:input.scope,inputSnapshotId:row.config_json.inputSnapshotId??id,snapshotAt:input.snapshotAt,
+    const result = {schemaVersion:"analytics-v3",scopeKey:input.scopeKey,resolvedScope:input.scope,inputSnapshotId:row.config_json.inputSnapshotId??id,snapshotAt:input.snapshotAt,
       window:input.window,aclRevision:input.aclRevision,dataRevision:input.dataRevision,execution:{layer:"async",parameters:row.config_json,coverage:input.coverage},
       scopeCoverage:{state:"ready",upstreamCoverage:"unknown",basis:input.supplement?"stored_with_confirmed_batch":"authorized_stored",supplement:input.supplement??null,otherStoredCount:input.total-(input.supplement?.matchedCount??0),totalScopedCount:input.total,storedPosts:input.counts.posts,storedComments:input.counts.comments,storedArticles:input.counts.articles,missingBuckets:0},
       freshness:{state:valid.dataRevision===input.dataRevision?"fresh":"stale",generatedAt:row.finished_at?.toISOString()??null},sampling:{mode:input.coverage,sampleLimit:input.sampleLimit,seed:input.seed,strata:input.strata,inputBytes:input.inputBytes},
       modules:states.map(s=>{const saved=s.resultId ? results.get(s.resultId) : undefined;return {...s,...saved,inputSnapshotId:row.config_json.inputSnapshotId??id,
         evidenceRefs:((saved?.evidenceRefs??[]) as Array<{nodeId:string;coverage:string}>).map(ref=>({...ref,runId:id,resultId:s.resultId,moduleId:s.moduleId}))};})};
+    // Hydrate in the same snapshot as the digest check, then release the connection before streaming.
+    const documents = mode === "export"
+      ? await readManifestDocuments(db, current, valid.scope, input.manifest ?? (await loadManifest(db, row)).manifest, input.coverage === "all")
+      : [];
+    return { result, documents };
   },signal));
 }
 export async function analyticsRunRoutes(app:FastifyInstance,pool:Pool){
@@ -307,14 +318,12 @@ export async function analyticsRunRoutes(app:FastifyInstance,pool:Pool){
     const {rows:[updated]}=await db.query<Row>(`UPDATE intel_research_task SET status='cancelled',summary_json=$3,lease_token=NULL,lease_until=NULL,finished_at=now() WHERE id=$1 AND adhoc_owner_id=$2 AND status IN ('queued','running') RETURNING *`,[row.id,req.actor!.userId,row.summary_json]);return status(updated??row);
   }));
   api.post("/v1/analytics/runs/:id/retry",{config:auth,schema:{params:AnalyticsRunParams,body:RetryAnalyticsRun}},async(req,reply)=>reply.code(202).send(await transaction(pool,async db=>{
-    await db.query("SELECT pg_advisory_xact_lock(hashtextextended('analytics-admit:' || $1,0))",[req.actor!.userId]);
-    const row=await loadOwned(db,req.actor!,req.params.id,true);if(["queued","running"].includes(row.status))fail(409,"Run is active");
+    const source = { adhocOwnerId: req.actor!.userId };
+    await lockTaskSource(db, req.actor!, source);
     const currentActor=await refreshBrowserActor(db,req.actor!);
-    if(currentActor.role==='viewer') {
-      const {rows:[active]}=await db.query<{count:number}>("SELECT COUNT(*)::int count FROM intel_research_task WHERE adhoc_owner_id=$1 AND status IN ('queued','running')",[req.actor!.userId]);
-      if(active.count>=5)fail(429,"Too many active analysis runs");
-    }
-    if(row.dependencies_json){const input=await loadManifest(db,row);await validateAnalyticsInput(db,req.actor!,input,input.coverage==='all');}
+    const row=await loadOwned(db,currentActor,req.params.id,true);if(["queued","running"].includes(row.status))fail(409,"Run is active");
+    if (currentActor.role === "viewer") await requireViewerTaskCapacity(db, source, "Too many active analysis runs");
+    if(row.dependencies_json){const input=await loadManifest(db,row);await validateAnalyticsInput(db,currentActor,input,input.coverage==='all');}
     const selected=req.body.modules??row.summary_json.modules.filter(m=>m.status==="failed"||m.status==="cancelled").map(m=>m.moduleId);
     if(!selected.length||selected.some(id=>!row.summary_json.modules.some(m=>m.moduleId===id&&["failed","cancelled"].includes(m.status))))fail(422,"Select failed or cancelled modules");
     for(const m of row.summary_json.modules)if(selected.includes(m.moduleId)){m.status="queued";m.error=null;}
@@ -322,18 +331,15 @@ export async function analyticsRunRoutes(app:FastifyInstance,pool:Pool){
       progress_pct=0,progress_stage='queued',error_message=NULL,failure_code=NULL,finished_at=NULL,updated_at=now() WHERE id=$1 AND adhoc_owner_id=$2 RETURNING *`,[row.id,req.actor!.userId,row.summary_json,req.actor!.sessionId,req.actor!.role]);return status(updated);
   })));
   api.get("/v1/analytics/runs/:id/export",{config:auth,schema:{params:AnalyticsRunParams,querystring:Type.Object({format:Type.Optional(Type.Union([Type.Literal("json"),Type.Literal("markdown")])),module:Type.Optional(Type.String())})}},async(req,reply)=>{
-    await assertBrowserExportAllowed(pool,req.actor!);
-    const result=await readAnalyticsResults(pool,req.actor!,req.params.id,req.query.module);
-    const row=await loadOwned(pool,req.actor!,req.params.id);
-    const input=await transaction(pool,db=>snapshot(db,row,req.actor!));
+    const { result, documents } = await readResultSnapshot(pool, req.actor!, req.params.id, req.query.module, "export");
     async function* chunks(){
       if(req.query.format==="markdown"){
         yield `# Analysis ${req.params.id}\n\n\`\`\`json\n${JSON.stringify(result,null,2)}\n\`\`\`\n\n## Evidence\n`;
-        for(const doc of input.documents){if(reply.raw.destroyed)return;yield `\n\`\`\`json\n${JSON.stringify(doc)}\n\`\`\`\n`;}
+        for(const doc of documents){if(reply.raw.destroyed)return;yield `\n\`\`\`json\n${JSON.stringify(doc)}\n\`\`\`\n`;}
         yield "\n<!-- siftline-evidence-export:complete -->\n";
       }else{
         yield JSON.stringify(result).slice(0,-1)+',"evidence":[';let first=true;
-        for(const doc of input.documents){if(reply.raw.destroyed)return;yield (first?"":",")+JSON.stringify(doc);first=false;}
+        for(const doc of documents){if(reply.raw.destroyed)return;yield (first?"":",")+JSON.stringify(doc);first=false;}
         yield '],"complete":true}';
       }
     }

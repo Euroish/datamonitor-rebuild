@@ -398,6 +398,37 @@ export const UserQuotaOverrideInput = Type.Object(
 
 export type UserQuotaOverride = Static<typeof UserQuotaOverrideInput>;
 
+interface EffectivePolicy {
+  planTier: "free" | "pro";
+  manualCollectEnabled: boolean;
+  allowedProviders: string[];
+  allowedSourceIds: string[] | null;
+  dailyRequests: number | null;
+  dailyResources: number | null;
+  maxBatchLimit: number;
+  maxCommentsPerPost: number;
+  maxProjects: number;
+  maxLookbackDays: number;
+  allowProviderChoice: boolean;
+  exportEnabled: boolean;
+  allowAutoSchedule: boolean;
+  maxScheduledTasks: number;
+  minScheduleIntervalHours: number;
+  hasOverride: boolean;
+}
+
+export interface PersonalQuotaSummary {
+  scope: "personal";
+  bypassPlanLimits: boolean;
+  resetsAtUtc: string;
+  effectivePolicy: EffectivePolicy;
+  myUsage: {
+    requestsReserved: number;
+    requestsExecuted: number;
+    resourcesReserved: number;
+  };
+}
+
 export const QueryHints = Type.Object({
   ...optionalQueryHints,
   replaceEngagementFilters: Type.Optional(Type.Boolean()),
@@ -445,7 +476,6 @@ export const Hydrate = Type.Object({
   maxCommentsPerPost: Type.Integer({ minimum: 1, maximum: 500 }),
 }, { additionalProperties: false });
 
-export type FeedLaneValue = Static<typeof FeedLane>;
 export type SourceTarget = Static<typeof Target>;
 export type CollectionSource = Static<typeof Source>;
 
@@ -582,9 +612,5 @@ export const UserRssSubscribeResponse = Type.Object(
   { additionalProperties: false },
 );
 
-export const REDDIT_ARCHIVE_SOURCE_TAG = "reddit-archive";
-export type CollectionSourceInput = Static<typeof SourceInput>;
-export type CollectionSourceUpdate = Static<typeof SourceUpdate>;
 export type CollectionSourcePreview = Static<typeof SourcePreview>;
-export type CollectionSourceImport = Static<typeof SourceImportInput>;
 export type UserRssSubscriptionDto = Static<typeof UserRssSubscription>;

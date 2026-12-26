@@ -96,6 +96,8 @@ test("M1: preview/submit rules enforce X 511-byte limit, slice-budget warnings, 
   const longExpr = Array.from({ length: 45 }, (_, i) => `competitor_term_${i}`).join(" OR ");
   const err = compiledQueryRestriction("twitterapis", { type: "search", query: longExpr }, "post", fromIso, toIso);
   assert.match(err ?? "", /511-byte upstream limit/);
+  assert.match(compiledQueryRestriction("twitterapis", { type: "account", account: "bad handle" },
+    "post", fromIso, toIso) ?? "", /X account/);
 
   const xGuidance = computePlanCoverageGuidance({
     provider: "twitterapis",

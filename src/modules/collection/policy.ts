@@ -4,7 +4,7 @@ import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool, PoolClient } from "pg";
 import { PlanTier, type Actor } from "../../../packages/contracts/src/access";
 import { ParamsId } from "../../../packages/contracts/src/common";
-import { PlanPolicyInput, UserQuotaOverrideInput, type UserQuotaOverride } from "../../../packages/contracts/src/collection";
+import { PlanPolicyInput, UserQuotaOverrideInput, type PersonalQuotaSummary, type UserQuotaOverride } from "../../../packages/contracts/src/collection";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { fail } from "../../shared/errors";
 import { transaction } from "../../storage/db";
@@ -17,24 +17,7 @@ import {
   writeAuditLog,
 } from "../access/index";
 
-export interface EffectivePolicy {
-  planTier: "free" | "pro";
-  manualCollectEnabled: boolean;
-  allowedProviders: string[];
-  allowedSourceIds: string[] | null;
-  dailyRequests: number | null;
-  dailyResources: number | null;
-  maxBatchLimit: number;
-  maxCommentsPerPost: number;
-  maxProjects: number;
-  maxLookbackDays: number;
-  allowProviderChoice: boolean;
-  exportEnabled: boolean;
-  allowAutoSchedule: boolean;
-  maxScheduledTasks: number;
-  minScheduleIntervalHours: number;
-  hasOverride: boolean;
-}
+export type EffectivePolicy = PersonalQuotaSummary["effectivePolicy"];
 
 interface PolicyRow {
   plan_tier: "free" | "pro";
@@ -287,9 +270,9 @@ export async function policyRoutes(app: FastifyInstance, pool: Pool, providers: 
     const resetsAtUtc = new Date(Date.UTC(utcNow.getUTCFullYear(), utcNow.getUTCMonth(), utcNow.getUTCDate() + 1)).toISOString();
 
     if (request.query.mine) return {
-      scope: "personal" as const, bypassPlanLimits: actor.role !== "viewer", resetsAtUtc,
+      scope: "personal", bypassPlanLimits: actor.role !== "viewer", resetsAtUtc,
       effectivePolicy: effective, myUsage: myTotals,
-    };
+    } satisfies PersonalQuotaSummary;
     if (actor.role === "viewer") {
       const budgets = await pool.query<{ provider: string; enabled: boolean }>(
         `SELECT provider,enabled AND LEAST(daily_requests,monthly_requests,daily_resources,monthly_resources)>0 AS enabled

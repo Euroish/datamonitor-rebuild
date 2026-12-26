@@ -1,4 +1,4 @@
-import { collectionBatchLimit, kaixTargetMeta } from "../../../packages/contracts/src/collection-budget";
+import { collectionBatchLimit } from "../../../packages/contracts/src/collection-budget";
 import { Type } from "@sinclair/typebox";
 import type { FastifyInstance } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
@@ -12,9 +12,9 @@ import {
   type ResearchPlanPreviewRequest,
 } from "../../../packages/contracts/src/collection";
 import { IdempotencyHeaders } from "../../../packages/contracts/src/common";
-import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
+import { ContentProviderError, type ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { countSourceSamples } from "../content/index";
-import { fail } from "../../shared/errors";
+import { AppError, fail } from "../../shared/errors";
 import { notifyChannel } from "../../platform/pg-notify";
 import { transaction } from "../../storage/db";
 import { loadEffectivePolicyForUser, type EffectivePolicy } from "./policy";
@@ -23,26 +23,19 @@ import { batchMembership, type RequireWritableProject } from "./batches";
 import { affordableSelections, kaixCapacity, quoteId, type SignQuote } from "./quote";
 import type { CollectionQuote } from "../../../packages/contracts/src/collection";
 import { purchaseAdmission } from './purchase-budget';
-import { enqueueCollectionForSource, enqueueOnDemandCollection, prepareOnDemandSource } from "./managed";
+import { enqueueCollectionForSource, enqueueOnDemandCollection, ON_DEMAND_PROVIDER, onDemandTarget, prepareOnDemandSource } from "./managed";
 import { sourceSelect } from "./sql";
 import { communityResearchIdSql, researchIdSql } from "../../shared/research-history";
 import { collectionWorkerDisabled } from "./worker-capabilities";
 import {
-  collectionRequestRestriction,
-  compiledQueryRestriction,
+  collectionPlanRestriction,
   computePlanCoverageGuidance,
   isCollectionBudgetDisabled,
   providerFilterCapabilities,
-  queryHintsRestriction,
 } from "./config";
 
 export type ProviderCredentialDiagnostic = "ok" | "missing" | "network_disabled";
 export type CredentialStateResolver = (provider: string) => ProviderCredentialDiagnostic;
-
-const PRIMARY_ON_DEMAND_PROVIDER: Record<"reddit" | "x", string> = {
-  reddit: "kaix",
-  x: "twitterapis",
-};
 
 function normalizeTargetValue(targetType: string, raw: string): string {
   const trimmed = raw.trim();
@@ -78,7 +71,7 @@ function buildFieldPolicy(
   };
 }
 
-type Restriction = { code: ResearchCollectionRestriction; message: string };
+type Restriction = { code: ResearchCollectionRestriction; message: string; stage?: "account" };
 
 function providerDiagnosticBlocker(
   providerName: string,
@@ -90,7 +83,7 @@ function providerDiagnosticBlocker(
   if (state === "missing") {
     return {
       code: "credential_missing",
-      message: `Provider ${providerName} API key is not configured; ask an administrator to add it in Settings -> Provider Keys`,
+      message: `Provider ${providerName} API key is not configured; contact an administrator`,
     };
   }
   if (state === "network_disabled") {
@@ -221,14 +214,10 @@ async function previewMatchedSource(
   if (fallbackRequested && !matched.fallback_provider) {
     blockers.push({ code: "provider_choice", message: "No fallback provider configured for this source" });
   }
-  const restriction =
-    collectionRequestRestriction(providerName, matched.platform, matched.target.type, body)
-    ?? queryHintsRestriction(providerName, matched.target.type, body.queryHints)
-    ?? compiledQueryRestriction(providerName, matched.target, matched.content_kind ?? "post", body.from, body.to, body.queryHints);
+  const restriction = collectionPlanRestriction(providerName, matched.platform, matched.target, matched.content_kind ?? "post", body);
   if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
-  const targetMeta = kaixTargetMeta(matched.target);
-  const { maxPages, requests, systemResources, personalResources, commentSample } = collectionDemand(
-    providerName, provider, matched.target.type, { ...body, ...targetMeta },
+  const { targetMeta, maxPages, requests, systemResources, personalResources, commentSample } = collectionDemand(
+    providerName, provider, matched.target, body,
   );
   const estimate = { requests, systemResources, personalResources, commentSample };
   const canApprove = actor.role !== "viewer" && actor.clientKind === "browser" && providerName === "kaix" &&
@@ -237,7 +226,7 @@ async function previewMatchedSource(
   const purchase = await purchaseAdmission(pool, providerName, systemResources, {
     starts: requests, sourceId: matched.id, providers, quoteNewBatch: canApprove,
   });
-  if (purchase.blocker) blockers.push({ code: 'budget_unavailable', message: purchase.blocker });
+  if (purchase.blocker) blockers.push({ code: "budget_unavailable", stage: "account", message: purchase.blocker });
   const coverageGuidance = computePlanCoverageGuidance({
     provider: providerName,
     fromIso: body.from,
@@ -256,7 +245,7 @@ async function previewMatchedSource(
   }
   for (const blocker of blockers) {
     const personal = blocker.code === "scope_limit" || blocker.code === "quota_exhausted";
-    const account = blocker.message === purchase.blocker;
+    const account = blocker.stage === "account";
     const unresolved = blocker.code === "charge_unresolved" || (account && Number(spend?.pendingReserved) > 0);
     blockersByStage.push({ stage: personal ? "personal" : account ? "account" : blocker.code === "budget_unavailable" ? "channel" : "source",
       code: account && spend ? "account_capacity" : blocker.code,
@@ -278,7 +267,9 @@ async function previewMatchedSource(
     if (spend && canResize && blockers.length && limits.personalRequests !== 0) {
       details.alternatives = affordableSelections(matched.target.type, body, spend, capacity, limits.personalResources,
         fieldPolicy.maxBatchLimit, fieldPolicy.maxCommentsPerPost, targetMeta);
-      if (details.alternatives.length) for (const b of blockersByStage) b.nextAction = "resize";
+      if (details.alternatives.length) for (const b of blockersByStage) {
+        if (b.nextAction !== "reconcile") b.nextAction = "resize";
+      }
     }
   }
   if (signQuote && canApprove && purchase.quote && !blockers.length) {
@@ -356,7 +347,7 @@ async function previewUnmatchedTarget(
 ) {
   const isViewer = actor.role === "viewer";
   const allowOnDemand = actor.allowedSourceIds === null && (!isViewer || effective.allowedSourceIds === null);
-  const providerName = body.platform ? PRIMARY_ON_DEMAND_PROVIDER[body.platform] : undefined;
+  const providerName = body.platform ? ON_DEMAND_PROVIDER[body.platform] : undefined;
   const provider = providerName
     ? providers.find((p) => p.capability.platform === body.platform && p.capability.provider === providerName)
     : undefined;
@@ -394,23 +385,16 @@ async function previewUnmatchedTarget(
   if (body.useFallback && fieldPolicy.canUseFallback) {
     blockers.push({ code: "provider_choice", message: "No fallback provider configured for this source" });
   }
-  const rawTarget =
-    body.targetType === "community"
-      ? { type: "community" as const, community: body.targetValue }
-      : body.targetType === "account"
-        ? { type: "account" as const, account: body.targetValue }
-        : { type: "search" as const, query: body.targetValue };
+  const rawTarget = onDemandTarget(body.targetType, body.targetValue);
   try {
     provider.normalizeTarget(rawTarget, "post");
+    const restriction = collectionPlanRestriction(providerName!, body.platform, rawTarget, "post", body);
+    if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
   } catch (err) {
-    blockers.push({ code: "unsupported_scope", message: err instanceof Error ? err.message : "Invalid target format" });
+    if (!(err instanceof ContentProviderError || (err instanceof AppError && err.statusCode === 422))) throw err;
+    blockers.push({ code: "unsupported_scope", message: err.message });
   }
-  const restriction =
-    collectionRequestRestriction(providerName!, body.platform, body.targetType, body)
-    ?? queryHintsRestriction(providerName!, body.targetType, body.queryHints)
-    ?? compiledQueryRestriction(providerName!, rawTarget, "post", body.from, body.to, body.queryHints);
-  if (restriction) blockers.push({ code: "unsupported_scope", message: restriction });
-  const { maxPages, requests, systemResources, personalResources, commentSample } = collectionDemand(providerName!, provider, body.targetType, body);
+  const { maxPages, requests, systemResources, personalResources, commentSample } = collectionDemand(providerName!, provider, rawTarget, body);
   const estimate = { requests, systemResources, personalResources, commentSample };
   const requiresPreparation = !isViewer && actor.clientKind==='browser' && providerName==='kaix' &&
     ['community','search'].includes(body.targetType) && !body.projectId && !body.useFallback;

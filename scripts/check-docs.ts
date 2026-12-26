@@ -126,13 +126,7 @@ for (const file of gitFiles()) {
   }
 }
 
-// Verify Markdown links and anchors across root docs and docs/**/*.md (allowing diagrams/assets in docs/).
-const markdownTargets = new Set<string>();
-for (const file of files) {
-  if (file === "README.md" || file === "AGENTS.md" || (file.startsWith("docs/") && /\.(md|mdc|markdown)$/i.test(file))) {
-    markdownTargets.add(file);
-  }
-}
+const markdownTargets = [...files].filter(file => /\.(md|mdc|markdown)$/i.test(file));
 
 for (const document of markdownTargets) {
   const fullPath = path.join(root, document);
@@ -169,6 +163,6 @@ if (errors.length) {
   process.exitCode = 1;
 } else {
   console.log(
-    `Policy check passed: ${markdownTargets.size} Markdown files checked; links, private paths, and migrations valid.`,
+    `Policy check passed: ${markdownTargets.length} Markdown files checked; links, private paths, and migrations valid.`,
   );
 }

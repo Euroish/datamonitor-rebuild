@@ -5,24 +5,18 @@ import type { FastifyInstance } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from "../../../packages/contracts/src/access";
-import { IdempotencyHeaders, NullableText, ParamsId, SourceGroup, SourceLocale, SourceTier } from "../../../packages/contracts/src/common";
+import { IdempotencyHeaders, ParamsId } from "../../../packages/contracts/src/common";
 import {
   Collect,
-  FallbackProvider,
-  FeedLane,
-  ReaderPolicy,
   Ingest,
   PublicSourceDirectory,
   Source,
   SourceBatchUpdateBody,
-  SourceFetchPolicy,
   SourceInput,
   SourceListQuery,
   SourceCoverageQuery,
   type SourceCoverage,
-  SourceOwner,
-  SourceSchedule,
-  SourceTags,
+  SourceUpdate,
 } from "../../../packages/contracts/src/collection";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { notifyChannel } from "../../platform/pg-notify";
@@ -38,31 +32,11 @@ import { subscriptionRoutes } from "./subscriptions";
 import { enqueueCollectionForSource } from "./managed";
 import { assertSource, audit, insertSource, jobStopReason, listPublicSources, listSources, lockSource, removeOrArchiveSource, sourceSelect } from "./sql";
 
-const PatchSourceBody = Type.Object(
-  {
-    label: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
-    sourceGroup: Type.Optional(SourceGroup),
-    tags: Type.Optional(SourceTags),
-    locale: Type.Optional(SourceLocale),
-    fetchPolicy: Type.Optional(SourceFetchPolicy),
-    fallbackProvider: Type.Optional(Type.Union([FallbackProvider, Type.Null()])),
-    schedule: Type.Optional(SourceSchedule),
-    tier: Type.Optional(SourceTier),
-    ownerEntityId: Type.Optional(SourceOwner),
-    feedLane: Type.Optional(FeedLane),
-    readerPolicy: Type.Optional(ReaderPolicy),
-    qualityGrade: Type.Optional(NullableText),
-    state: Type.Optional(Type.Union([Type.Literal("active"), Type.Literal("paused"), Type.Literal("archived")])),
-    revision: Type.Integer({ minimum: 1 }),
-  },
-  { additionalProperties: false },
-);
-
 async function applySourcePatch(
   client: PoolClient,
   actor: Actor,
   sourceId: string,
-  body: Static<typeof PatchSourceBody>,
+  body: Static<typeof SourceUpdate>,
   providers: ContentProvider[],
 ) {
   const source = await lockSource(client, actor, sourceId, false);
@@ -242,10 +216,7 @@ export async function collectionRoutes(
   api.get(
     "/v1/sources/budgets",
     { config: { auth: { access: "admin", browserOnly: true } } },
-    async (request) => {
-      if (request.actor!.clientKind !== "browser" || request.actor!.role === "viewer") {
-        fail(403, "Administrator browser session required");
-      }
+    async () => {
       return {
         budgets: (
           await pool.query(
@@ -272,10 +243,7 @@ export async function collectionRoutes(
   api.get(
     "/v1/sources/budgets/global",
     { config: { auth: { access: "admin", browserOnly: true } } },
-    async (request) => {
-      if (request.actor!.clientKind !== "browser" || request.actor!.role === "viewer") {
-        fail(403, "Administrator browser session required");
-      }
+    async () => {
       const [config, socialResourcesToday] = await Promise.all([
         getGlobalSocialBudget(pool),
         socialResourcesReservedToday(pool),
@@ -299,9 +267,6 @@ export async function collectionRoutes(
       },
     },
     async (request) => {
-      if (request.actor!.clientKind !== "browser" || request.actor!.role === "viewer") {
-        fail(403, "Administrator browser session required");
-      }
       const out = await transaction(pool, (client) =>
         updateGlobalSocialBudget(client, request.actor!, request.body),
       );
@@ -330,9 +295,6 @@ export async function collectionRoutes(
       },
     },
     async (request) => {
-      if (request.actor!.clientKind !== "browser" || request.actor!.role === "viewer") {
-        fail(403, "Administrator browser session required");
-      }
       if (!providers.some((provider) => provider.capability.provider === request.params.provider)) {
         fail(422, "Provider not registered");
       }
@@ -362,9 +324,8 @@ export async function collectionRoutes(
   );
   api.post(
     "/v1/sources",
-    { config: { auth: { access: "admin", machineScope: "sources:write" } }, schema: { body: SourceInput } },
+    { config: { auth: { access: "admin" } }, schema: { body: SourceInput } },
     async (request) => {
-      if (request.actor!.clientKind !== "browser") fail(403, "Create sources from a browser administrator session");
       const { target } = validateSource(providers, request.body);
       return transaction(pool, async (client) => {
         const source = await insertSource(client, request.body, target);
@@ -377,7 +338,7 @@ export async function collectionRoutes(
     "/v1/sources/:id",
     {
       config: { auth: { access: "admin", machineScope: "sources:write" } },
-      schema: { params: ParamsId, body: PatchSourceBody },
+      schema: { params: ParamsId, body: SourceUpdate },
     },
     (request) => transaction(pool, (client) => applySourcePatch(client, request.actor!, request.params.id, request.body, providers)),
   );
@@ -432,15 +393,10 @@ export async function collectionRoutes(
   api.delete(
     "/v1/sources/:id",
     {
-      config: { auth: { access: "admin", machineScope: "sources:write" } },
+      config: { auth: { access: "admin" } },
       schema: { params: ParamsId },
     },
-    (request) => {
-      if (request.actor!.clientKind !== "browser") {
-        fail(403, "Delete sources from a browser administrator session");
-      }
-      return transaction(pool, (client) => removeOrArchiveSource(client, request.actor!, request.params.id));
-    },
+    (request) => transaction(pool, (client) => removeOrArchiveSource(client, request.actor!, request.params.id)),
   );
   api.post(
     "/v1/sources/:id/ingest",

@@ -1,1 +1,1 @@
-export { docsRoutes, docsRoutes as registerDocsModule } from "./routes";
+export { docsRoutes as registerDocsModule } from "./routes";

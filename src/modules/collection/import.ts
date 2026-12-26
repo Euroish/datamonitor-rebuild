@@ -75,11 +75,9 @@ export async function sourceImportRoute(
     "/v1/sources/import",
     {
       schema: { body: SourceImportInput },
-      config: { rateLimit: { max: 10, timeWindow: "1 minute" }, auth: { access: "admin", machineScope: "sources:write" } },
+      config: { rateLimit: { max: 10, timeWindow: "1 minute" }, auth: { access: "admin" } },
     },
     async (request) => {
-      if (request.actor!.clientKind !== "browser" || request.actor!.role === "viewer")
-        fail(403, "Administrator browser session required");
       const candidates =
         request.body.format === "json"
           ? request.body.sources

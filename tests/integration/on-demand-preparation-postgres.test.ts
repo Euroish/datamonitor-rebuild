@@ -83,6 +83,8 @@ test('staff can quote an unregistered Kaix target, explicitly prepare once, then
   await db.pool.query('UPDATE collection_source SET automatic_collection_blocked=true WHERE id=$1',[sourceId]);
   const unresolved=(await post('preview',{...range,sourceId})).json();
   assert.equal(unresolved.executable,false);assert.ok(unresolved.restrictions.includes('charge_unresolved'));
+  assert.ok(unresolved.blockersByStage.some((b: {code: string; nextAction: string}) =>
+    b.code === "charge_unresolved" && b.nextAction === "reconcile"));
   assert.equal((await post('approve-once',purchase,randomUUID())).statusCode,409);
   assert.equal((await post('approve-once',purchase,key)).json().jobId,first.json().jobId);
   assert.equal(starts.length,1);

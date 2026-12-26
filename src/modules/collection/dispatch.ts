@@ -831,12 +831,3 @@ export async function pruneCollectionJobs(pool: Pool) {
   );
   return result.rowCount ?? 0;
 }
-
-export async function readCollectionWorkerHealth(pool: Pool) {
-  const { rows: [worker] } = await pool.query<{ state: string; lastHeartbeatAt: Date; heartbeatFresh: boolean }>(
-    `SELECT state, last_heartbeat_at AS "lastHeartbeatAt",
-       last_heartbeat_at > now() - interval '90 seconds' AS "heartbeatFresh"
-     FROM source_worker_heartbeat WHERE id='unified-collection'`,
-  );
-  return worker ?? null;
-}

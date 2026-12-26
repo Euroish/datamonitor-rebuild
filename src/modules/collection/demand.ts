@@ -1,6 +1,8 @@
+import type { Static } from "@sinclair/typebox";
+import type { Collect, SourceTarget } from "../../../packages/contracts/src/collection";
 import {
-  type CollectionOptions,
   kaixCollectionBudget,
+  kaixTargetMeta,
   providerResourceReservation,
   viewerCollectionDemand,
   xReplyHydrationBudget,
@@ -10,9 +12,12 @@ import type { ContentProvider } from "../../connectors/shared/content-provider.i
 export function collectionDemand(
   providerName: string,
   provider: ContentProvider | undefined,
-  targetType: string,
-  input: CollectionOptions & { limit: number },
+  target: SourceTarget,
+  options: Static<typeof Collect>,
 ) {
+  const targetType = target.type;
+  const targetMeta = kaixTargetMeta(target);
+  const input = { ...options, ...targetMeta };
   const pageSize = providerName === "twitterapis" ? Math.min(input.limit, 20)
     : providerName === "scrapebadger" ? Math.min(input.limit, 100)
     : input.limit;
@@ -35,6 +40,6 @@ export function collectionDemand(
     perThread: Math.min(input.maxCommentsPerPost ?? 10, 40),
     requests: xReply.replyPages,
   } : undefined;
-  return { pageSize, maxPages, requests: maxPages, systemResources, commentSample,
-    personalResources: viewerCollectionDemand(providerName, targetType, input.limit, input).resources };
+  const viewer = viewerCollectionDemand(providerName, targetType, input.limit, input);
+  return { targetMeta, pageSize, maxPages, requests: maxPages, systemResources, commentSample, viewer, personalResources: viewer.resources };
 }

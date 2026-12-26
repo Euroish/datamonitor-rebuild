@@ -95,8 +95,6 @@ export const AccountInviteSummary = Type.Object({
   expiresAt: Type.Union([Type.String({ format: "date-time" }), Type.Null()]),
 });
 
-export type AccountInviteDto = Static<typeof AccountInviteSummary>;
-
 export const BrowserSession = Type.Object({
   id: Id,
   label: Type.String(),
@@ -105,8 +103,6 @@ export const BrowserSession = Type.Object({
   lastSeenAt: Type.String({ format: "date-time" }),
   expiresAt: Type.String({ format: "date-time" }),
 }, { additionalProperties: false });
-
-export type BrowserSessionDto = Static<typeof BrowserSession>;
 
 export const MachineKeyInput = Type.Object(
   {

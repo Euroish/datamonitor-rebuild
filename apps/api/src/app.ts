@@ -116,7 +116,6 @@ async function authorizeAuthenticatedRequest(
 
 export async function buildApp(options: {
   pool: Pool;
-  researchPool?: Pool;
   backgroundTasks?: boolean;
   cpuExecutor?: CpuExecutor;
   sessionSecret: string;
@@ -313,12 +312,12 @@ export async function buildApp(options: {
   const translator = options.translationRuntime ?? createContentTranslationRuntime(options.translator ?? createTranslatorFromEnv(), refreshBrowserActor, undefined,
      {visibility:contentVisibility,validateResearch:validateResearchTranslationReference});
   const cpuExecutor = options.cpuExecutor ?? createCpuExecutor();
-  const researchRuntime = createResearchTaskRuntime(options.researchPool ?? options.pool, cpuExecutor,
+  const researchRuntime = options.backgroundTasks === false ? undefined : createResearchTaskRuntime(options.pool, cpuExecutor,
     (error) => app.log.error({ err: error }, "Research task dispatch failed"));
-  app.addHook("onReady", async () => { if (options.backgroundTasks !== false) researchRuntime.start(); });
+  if (researchRuntime) app.addHook("onReady", async () => researchRuntime.start());
   app.addHook("preClose", async () => {
     shutdown.abort();
-    await researchRuntime.stop();
+    await researchRuntime?.stop();
     if (!options.cpuExecutor) await cpuExecutor.stop();
   });
   await registerContentModule(app, options.pool, shutdown.signal,

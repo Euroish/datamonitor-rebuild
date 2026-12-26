@@ -1,1 +1,1 @@
-export { workspaceRoutes, workspaceRoutes as registerWorkspaceModule } from "./routes";
+export { workspaceRoutes as registerWorkspaceModule } from "./routes";

@@ -18,6 +18,8 @@ describe("source configuration and collection budget contracts", () => {
       tags: ["official"], fetchPolicy: { maxItems: 20, stripTrackingParams: false }, fallbackProvider: null,
     };
     assert.ok(Value.Check(SourceUpdate, patch));
+    assert.equal(Value.Check(SourceUpdate, { label: "Feed" }), false);
+    assert.equal(Value.Check(SourceUpdate, { revision: 1, label: "" }), false);
     assert.equal(Value.Check(SourceUpdate, { ...patch, target: { type: "feed", url: "https://fixture.example" } }), false);
     assert.equal(Value.Check(SourceUpdate, { ...patch, revision: 0 }), false);
   });

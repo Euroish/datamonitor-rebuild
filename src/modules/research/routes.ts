@@ -42,7 +42,7 @@ import { previewDeepDiscovery } from "./findings-preview";
 import {
   cancelResearchTask,
   createResearchTask,
-  type ResearchTaskRuntime,
+  type LocalTaskSignals,
   deleteResearchTask,
   getResearchTask,
   getResearchTaskEvidence,
@@ -55,7 +55,7 @@ export async function researchRoutes(
   app: FastifyInstance,
   pool: Pool,
   cpuExecutor: CpuExecutor,
-  runtime: ResearchTaskRuntime,
+  runtime: LocalTaskSignals | undefined,
   translations: ContentTranslationRuntime,
 ) {
   const api = app.withTypeProvider<TypeBoxTypeProvider>();

@@ -145,16 +145,6 @@ export async function hasSourceDiscoveries(
   return Boolean(rowCount);
 }
 
-
-export async function isWebArticlePullSource(db: Pool | PoolClient, id: string) {
-  const { rowCount } = await db.query(
-    "SELECT cs.id FROM collection_source cs JOIN source s ON s.id=cs.platform_id WHERE cs.id=$1 " +
-      "AND s.code='web' AND cs.delivery_mode='pull' AND cs.content_kind='article'",
-    [id],
-  );
-  return Boolean(rowCount);
-}
-
 export async function findCommunityHydrationCandidates(
   db: PoolClient, sourceId: string, community: string, visibility: import("./search").BatchMembership,
   commentLimit = 15,

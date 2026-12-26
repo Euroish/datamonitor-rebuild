@@ -2,16 +2,16 @@ import { randomUUID } from "node:crypto";
 import type { Static } from "@sinclair/typebox";
 import type { Pool, PoolClient } from "pg";
 import type { Actor } from '../../../packages/contracts/src/access';
-import type { MonitorFromSourceBody } from '../../../packages/contracts/src/intelligence';
-import type { SourceInput } from "../../../packages/contracts/src/collection";
-import type { MonitorConfigValue, MonitorKindValue } from "../../../packages/contracts/src/intelligence";
+import type { Collect, CollectionSource, SourceInput } from "../../../packages/contracts/src/collection";
+import type { MonitorConfigValue, MonitorFromSourceBody, MonitorKindValue } from "../../../packages/contracts/src/intelligence";
 import type { ContentProvider } from "../../connectors/shared/content-provider.interface";
 import { fail } from "../../shared/errors";
-import { collectionDemand, collectionRequestRestriction, ensureManagedSource, findManagedSource, bindSourceForMonitor, listSourcesByIds, getGlobalSocialBudget, getProviderDailyUsage, purchaseAdmission, automaticRestriction, readAutomaticCollectionPolicy, syncManagedMonitorSchedules, validateSource } from "../collection/index";
+import {
+  automaticRestriction, bindSourceForMonitor, collectionDemand, collectionPlanRestriction, ensureManagedSource,
+  findManagedSource, getGlobalSocialBudget, getProviderDailyUsage, listSourcesByIds, purchaseAdmission,
+  readAutomaticCollectionPolicy, syncManagedMonitorSchedules, uncappedMonitor, validateSource,
+} from "../collection/index";
 import { packXAccountBatches } from "./metrics";
-import { uncappedMonitor } from "../collection/index";
-
-
 
 interface ProvisionSpec {
   role: "primary" | "competitor" | "bundle_member";
@@ -282,44 +282,55 @@ export async function reconcileMonitorSources(client: PoolClient, affectedSource
   await syncManagedMonitorSchedules(client, rows);
 }
 
+export async function monitorSystemBudget(db: Pool | PoolClient, providers: string[]) {
+  const usage = await getProviderDailyUsage(db, providers);
+  const budget = await getGlobalSocialBudget(db);
+  const resourcesToday = usage.reduce((sum, u) => sum + u.resourcesToday, 0);
+  const ceiling = budget.dailySocialItemCeiling;
+  return { usage, resourcesToday, ceiling, remaining: ceiling === null ? null : Math.max(0, ceiling - resourcesToday) };
+}
+
 export async function estimateMonitorCollection(
   pool: Pool,
   input: {
-    monitorId?: string;
-    sources: Array<{ id: string; primaryProvider: string; target: Static<typeof SourceInput>["target"]; platform: string;
-      state: string; automaticCollectionBlocked?: boolean }>;
+    monitorId: string;
+    sources: CollectionSource[];
     providers: ContentProvider[];
     dailyItemBudget: number | null;
-    monitorUsedToday?: number;
-    limitPerSource: number;
-    includeComments: boolean;
-    maxCommentPosts?: number;
-    maxCommentsPerPost: number;
+    monitorUsedToday: number;
+    options: Static<typeof Collect>;
   },
 ) {
-  const [usage, globalBudget, worker, schedule] = await Promise.all([
-    getProviderDailyUsage(pool, [...new Set(input.sources.map(s=>s.primaryProvider))]),
-    getGlobalSocialBudget(pool),
-    readAutomaticCollectionPolicy(pool),
-    input.monitorId ? pool.query(`SELECT id,revision,schedule_purchase_batch_id FROM intel_monitor
-      WHERE id=$1 AND enabled AND automatic_authorized`, [input.monitorId]).then(result => result.rows[0]) : undefined,
-  ]);
-  const resourcesToday = usage.reduce((sum, u) => sum + u.resourcesToday, 0);
-  const monitorResourcesToday = Math.max(0, input.monitorUsedToday ?? 0);
-  const sources = await Promise.all(input.sources.map(async source => {
+  const { options } = input;
+  const totals = new Map<string, { requests: number; systemResources: number }>();
+  const plans = input.sources.map(source => {
     const provider = input.providers.find(p => p.capability.provider === source.primaryProvider && p.capability.platform === source.platform);
-    const options = { limit: input.limitPerSource, includeComments: input.includeComments, maxCommentPosts: input.maxCommentPosts, maxCommentsPerPost: input.maxCommentsPerPost };
-    const demand = collectionDemand(source.primaryProvider, provider, source.target.type, options);
+    const demand = collectionDemand(source.primaryProvider, provider, source.target, options);
+    const group = totals.get(source.primaryProvider) ?? { requests: 0, systemResources: 0 };
+    group.requests += demand.requests;
+    group.systemResources += demand.systemResources;
+    totals.set(source.primaryProvider, group);
+    return { source, provider, demand, group };
+  });
+  const [system, worker, schedule] = await Promise.all([
+    monitorSystemBudget(pool, [...totals.keys()]),
+    readAutomaticCollectionPolicy(pool),
+    pool.query(`SELECT id,revision,schedule_purchase_batch_id FROM intel_monitor
+      WHERE id=$1 AND enabled AND automatic_authorized`, [input.monitorId]).then(result => result.rows[0]),
+  ]);
+  const monitorResourcesToday = Math.max(0, input.monitorUsedToday);
+  const sources = await Promise.all(plans.map(async ({ source, provider, demand, group }) => {
     const blockers: string[] = [];
-    const restriction = collectionRequestRestriction(source.primaryProvider, source.platform, source.target.type, options);
+    const restriction = collectionPlanRestriction(source.primaryProvider, source.platform, source.target, source.contentKind, options);
     if (restriction) blockers.push(restriction);
     if (!provider?.capability.enabled) blockers.push("Provider is disabled or unavailable");
     if (source.state !== "active") blockers.push("Source is not active");
     if (source.automaticCollectionBlocked) blockers.push("Source has an unresolved paid request");
-    const budget = usage.find(item => item.provider === source.primaryProvider);
+    const budget = system.usage.find(item => item.provider === source.primaryProvider);
     if (!budget?.enabled || !budget.dailyRequests) blockers.push("Provider budget is unavailable");
-    const group = input.sources.filter(s=>s.primaryProvider===source.primaryProvider).map(s=>collectionDemand(s.primaryProvider,provider,s.target.type,options));
-    const purchase = await purchaseAdmission(pool, source.primaryProvider, group.reduce((n,d)=>n+d.systemResources,0), { starts: group.reduce((n,d)=>n+d.requests,0), sourceId: source.id, providers: input.providers });
+    const purchase = await purchaseAdmission(pool, source.primaryProvider, group.systemResources, {
+      starts: group.requests, sourceId: source.id, providers: input.providers,
+    });
     if (worker && !worker.enabled_providers.includes(source.primaryProvider)) blockers.push('Collection worker has disabled this provider');
     const automaticBlockers = [...blockers];
     if (purchase.blocker) blockers.push(purchase.blocker);
@@ -345,12 +356,12 @@ export async function estimateMonitorCollection(
     monitorDailyBudget: input.dailyItemBudget,
     monitorResourcesToday,
     remainingMonitorDailyBudget: input.dailyItemBudget === null ? null : Math.max(0, input.dailyItemBudget - monitorResourcesToday),
-    systemDailyCeiling: globalBudget.dailySocialItemCeiling,
-    systemResourcesToday: resourcesToday,
-    remainingSystemDailyBudget: globalBudget.dailySocialItemCeiling === null ? null : Math.max(0, globalBudget.dailySocialItemCeiling - resourcesToday),
+    systemDailyCeiling: system.ceiling,
+    systemResourcesToday: system.resourcesToday,
+    remainingSystemDailyBudget: system.remaining,
     exceedsMonitorBudget: input.dailyItemBudget !== null && monitorResourcesToday + estimatedMaxItems > input.dailyItemBudget,
-    exceedsSystemCeiling: globalBudget.dailySocialItemCeiling !== null && resourcesToday + estimatedSystemResources > globalBudget.dailySocialItemCeiling,
+    exceedsSystemCeiling: system.remaining !== null && estimatedSystemResources > system.remaining,
     sources,
-    providers: usage,
+    providers: system.usage,
   };
 }

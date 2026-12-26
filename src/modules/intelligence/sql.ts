@@ -48,6 +48,7 @@ import {
   resolveMonitorPlan,
   inputForBoundSource,
   estimateMonitorCollection,
+  monitorSystemBudget,
   lockMonitorLifecycle,
   monitorSourceIds,
   provisionMonitorSources,
@@ -748,6 +749,22 @@ async function recordMonitorUsage(
   );
 }
 
+function monitorCollectRequest(body: Static<typeof MonitorCollectBody>) {
+  const lookbackHours = body.lookbackHours ?? 168;
+  const options = {
+    limit: body.limitPerSource ?? 50,
+    includeComments: Boolean(body.includeComments),
+    maxCommentPosts: body.maxCommentPosts,
+    maxCommentsPerPost: body.maxCommentsPerPost ?? 15,
+  };
+  const to = new Date();
+  const from = new Date(to.getTime() - lookbackHours * 3_600_000);
+  return {
+    intent: { lookbackHours, ...options },
+    request: { from: from.toISOString(), to: to.toISOString(), ...options },
+  };
+}
+
 export async function estimateMonitorRun(
   pool: Pool,
   actor: Actor,
@@ -765,10 +782,7 @@ export async function estimateMonitorRun(
     providers,
     dailyItemBudget: monitor.dailyItemBudget,
     monitorUsedToday,
-    limitPerSource: body.limitPerSource ?? 50,
-    includeComments: Boolean(body.includeComments),
-    maxCommentPosts: body.maxCommentPosts,
-    maxCommentsPerPost: body.maxCommentsPerPost ?? 15,
+    options: monitorCollectRequest(body).request,
   });
 }
 
@@ -780,31 +794,13 @@ export async function triggerMonitorCollect(
   idempotencyKey: string,
   body: Static<typeof MonitorCollectBody>,
 ) {
-  const [[{ monitor, sourceIds }], initialUsedToday] = await Promise.all([
-    loadMonitor(pool, actor, [id]),
-    readMonitorResourcesUsedToday(pool, id),
-  ]);
+  const [{ monitor, sourceIds }] = await loadMonitor(pool, actor, [id]);
   if (!sourceIds.length) fail(422, "Monitor has no linked collection sources");
-  const limit = body.limitPerSource ?? 50;
-  const includeComments = Boolean(body.includeComments);
-  const { maxCommentPosts } = body;
-  const maxCommentsPerPost = body.maxCommentsPerPost ?? 15;
-  const estimate = await estimateMonitorCollection(pool, {
-    sources: await listSourcesByIds(pool, sourceIds),
-    providers,
-    dailyItemBudget: monitor.dailyItemBudget,
-    monitorUsedToday: initialUsedToday,
-    limitPerSource: limit,
-    includeComments, maxCommentPosts,
-    maxCommentsPerPost,
-  });
+  const { intent, request } = monitorCollectRequest(body);
   // Fingerprint client intent, not the server's newly generated absolute window.
   const requestHash = createHash("sha256").update(canonical({
-    monitorId: id, revision: monitor.revision, lookbackHours: body.lookbackHours ?? 168,
-    limit, includeComments, maxCommentPosts, maxCommentsPerPost,
+    monitorId: id, revision: monitor.revision, ...intent,
   })).digest("hex");
-  const to = new Date();
-  const from = new Date(to.getTime() - (body.lookbackHours ?? 168) * 3_600_000);
   const outcome = await transaction(pool, async (client) => {
     const current = await selectMonitor(client, actor, id, true);
     if (current.revision !== monitor.revision) fail(409, "Monitor changed; reload before collecting");
@@ -813,48 +809,49 @@ export async function triggerMonitorCollect(
       ? { statusCode: 409, message: "Monitor is disabled; enable it before collecting" }
       : undefined;
     const jobIds: string[] = [];
+    const newProviders = new Set<string>();
+    let estimatedMaxItems = 0;
     let createdCount = 0;
     let newlyReserved = 0;
+    let systemResources = 0;
     for (const sourceId of sourceIds) {
       const res = await enqueueCollectionForSource(client, actor, providers, {
         sourceId,
-        from: from.toISOString(),
-        to: to.toISOString(),
-        limit,
-        includeComments, maxCommentPosts,
-        maxCommentsPerPost,
+        ...request,
         requestKey: `${idempotencyKey}:${sourceId}`,
         requestHash,
         rejectCreate,
       });
       jobIds.push(res.jobId);
+      estimatedMaxItems += res.demand.personalResources;
       if (res.created) {
         createdCount += 1;
-        newlyReserved += res.personalResources;
+        newlyReserved += res.demand.personalResources;
+        systemResources += res.demand.systemResources;
+        newProviders.add(res.demand.viewer.provider);
       }
     }
-    const anyCreated = createdCount > 0;
     // Replays must remain retrievable after quotas change. New jobs and their
     // personal/monitor reservations roll back together if the budget rejects.
+    if (!createdCount) return { jobIds, estimatedMaxItems, anyCreated: false };
     const owner = current.owner_user_id ? await getUserRoleStatus(client, current.owner_user_id) : null;
     const dailyBudget = owner?.role === "owner" || owner?.role === "admin" || current.daily_item_budget === null
       ? null : Number(current.daily_item_budget);
-    if (anyCreated && dailyBudget !== null && lockedUsedToday + newlyReserved > dailyBudget) {
+    if (dailyBudget !== null && lockedUsedToday + newlyReserved > dailyBudget) {
       fail(
         422,
         `Estimated collection (${lockedUsedToday + newlyReserved} today with this run) exceeds monitor daily budget (${dailyBudget})`,
       );
     }
-    if (anyCreated && estimate.exceedsSystemCeiling) {
-      fail(429, `Estimated collection would exceed ${estimate.systemDailyCeiling}/day system social ceiling`);
+    const system = await monitorSystemBudget(client, [...newProviders]);
+    if (system.remaining !== null && systemResources > system.remaining) {
+      fail(429, `Estimated collection would exceed ${system.ceiling}/day system social ceiling`);
     }
-    if (anyCreated) {
-      await recordMonitorUsage(client, id, createdCount, newlyReserved);
-    }
-    return { jobIds, anyCreated };
+    await recordMonitorUsage(client, id, createdCount, newlyReserved);
+    return { jobIds, estimatedMaxItems, anyCreated: true };
   });
   if (outcome.anyCreated) await notifyChannel(pool, "collection_jobs_ready");
-  return { monitorId: id, jobIds: outcome.jobIds, estimatedMaxItems: estimate.estimatedMaxItems };
+  return { monitorId: id, jobIds: outcome.jobIds, estimatedMaxItems: outcome.estimatedMaxItems };
 }
 
 export async function listLegacyMonitorSources(pool: Pool, actor: Actor) {

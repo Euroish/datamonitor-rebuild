@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Static } from "@sinclair/typebox";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
-import { kaixTargetMeta } from "../../../packages/contracts/src/collection-budget";
 import type { Actor } from "../../../packages/contracts/src/access";
 import type { Collect, CollectionSource, SourceInput } from "../../../packages/contracts/src/collection";
 import { ContentProviderError, type ContentProvider } from "../../connectors/shared/content-provider.interface";
@@ -9,15 +8,13 @@ import { fail } from "../../shared/errors";
 import { kaixCapacity } from "./quote";
 import { canonical } from "../content/index";
 import {
-  collectionRequestRestriction,
-  compiledQueryRestriction,
+  collectionPlanRestriction,
   isCollectionBudgetDisabled,
-  queryHintsRestriction,
   validateSource,
 } from "./config";
 import { purchaseAdmission } from "./purchase-budget";
 import { collectionDemand } from "./demand";
-import { admitViewerCollection, loadEffectivePolicyForUser, viewerCollectionDemand } from "./policy";
+import { admitViewerCollection, loadEffectivePolicyForUser } from "./policy";
 import { audit, insertSource, lockSource, sourceFromRow } from "./sql";
 
 export async function findManagedSource(
@@ -133,9 +130,7 @@ function collectionProvider(source: QueryResultRow, body: Static<typeof Collect>
   const provider = providers.find(
     item => item.capability.provider === providerName && item.capability.platform === source.platform,
   );
-  const restriction = collectionRequestRestriction(providerName, source.platform, source.target.type, body)
-    ?? queryHintsRestriction(providerName, source.target.type, body.queryHints)
-    ?? compiledQueryRestriction(providerName, source.target, source.content_kind, body.from, body.to, body.queryHints);
+  const restriction = collectionPlanRestriction(providerName, source.platform, source.target, source.content_kind, body);
   if (restriction) fail(422, restriction);
   if (!provider?.capability.enabled) fail(422, "Provider networking is disabled or credentials are missing");
   if (source.automatic_collection_blocked) fail(409, "Collection is blocked pending review of an unresolved operation");
@@ -161,7 +156,7 @@ export async function enqueueCollectionForSource(
     validateQuote?: (spend: import("./purchase-budget").SpendWindow, actorCap?: string) => void;
   },
   approval?: { maximumUsd: string; maximumStarts?: number; sourceRevision: number },
-): Promise<{ jobId: string; created: boolean; personalResources: number }> {
+): Promise<{ jobId: string; created: boolean; demand: ReturnType<typeof collectionDemand> }> {
   const { sourceId, requestKey, requestHash, rejectCreate, validateQuote, projectVisibility, ...body } = input;
   const source = await lockSource(client, actor, sourceId);
   const requested = approval ? { ...body, approval } : body;
@@ -170,10 +165,12 @@ export async function enqueueCollectionForSource(
     : undefined;
   const previous = (
     await client.query(
-      "SELECT id,request_json,payload_hash,requested_by_user_id,requested_by_client_kind,purchase_batch_id FROM source_collection_job WHERE collection_source_id=$1 AND request_key=$2 AND purpose='collect' AND operation='radar'",
+      "SELECT id,provider,request_json,payload_hash,requested_by_user_id,requested_by_client_kind,purchase_batch_id FROM source_collection_job WHERE collection_source_id=$1 AND request_key=$2 AND purpose='collect' AND operation='radar'",
       [source.id, requestKey],
     )
   ).rows[0];
+  const demandFor = (name: string, request: Static<typeof Collect>) => collectionDemand(name,
+    providers.find(p => p.capability.provider === name && p.capability.platform === source.platform), source.target, request);
   if (previous) {
     if (previous.requested_by_client_kind !== actor.clientKind ||
         previous.requested_by_user_id !== (actor.userId ?? null) ||
@@ -183,7 +180,7 @@ export async function enqueueCollectionForSource(
           : canonical(comparableRequest(previous.request_json)) !== canonical(requested))) {
       fail(409, "Idempotency key already used with different request");
     }
-    return { jobId: previous.id, created: false, personalResources: 0 };
+    return { jobId: previous.id, created: false, demand: demandFor(previous.provider, previous.request_json) };
   }
   if (rejectCreate) fail(rejectCreate.statusCode, rejectCreate.message);
   if (body.projectId && source.usage_domain !== "research") fail(422, "Projects require a research source");
@@ -191,12 +188,11 @@ export async function enqueueCollectionForSource(
   if (purchaseBatch && providerName !== purchaseBatch.provider) fail(409, "Provider does not match the machine key's purchase batch");
   if ((body.projectId || projectVisibility) && await isCollectionBudgetDisabled(client, providerName))
     fail(409, "System channel budget is disabled or zero");
-  const targetMeta = kaixTargetMeta(source.target);
-  const { pageSize, maxPages, personalResources, systemResources } = collectionDemand(providerName,
-    providers.find(p => p.capability.provider === providerName && p.capability.platform === source.platform), source.target.type, { ...body, ...targetMeta });
+  const demand = demandFor(providerName, body);
+  const { pageSize, maxPages, systemResources } = demand;
   await admitViewerCollection(client, actor, {
     sourceId: source.id, from: body.from, to: body.to, useFallback: body.useFallback,
-    ...viewerCollectionDemand(providerName, source.target.type, body.limit, { ...body, ...targetMeta }),
+    ...demand.viewer,
   });
   const storedRequest = {
     ...requested,
@@ -232,27 +228,29 @@ export async function enqueueCollectionForSource(
      VALUES($1,$2,'queued','collect','radar',$3,$4,$5,$6,$7,NOW(),NOW(),$8,$9,$10,$11,$12,$13)`,
     [id, source.id, providerName, body.from, body.to, pageSize, maxPages, requestKey, storedRequest, actor.userId, actor.clientKind, requestHash ?? null, approval ? id : purchaseBatch?.id ?? null],
   );
-  return { jobId: id, created: true, personalResources };
+  return { jobId: id, created: true, demand };
 }
 
-const ON_DEMAND_PROVIDER: Record<"reddit" | "x", string> = {
+export const ON_DEMAND_PROVIDER = {
   reddit: "kaix",
   x: "twitterapis",
-};
+} as const;
+
+export function onDemandTarget(type: "community" | "account" | "search", value: string): Static<typeof SourceInput>["target"] {
+  const trimmed = value.trim();
+  if (type === "community") return { type, community: trimmed };
+  if (type === "account") return { type, account: trimmed };
+  return { type, query: trimmed };
+}
 
 function buildOnDemandSourceInput(
   platform: "reddit" | "x",
   targetType: "community" | "account" | "search",
   targetValue: string,
 ): Static<typeof SourceInput> {
-  const primaryProvider = ON_DEMAND_PROVIDER[platform] as Static<typeof SourceInput>["primaryProvider"];
+  const primaryProvider = ON_DEMAND_PROVIDER[platform];
   const trimmed = targetValue.trim();
-  const target: Static<typeof SourceInput>["target"] =
-    targetType === "community"
-      ? { type: "community", community: trimmed }
-      : targetType === "account"
-        ? { type: "account", account: trimmed }
-        : { type: "search", query: trimmed };
+  const target = onDemandTarget(targetType, trimmed);
   const label =
     targetType === "community"
       ? `r/${trimmed.replace(/^r\//i, "")}`

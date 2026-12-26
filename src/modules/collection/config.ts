@@ -4,10 +4,10 @@ import type { FastifyInstance } from "fastify";
 import type { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import type { Pool, PoolClient } from "pg";
 import type { PublicContentKind } from "../../../packages/contracts/src/common";
-import { QueryHints, type QueryHintsValue, SourceInput, SourcePreview, type SourceTarget } from "../../../packages/contracts/src/collection";
+import { type Collect, QueryHints, type QueryHintsValue, SourceInput, SourcePreview, type SourceTarget } from "../../../packages/contracts/src/collection";
 import { ContentProviderError, type ContentProvider, type TimeWindowFilterMode } from "../../connectors/shared/content-provider.interface";
 import { buildXTimeSlices, normalizeXTarget, validateXCompiledQuery } from "../../connectors/x/twitterapis";
-import { fail } from "../../shared/errors";
+import { AppError, fail } from "../../shared/errors";
 import { providerTimeWindowFilterMode } from "./provider-registry";
 
 export interface ProviderFilterSupport {
@@ -105,9 +105,17 @@ export function compiledQueryRestriction(
     const slices = provider === "twitterapis" ? buildXTimeSlices(fromMs, toMs) : [];
     const sampleSlice = slices[0] ?? { from: fromMs, to: toMs };
     return validateXCompiledQuery(normalized, sampleSlice.from, sampleSlice.to).error;
-  } catch {
-    return undefined;
+  } catch (error) {
+    if (error instanceof AppError && error.statusCode === 422) return error.message;
+    throw error;
   }
+}
+
+export function collectionPlanRestriction(provider: string, platform: string, target: SourceTarget,
+  kind: PublicContentKind, body: Static<typeof Collect>) {
+  return collectionRequestRestriction(provider, platform, target.type, body)
+    ?? queryHintsRestriction(provider, target.type, body.queryHints)
+    ?? compiledQueryRestriction(provider, target, kind, body.from, body.to, body.queryHints);
 }
 
 export interface PlanCoverageGuidance {

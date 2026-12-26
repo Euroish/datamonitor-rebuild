@@ -14,11 +14,6 @@ import { finishAccountEmail, finishRegistrationCode, replaceAccountPassword, res
 import { hashPassword, verifyLoginPassword } from "./password";
 import { checkNewPassword } from "./password-policy";
 
-export const accountPublicPosts = new Set([
-  "/v1/auth/email/register/start", "/v1/auth/email/register/finish",
-  "/v1/auth/email/reset/start", "/v1/auth/email/reset/finish", "/v1/auth/email/verify/finish",
-]);
-
 const rate = { rateLimit: { max: 8, timeWindow: "15 minutes" } };
 const publicAuth = { auth: { access: "public" as const, browserOnly: true, credentialSubmission: true } };
 const viewerWriteAuth = { auth: { access: "viewer_write" as const, browserOnly: true } };

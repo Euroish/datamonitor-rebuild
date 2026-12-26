@@ -38,10 +38,13 @@ import {
   type L3SourceDocument,
 } from "./algorithms";
 
-export interface ResearchTaskRuntime {
-  start(): void;
+export interface LocalTaskSignals {
   wake(): void;
   cancel(taskId: string, retryCount?: number): void;
+}
+
+export interface ResearchTaskRuntime extends LocalTaskSignals {
+  start(): void;
   stop(): Promise<void>;
 }
 
@@ -688,7 +691,8 @@ async function loadTaskDataVersion(db: Pool | PoolClient, actor: Actor, source: 
   return { revision: project.revision, dataVersion };
 }
 
-async function lockTaskSource(client: PoolClient, actor: Actor, source: ResearchSampleSource) {
+// Both task APIs lock the scope before checking idempotency, locking a retry row or counting active work.
+export async function lockTaskSource(client: PoolClient, actor: Actor, source: ResearchSampleSource) {
   const table = typeof source === "string" ? "monitor_project" : "monitorId" in source ? "intel_monitor" : "app_user";
   const locked = await client.query(`SELECT id FROM ${table} WHERE id=$1 FOR UPDATE`, [taskSourceId(source)]);
   if (!locked.rowCount) fail(404, "Research scope not found");
@@ -704,14 +708,16 @@ async function authorizeTaskSource(db: Pool | PoolClient, actor: Actor, source: 
 
 async function requireTaskCapacity(client: PoolClient, actor: Actor, source: ResearchSampleSource) {
   if (actor.clientKind === "browser" && (await refreshBrowserActor(client, actor)).role !== "viewer") return;
+  await requireViewerTaskCapacity(client, source, "当前范围同时排队的深入分析任务较多，请等待部分完成后再发起新任务。");
+}
+
+export async function requireViewerTaskCapacity(client: PoolClient, source: ResearchSampleSource, message: string) {
   const { rows: [activeCnt] } = await client.query<{ cnt: number }>(
     `SELECT COUNT(*)::int AS cnt FROM intel_research_task
      WHERE ${taskSourceColumn(source)} = $1 AND status IN ('queued', 'running')`,
     [taskSourceId(source)],
   );
-  if ((activeCnt?.cnt ?? 0) >= 5) {
-    fail(429, "当前范围同时排队的深入分析任务较多，请等待部分完成后再发起新任务。");
-  }
+  if (activeCnt.cnt >= 5) fail(429, message);
 }
 
 export async function createResearchTask(
@@ -720,7 +726,7 @@ export async function createResearchTask(
   source: ResearchSampleSource,
   input: CreateResearchTaskRequest | CreateMonitorResearchTaskRequest | CreateAdhocResearchTaskRequest,
   requestKey: string,
-  runtime: ResearchTaskRuntime,
+  runtime?: LocalTaskSignals,
 ): Promise<ResearchTaskStatusRecord> {
   const requestHash = createHash("sha256").update(canonical(input)).digest("hex");
   await authorizeTaskSource(pool, actor, source);
@@ -780,7 +786,7 @@ export async function createResearchTask(
     return { row, inserted: true };
   });
 
-  if (inserted.inserted) { await notifyChannel(pool, "research_tasks_ready"); runtime.wake(); }
+  if (inserted.inserted) { await notifyChannel(pool, "research_tasks_ready"); runtime?.wake(); }
   return inserted.row.status !== "succeeded" ? rowToTaskStatus(inserted.row, ctx.dataVersion) : getResearchTask(pool, actor, source, inserted.row.id);
 }
 
@@ -804,7 +810,7 @@ export async function cancelResearchTask(
   actor: Actor,
   source: ResearchSampleSource,
   taskId: string,
-  runtime: ResearchTaskRuntime,
+  runtime?: LocalTaskSignals,
 ): Promise<ResearchTaskStatusRecord> {
   const { dataVersion } = await loadTaskDataVersion(pool, actor, source);
 
@@ -828,7 +834,7 @@ export async function cancelResearchTask(
     if (!row) fail(404, "Research task not found");
     return { row, cancelledGeneration: existing.status === "queued" || existing.status === "running" ? existing.retry_count : null };
   });
-  if (updated.cancelledGeneration !== null) runtime.cancel(taskId, updated.cancelledGeneration);
+  if (updated.cancelledGeneration !== null) runtime?.cancel(taskId, updated.cancelledGeneration);
   return rowToTaskStatus(updated.row, dataVersion);
 }
 
@@ -837,7 +843,7 @@ export async function retryResearchTask(
   actor: Actor,
   source: ResearchSampleSource,
   taskId: string,
-  runtime: ResearchTaskRuntime,
+  runtime?: LocalTaskSignals,
 ): Promise<ResearchTaskStatusRecord> {
   const ctx = await loadTaskDataVersion(pool, actor, source);
   const result = await transaction(pool, async (client) => {
@@ -862,7 +868,7 @@ export async function retryResearchTask(
     );
     return { row, enqueue: true };
   });
-  if (result.enqueue) { await notifyChannel(pool, "research_tasks_ready"); runtime.wake(); }
+  if (result.enqueue) { await notifyChannel(pool, "research_tasks_ready"); runtime?.wake(); }
   return rowToTaskStatus(result.row, ctx.dataVersion);
 }
 
@@ -871,7 +877,7 @@ export async function deleteResearchTask(
   actor: Actor,
   source: ResearchSampleSource,
   taskId: string,
-  runtime: ResearchTaskRuntime,
+  runtime?: LocalTaskSignals,
 ): Promise<{ deleted: true; taskId: string }> {
   await authorizeTaskSource(pool, actor, source);
   await transaction(pool, async (client) => {
@@ -882,7 +888,7 @@ export async function deleteResearchTask(
     );
     if (!rowCount) fail(404, "Research task not found");
   });
-  runtime.cancel(taskId);
+  runtime?.cancel(taskId);
   return { deleted: true, taskId };
 }
 

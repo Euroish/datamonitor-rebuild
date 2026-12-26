@@ -47,11 +47,9 @@ test("project analysis scopes and deduplicates batches, recomputes comparisons, 
 
   const ownerHeaders = await loginAs(app, origin, "owner@research.test", "fixture-password-123");
 
-  const { rows: platRows } = await db.pool.query<{ id: string; code: string }>(
-    `SELECT id, code FROM source WHERE code IN ('reddit', 'x')`,
+  const { rows: [{ id: redditPlat }] } = await db.pool.query<{ id: string }>(
+    "SELECT id FROM source WHERE code = 'reddit'",
   );
-  const redditPlat = platRows.find((r) => r.code === "reddit")!.id;
-  const _xPlat = platRows.find((r) => r.code === "x")!.id;
 
   const srcA = randomUUID();
   const srcB = randomUUID();

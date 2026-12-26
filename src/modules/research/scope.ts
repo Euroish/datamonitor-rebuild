@@ -58,15 +58,6 @@ export async function resolveAnalyticsScopeAccess(db: Pool | PoolClient, actor: 
   return { sourceIds, filter, visibility, pullOnly, revision: revisions };
 }
 
-export interface AuthorizedTargetMember {
-  targetKey: string;
-  targetLabel: string;
-  targetType: string;
-  sourceId: string;
-  platform: ContentPlatform;
-  batches: ResearchBatchNode[];
-}
-
 export interface ScopedResearchContext {
   dataset: { mode: Project["dataset_mode"]; filter: Filter; includePushInTrends: boolean };
   revision: number;

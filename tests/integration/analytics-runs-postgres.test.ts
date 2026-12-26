@@ -7,13 +7,14 @@ import type { Actor } from "../../packages/contracts/src/access";
 import type { CreateAnalyticsRun } from "../../packages/contracts/src/analytics";
 import { createSession } from "../../src/modules/access/sql";
 import { analyticsRunRoutes, createAnalyticsRuntime, submitAnalyticsRun, readAnalyticsResults } from "../../src/modules/research/analytics-runs";
+import { cancelResearchTask, createResearchTask, retryResearchTask } from "../../src/modules/research/tasks";
 import { createCpuExecutor } from "../../src/platform/cpu-executor";
 import { createDatabaseCpuExecutor } from "../../src/modules/research/database-cpu-executor";
 import { commitContentBatch, prepareContentBatch } from "../../src/modules/content/index";
 import { createSnapshotBatch } from "../../src/modules/collection/batches";
 import { admitViewerCollection } from "../../src/modules/collection/policy";
 import { transaction } from "../../src/storage/db";
-import { testDatabase } from "../helpers/database";
+import { afterFirstCommit, testDatabase } from "../helpers/database";
 
 test("staff analytics admission and retry exceed the viewer five-run quota",async t=>{
   const db=await testDatabase();t.after(db.close);
@@ -34,6 +35,54 @@ test("staff analytics admission and retry exceed the viewer five-run quota",asyn
   await db.pool.query("UPDATE app_user SET role='owner' WHERE id=$1",[userId]);actor={...actor,role:'owner'};
   const retried=await app.inject({method:'POST',url:`/v1/analytics/runs/${runs[0].runId}/retry`,payload:{}});
   assert.equal(retried.statusCode,202,retried.body);
+});
+
+test("viewer research tasks and analytics runs compete for the same last slot on create and retry", async t => {
+  const db = await testDatabase();
+  t.after(db.close);
+  const userId = randomUUID();
+  await db.pool.query("INSERT INTO app_user(id,email,role,status) VALUES($1,'viewer@test.local','viewer','active')", [userId]);
+  const session = await createSession(db.pool, userId, "browser", [], null, 1);
+  const actor: Actor = { userId, sessionId: session.id, email: "viewer@test.local", role: "viewer", clientKind: "browser", scopes: [], allowedSourceIds: null };
+  const source = { adhocOwnerId: userId };
+  const createTask = (key: string) => createResearchTask(db.pool, actor, source, { taskType: "discovery" }, key);
+  const body: CreateAnalyticsRun = { scope: { universe: "authorized", sourceIds: [], window: { from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z" }, timeBasis: "published" }, modules: [{ id: "sentiment", parameters: {} }] };
+  const app = Fastify();
+  app.addHook("preHandler", async request => { request.actor = actor; });
+  await analyticsRunRoutes(app, db.pool);
+  t.after(() => app.close());
+  const key = randomUUID();
+  const seed = await submitAnalyticsRun(db.pool, actor, body, key);
+  for (let i = 0; i < 3; i++) await submitAnalyticsRun(db.pool, actor, body, randomUUID());
+  const task = await createTask(randomUUID());
+  await cancelResearchTask(db.pool, actor, source, task.id);
+  const run = await submitAnalyticsRun(db.pool, actor, body, randomUUID());
+  const url = `/v1/analytics/runs/${run.runId}`;
+  assert.equal((await app.inject({ method: "POST", url: url + "/cancel" })).statusCode, 200);
+
+  for (const retry of [false, true]) {
+    const taskKey = randomUUID(), runKey = randomUUID();
+    let attempts!: Promise<number[]>;
+    await transaction(db.pool, async gate => {
+      // Hold both writes after admission. With a shared owner lock the second request waits before counting.
+      await gate.query("LOCK TABLE intel_research_task IN SHARE MODE");
+      const research = retry ? retryResearchTask(db.pool, actor, source, task.id) : createTask(taskKey);
+      const analysis = retry ? app.inject({ method: "POST", url: url + "/retry", payload: {} })
+        : app.inject({ method: "POST", url: "/v1/analytics/runs", headers: { "idempotency-key": runKey }, payload: body });
+      attempts = Promise.all([research.then(() => 202, error => error.statusCode), analysis.then(response => response.statusCode)]);
+      for (let i = 0; i < 200; i++) {
+        const { rows: [row] } = await db.pool.query("SELECT COUNT(*)::int AS waiting FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'");
+        if (row.waiting === 2) return;
+        await sleep(10);
+      }
+      assert.fail("Both admissions must reach the barrier");
+    });
+    assert.deepEqual((await attempts).sort(), [202, 429], retry ? "retry" : "create");
+    assert.equal((await submitAnalyticsRun(db.pool, actor, body, key)).runId, seed.runId);
+    const { rows: [active] } = await db.pool.query("SELECT COUNT(*)::int AS n FROM intel_research_task WHERE adhoc_owner_id=$1 AND status IN ('queued','running')", [userId]);
+    assert.equal(active.n, 5);
+    if (!retry) await db.pool.query("UPDATE intel_research_task SET status='cancelled' WHERE idempotency_key=ANY($1)", [[taskKey, runKey]]);
+  }
 });
 
 test("seven-module run, frozen-input cache, evidence spans and shared account quota",async t=>{
@@ -124,6 +173,22 @@ test("seven-module run, frozen-input cache, evidence spans and shared account qu
   await db.pool.query(`DELETE FROM intel_research_task_item WHERE task_id=$1 AND content_id=(
     SELECT content_id FROM intel_research_task_item WHERE task_id=$1 LIMIT 1)`,[updated.runId]);
   await assert.rejects(readAnalyticsResults(db.pool,actor,updated.runId),{statusCode:409,message:"Analysis input manifest changed"});
+  const { rows: [original] } = await db.pool.query("SELECT id,body_text FROM content WHERE external_id='t3_analytics00'");
+  const exportApp = Fastify();
+  exportApp.addHook("preHandler", async request => { request.actor = actor; });
+  await analyticsRunRoutes(exportApp, afterFirstCommit(db.pool, () =>
+    db.pool.query("UPDATE content SET body_text='changed after validation' WHERE id=$1", [original.id])));
+  t.after(() => exportApp.close());
+  const url = `/v1/analytics/runs/${run.runId}/export?module=sentiment`;
+  const exported = await exportApp.inject({ url });
+  assert.equal(exported.statusCode, 200, exported.body);
+  const payload = exported.json();
+  assert.equal(payload.complete, true);
+  assert.deepEqual(payload.modules.map((m: { resultId: string }) => m.resultId), [state.resultId]);
+  assert.equal(payload.evidence.find((doc: { id: string }) => doc.id === original.id).body, original.body_text);
+  assert.equal((await app.inject({ url })).statusCode, 409);
+  await db.pool.query("UPDATE content SET body_text=$2 WHERE id=$1", [original.id, original.body_text]);
   await db.pool.query("UPDATE collection_batch SET discarded_at=now() WHERE id=$1",[batch.id]);
   await assert.rejects(readAnalyticsResults(db.pool,actor,run.runId,"comparison"),{statusCode:409,message:"Analytics authorization changed"});
+  assert.equal((await app.inject({ url })).statusCode, 409);
 });

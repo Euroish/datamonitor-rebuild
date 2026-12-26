@@ -44,6 +44,8 @@ test("repository policy checks links, tracked secrets and forward-only migration
   commit("Rewritten applied migration");
   // Real guardrails must still fail loudly
   put("docs/contracts.md", "# Fixture\n[bad](../README.md#missing)\n[missing](missing.md)\n");
+  put("PRODUCT.md", "[Missing](absent.md)\n");
+  put("apps/web/MAP.md", "[Missing page](src/removed.tsx)\n");
   put("src/storage/schema/042_a.sql", "SELECT 1;\n");
   put("src/storage/schema/042_b.sql", "SELECT 2;\n");
   put(".env.local", "APIFY_API_TOKEN=synthetic_fixture_only\n");
@@ -54,7 +56,8 @@ test("repository policy checks links, tracked secrets and forward-only migration
   for (const error of [
     /Applied migration .*053_product_docs\.sql must not be modified/,
     /Invalid Markdown anchor/,
-    /Invalid repository link/,
+    /Invalid repository link in PRODUCT\.md/,
+    /Invalid repository link in apps\/web\/MAP\.md/,
     /Duplicate forward migration prefix 042/,
     /Private configuration tracked/,
   ]) {

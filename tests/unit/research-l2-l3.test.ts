@@ -4,7 +4,6 @@ import { createCpuExecutor } from "../../src/platform/cpu-executor";
 import {
   cleanTextForAnalysis,
   computeDistinctiveTermsForGroups,
-  detectBucketAnomalies,
   computeTermCooccurrence,
   extractNgrams,
   tokenizeClauses,
@@ -14,6 +13,7 @@ import {
   runSentimentAnalysisTask,
   runTopicDiscoveryTask,
 } from "../../src/modules/research/index";
+import { annotateTrendAnomalies } from "../../src/modules/research/trends-sql";
 
 test("bilingual text cleaning & tokenization handles empty, URLs, short codes, and EN+ZH mixed phrases", () => {
   assert.equal(cleanTextForAnalysis(null), "");
@@ -31,7 +31,7 @@ test("bilingual text cleaning & tokenization handles empty, URLs, short codes, a
   assert.ok(tokens.includes("accuracy"));
 });
 
-test("n-grams, co-occurrence, distinctive terms, and anomaly Z-score detection", () => {
+test("n-grams, co-occurrence, and distinctive terms", () => {
   const docs = [
     { clauses: tokenizeClauses("cursor agent mode fast autocomplete works well") },
     { clauses: tokenizeClauses("cursor agent mode coding workflow speeds up refactoring") },
@@ -69,20 +69,18 @@ test("n-grams, co-occurrence, distinctive terms, and anomaly Z-score detection",
   const k2Terms = distinct[1].distinctiveTerms.map((t) => t.term);
   assert.ok(k1Terms.includes("cursor"));
   assert.ok(k2Terms.includes("windsurf") || k2Terms.includes("pricing"));
+});
 
-  const series = [
-    { bucket: "2026-11-18", count: 5, topTerms: ["a"], topItemIds: ["1"] },
-    { bucket: "2026-11-19", count: 6, topTerms: ["a"], topItemIds: ["2"] },
-    { bucket: "2026-11-20", count: 5, topTerms: ["a"], topItemIds: ["3"] },
-    { bucket: "2026-11-21", count: 4, topTerms: ["a"], topItemIds: ["4"] },
-    { bucket: "2026-11-22", count: 5, topTerms: ["a"], topItemIds: ["5"] },
-    { bucket: "2026-11-23", count: 42, topTerms: ["outage"], topItemIds: ["6"] },
-  ];
-  const anomalies = detectBucketAnomalies(series, "medium");
-  const spike = anomalies.points.find((p) => p.bucket === "2026-11-23");
-  assert.equal(spike?.isAnomaly, true);
-  assert.equal(spike?.direction, "spike");
-  assert.ok((spike?.zScore ?? 0) >= 2.0);
+test("trend anomalies use median absolute deviation and require four buckets", () => {
+  const flatBaseline = [1, 1, 1, 10].map((count) => ({ count }));
+  const points = annotateTrendAnomalies(flatBaseline);
+  assert.deepEqual(points.map((point) => point.isAnomaly), [false, false, false, true]);
+  assert.equal(points[3].robustZ, null);
+  assert.equal(annotateTrendAnomalies(flatBaseline, 9)[3].isAnomaly, false);
+  assert.ok(annotateTrendAnomalies(flatBaseline.slice(1)).every((point) => !point.isAnomaly));
+
+  const withDispersion = [1, 2, 3, 11].map((count) => ({ count }));
+  assert.deepEqual(annotateTrendAnomalies(withDispersion)[3], { count: 11, robustZ: 2.698, isAnomaly: true });
 });
 
 test("bilingual sentiment handles negation, intensifiers, transparent unclassified reporting, and cancellation", async () => {

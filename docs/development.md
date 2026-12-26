@@ -29,7 +29,7 @@ API 和 Worker 使用同一套迁移。先执行一次迁移，再启动两个�
 - 纯算法与协议规则用固定 fixture 单测；无数据库依赖的 HTTP 逻辑用 Fastify `inject`；权限、去重、事务与并发必须使用隔离 PG16。
 - 禁止在 mock 中复刻 SQL，禁止锁定机器绝对耗时或整份 JSON 快照；性能对比使用同输入对照。
 
-### 主题计算依赖
+### 主题计算与可选语义合并
 
 主题求解器使用 Python、NumPy、SciPy 和 scikit-learn。镜像按 deploy/analytics-requirements.txt 安装固定版本。本机开发先准备独立环境，再运行 check 或主题测试：
 
@@ -39,7 +39,9 @@ uv pip install --python /tmp/siftline-analytics/bin/python -r deploy/analytics-r
 export ANALYTICS_PYTHON=/tmp/siftline-analytics/bin/python
 ```
 
-BLAS/OpenMP 线程固定为 1。构建同时复制 nmf.py。API 与 Worker 使用同一运行镜像。
+BLAS/OpenMP 线程固定为 1。构建同时复制 `nmf.py`、`semantic.py` 和 `analytics_owner.py`。API 与 Worker 使用同一运行镜像。
+
+镜像通过 [模型安装脚本](../deploy/install-semantic.py) 安装本地 MiniLM。要在开发环境验证跨语言痛点合并，将 `ANALYTICS_SEMANTIC_DIR` 指向校验过的模型目录，运行 `node_modules/.bin/tsx --test tests/unit/analytics-modules.test.ts`。不配置该变量时，同一用例验证 disabled 分支。词项模式与模型模式按不同方法版本缓存，内存不足、超时和模型不可用时保留词项结果，降级结果不作为完整语义结果复用。
 
 ## 2. 隔离 PG16 集成验证
 

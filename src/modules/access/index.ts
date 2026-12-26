@@ -4,12 +4,12 @@ import { pruneMfaChallenges } from "./mfa-sql";
 import { pruneExpiredBrowserSessions } from "./sql";
 
 export { accountEmailProvider, type AccountEmailProvider } from "./email-provider";
-export { accountPublicPosts, emailRoutes } from "./email-routes";
+export { emailRoutes } from "./email-routes";
 export { createLoginThrottle } from "./login-throttle";
 export { mfaConfig } from "./mfa-crypto";
-export { isPrivilegedWrite, mfaLoginPath, mfaRoutes } from "./mfa-routes";
+export { mfaRoutes } from "./mfa-routes";
 export { requireRecentMfa } from "./mfa-sql";
-export { accessRoutes, accessRoutes as registerAccessModule } from "./routes";
+export { accessRoutes as registerAccessModule } from "./routes";
 export {
   bootstrapOwner,
   findActor,
@@ -18,7 +18,6 @@ export {
   getUserRoleStatus,
   tryLockUsers,
   listUsersForQuotaSummary,
-  pruneExpiredBrowserSessions,
   refreshBrowserActor,
   refreshMachineActor,
   updateUserQuotaOverride,
@@ -32,5 +31,3 @@ export async function pruneAccessArtifacts(pool: Pool) {
     pruneMfaChallenges(pool),
   ]);
 }
-
-export { listStaffOwnerIds } from "./sql";

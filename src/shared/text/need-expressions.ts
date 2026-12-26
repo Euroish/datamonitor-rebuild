@@ -2,7 +2,6 @@ import type { NeedBucket, ProductSelectionRole } from "../../../packages/contrac
 import { scoreBilingualSentiment } from "./sentiment";
 
 export const NEED_EXPRESSION_METHOD = "explicit-need-cues-v1";
-export const COMMERCIAL_NEED_METHOD = "commercial-need-cues-v1";
 
 type Span = { start: number; end: number };
 export type NeedExpressionMatch = Span & { text: string };
