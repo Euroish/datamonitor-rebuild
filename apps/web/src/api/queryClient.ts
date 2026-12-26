@@ -14,13 +14,8 @@ export const queryClient = new QueryClient({
       gcTime: 5 * 60_000,
       refetchOnWindowFocus: false,
       retry(failureCount, error) {
-        if (error instanceof ApiError) {
-          if (error.isAuthError || error.isForbidden || error.isConflict || error.isRateLimited) {
-            return false;
-          }
-          if (error.status >= 400 && error.status < 500) {
-            return false;
-          }
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+          return false;
         }
         return failureCount < 1;
       },

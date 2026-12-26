@@ -1,5 +1,33 @@
 import { expect, it } from "vitest";
-import { batchAnalysis, canStartFree, fitSample, planFromForm, planLimits, resizePlan, windowYield, type Batch } from "./collectionModel";
+import type { PersonalQuotaSummary } from "@contracts/collection";
+import { batchAnalysis, canStartFree, fitSample, needsReconciliation, parseBackfillTarget, planFromForm, planLimits, resizePlan, windowYield, type Batch } from "./collectionModel";
+
+it("shows reconciliation actions independently of human-readable messages", () => {
+  const other = { blockers: ["unresolved paid request"], restrictions: [] };
+  expect(needsReconciliation(other)).toBe(false);
+  expect(needsReconciliation({ restrictions: ["charge_unresolved"] })).toBe(true);
+  expect(needsReconciliation({ ...other, blockersByStage: [
+    { stage: "account", code: "account_capacity", nextAction: "reconcile", retryAt: null },
+  ] })).toBe(true);
+});
+
+it("parses projectless backfill targets cleanly", () => {
+  expect(parseBackfillTarget("r/LocalLLaMA")).toEqual({
+    platform: "reddit",
+    targetType: "community",
+    targetValue: "LocalLLaMA",
+  });
+  expect(parseBackfillTarget("@karpathy")).toEqual({
+    platform: "x",
+    targetType: "account",
+    targetValue: "karpathy",
+  });
+  expect(parseBackfillTarget("KV cache latency", "reddit")).toEqual({
+    platform: "reddit",
+    targetType: "search",
+    targetValue: "KV cache latency",
+  });
+});
 
 it("keeps explicit zero scores, drops inactive comment options and preserves community filter replacement", () => {
   const form = new FormData();
@@ -23,8 +51,16 @@ it("keeps explicit zero scores, drops inactive comment options and preserves com
 });
 
 it("applies plan limits without overriding provider-specific bounds", () => {
-  const quota = { bypassPlanLimits: false, resetsAtUtc: "", myUsage: { resourcesReserved: 45, requestsReserved: 0 },
-    effectivePolicy: { dailyResources: 40, dailyRequests: null, maxBatchLimit: 150, maxCommentsPerPost: 0, maxLookbackDays: 7 } };
+  const quota: PersonalQuotaSummary = {
+    scope: "personal", bypassPlanLimits: false, resetsAtUtc: "",
+    myUsage: { resourcesReserved: 45, requestsReserved: 3, requestsExecuted: 1 },
+    effectivePolicy: {
+      dailyResources: 40, dailyRequests: null, maxBatchLimit: 150, maxCommentsPerPost: 0, maxLookbackDays: 7,
+      planTier: "free", manualCollectEnabled: true, allowedProviders: ["kaix"], allowedSourceIds: null,
+      maxProjects: 1, allowProviderChoice: false, exportEnabled: false, allowAutoSchedule: false,
+      maxScheduledTasks: 0, minScheduleIntervalHours: 24, hasOverride: false,
+    },
+  };
   expect(planLimits(quota, undefined, "reddit", "community")).toMatchObject({
     remaining: 0, cap: 150, maxComments: 0, canSample: true, quick: false,
   });

@@ -14,11 +14,10 @@ import {
 } from "lucide-react";
 import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { toast } from "sonner";
-import { ApiError } from "@/api/client";
+import { ApiError, StaleGenerationError } from "@/api/client";
 import type {
   CollectionSourcePreview,
   UserRssSubscriptionDto,
-  UserRssSubscriptionQuotaDto,
 } from "@/api/contracts";
 import {
   deleteRssSubscription,
@@ -62,57 +61,6 @@ const LOCALE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "ja-JP", label: "日本語 (ja-JP)" },
 ];
 
-const DEMO_SUBSCRIPTIONS: UserRssSubscriptionDto[] = [
-  {
-    id: "00000000-0000-4000-8000-000000000101",
-    sourceId: "00000000-0000-4000-8000-000000000201",
-    url: "https://simonwillison.net/atom/everything/",
-    label: "Simon Willison's Weblog",
-    customLabel: "Simon Willison 工程笔记",
-    sourceGroup: "ai_ml",
-    locale: "en-US",
-    state: "active",
-    lastSuccessAt: "2026-12-01T12:40:00.000Z",
-    subscriberManaged: true,
-    createdAt: "2026-11-18T08:00:00.000Z",
-    updatedAt: "2026-12-01T12:40:00.000Z",
-  },
-  {
-    id: "00000000-0000-4000-8000-000000000102",
-    sourceId: "00000000-0000-4000-8000-000000000202",
-    url: "https://engineering.fb.com/feed/",
-    label: "Engineering at Meta",
-    customLabel: null,
-    sourceGroup: "dev_tools",
-    locale: "en-US",
-    state: "active",
-    lastSuccessAt: "2026-12-01T11:15:00.000Z",
-    subscriberManaged: false,
-    createdAt: "2026-11-22T09:15:00.000Z",
-    updatedAt: "2026-12-01T11:15:00.000Z",
-  },
-  {
-    id: "00000000-0000-4000-8000-000000000103",
-    sourceId: "00000000-0000-4000-8000-000000000203",
-    url: "https://jvns.ca/atom.xml",
-    label: "Julia Evans",
-    customLabel: null,
-    sourceGroup: "dev_tools",
-    locale: "en-US",
-    state: "active",
-    lastSuccessAt: "2026-12-01T09:30:00.000Z",
-    subscriberManaged: true,
-    createdAt: "2026-11-25T14:20:00.000Z",
-    updatedAt: "2026-12-01T09:30:00.000Z",
-  },
-];
-
-const DEMO_QUOTA: UserRssSubscriptionQuotaDto = {
-  used: 3,
-  limit: 20,
-  remaining: 17,
-};
-
 function formatShortTime(iso: string | null): string {
   if (!iso) return "尚未抓取";
   const d = new Date(iso);
@@ -134,7 +82,7 @@ export default function RssSubscriptionsDrawer({
   onOpenChange,
 }: RssSubscriptionsDrawerProps) {
   const queryClient = useQueryClient();
-  const { isAuthenticated, authGeneration, openAuthPrompt } = useAuthSession();
+  const { isAuthenticated, authGeneration, authPrompt, openAuthPrompt } = useAuthSession();
 
   const [tab, setTab] = useState<"manage" | "opml">("manage");
   const [rawUrl, setRawUrl] = useState("");
@@ -146,9 +94,8 @@ export default function RssSubscriptionsDrawer({
   const [previewState, setPreviewState] = useState<{
     loading: boolean;
     data: CollectionSourcePreview | null;
-    isDemo: boolean;
     error: { kind: "policy" | "rate_limit" | "error"; message: string } | null;
-  }>({ loading: false, data: null, isDemo: false, error: null });
+  }>({ loading: false, data: null, error: null });
 
   const [subscribing, setSubscribing] = useState(false);
   const [quotaConflictMessage, setQuotaConflictMessage] = useState<string | null>(null);
@@ -158,9 +105,6 @@ export default function RssSubscriptionsDrawer({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
   const [mutatingId, setMutatingId] = useState<string | null>(null);
-
-  // Demo-only local state when unauthenticated (explicitly labeled 演示预览)
-  const [demoItems, setDemoItems] = useState<UserRssSubscriptionDto[]>(DEMO_SUBSCRIPTIONS);
 
   // OPML import state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -180,13 +124,8 @@ export default function RssSubscriptionsDrawer({
     rssSubscriptionsQueryOptions(authGeneration, open && isAuthenticated),
   );
 
-  const isDemoMode = false;
   const items = isAuthenticated ? (subscriptionsQuery.data?.items ?? []) : [];
-  const quota: UserRssSubscriptionQuotaDto = subscriptionsQuery.data?.quota ?? {
-    used: 0,
-    limit: 20,
-    remaining: 20,
-  };
+  const quota = isAuthenticated ? subscriptionsQuery.data?.quota : undefined;
 
   const availableGroups = useMemo(() => {
     const set = new Set<string>();
@@ -212,7 +151,6 @@ export default function RssSubscriptionsDrawer({
       setPreviewState({
         loading: false,
         data: null,
-        isDemo: false,
         error: { kind: "error", message: "请输入有效的公开网页或 RSS / Atom 链接（含域名）。" },
       });
       return;
@@ -226,7 +164,7 @@ export default function RssSubscriptionsDrawer({
     previewAbortRef.current?.abort();
     const controller = new AbortController();
     previewAbortRef.current = controller;
-    setPreviewState({ loading: true, data: null, isDemo: false, error: null });
+    setPreviewState({ loading: true, data: null, error: null });
 
     try {
       const data = await previewRssSubscription(
@@ -235,12 +173,12 @@ export default function RssSubscriptionsDrawer({
         controller.signal,
       );
       setSelectedFeedUrl(data.feeds[0] ?? normalized);
-      setPreviewState({ loading: false, data, isDemo: false, error: null });
+      setPreviewState({ loading: false, data, error: null });
     } catch (err) {
       if (controller.signal.aborted) return;
       if (err instanceof ApiError) {
         if (err.isAuthError) {
-          setPreviewState({ loading: false, data: null, isDemo: false, error: null });
+          setPreviewState({ loading: false, data: null, error: null });
           openAuthPrompt("探测自定义 RSS 需要先登录账号。");
           return;
         }
@@ -248,7 +186,6 @@ export default function RssSubscriptionsDrawer({
           setPreviewState({
             loading: false,
             data: null,
-            isDemo: false,
             error: {
               kind: "policy",
               message: "暂时无法预览这个订阅地址。",
@@ -261,7 +198,6 @@ export default function RssSubscriptionsDrawer({
           setPreviewState({
             loading: false,
             data: null,
-            isDemo: false,
             error: {
               kind: "rate_limit",
               message: `当前已有探测在进行或触发频率限制，请在约 ${waitSec} 秒后重试。`,
@@ -272,7 +208,6 @@ export default function RssSubscriptionsDrawer({
         setPreviewState({
           loading: false,
           data: null,
-          isDemo: false,
           error: { kind: "error", message: err.message },
         });
         return;
@@ -280,7 +215,6 @@ export default function RssSubscriptionsDrawer({
       setPreviewState({
         loading: false,
         data: null,
-        isDemo: false,
         error: { kind: "error", message: "探测链接失败，请检查网络或链接是否可公开访问。" },
       });
     }
@@ -294,38 +228,7 @@ export default function RssSubscriptionsDrawer({
     }
 
     if (!isAuthenticated) {
-      const existing = demoItems.find((item) => item.url.toLowerCase() === targetUrl.toLowerCase());
-      if (existing) {
-        setHighlightedId(existing.id);
-        toast.success(`「${existing.customLabel || existing.label}」已在你的订阅列表中（演示预览）`);
-        return;
-      }
-      if (demoItems.length >= DEMO_QUOTA.limit) {
-        setQuotaConflictMessage("演示配额已满，请在下方管理列表中移除不常用订阅后再试。");
-        return;
-      }
-      const host = new URL(targetUrl).hostname.replace(/^www\./, "");
-      const now = new Date().toISOString();
-      const created: UserRssSubscriptionDto = {
-        id: `demo-rss-${Date.now()}`,
-        sourceId: `demo-src-${Date.now()}`,
-        url: targetUrl,
-        label: customLabel.trim() || host,
-        customLabel: customLabel.trim() || null,
-        sourceGroup: sourceGroup || null,
-        locale: locale || null,
-        state: "active",
-        lastSuccessAt: null,
-        subscriberManaged: true,
-        createdAt: now,
-        updatedAt: now,
-      };
-      setDemoItems((prev) => [created, ...prev]);
-      setHighlightedId(created.id);
-      setRawUrl("");
-      setCustomLabel("");
-      setPreviewState({ loading: false, data: null, isDemo: false, error: null });
-      toast.success(`已订阅「${created.label}」（演示预览，登录后持久同步）`);
+      openAuthPrompt("添加自定义 RSS 订阅需要先登录账号。");
       return;
     }
 
@@ -357,7 +260,7 @@ export default function RssSubscriptionsDrawer({
       setRawUrl("");
       setCustomLabel("");
       setSelectedFeedUrl(null);
-      setPreviewState({ loading: false, data: null, isDemo: false, error: null });
+      setPreviewState({ loading: false, data: null, error: null });
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.isAuthError) {
@@ -365,7 +268,7 @@ export default function RssSubscriptionsDrawer({
         } else if (err.isConflict) {
           setQuotaConflictMessage(
             err.message ||
-              `已达到当前账号的订阅配额上限（${quota.used}/${quota.limit}），请在下方管理列表中取消不常用订阅后重试。`,
+              "已达到当前账号的订阅配额上限，请取消不常用的订阅后重试。",
           );
         } else if (err.status === 403) {
           toast.error("当前账号策略不允许写入自定义订阅");
@@ -386,11 +289,7 @@ export default function RssSubscriptionsDrawer({
     const trimmed = editingDraft.trim();
     const nextLabel = trimmed.length > 0 ? trimmed : null;
     if (!isAuthenticated) {
-      setDemoItems((prev) =>
-        prev.map((row) => (row.id === item.id ? { ...row, customLabel: nextLabel } : row)),
-      );
-      setEditingId(null);
-      toast.success("已更新自定义名称（演示预览）");
+      openAuthPrompt("修改订阅名称需要先登录账号。");
       return;
     }
 
@@ -413,13 +312,7 @@ export default function RssSubscriptionsDrawer({
 
   const handleUnsubscribe = async (item: UserRssSubscriptionDto) => {
     if (!isAuthenticated) {
-      setDemoItems((prev) => prev.filter((row) => row.id !== item.id));
-      toast("已取消订阅（演示预览）", {
-        action: {
-          label: "撤销",
-          onClick: () => setDemoItems((prev) => [item, ...prev]),
-        },
-      });
+      openAuthPrompt("取消订阅需要先登录账号。");
       return;
     }
 
@@ -475,45 +368,7 @@ export default function RssSubscriptionsDrawer({
     if (selectedOpmlEntries.length === 0) return;
 
     if (!isAuthenticated) {
-      let added = 0;
-      let already = 0;
-      const existingSet = new Set(demoItems.map((i) => i.url.toLowerCase()));
-      const nextAdded: UserRssSubscriptionDto[] = [];
-      let stoppedReason: string | null = null;
-
-      for (const entry of selectedOpmlEntries) {
-        if (existingSet.has(entry.url.toLowerCase())) {
-          already += 1;
-          continue;
-        }
-        if (demoItems.length + nextAdded.length >= DEMO_QUOTA.limit) {
-          stoppedReason = `已触达配额上限（${DEMO_QUOTA.limit}），剩余条目未导入。`;
-          break;
-        }
-        const now = new Date().toISOString();
-        nextAdded.push({
-          id: `demo-opml-${Date.now()}-${added}`,
-          sourceId: `demo-src-opml-${Date.now()}-${added}`,
-          url: entry.url,
-          label: entry.label,
-          customLabel: null,
-          sourceGroup: entry.sourceGroup,
-          locale: null,
-          state: "active",
-          lastSuccessAt: null,
-          subscriberManaged: true,
-          createdAt: now,
-          updatedAt: now,
-        });
-        existingSet.add(entry.url.toLowerCase());
-        added += 1;
-      }
-
-      if (nextAdded.length > 0) {
-        setDemoItems((prev) => [...nextAdded, ...prev]);
-      }
-      setOpmlSummary({ added, already, failed: 0, stoppedReason });
-      toast.success(`OPML 演示导入完成：新增 ${added} 条，已存在 ${already} 条`);
+      openAuthPrompt("登录后可导入已选的 OPML 订阅。");
       return;
     }
 
@@ -538,6 +393,7 @@ export default function RssSubscriptionsDrawer({
           if (res.alreadySubscribed) already += 1;
           else added += 1;
         } catch (err) {
+          if (err instanceof StaleGenerationError) return;
           if (err instanceof ApiError) {
             if (err.isAuthError) {
               openAuthPrompt("导入 OPML 订阅需要先登录账号。");
@@ -568,26 +424,22 @@ export default function RssSubscriptionsDrawer({
     }
   };
 
-  const quotaPct = quota.limit > 0 ? Math.min(100, Math.round((quota.used / quota.limit) * 100)) : 0;
+  const quotaPct = quota && quota.limit > 0
+    ? Math.min(100, Math.round((quota.used / quota.limit) * 100))
+    : 0;
 
+  // Let the sign-in dialog own modal focus while retaining the OPML draft here.
   return (
     <Drawer
-      open={open}
+      open={open && !authPrompt.open}
       onOpenChange={onOpenChange}
       size="wide"
       title="管理订阅源"
       description="粘贴博客或 RSS 链接，先看最近更新的文章再加入订阅；也支持导入 OPML 清单。"
       headerMeta={
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={quota.remaining <= 2 ? "caution" : "neutral"}>
-            已用 {quota.used} / {quota.limit} 个 · 还可加 {quota.remaining} 个
-          </Badge>
-          {isDemoMode ? (
-            <Badge variant="accent">演示数据 · 登录后保存</Badge>
-          ) : (
-            <Badge variant="positive">已同步到账号</Badge>
-          )}
-        </div>
+        isAuthenticated && subscriptionsQuery.isSuccess
+          ? <Badge variant="positive">已加载账号订阅</Badge>
+          : null
       }
     >
       <div data-slot="rss-subscriptions-drawer" className="space-y-5">
@@ -601,36 +453,28 @@ export default function RssSubscriptionsDrawer({
               { value: "opml", label: "导入 OPML", icon: <FileUp className="size-3.5" /> },
             ]}
           />
-          {isDemoMode ? (
-            <Button
-              size="xs"
-              variant="secondary"
-              onClick={() => openAuthPrompt("登录后可把博客订阅和 OPML 同步保存到你的阅读列表。")}
-            >
-              登录保存
-            </Button>
-          ) : null}
         </div>
 
-        {/* Quota Meter Bar */}
-        <div className="rounded-[var(--radius-tile)] bg-[var(--color-inset)]/75 px-4 py-3">
-          <div className="mb-1.5 flex items-center justify-between text-[12px] text-[var(--color-ink-secondary)] tabular-nums">
-            <span>订阅数量额度</span>
-            <span className="font-medium text-[var(--color-ink)]">
-              {quota.used} / {quota.limit}（还可添加 {quota.remaining} 个）
-            </span>
+        {quota ? (
+          <div className="rounded-[var(--radius-tile)] bg-[var(--color-inset)]/75 px-4 py-3">
+            <div className="mb-1.5 flex items-center justify-between text-[12px] text-[var(--color-ink-secondary)] tabular-nums">
+              <span>订阅数量额度</span>
+              <span className="font-medium text-[var(--color-ink)]">
+                {quota.used} / {quota.limit}（还可添加 {quota.remaining} 个）
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1C1917]/[0.08]">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  quotaPct >= 90 ? "bg-[var(--color-caution)]" : "bg-[var(--color-accent)]"
+                }`}
+                style={{ width: `${quotaPct}%` }}
+              />
+            </div>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1C1917]/[0.08]">
-            <div
-              className={`h-full rounded-full transition-all duration-300 ${
-                quotaPct >= 90 ? "bg-[var(--color-caution)]" : "bg-[var(--color-accent)]"
-              }`}
-              style={{ width: `${quotaPct}%` }}
-            />
-          </div>
-        </div>
+        ) : null}
 
-        {quotaConflictMessage ? (
+        {isAuthenticated && quotaConflictMessage ? (
           <div
             data-slot="rss-quota-warning"
             className="rounded-[var(--radius-tile)] bg-[var(--color-caution-soft)] px-4 py-3 text-[12.5px] leading-relaxed text-[var(--color-caution)]"
@@ -722,7 +566,7 @@ export default function RssSubscriptionsDrawer({
             ) : null}
 
             {/* Preview Result Card */}
-            {previewState.data ? (
+            {isAuthenticated && previewState.data ? (
               <section
                 data-slot="rss-preview-panel"
                 className="space-y-4 rounded-[var(--radius-panel)] bg-[var(--color-inset)]/65 p-4"
@@ -734,7 +578,6 @@ export default function RssSubscriptionsDrawer({
                         ? "已读到最新文章"
                         : "链接格式可用"}
                     </Badge>
-                    {previewState.isDemo ? <Badge variant="accent">演示数据</Badge> : null}
                   </div>
                   <span className="text-[12px] text-[var(--color-ink-muted)] tabular-nums">
                     最近 {previewState.data.items.length} 篇文章
@@ -842,7 +685,7 @@ export default function RssSubscriptionsDrawer({
                     size="sm"
                     variant="ghost"
                     onClick={() =>
-                      setPreviewState({ loading: false, data: null, isDemo: false, error: null })
+                      setPreviewState({ loading: false, data: null, error: null })
                     }
                   >
                     清除预览
@@ -867,7 +710,7 @@ export default function RssSubscriptionsDrawer({
             ) : null}
 
             {/* Managed Subscriptions List */}
-            <section className="space-y-3">
+            {isAuthenticated ? <section className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-[13.5px] font-semibold text-[var(--color-ink)]">
                   已管理订阅源（{items.length}）
@@ -1035,7 +878,18 @@ export default function RssSubscriptionsDrawer({
                   })}
                 </div>
               )}
-            </section>
+            </section> : (
+              <StateNotice
+                kind="empty"
+                title="登录后管理订阅源"
+                description="你也可以先在 OPML 导入页预览文件，登录后再确认导入。"
+                action={
+                  <Button size="xs" variant="secondary" onClick={() => openAuthPrompt("查看订阅源需要先登录账号。")}>
+                    登录查看订阅
+                  </Button>
+                }
+              />
+            )}
           </div>
         ) : (
           /* OPML Batch Import Tab */
@@ -1047,7 +901,9 @@ export default function RssSubscriptionsDrawer({
                     从 OPML 文件批量导入
                   </h3>
                   <p className="mt-0.5 text-[12px] text-[var(--color-ink-muted)]">
-                    自动识别目录分组与 xmlUrl 去重，导入按剩余配额顺序提交并在触达 409 / 429 时自动停止。
+                    {isAuthenticated
+                      ? "自动识别分组并去重，按顺序导入所选订阅，遇到配额或频率限制时暂停。"
+                      : "可在本地预览并选择订阅源，登录后导入到账号。"}
                   </p>
                 </div>
                 <input
@@ -1076,7 +932,7 @@ export default function RssSubscriptionsDrawer({
               />
             </div>
 
-            {opmlSummary ? (
+            {isAuthenticated && opmlSummary ? (
               <div className="rounded-[var(--radius-tile)] bg-[var(--color-positive-soft)] px-4 py-3 text-[12.5px] text-[var(--color-ink)]">
                 <p className="font-medium">
                   导入回执：新增 {opmlSummary.added} 条 · 已订阅 {opmlSummary.already} 条
@@ -1163,7 +1019,7 @@ export default function RssSubscriptionsDrawer({
                       )
                     }
                   >
-                    顺序导入所选（{selectedOpmlEntries.length}）
+                    {isAuthenticated ? "顺序导入所选" : "登录后导入所选"}（{selectedOpmlEntries.length}）
                   </Button>
                 </div>
               </div>

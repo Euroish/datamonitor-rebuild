@@ -4,7 +4,8 @@ import type { ContentFacets } from "@contracts/content";
 import { ArrowUpRight, ArrowRight, Search, RefreshCw, ChartNoAxesCombined, MessageCircle, Newspaper } from "lucide-react";
 import type { ContentListResponse, ContentRecordDto } from "../../api/contracts";
 import { SignalPlot } from "../../viz/SignalPlot";
-import { DAY, communityName, withinDay, type Range } from "../reading/community";
+import type { Range } from "@contracts/community";
+import { DAY, communityName, withinDay } from "../community";
 import { dailyCounts } from "../explore/discoveryScope";
 
 type Params = Record<string,string>;

@@ -154,43 +154,41 @@ export function openTopicsListQueryOptions(authGeneration: number) {
   });
 }
 
-/** R Open: Single topic 7-day daily trend, communities, and clickable evidence posts. */
+function mergeTopicPages({ pages }: { pages: OpenTopicResponseDto[] }): OpenTopicResponseDto {
+  const evidence: OpenTopicResponseDto["evidence"] = [];
+  const seen = new Set<string>();
+  for (const page of pages) {
+    for (const post of page.evidence) {
+      if (seen.has(post.id)) continue;
+      seen.add(post.id);
+      evidence.push(post);
+    }
+  }
+  return { ...pages[0]!, evidence, nextCursor: pages.at(-1)!.nextCursor };
+}
+
 export function openTopicDetailQueryOptions(
   slug: string | null,
-  query: OpenTopicQueryValue,
+  query: Omit<OpenTopicQueryValue, "cursor">,
   authGeneration: number,
 ) {
-  return queryOptions({
-    queryKey: [
-      "open-topics",
-      "detail",
-      slug,
-      query.from ?? "",
-      query.to ?? "",
-      query.community ?? "",
-      query.query ?? "",
-      query.cursor ?? "",
-      query.limit ?? 20,
-      authGeneration,
-    ] as const,
-    queryFn: async ({ signal }): Promise<OpenTopicResponseDto> => {
-      const params = new URLSearchParams();
-      if (query.from) params.set("from", query.from);
-      if (query.to) params.set("to", query.to);
-      if (query.community) params.set("community", query.community);
-      if (query.query) params.set("query", query.query);
-      if (query.cursor) params.set("cursor", query.cursor);
-      if (query.limit) params.set("limit", String(query.limit));
-      const qs = params.toString();
-      const res = await apiRequest<OpenTopicResponseDto>(
-        `/open/topics/${encodeURIComponent(slug ?? "")}${qs ? `?${qs}` : ""}`,
-        {
-          signal,
-          authGeneration,
-        },
-      );
-      return res.data;
+  return infiniteQueryOptions({
+    queryKey: ["open-topics", "detail", slug, query, authGeneration] as const,
+    initialPageParam: null as { cursor: string; from: string; to: string } | null,
+    queryFn: async ({ signal, pageParam }) => {
+      const { data } = await apiRequest<OpenTopicResponseDto>(`/open/topics/${encodeURIComponent(slug ?? "")}`, {
+        query: { ...query, ...pageParam },
+        signal,
+        authGeneration,
+      });
+      return data;
     },
+    getNextPageParam: (last, pages) => {
+      if (!last.nextCursor) return undefined;
+      const { from, to } = pages[0]!.topic.window;
+      return { cursor: last.nextCursor, from, to };
+    },
+    select: mergeTopicPages,
     enabled: Boolean(slug),
     staleTime: 45_000,
     retry: false,

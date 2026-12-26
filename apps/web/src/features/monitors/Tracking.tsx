@@ -28,6 +28,17 @@ function active(d:MonitorSyncDto) {
   return d.activeJobs.running+d.activeJobs.queued+d.activeJobs.retrying;
 }
 
+function useSubmissionKey(prefix: string, authGeneration: number) {
+  const last = useRef<{ request: string; key: string }>(null);
+  return (path: string, body: unknown) => {
+    const request = JSON.stringify([authGeneration, path, body]);
+    if (last.current?.request !== request) {
+      last.current = { request, key: createIdempotencyKey(prefix) };
+    }
+    return last.current.key;
+  };
+}
+
 function ConfirmSchedule({monitor}:{monitor:IntelMonitorDto}) {
   const {authGeneration} = useAuthSession();
   const client = useQueryClient();
@@ -57,11 +68,13 @@ function Authorization({monitor}:{monitor:IntelMonitorDto}) {
   const {authGeneration,user} = useAuthSession();
   const client = useQueryClient();
   const [cap,edit] = useState("");
+  const keyFor = useSubmissionKey("schedule", authGeneration);
+  const path = root+"/"+monitor.id+"/schedule-authorization";
+  const body = {revision:monitor.revision,maximumUsd:cap};
   const request = useMutation({
     retry:false,
-    mutationFn:()=>apiRequest(root+"/"+monitor.id+"/schedule-authorization",{
-      method:"POST",authGeneration,body:{revision:monitor.revision,maximumUsd:cap},
-      idempotencyKey:createIdempotencyKey("schedule"),
+    mutationFn:()=>apiRequest(path,{
+      method:"POST",authGeneration,body,idempotencyKey:keyFor(path,body),
     }),
     onSuccess:()=>{
       void client.invalidateQueries({queryKey:["intelligence","monitors"]});
@@ -267,13 +280,18 @@ export function Tracking({target,onData}:{target:Target;onData?:()=>void}) {
       method:"POST",authGeneration,signal,body,
     })).data : previewMonitorPlan(bundle(),authGeneration,signal),
   });
+  const keyFor = useSubmissionKey("track", authGeneration);
   const create = useMutation({
     retry:false,
     mutationFn:async()=>{
-      const idempotencyKey = createIdempotencyKey("track");
-      return sourceId ? (await apiRequest<{monitor:IntelMonitorDto}>(root+"/from-source",{
-        method:"POST",authGeneration,body,idempotencyKey,
-      })).data.monitor : createMonitor(bundle(),idempotencyKey,authGeneration);
+      if (sourceId) {
+        const path = root+"/from-source";
+        return (await apiRequest<{monitor:IntelMonitorDto}>(path,{
+          method:"POST",authGeneration,body,idempotencyKey:keyFor(path,body),
+        })).data.monitor;
+      }
+      const request = bundle();
+      return createMonitor(request,keyFor(root,request),authGeneration);
     },
     onSuccess:()=>{
       void client.invalidateQueries({queryKey:["intelligence","monitors"]});

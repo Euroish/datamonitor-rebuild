@@ -2,7 +2,7 @@
  * Sole typed HTTP client for SIFTLINE Web (`/api/v1`).
  * Implements the 4-class concurrency & backpressure protocol:
  *  - Class A/B: AbortSignal + generation guards + HeavyQueryGate (<=2 concurrent heavy queries)
- *  - Class C: explicit 202 Accepted discriminator + Retry-After bounded polling with document.hidden pause
+ *  - Class C: explicit 202 Accepted discriminator + bounded Retry-After
  *  - Class D: Idempotency-Key helper + typed 409/429/401/403/422 error classification (never blind-replayed)
  */
 
@@ -203,8 +203,16 @@ export async function apiRequest<T>(
     fetchImpl = fetch,
   } = options;
 
+  const assertRequestCurrent = () => {
+    signal?.throwIfAborted();
+    if (authGeneration !== currentAuthGeneration) {
+      throw new StaleGenerationError("auth");
+    }
+  };
+
   const release = heavy ? await heavyGate.acquire(signal) : null;
   try {
+    assertRequestCurrent();
     const normalizedPath = path.startsWith("/") ? path : `/${path}`;
     const url = buildUrl(`${baseUrl}${normalizedPath}`, query);
 
@@ -225,15 +233,29 @@ export async function apiRequest<T>(
       signal,
     });
 
-    if (authGeneration !== currentAuthGeneration) {
-      throw new StaleGenerationError("auth");
-    }
+    assertRequestCurrent();
 
     const requestId = response.headers.get("x-request-id");
     const contentType = response.headers.get("content-type") ?? "";
-    const parsedBody = contentType.includes("application/json")
-      ? await response.json().catch(() => null)
-      : await response.text().catch(() => null);
+    let parsedBody: unknown = null;
+    try {
+      const bodyText = await response.text();
+      if (bodyText !== "") {
+        parsedBody = contentType.includes("application/json") ? JSON.parse(bodyText) : bodyText;
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") throw error;
+      if (response.ok) {
+        throw new ApiError({
+          status: response.status,
+          code: "INVALID_RESPONSE",
+          message: "无法读取服务响应，请稍后重试。",
+          requestId,
+        });
+      }
+    } finally {
+      assertRequestCurrent();
+    }
 
     if (response.status === 202) {
       const retryAfterMs = parseRetryAfterMs(
@@ -281,46 +303,6 @@ export async function apiRequest<T>(
   }
 }
 
-interface PollAcceptedOptions<T> {
-  fetchStep: (signal: AbortSignal) => Promise<ApiResponse<T>>;
-  signal: AbortSignal;
-  maxAttempts?: number;
-  onPending?: (payload: T, attempt: number, retryAfterMs: number) => void;
-}
-
-/**
- * Bounded 202 poller that respects server Retry-After and pauses when the tab is hidden.
- */
-export async function pollAccepted<T>(
-  options: PollAcceptedOptions<T>,
-): Promise<{ status: "ready"; data: T } | { status: "timeout"; lastPending: T | null }> {
-  const maxAttempts = options.maxAttempts ?? 12;
-  let lastPending: T | null = null;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    if (options.signal.aborted) {
-      throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
-    }
-
-    await waitWhileHidden(options.signal);
-
-    const res = await options.fetchStep(options.signal);
-    if (res.kind === "ok") {
-      return { status: "ready", data: res.data };
-    }
-
-    lastPending = res.data;
-    options.onPending?.(res.data, attempt, res.retryAfterMs);
-
-    if (attempt < maxAttempts) {
-      const backoffMs = Math.min(10_000, Math.round(res.retryAfterMs * Math.min(2, 1 + (attempt - 1) * 0.25)));
-      await sleepAbortable(backoffMs, options.signal);
-    }
-  }
-
-  return { status: "timeout", lastPending };
-}
-
 function buildUrl(
   base: string,
   query?: Record<string, string | string[] | number | boolean | null | undefined>,
@@ -338,46 +320,4 @@ function buildUrl(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
-      return;
-    }
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-function waitWhileHidden(signal: AbortSignal): Promise<void> {
-  if (typeof document === "undefined" || !document.hidden) {
-    return Promise.resolve();
-  }
-  return new Promise((resolve, reject) => {
-    const cleanup = () => {
-      document.removeEventListener("visibilitychange", onVis);
-      signal.removeEventListener("abort", onAbort);
-    };
-    const onVis = () => {
-      if (!document.hidden) {
-        cleanup();
-        resolve();
-      }
-    };
-    const onAbort = () => {
-      cleanup();
-      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
-    };
-    document.addEventListener("visibilitychange", onVis);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 }

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   buildMonitorCreateBody,
-  parseBackfillTarget,
   parseMonitorPrompt,
 } from "./parseMonitorPrompt";
 
@@ -51,23 +50,5 @@ describe("parseMonitorPrompt", () => {
     expect(parsed?.redditKeywordScope).toBe("subreddits");
     expect(parsed?.subreddits).toEqual(["LocalLLaMA"]);
     expect(parsed?.keywords).toEqual(["KV cache", "speculative decoding"]);
-  });
-
-  it("parses projectless backfill targets cleanly", () => {
-    expect(parseBackfillTarget("r/LocalLLaMA")).toEqual({
-      platform: "reddit",
-      targetType: "community",
-      targetValue: "LocalLLaMA",
-    });
-    expect(parseBackfillTarget("@karpathy")).toEqual({
-      platform: "x",
-      targetType: "account",
-      targetValue: "karpathy",
-    });
-    expect(parseBackfillTarget("KV cache latency", "reddit")).toEqual({
-      platform: "reddit",
-      targetType: "search",
-      targetValue: "KV cache latency",
-    });
   });
 });

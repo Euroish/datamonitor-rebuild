@@ -20,6 +20,7 @@ import {
   type ModuleId,
   type Run,
 } from "./reportModel";
+import { isReportRunning, reportQueryOptions } from "./reportQuery";
 
 export function ReportRunWorkspace({ id }: { id: string }) {
   const { authGeneration } = useAuthSession();
@@ -41,14 +42,8 @@ export function ReportRunWorkspace({ id }: { id: string }) {
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const path = `/analytics/runs/${id}`;
-  const queryKey = ["report", id, authGeneration];
-  const q = useQuery({
-    queryKey,
-    retry: false,
-    queryFn: async ({ signal }) => (await apiRequest<Run>(path, { authGeneration, signal })).data,
-    refetchInterval: (s) =>
-      ["queued", "running"].includes(s.state.data?.status ?? "") ? 2200 : false,
-  });
+  const options = reportQueryOptions(id, authGeneration);
+  const q = useQuery(options);
 
   async function runAction(op: "cancel" | "retry", modules?: string[]) {
     setBusy(op);
@@ -59,7 +54,8 @@ export function ReportRunWorkspace({ id }: { id: string }) {
         authGeneration,
         body: op === "retry" && modules?.length ? { modules } : undefined,
       });
-      client.setQueryData(queryKey, r.data);
+      await client.cancelQueries({ queryKey: options.queryKey });
+      if (authGeneration === getAuthGeneration()) client.setQueryData(options.queryKey, r.data);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -112,7 +108,7 @@ export function ReportRunWorkspace({ id }: { id: string }) {
   const done = run.modules.filter((m) => m.status === "succeeded");
   const failedMods = run.modules.filter((m) => m.status === "failed" || m.status === "cancelled");
   const active = chosen ?? (done[0] ?? run.modules[0]).moduleId;
-  const running = ["queued", "running"].includes(run.status);
+  const running = isReportRunning(run.status);
   const selectedMods =
     viewMode === "focus" ? run.modules.filter((m) => m.moduleId === active) : run.modules;
 

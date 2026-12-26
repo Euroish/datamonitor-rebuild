@@ -1,7 +1,6 @@
 import type { MonitorConfigValue, MonitorCreateRequest, MonitorKindValue } from "@/api/contracts";
 
 export type SocialPlatformChoice = "reddit" | "x";
-type BackfillPlatformChoice = "reddit" | "x";
 
 export interface ParsedMonitorIntent {
   kind: MonitorKindValue;
@@ -13,12 +12,6 @@ export interface ParsedMonitorIntent {
   handles: Array<{ platform: SocialPlatformChoice; handle: string }>;
   redditKeywordScope?: "subreddits";
   summary: string;
-}
-
-interface ParsedBackfillTarget {
-  platform: BackfillPlatformChoice;
-  targetType: "community" | "account" | "search";
-  targetValue: string;
 }
 
 function dedupe(items: string[]): string[] {
@@ -222,47 +215,4 @@ export function buildMonitorCreateBody(
     dailyItemBudget: options.dailyItemBudget ?? null,
     enabled: options.automatic ?? false,
   };
-}
-
-/**
- * Parses a single-input backfill/follow target for `/v1/research/collection-plans/preview` (projectless `df79752`).
- */
-export function parseBackfillTarget(
-  rawInput: string,
-  fallbackPlatform: BackfillPlatformChoice = "reddit",
-): ParsedBackfillTarget | null {
-  const trimmed = rawInput.trim();
-  if (!trimmed) return null;
-
-  const subMatch = trimmed.match(/^r\/([a-zA-Z0-9_]{2,40})$/i);
-  if (subMatch?.[1]) {
-    return {
-      platform: "reddit",
-      targetType: "community",
-      targetValue: subMatch[1],
-    };
-  }
-
-  const handleMatch = trimmed.match(/^@([a-zA-Z0-9_.-]{1,64})$/);
-  if (handleMatch?.[1]) {
-    return {
-      platform: "x",
-      targetType: "account",
-      targetValue: handleMatch[1],
-    };
-  }
-
-  return {
-    platform: fallbackPlatform,
-    targetType: "search",
-    targetValue: trimmed.slice(0, 512),
-  };
-}
-
-export function createIdempotencyKey(prefix: string): string {
-  const uuid =
-    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  return `${prefix}-${uuid}`.slice(0, 128);
 }
